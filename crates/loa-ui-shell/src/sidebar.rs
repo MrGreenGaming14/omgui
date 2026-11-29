@@ -133,6 +133,8 @@ impl State {
     /// Whether session `id` displays the running indicator; a waiting decision takes precedence.
     pub fn shows_running(&self, id: &str) -> bool { self.session(id).is_some_and(|s| self.row_running(s)) }
     fn row_running(&self, s: &SessionSummary) -> bool { !s.waiting && self.is_running(&s.id) }
+    /// Whether any session of `project` displays the running indicator, so the project row shows it too.
+    pub fn project_running(&self, project: &str) -> bool { self.sessions.iter().any(|(s, _)| s.project.as_deref() == Some(project) && self.row_running(s)) }
     pub fn session(&self, id: &str) -> Option<&SessionSummary> { self.sessions.iter().map(|(s, _)| s).find(|s| s.id == id) }
     pub fn set_pinned_projects(&mut self, pinned: impl IntoIterator<Item = String>) {
         self.pinned_projects = pinned.into_iter().collect();
@@ -278,7 +280,8 @@ impl State {
             let project = self.projects[index].as_str();
             let on = active_project == Some(project);
             let pin = self.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-            let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project, T::Body, Tone::Normal).width(Fill), pin]), on, Message::Emit(SidebarIntent::OpenProject(project.to_owned())));
+            let running = self.project_running(project).then(running_indicator);
+            let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project, T::Body, Tone::Normal).width(Fill), running, pin]), on, Message::Emit(SidebarIntent::OpenProject(project.to_owned())));
             let actions = [
                 row_action(Icon::Plus, Message::Emit(SidebarIntent::NewSessionIn(project.to_owned()))),
                 row_action(Icon::Pin, Message::ToggleProjectPin(project.to_owned())),
@@ -570,5 +573,20 @@ mod tests {
         state.set_running("b", true);
         state.set_sessions([summary("b", "k-desk", 50, false)]);
         assert!(!state.is_running("a") && state.is_running("b"), "set_sessions drops running state for removed sessions");
+    }
+
+    #[test]
+    fn a_project_runs_while_one_of_its_sessions_shows_running() {
+        let mut state = State::default();
+        state.set_sessions([summary("p", "k-desk", 10, false), summary("a", "k-desk", 20, false)]);
+        state.set_running("a", true);
+        assert!(!state.project_running("Harness"), "a running session outside the project doesn't count");
+        state.set_running("p", true);
+        assert!(state.project_running("Harness") && !state.project_running("Other"));
+        state.upsert_session(SessionSummary { waiting: true, ..summary("p", "k-desk", 30, false) });
+        assert!(!state.project_running("Harness"), "a session waiting on a decision shows Needs you, not running");
+        state.upsert_session(summary("p", "k-desk", 40, false));
+        state.set_running("p", false);
+        assert!(!state.project_running("Harness"));
     }
 }
