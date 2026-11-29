@@ -11,6 +11,15 @@ const DERIVED_TITLE_CHARS: usize = 60;
 /// Title of a session that has neither a title nor a prompt yet.
 const UNTITLED: &str = "New session";
 
+/// How the note the app puts before the next prompt after a model role switch begins.
+const ROLE_NOTE: &str = "The active model role is now `";
+
+/// The note the app puts before the next prompt after the model role changes to `role`.
+/// A derived title skips it: it isn't what the user asked.
+pub fn role_note(role: &str) -> String {
+    format!("{ROLE_NOTE}{role}`.")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     pub id: String,
@@ -124,7 +133,7 @@ fn is_waiting(element: &Node) -> bool { element.kind == ElementKind::Decision &&
 fn is_user_message(element: &Node) -> bool { element.kind == ElementKind::Message && element.str_attr(attr::ROLE) == Some(Role::User.as_str()) }
 
 fn derived_title(prompt: &str) -> Option<String> {
-    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with(ROLE_NOTE))?;
     Some(match line.char_indices().nth(DERIVED_TITLE_CHARS) {
         Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
         None => line.to_owned(),
@@ -224,5 +233,11 @@ mod tests {
         let title = derived_title(&"é".repeat(80)).expect("title");
         assert_eq!(title.chars().count(), DERIVED_TITLE_CHARS + 1);
         assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn derived_title_skips_the_role_note() {
+        assert_eq!(derived_title(&format!("{}\n\nFix the deploy", role_note("CODE"))).as_deref(), Some("Fix the deploy"));
+        assert_eq!(derived_title(&role_note("CODE")), None);
     }
 }
