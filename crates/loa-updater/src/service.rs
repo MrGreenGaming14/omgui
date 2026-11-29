@@ -76,12 +76,13 @@ pub fn platform() -> String {
 }
 
 /// `(id, label, feed, asset, executable)`; `gh:` feeds are `owner/repo`, `npm:` a package.
+/// Asset patterns take `{platform}` ([`platform`]) and `{exe}` (`.exe` on Windows, else empty).
 /// `app` is the running app, `omp` gets every gate, the rest are harnesses with a changelog gate.
 type CatalogRow = (&'static str, &'static str, &'static str, Option<&'static str>, Option<&'static str>);
 
 const CATALOG: &[CatalogRow] = &[
     ("app", "loa", "gh:MrGreenGaming14/omp-gui", Some("loa-app-{platform}.tar.gz"), Some("loa-app")),
-    ("omp", "omp", "gh:can1357/oh-my-pi", Some("omp-{platform}"), None),
+    ("omp", "omp", "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
     ("claude", "Claude Code", "npm:@anthropic-ai/claude-code", None, None),
     ("codex", "Codex", "npm:@openai/codex", None, None),
     ("opencode", "OpenCode", "npm:opencode-ai", None, None),
@@ -103,7 +104,7 @@ pub fn default_products(app_version: Version) -> Vec<ProductSpec> {
             "omp" => (ProductKind::Omp, Installed::Executable(id.into()), Gates::Omp(OmpGates::default())),
             _ => (ProductKind::Harness(id.into()), Installed::Executable(id.into()), Gates::Changelog),
         };
-        let asset = asset.map(|a| a.replace("{platform}", &platform));
+        let asset = asset.map(|a| a.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX));
         let product = Product { id: id.into(), kind, feed, prereleases: PrereleasePolicy::Stable, asset };
         ProductSpec { product, label: label.into(), installed, executable: executable.map(Into::into), gates }
     };
