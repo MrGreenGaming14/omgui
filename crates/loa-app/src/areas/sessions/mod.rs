@@ -614,7 +614,7 @@ impl Area for State {
 
     fn before_send(&mut self, session: &SessionId, prompt: &mut Prompt, ctx: &mut Ctx) {
         if let Some(role) = self.role_notes.remove(session.as_str()) {
-            prompt.text = format!("The active model role is now `{role}`.\n\n{}", prompt.text);
+            prompt.text = format!("{}\n\n{}", loa_contracts::session::role_note(&role), prompt.text);
         }
         self.hook_prompt(ctx, session, prompt);
         if self.gate.active(session.as_str()) && !prompt.text.contains(plan_mode::PLAN_STEP) {
