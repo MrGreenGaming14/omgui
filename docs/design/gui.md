@@ -12,7 +12,7 @@ flowchart LR
   CH -->|"answer, approve, rewind"| EB
 ```
 
-- Left sidebar with New, Search, Projects, Peers, Pinned and Recents. Recents show sessions from every node, tagged by node; live local sessions with a running turn show a compact running indicator (yielding to the waiting badge while a decision needs input)
+- Left sidebar with New, Search, Projects, Peers, Pinned and Recents. Recents show sessions from every node, tagged by node; live local sessions with a running turn show a compact running indicator (yielding to the waiting badge while a decision needs input), and a project row shows it while any of its sessions does
 - Top bar with project / session breadcrumb and a node indicator showing where the session runs and if it is online
 - Center chat with streaming text and collapsed tool rows ("Read 3 files 12s ›") that expand on click
 - Composer with stop button, model, effort and mode pickers, `/` commands and `@` file mentions; each session keeps its own unsent text. While the shown session's turn runs, a working line above the editor shows what the agent does ("Thinking…", the running tool's title, "Working…", "Starting session…") with a spinner, omp's accent shimmer, the elapsed time and the Esc hint; it hides while a decision card waits
