@@ -1,12 +1,9 @@
-//! The app's own `config.toml` with a schema version. Keys this build does not know are kept on load and
-//! written back on save, so a newer app's additive keys survive an older app's edit.
-
 mod schema;
 mod validate;
 
 pub use schema::{
     ActiveProject, Appearance, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
-    McpServer, NetworkSettings, ProjectSettings, Relay, RemoteHost, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
+    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
 };
 
 use std::path::{Path, PathBuf};
@@ -17,19 +14,16 @@ use loa_util::LockExt;
 use loa_util::error::{Context, Errc, Error, Result, fail};
 use toml::{Table, Value};
 
-/// An [`Errc::InvalidArgument`] error naming the dotted `key`.
 pub(crate) fn invalid(key: impl Into<String>, reason: impl Into<String>) -> Error {
     Error::new(Errc::InvalidArgument, format!("`{}` {}", key.into(), reason.into()))
 }
 
-/// A key the schema does not know, by its table path, kept for the next save.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnknownKey {
     path: Vec<String>,
     value: Value,
 }
 
-/// Modification time and length of the file: the read cache's key.
 pub type Stamp = (SystemTime, u64);
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -37,7 +31,6 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Reads and writes `config.toml` in one directory; clones share the read cache.
 #[derive(Clone, Debug)]
 pub struct ConfigStore {
     path: PathBuf,
@@ -51,7 +44,6 @@ impl ConfigStore {
 
     pub fn path(&self) -> &Path { &self.path }
 
-    /// The file, or the defaults when it does not exist; an unchanged file comes from memory. Another schema version is refused.
     pub fn load(&self) -> Result<Config> {
         let on_disk = stamp(&self.path);
         if let Some((cached, config)) = self.cache.locked().as_ref()
@@ -70,7 +62,6 @@ impl ConfigStore {
         Ok(config)
     }
 
-    /// Validates `config` and replaces the file with it atomically.
     pub fn save(&self, config: &Config) -> Result<()> {
         config.validate()?;
         *self.cache.locked() = None;
@@ -79,7 +70,6 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Loads, lets `change` edit and saves when anything changed, so keys others wrote meanwhile survive.
     pub fn edit<R>(&self, change: impl FnOnce(&mut Config) -> R) -> Result<R> {
         let mut config = self.load()?;
         let before = config.clone();
@@ -90,11 +80,9 @@ impl ConfigStore {
         Ok(out)
     }
 
-    /// The file's modification time and length now, `None` while it does not exist: changes when anyone saves it.
     pub fn stamp(&self) -> Option<Stamp> { stamp(&self.path) }
 }
 
-/// Turns a document into a validated [`Config`], keeping the keys the schema ignores.
 fn decode(mut doc: Table) -> Result<Config> {
     let value = doc.remove("version").ok_or_else(|| Error::new(Errc::InvalidArgument, "the config has no top level `version` key"))?;
     match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
@@ -117,13 +105,11 @@ fn decode(mut doc: Table) -> Result<Config> {
     Ok(config)
 }
 
-/// The TOML text of `config`, version and unknown keys included.
 fn encode(config: &Config) -> Result<String> {
     let serialize = |e: toml::ser::Error| Error::new(Errc::Internal, format!("can't serialize the config: {e}"));
     let mut doc = Table::try_from(config).map_err(serialize)?;
     doc.insert("version".to_owned(), Value::Integer(CURRENT_VERSION.into()));
     for key in &config.unknown {
-        // A key whose parent table is gone (a deleted server or project) goes with it.
         let Some((last, parents)) = key.path.split_last() else { continue };
         if let Some(table) = parents.iter().try_fold(&mut doc, |table, k| table.get_mut(k)?.as_table_mut()) {
             table.entry(last.clone()).or_insert_with(|| key.value.clone());
@@ -132,7 +118,6 @@ fn encode(config: &Config) -> Result<String> {
     toml::to_string(&doc).map_err(serialize)
 }
 
-/// The table keys of an ignored value; `None` inside arrays, which the schema has none of tables.
 fn segments(path: &serde_ignored::Path<'_>) -> Option<Vec<String>> {
     use serde_ignored::Path;
     match path {

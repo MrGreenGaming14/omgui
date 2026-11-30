@@ -1,6 +1,3 @@
-//! omp2 DOM records to app patches: a mirror of omp2's tree (structure and props, not streamed text) whose handles
-//! bind to app nodes, recorded as [`HANDLE_ATTR`]. Names map through the tables below; the rest lands in `x-` attributes or `<ext>`.
-
 use super::HARNESS;
 use super::wire::{BODY, DomEvent, Frame, Handle, Input, NodeSpec, Op, ROOT, Reply, Snapshot, SnapshotNode, StreamOp, Tag};
 use crate::kit::TurnLedger;
@@ -12,9 +9,7 @@ use loa_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, Eleme
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The omp2 handle an app node was made from.
 pub const HANDLE_ATTR: &str = "x-omp2-handle";
-/// omp2's journal order, rewritten on every append: not worth a patch per token.
 const DROPPED: &str = "order";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -30,8 +25,6 @@ impl Element {
     }
 }
 
-/// The session root, a container flattened into its parent, the `<assistant>` whose content blocks become messages,
-/// an element, or `<ext>`.
 #[derive(Copy, Clone, PartialEq)]
 enum Rule { Root, Flatten, Assistant, Element(Element), Ext }
 
@@ -50,7 +43,6 @@ fn rule(tag: &Tag, parent_tag: &Tag, parent: Option<K>) -> Rule {
     }
 }
 
-/// The attribute (or [`TEXT`]) `prop` of `e` maps to; `None` keeps it as `x-<prop>`.
 fn dest(e: Element, prop: &str) -> Option<&'static str> {
     Some(match (e, prop) {
         (E::Turn | E::User | E::Job | E::Subagent, "id") => attr::ID,
@@ -77,7 +69,6 @@ fn dest(e: Element, prop: &str) -> Option<&'static str> {
     })
 }
 
-/// The schema value of an omp2 enum value.
 fn enum_value(e: Element, name: &str, raw: &str) -> Option<&'static str> {
     let table: &[(&str, &'static str)] = match (e, name) {
         (E::Call, attr::STATUS) => &[("arguments", "pending"), ("running", "running"), ("ok", "done"), ("error", "error"), ("cancelled", "cancelled"), ("aborted", "cancelled")],
@@ -103,7 +94,6 @@ fn fixed_attrs(e: Element, tag: &Tag) -> Attrs {
     fixed.iter().map(|(k, v)| ((*k).to_owned(), Value::from(*v))).collect()
 }
 
-/// A content block's final status given the assistant's `stop-reason`.
 fn stop_status(reason: &str) -> &'static str {
     match reason { "aborted" | "cancelled" => "cancelled", "error" => "error", _ => "done" }
 }
@@ -118,7 +108,6 @@ fn to_value(v: &Json) -> Option<Value> {
     })
 }
 
-/// The attribute (or [`TEXT`]) and value `prop = v` of `e` writes; values that don't fit the schema stay `x-<prop>`.
 fn element_write(e: Element, prop: &str, v: &Json) -> (String, Option<Value>) {
     let mapped = match dest(e, prop) {
         Some(name) if v.is_null() => Some((name, None)),
@@ -137,11 +126,9 @@ fn element_write(e: Element, prop: &str, v: &Json) -> (String, Option<Value>) {
 }
 
 fn x(prop: &str) -> String { format!("{}{prop}", schema::EXTENSION_PREFIX) }
-fn handle_value(h: Handle) -> Value { Value::Int(i64::try_from(h.0).unwrap_or(i64::MAX)) }
 fn bad(what: &str) -> Error { Error::new(Errc::Protocol, format!("malformed omp2 event: {what}")) }
 fn unknown(h: Handle) -> Error { Error::new(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
 
-/// Where an omp2 node went: not yet anywhere, the root, flattened, the assistant, or an app node (`None` is `<ext>`).
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Target { Unset, Root, Flat, Assistant, Node(NodeId, Option<Element>) }
 
@@ -156,34 +143,26 @@ impl Node {
     fn prop(&self, name: &str) -> Option<&Json> { self.props.iter().find(|(key, _)| key == name).map(|(_, v)| v) }
 }
 
-/// Where a stream's appends go: node text, a prop set on close, or nowhere.
 enum Stream { Text(NodeId), Prop(Handle, String, String), Ignored }
 
 enum Pending { Approval { prompt_id: String, allow_session: bool }, Select { id: Json, options: Vec<String> } }
 
-/// The DOM side of one omp2 session.
 pub struct Omp2Mapper {
     pub(crate) ledger: TurnLedger<String>,
     high_water: u64,
     tree: HashMap<Handle, Node>,
     ids: HashMap<Handle, NodeId>,
-    /// App node to its handle and app parent.
     back: HashMap<NodeId, (Handle, NodeId)>,
     streams: HashMap<u32, Stream>,
-    /// Open stream text by (node, prop) while a snapshot is materialized.
     seed: HashMap<(Handle, String), String>,
-    /// The turn and user message `begin` inserted, until omp2's own bind to them.
     pending: Option<(NodeId, Option<NodeId>)>,
-    /// The latest turn.
     turn: Option<NodeId>,
-    /// Streaming messages (`false`) and unfinished calls (`true`).
     open: BTreeMap<NodeId, bool>,
     calls: HashMap<String, NodeId>,
     decisions: HashMap<NodeId, Pending>,
 }
 
 impl Omp2Mapper {
-    /// A mapper for a new session whose `<session>` is `root`.
     pub fn new(root: NodeId) -> Self { Self::with_ledger(TurnLedger::new(root)) }
 
     fn with_ledger(ledger: TurnLedger<String>) -> Self {
@@ -191,7 +170,6 @@ impl Omp2Mapper {
         Self { ledger, high_water: 0, tree, ids, back, streams, seed, pending: None, turn: None, open: BTreeMap::new(), calls, decisions }
     }
 
-    /// Continues `dom`, a session this adapter wrote; omp2 must send a snapshot first.
     pub fn from_dom(dom: &Dom) -> Self {
         let mut mapper = Self::with_ledger(TurnLedger::from_dom(dom));
         for node in dom.iter() {
@@ -206,7 +184,6 @@ impl Omp2Mapper {
         mapper
     }
 
-    /// Inserts the turn and user message of a prompt about to be sent.
     pub fn begin(&mut self, w: &DomWriter, prompt: &Prompt) -> Result<NodeId> {
         let attrs = Attrs::from([(attr::STATUS.to_owned(), Value::from("running")), (attr::STARTED.to_owned(), Value::Int(w.now()))]);
         let turn = w.commit(Draft::Insert { parent: self.ledger.session, index: self.turn_index(), kind: K::Turn, attrs, text: String::new() })?;
@@ -216,7 +193,6 @@ impl Omp2Mapper {
         Ok(turn)
     }
 
-    /// Ends the latest turn: open messages and calls close to match `status`, then the turn.
     pub fn finish(&mut self, w: &DomWriter, status: TurnStatus) -> Result<()> {
         self.pending = None;
         if self.running_turn().is_none() {
@@ -229,7 +205,6 @@ impl Omp2Mapper {
         Ok(self.ledger.end_turn(w, status, |_| {})?)
     }
 
-    /// The latest turn, opened in the ledger when omp2 started it.
     fn running_turn(&mut self) -> Option<NodeId> {
         if self.ledger.turn().is_none() && let Some(turn) = self.turn {
             self.ledger.adopt(turn);
@@ -297,7 +272,6 @@ impl Omp2Mapper {
             if !self.ids.is_empty() {
                 return Err(bad("a resumed session must start with a snapshot"));
             }
-            // The `<session><meta/><body/><queues/></session>` every omp2 DOM starts with.
             let node = |h, tag: &str, kids: &[u64]| SnapshotNode { handle: Handle(h), parent: (h > 1).then_some(ROOT), node: NodeSpec { tag: tag.to_owned().into(), props: Vec::new(), kids: kids.iter().copied().map(Handle).collect(), content: None } };
             let nodes = vec![node(1, "session", &[2, 3, 4]), node(2, "meta", &[]), node(3, "body", &[]), node(4, "queues", &[])];
             self.reset(w, Snapshot { high_water: 4, nodes, streams: Vec::new() })?;
@@ -325,7 +299,6 @@ impl Omp2Mapper {
         self.back.insert(id, (h, parent));
     }
 
-    /// The app node children of `at` go under, and its kind (`None` for `<ext>`).
     fn app_parent_of(&self, mut at: Handle) -> Result<(NodeId, Option<K>)> {
         loop {
             let node = self.node(at)?;
@@ -338,7 +311,6 @@ impl Omp2Mapper {
         }
     }
 
-    /// Position of `h`'s app node among its app siblings; `None` appends.
     fn app_index(&self, h: Handle) -> Option<u32> {
         let mut origin = self.tree.get(&h).and_then(|n| n.parent);
         while let Some(at) = origin.filter(|at| self.flat(*at)) {
@@ -358,7 +330,6 @@ impl Omp2Mapper {
         None
     }
 
-    /// The outermost app nodes of `h`'s subtree.
     fn app_nodes(&self, h: Handle, out: &mut Vec<NodeId>) {
         match self.target(h) {
             Some(Target::Node(id, _)) => out.push(id),
@@ -367,7 +338,6 @@ impl Omp2Mapper {
         }
     }
 
-    /// Where a new turn goes: after what came from `<meta>` and `<body>`, before `<queues>`.
     fn turn_index(&self) -> Option<u32> {
         let kids = self.kids(ROOT);
         let body = kids.iter().position(|k| *k == BODY)?;
@@ -376,7 +346,6 @@ impl Omp2Mapper {
         index.filter(|_| count(&kids[body + 1..]) > 0)
     }
 
-    /// True when `id` or an app ancestor of it is in `set`.
     fn under(&self, id: NodeId, set: &HashSet<NodeId>) -> bool {
         std::iter::successors(Some(id), |n| self.back.get(n).map(|(_, p)| *p)).any(|n| set.contains(&n))
     }
@@ -388,7 +357,6 @@ impl Omp2Mapper {
         self.turn = self.turn.filter(|t| !gone.contains(t));
     }
 
-    /// Removes the app nodes of `h`'s subtree and unlinks it, keeping its mirror.
     fn detach(&mut self, w: &DomWriter, h: Handle) -> Result<()> {
         let mut doomed = Vec::new();
         self.app_nodes(h, &mut doomed);
@@ -409,7 +377,6 @@ impl Omp2Mapper {
         Ok(())
     }
 
-    /// Puts `h` after `after` among `parent`'s kids; `None` or an unknown anchor is first.
     fn link(&mut self, h: Handle, parent: Handle, after: Option<Handle>) -> Result<()> {
         let node = self.tree.get_mut(&parent).ok_or_else(|| unknown(parent))?;
         let at = after.and_then(|a| node.kids.iter().position(|k| *k == a)).map_or(0, |i| i + 1);
@@ -437,7 +404,6 @@ impl Omp2Mapper {
                 Ok(())
             }
             Op::Set(_, h, prop, value) => self.set_prop(w, h, prop.0, value),
-            // The app has no move: the subtree is rebuilt under the new parent.
             Op::Mv(_, h, parent, after) => {
                 self.node(h)?;
                 self.node(parent)?;
@@ -461,7 +427,6 @@ impl Omp2Mapper {
         self.on_set(w, h, &prop, &value)
     }
 
-    /// The rule for `h` under its parent; elements the schema refuses there become `<ext>`.
     fn rule_of(&self, h: Handle) -> Result<Rule> {
         let node = self.node(h)?;
         let Some(parent) = node.parent else { return if h == ROOT { Ok(Rule::Root) } else { Err(bad("a node without a parent")) } };
@@ -473,7 +438,6 @@ impl Omp2Mapper {
         })
     }
 
-    /// Creates the app node of `h` (mirrored already) and its subtree; `live` is a fresh insert about to stream.
     fn materialize(&mut self, w: &DomWriter, h: Handle, live: bool) -> Result<()> {
         match self.rule_of(h)? {
             rule @ (Rule::Root | Rule::Flatten) => {
@@ -521,7 +485,7 @@ impl Omp2Mapper {
                 text.clone_from(seeded);
             }
         }
-        attrs.insert(HANDLE_ATTR.to_owned(), handle_value(h));
+        attrs.insert(HANDLE_ATTR.to_owned(), Value::from(h.0));
         if schema::validate_insert(parent_kind, e.kind(), attrs.iter().map(|(k, v)| (k.as_str(), v))).is_err() {
             return self.insert_ext(w, h);
         }
@@ -539,7 +503,6 @@ impl Omp2Mapper {
         Ok(())
     }
 
-    /// Binds omp2's `<turn>` and `<user>` to the nodes `begin` inserted.
     fn bind_pending(&mut self, w: &DomWriter, h: Handle, e: Element, app_parent: NodeId) -> Result<Option<NodeId>> {
         let id = match (e, self.pending) {
             (E::Turn, Some((turn, _))) if app_parent == self.ledger.session => turn,
@@ -553,7 +516,7 @@ impl Omp2Mapper {
             return Ok(None);
         }
         self.bind(h, id, app_parent);
-        w.set(id, HANDLE_ATTR, handle_value(h))?;
+        w.set(id, HANDLE_ATTR, Value::from(h.0))?;
         for (prop, value) in self.node(h)?.props.clone() {
             if !matches!(dest(e, &prop), Some(TEXT | attr::BY | attr::STATUS)) {
                 self.write(w, id, e, &prop, &value)?;
@@ -565,7 +528,7 @@ impl Omp2Mapper {
     fn insert_ext(&mut self, w: &DomWriter, h: Handle) -> Result<()> {
         let node = self.node(h)?;
         let (app_parent, _) = self.app_parent_of(node.parent.ok_or_else(|| bad("an element without a parent"))?)?;
-        let mut attrs = Attrs::from([(attr::HARNESS.to_owned(), Value::from(HARNESS)), (attr::TYPE.to_owned(), Value::from(node.tag.name.as_str())), (HANDLE_ATTR.to_owned(), handle_value(h))]);
+        let mut attrs = Attrs::from([(attr::HARNESS.to_owned(), Value::from(HARNESS)), (attr::TYPE.to_owned(), Value::from(node.tag.name.as_str())), (HANDLE_ATTR.to_owned(), Value::from(h.0))]);
         attrs.extend(node.props.iter().filter_map(|(prop, v)| Some((x(prop), to_value(v)?))));
         let text = node.content.clone().unwrap_or_default();
         let id = w.commit(Draft::Insert { parent: app_parent, index: self.app_index(h), kind: K::Ext, attrs, text })?;
@@ -574,7 +537,6 @@ impl Omp2Mapper {
         Ok(())
     }
 
-    /// Commits `prop = v` on element `id`, then what its status implies.
     fn write(&mut self, w: &DomWriter, id: NodeId, e: Element, prop: &str, v: &Json) -> Result<()> {
         let (mut name, mut value) = element_write(e, prop, v);
         if schema::validate_set(e.kind(), &name, value.as_ref()).is_err() {
@@ -603,7 +565,6 @@ impl Omp2Mapper {
         self.kids(*h).iter().find_map(|k| match self.target(*k)? { Target::Node(id, Some(E::Result)) => Some(id), _ => None })
     }
 
-    /// Applies `prop = value` (mirrored already) of `h` to the app.
     fn on_set(&mut self, w: &DomWriter, h: Handle, prop: &str, value: &Json) -> Result<()> {
         let node = self.node(h)?;
         let (target, name) = match node.target {
@@ -618,7 +579,6 @@ impl Omp2Mapper {
         w.commit(Draft::Set { node: target, name, value: to_value(value) }).map(drop)
     }
 
-    /// Props of `<assistant>` reach its content blocks; its `text` and `thinking` aggregate them and are skipped.
     fn assistant_set(&mut self, w: &DomWriter, h: Handle, prop: &str, value: &Json) -> Result<()> {
         if matches!(prop, "text" | "thinking") {
             return Ok(());
@@ -627,7 +587,6 @@ impl Omp2Mapper {
         let name = if prop == "model" { attr::MODEL.to_owned() } else { x(prop) };
         let status = value.as_str().map_or("done", stop_status);
         for id in blocks {
-            // A closed stream marked the block done already; an abort or error overrides that.
             if prop == "stop-reason" && (self.open.remove(&id).is_some() || status != "done") {
                 w.set(id, attr::STATUS, status)?;
             }
@@ -658,7 +617,6 @@ impl Omp2Mapper {
         Ok(())
     }
 
-    /// Where a stream on `prop` of `h` writes; `text` is what it holds already (from a snapshot).
     fn stream_target(&self, h: Handle, prop: &str, text: Option<&str>) -> Result<Stream> {
         let node = self.node(h)?;
         Ok(match node.target {
@@ -669,8 +627,6 @@ impl Omp2Mapper {
         })
     }
 
-    /// Replaces the mirror with `snapshot` and brings the app DOM in line: nodes omp2 no longer has go, new ones
-    /// are inserted, known ones rewritten.
     fn reset(&mut self, w: &DomWriter, snapshot: Snapshot) -> Result<()> {
         self.high_water = snapshot.high_water;
         self.tree = snapshot.nodes.into_iter().map(|n| (n.handle, Node::new(n.node, n.parent))).collect();
@@ -701,7 +657,6 @@ impl Omp2Mapper {
         Ok(())
     }
 
-    /// Visits `h` during a reset or below an insert: a bound node is kept and rewritten, anything else materialized.
     fn reconcile(&mut self, w: &DomWriter, h: Handle) -> Result<()> {
         let target = match self.ids.get(&h).copied() {
             None if h != ROOT => return self.materialize(w, h, false),
@@ -729,7 +684,6 @@ impl Omp2Mapper {
         kids.into_iter().try_for_each(|kid| self.reconcile(w, kid))
     }
 
-    /// Applies one stdout line of omp2.
     pub fn input(&mut self, w: &DomWriter, input: Input) -> Result<()> {
         match input {
             Input::Dom(event) => self.dom(w, event),
@@ -737,7 +691,6 @@ impl Omp2Mapper {
         }
     }
 
-    /// Records the answer to `decision` and returns the reply omp2 waits for.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Reply> {
         let pending = self.decisions.remove(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         let reply = match pending {
@@ -755,12 +708,7 @@ impl Omp2Mapper {
                 Reply::ExtensionUiResponse { id, values, custom_input: (!typed.is_empty()).then(|| typed.join("\n")) }
             }
         };
-        w.set(decision, attr::ANSWER, answer.values.clone())?;
-        w.set(decision, attr::BY, answer.by.as_str())?;
-        if let Some(reason) = &answer.reason {
-            w.set(decision, attr::REASON, reason.as_str())?;
-        }
-        w.close(decision, DecisionStatus::Answered)?;
+        w.answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.ledger.answered(decision);
         if self.decisions.is_empty() && let Some(turn) = self.turn {
             w.set(turn, attr::STATUS, TurnStatus::Running)?;

@@ -1,16 +1,13 @@
-//! [`DomWriter`]: the drafts every harness, sandbox and hub writes, in one place.
-
-use crate::schema::{ElementKind, attr};
-use crate::sink::{PatchSink, now_ms};
+use crate::schema::{DecisionStatus, ElementKind, attr};
+use crate::sink::PatchSink;
+use loa_util::time::now_ms;
 use crate::value::{IntoAttrs, Value};
 use crate::{Draft, NodeId};
 use loa_util::error::Result;
 
-/// Commits convention-shaped drafts to one session's sink.
 #[derive(Clone, Copy)]
 pub struct DomWriter<'a> {
     sink: &'a dyn PatchSink,
-    /// Fixed timestamp for imports; `None` stamps the current time.
     ts: Option<i64>,
 }
 
@@ -19,7 +16,6 @@ impl<'a> DomWriter<'a> {
         Self { sink, ts: None }
     }
 
-    /// A writer that stamps every patch, and `ended`, with `ts` (unix ms).
     pub fn at(self, ts: i64) -> Self {
         Self { ts: Some(ts), ..self }
     }
@@ -28,12 +24,10 @@ impl<'a> DomWriter<'a> {
         self.ts.unwrap_or_else(now_ms)
     }
 
-    /// Commits any draft, for writes the helpers below don't cover.
     pub fn commit(&self, draft: Draft) -> Result<NodeId> {
         Ok(self.sink.commit_at(draft, self.now())?.node)
     }
 
-    /// Appends a `kind` node under `parent`. Returns the new node.
     pub fn insert(
         &self,
         parent: NodeId,
@@ -41,7 +35,7 @@ impl<'a> DomWriter<'a> {
         attrs: impl IntoAttrs,
         text: impl Into<String>,
     ) -> Result<NodeId> {
-        self.commit(Draft::insert(parent, kind, attrs.into_attrs(), text))
+        self.commit(Draft::insert(parent, kind, attrs, text))
     }
 
     pub fn set(&self, node: NodeId, name: &str, value: impl Into<Value>) -> Result<()> {
@@ -64,14 +58,22 @@ impl<'a> DomWriter<'a> {
         self.commit(Draft::set_text(node, text)).map(drop)
     }
 
-    /// Ends a turn, call, job or decision: `status`, then `ended`.
     pub fn close(&self, node: NodeId, status: impl Into<Value>) -> Result<()> {
         self.set(node, attr::STATUS, status)?;
         self.set(node, attr::ENDED, self.now())
     }
 
-    /// An `<ext>` keeping harness data the schema has no place for; `raw` is
-    /// written as text (a `serde_json::Value` displays as compact JSON).
+    pub fn answer(&self, decision: NodeId, values: impl Into<Value>, by: &str, reason: Option<&str>) -> Result<()> {
+        self.set(decision, attr::ANSWER, values)?;
+        if !by.is_empty() {
+            self.set(decision, attr::BY, by)?;
+        }
+        if let Some(reason) = reason {
+            self.set(decision, attr::REASON, reason)?;
+        }
+        self.close(decision, DecisionStatus::Answered)
+    }
+
     pub fn ext(&self, parent: NodeId, harness: &str, kind: &str, raw: impl std::fmt::Display) -> Result<NodeId> {
         self.insert(parent, ElementKind::Ext, [(attr::HARNESS, harness), (attr::TYPE, kind)], raw.to_string())
     }

@@ -1,5 +1,3 @@
-//! The omp probes and the smol changelog reviewer the updater's gates run.
-
 use loa_harness::kit::rpc::RpcError;
 use loa_harness::omp::OneShot;
 use loa_harness::omp::rpc::{CancellationResult, Command, RpcClient, SessionState, SpawnOptions};
@@ -12,16 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
-/// Golden omp sessions (JSONL) the app must keep reading the same way.
 const GOLDENS: &[(&str, &str)] = &[("basic", include_str!("golden/basic.jsonl")), ("branched", include_str!("golden/branched.jsonl"))];
 
-/// Flags that keep probes from loading project context, skills, rules, language servers or extensions.
 const QUIET: [&str; 6] = ["--no-context-files", "--no-rules", "--no-skills", "--no-title", "--no-lsp", "--no-extensions"];
 
-/// Limit of one probe, process start included.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The omp probes, and a reviewer asking omp's smol role with the executable under review.
 pub fn adapters() -> Adapters {
     fn ask<T, F, G>(run: G) -> Ask<T>
     where G: Fn(PathBuf) -> F + Send + Sync + 'static, F: Future<Output = Result<T>> + Send + 'static {
@@ -37,7 +31,6 @@ pub fn adapters() -> Adapters {
     }
 }
 
-/// A process resumed on a golden session in its own directory, which must outlive it.
 struct Resumed {
     rpc: RpcClient,
     file: PathBuf,
@@ -53,7 +46,6 @@ async fn spawn(executable: &Path, args: &[String], cwd: &Path) -> std::result::R
     RpcClient::spawn(opts).await.map(|(rpc, _)| rpc)
 }
 
-/// Runs `work` within the probe's time limit.
 async fn timed<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(PROBE_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, format!("omp did not answer within {PROBE_TIMEOUT:?}")))?
 }
@@ -70,7 +62,6 @@ async fn resume(executable: &Path, name: &str, jsonl: &str) -> Result<Resumed> {
     Ok(Resumed { rpc, file, _dir: dir })
 }
 
-/// Forks the resumed session and returns the lines of the file the fork wrote.
 async fn fork(resumed: &Resumed) -> Result<Vec<Value>> {
     resumed.rpc.request::<CancellationResult>(Command::Fork { entry_id: None }).await.context("fork")?;
     let state = resumed.rpc.request::<SessionState>(Command::GetState).await.context("get_state")?;
@@ -103,7 +94,6 @@ async fn round_trip(executable: &Path, name: &str, jsonl: &str) -> Result<Vec<Co
     if leaf != expected_leaf {
         fail("leaf", vec![format!("- leaf {}", expected_leaf.unwrap_or("none")), format!("+ leaf {}", leaf.unwrap_or("none"))]);
     }
-    // A fork must carry the active branch; it may carry the other branches too, unchanged.
     let required: BTreeSet<&str> = branch(&expected, expected_leaf).into_iter().filter_map(entry_id).collect();
     let carried: BTreeSet<&str> = forked.iter().filter_map(entry_id).collect();
     let expected_fork: Vec<Value> =
@@ -115,7 +105,6 @@ async fn round_trip(executable: &Path, name: &str, jsonl: &str) -> Result<Vec<Co
 async fn tools(executable: PathBuf) -> Result<Vec<ToolSchema>> {
     let dir = workdir()?;
     let mut wanted: Vec<_> = USED_TOOLS.iter().map(|(name, _)| *name).collect();
-    // Each refusal names one tool the version lacks; drop it and retry.
     while !wanted.is_empty() {
         let args = ["--no-session".to_owned(), "--tools".to_owned(), wanted.join(",")];
         match spawn(&executable, &args, dir.path()).await {
@@ -156,7 +145,6 @@ async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     parse_config_list(stdout.as_bytes())
 }
 
-/// Reads the `ready` frame of `--mode rpc --no-session`; nothing is sent, so no model is called.
 async fn protocol_versions(executable: PathBuf) -> Result<Vec<u32>> {
     let dir = workdir()?;
     match spawn(&executable, &["--no-session".to_owned()], dir.path()).await {
@@ -169,7 +157,6 @@ async fn protocol_versions(executable: PathBuf) -> Result<Vec<u32>> {
     }
 }
 
-/// The adapter contract tests: each golden session read back and forked by `executable`.
 async fn contract(executable: PathBuf) -> Result<Vec<ContractFailure>> {
     let runs = GOLDENS.iter().map(|(name, jsonl)| timed(round_trip(&executable, name, jsonl)));
     let mut failures = Vec::new();
@@ -181,7 +168,6 @@ async fn contract(executable: PathBuf) -> Result<Vec<ContractFailure>> {
 
 fn protocol(msg: impl Into<String>) -> Error { Error::new(Errc::Protocol, msg) }
 
-/// Tool schemas out of `get_state` data.
 fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>> {
     let tools = state.get("dumpTools").and_then(Value::as_array).ok_or_else(|| protocol("get_state has no dumpTools"))?;
     let schema = |tool: &Value| {
@@ -192,7 +178,6 @@ fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>> {
     tools.iter().map(schema).collect()
 }
 
-/// The tool omp names when refusing `--tools`.
 fn refused_tool(stderr: &str) -> Option<&str> {
     const MARKERS: [&str; 2] = ["Unknown tool in --tools:", "Built-in tool unavailable in this session:"];
     stderr.lines().find_map(|line| {
@@ -202,7 +187,6 @@ fn refused_tool(stderr: &str) -> Option<&str> {
     })
 }
 
-/// Keys of `config list --json`; `record` keys are open.
 fn parse_config_list(stdout: &[u8]) -> Result<ConfigSchema> {
     let map: Map<String, Value> = serde_json::from_slice(stdout).context("config list is not a JSON object")?;
     let open = map.iter().filter(|(_, info)| info["type"] == "record").map(|(key, _)| key.clone()).collect();
@@ -217,7 +201,6 @@ fn entry_id(entry: &Value) -> Option<&str> {
     entry.get("id")?.as_str()
 }
 
-/// Tree entries: every line with an id but the header and title.
 fn is_entry(line: &Value) -> bool {
     line.get("id").is_some() && !matches!(line["type"].as_str(), Some("session" | "title"))
 }
@@ -226,7 +209,6 @@ fn entries(jsonl: &str) -> Result<Vec<Value>> {
     Ok(parse_lines(jsonl)?.into_iter().filter(is_entry).collect())
 }
 
-/// The golden text with its header's `cwd` set to `dir`.
 fn with_cwd(jsonl: &str, dir: &Path) -> Result<String> {
     let mut out = String::with_capacity(jsonl.len());
     for mut line in parse_lines(jsonl)? {
@@ -241,7 +223,6 @@ fn with_cwd(jsonl: &str, dir: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Entries from the root to `leaf`, root first.
 fn branch<'v>(entries: &'v [Value], leaf: Option<&str>) -> Vec<&'v Value> {
     let by_id: BTreeMap<&str, &Value> = entries.iter().filter_map(|e| Some((entry_id(e)?, e))).collect();
     let (mut path, mut seen, mut at) = (Vec::new(), BTreeSet::new(), leaf);
@@ -253,7 +234,6 @@ fn branch<'v>(entries: &'v [Value], leaf: Option<&str>) -> Vec<&'v Value> {
     path
 }
 
-/// Differences between expected and actual entries, by id: added fields pass; missing, changed and extra entries don't.
 fn diff_entries(expected: &[Value], actual: &[Value]) -> Vec<String> {
     let actual_by_id: BTreeMap<&str, &Value> = actual.iter().filter_map(|e| Some((entry_id(e)?, e))).collect();
     let kind = |e: &Value| e["type"].as_str().unwrap_or("?").to_owned();
@@ -271,7 +251,6 @@ fn diff_entries(expected: &[Value], actual: &[Value]) -> Vec<String> {
     lines
 }
 
-/// A line for every place `actual` lacks what `expected` holds; objects may add keys, arrays match element-wise.
 fn subset_diff(expected: &Value, actual: &Value, path: &str, out: &mut Vec<String>) {
     match (expected, actual) {
         (Value::Object(want), Value::Object(have)) => {
@@ -293,13 +272,7 @@ fn subset_diff(expected: &Value, actual: &Value, path: &str, out: &mut Vec<Strin
     }
 }
 
-fn short(value: &Value) -> String {
-    let text = value.to_string();
-    match text.char_indices().nth(80) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
-    }
-}
+fn short(value: &Value) -> String { loa_util::text::ellipsize(&value.to_string(), 80) }
 
 fn workdir() -> Result<TempDir> {
     tempfile::Builder::new().prefix("loa-updater-probe-").tempdir().context("creating a probe directory")
@@ -319,7 +292,6 @@ mod tests {
         for (i, versions) in ["[1,2]", "[3]"].into_iter().enumerate() {
             let (exe, seen) = (dir.path().join(format!("omp{i}")), dir.path().join(format!("args{i}")));
             let ready = format!(r#"{{"type":"ready","protocolVersion":1,"supportedProtocolVersions":{versions}}}"#);
-            // Forward slashes: Git Bash on Windows needs them, every Unix shell accepts them.
             let body = format!("#!/bin/sh\necho \"$@\" > '{}'\necho '{ready}'\nread ignored\n", seen.display().to_string().replace('\\', "/"));
             loa_util::exec::write_executable(&exe, body).unwrap();
             let offered = protocol_versions(exe).await.unwrap();

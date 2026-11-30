@@ -1,6 +1,3 @@
-//! `loa-sandbox-stub [ROOT]`: speaks [`loa_sandbox::proto`] on stdio and runs commands in `ROOT` (default: the
-//! current directory). It holds no secrets and opens no connections. Cancelling kills the whole process tree.
-
 use loa_sandbox::proto::{self, ExecRequest, ExitStatus, Request, Response};
 use loa_util::LockExt;
 use std::collections::HashMap;
@@ -17,7 +14,6 @@ use std::time::{Duration, Instant};
 
 const CHUNK: usize = 32 * 1024;
 
-/// Frames to the host. One lock per frame keeps frames whole.
 #[derive(Clone)]
 struct Out(Arc<Mutex<io::Stdout>>);
 
@@ -25,12 +21,10 @@ impl Out {
     fn send(&self, response: &Response) {
         let frame = proto::frame(response);
         let mut out = self.0.locked();
-        // A gone host has nobody to tell; the read loop sees the closed stdin and ends the stub.
         let _ = out.write_all(&frame).and_then(|()| out.flush());
     }
 }
 
-/// Killers of the running commands, by request id.
 type Running = Arc<Mutex<HashMap<u32, Killer>>>;
 
 struct Spawned {
@@ -41,7 +35,6 @@ struct Spawned {
     stderr: Option<sys::ChildStderr>,
 }
 
-/// The process group the command leads.
 #[cfg(unix)]
 #[derive(Clone)]
 struct Killer(i32);
@@ -52,7 +45,6 @@ type Proc = sys::Child;
 #[cfg(unix)]
 impl Killer {
     fn kill(&self) {
-        // SAFETY: kill(2) takes plain integers; a negative pid names the process group the command leads.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
 }
@@ -69,7 +61,6 @@ fn command(argv: &[String]) -> io::Result<sys::Command> {
 fn spawn(mut cmd: sys::Command) -> io::Result<Spawned> {
     cmd.process_group(0);
     let mut child = cmd.spawn()?;
-    // The child leads its own group, so its pid is the group id. Pids fit i32 on every unix.
     let killer = Killer(i32::try_from(child.id()).unwrap_or(i32::MAX));
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     Ok(Spawned { proc: child, killer, stdin, stdout, stderr })
@@ -81,7 +72,6 @@ fn wait(proc: &mut Proc, _: &Killer) -> io::Result<sys::ExitStatus> { proc.wait(
 #[cfg(unix)]
 fn exit_signal(status: &sys::ExitStatus) -> Option<i32> { status.signal() }
 
-/// The command's Job Object: killing it ends the command and everything it started.
 #[cfg(windows)]
 #[derive(Clone)]
 struct Killer(Arc<Mutex<Box<dyn ChildWrapper>>>);
@@ -96,8 +86,6 @@ impl Killer {
     }
 }
 
-/// `/bin/sh -c SCRIPT sh` becomes `cmd /S /C "SCRIPT"` through `raw_arg` (std quotes for CommandLineToArgvW, which
-/// cmd doesn't use); one with positional arguments runs through the POSIX `sh` on `PATH`; any other argv as given.
 #[cfg(windows)]
 fn command(argv: &[String]) -> io::Result<sys::Command> {
     use std::os::windows::process::CommandExt;
@@ -122,7 +110,6 @@ fn command(argv: &[String]) -> io::Result<sys::Command> {
     }
 }
 
-/// Spawns `cmd` suspended inside a Job Object, so nothing escapes the job.
 #[cfg(windows)]
 fn spawn(cmd: sys::Command) -> io::Result<Spawned> {
     let mut child = CommandWrap::from(cmd).wrap(JobObject).spawn()?;
@@ -131,7 +118,6 @@ fn spawn(cmd: sys::Command) -> io::Result<Spawned> {
     Ok(Spawned { proc: killer.clone(), killer, stdin, stdout, stderr })
 }
 
-/// Waits for the command, then ends whatever it left running; polls because killing needs the same child lock.
 #[cfg(windows)]
 fn wait(proc: &mut Proc, killer: &Killer) -> io::Result<sys::ExitStatus> {
     let status = loop {
@@ -154,7 +140,6 @@ struct Stub {
 }
 
 impl Stub {
-    /// Starts the command with a pump per output pipe and a thread that waits for it, then reports its exit.
     fn exec(&self, id: u32, exec: ExecRequest) -> io::Result<()> {
         let ExecRequest { argv, cwd, env, stdin, timeout_ms } = exec;
         let mut cmd = command(&argv)?;
@@ -163,7 +148,6 @@ impl Stub {
         let Spawned { mut proc, killer, stdin: child_stdin, stdout, stderr } = spawn(cmd)?;
         self.running.locked().insert(id, killer.clone());
         if let (Some(data), Some(mut pipe)) = (stdin, child_stdin) {
-            // A command may exit without reading its stdin; that is not an error.
             thread::spawn(move || pipe.write_all(&data));
         }
         let stdout = stdout.map(|pipe| pump(pipe, self.out.clone(), id, false));
@@ -171,7 +155,6 @@ impl Stub {
         let (out, running) = (self.out.clone(), Arc::clone(&self.running));
         thread::spawn(move || {
             let (status, timed_out) = watchdog(&mut proc, &killer, timeout_ms);
-            // Output that is still buffered goes out before the exit.
             stdout.into_iter().chain(stderr).for_each(|pump| drop(pump.join()));
             running.locked().remove(&id);
             out.send(&match status {
@@ -183,7 +166,6 @@ impl Stub {
     }
 }
 
-/// Forwards one output pipe as frames until it closes.
 fn pump(mut pipe: impl Read + Send + 'static, out: Out, id: u32, stderr: bool) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buf = vec![0; CHUNK];
@@ -199,7 +181,6 @@ fn pump(mut pipe: impl Read + Send + 'static, out: Out, id: u32, stderr: bool) -
     })
 }
 
-/// Waits for the command, killing its tree once `timeout_ms` passes. Says whether it timed out.
 fn watchdog(proc: &mut Proc, killer: &Killer, timeout_ms: Option<u64>) -> (io::Result<sys::ExitStatus>, bool) {
     let finished = Arc::new((Mutex::new(false), Condvar::new()));
     let timer = timeout_ms.map(|ms| {
@@ -234,7 +215,6 @@ fn main() {
     }
     let stub = Stub { root, out, running: Running::default() };
     let (mut stdin, mut buf) = (io::stdin().lock(), Vec::new());
-    // `Shutdown` ends the stub, and so does a frame it can't read: the stream is out of step.
     while let Ok(true) = proto::read_frame(&mut stdin, &mut buf) {
         let Ok(Request::Exec { id, exec }) = proto::decode(&buf) else { break };
         if let Err(e) = stub.exec(id, exec) {

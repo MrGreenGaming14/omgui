@@ -39,9 +39,7 @@ jobs:
   windows:
     runs-on: windows-latest
     env:
-      # Hosted runners have no reliable GPU; keep the headless pixel assertions.
       ICED_TEST_BACKEND: tiny-skia
-      # Avoid slow Windows Schannel CRL lookups when Cargo touches crates.io.
       CARGO_HTTP_CHECK_REVOKE: "false"
     steps:
       - uses: actions/checkout@v4

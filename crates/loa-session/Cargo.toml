@@ -12,6 +12,7 @@ loa-contracts.workspace = true
 loa-settings = { path = "../loa-settings" }
 loa-bus = { path = "../loa-bus" }
 tempfile.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

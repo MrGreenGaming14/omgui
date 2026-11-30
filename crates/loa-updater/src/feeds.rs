@@ -1,8 +1,6 @@
-//! GitHub releases and npm packages, read with conditional requests so an unchanged feed costs nothing.
-
 use crate::{Feed, Product, UpdaterConfig};
 use base64::Engine as _;
-use loa_settings::updates::{ArchiveFormat, Artifact, Checksum, RateLimit, Release};
+use crate::model::{ArchiveFormat, Artifact, Checksum, RateLimit, Release};
 use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_secs;
 use reqwest::header::{ACCEPT, ETAG, HeaderMap, IF_NONE_MATCH};
@@ -11,28 +9,19 @@ use semver::Version;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
-/// A feed's last response, kept for conditional requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CachedFeed {
     pub etag: Option<String>,
     pub releases: Vec<Release>,
 }
 
-/// A fresh listing and its rate limit; `None` when the feed is unchanged since the cached response.
 pub(crate) type Fetched = Option<(CachedFeed, Option<RateLimit>)>;
 
-/// An HTTP client on rustls with the Mozilla roots; it follows redirects to release CDNs.
 pub(crate) fn client() -> Result<reqwest::Client> {
     let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Internal, format!("building the HTTP client: {e}"));
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| failed(&e))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls = loa_util::tls::client_config()?;
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
         .user_agent(concat!("loa-updater/", env!("CARGO_PKG_VERSION")))
@@ -46,7 +35,6 @@ pub(crate) fn http(url: &str) -> impl Fn(reqwest::Error) -> Error + '_ {
     move |e| Error::new(Errc::Io, format!("request to {url} failed: {e}"))
 }
 
-/// The release to offer: the highest allowed version above `current`, or only the pin when one is set.
 pub(crate) fn newest<'a>(releases: &'a [Release], current: &Version, prereleases: bool, pin: Option<&Version>) -> Option<&'a Release> {
     if let Some(pin) = pin {
         return releases.iter().find(|r| &r.version == pin && pin != current);
@@ -54,14 +42,12 @@ pub(crate) fn newest<'a>(releases: &'a [Release], current: &Version, prereleases
     releases.iter().filter(|r| &r.version > current && (prereleases || r.version.pre.is_empty())).max_by(|a, b| a.version.cmp(&b.version))
 }
 
-/// Releases in `(from, to]`, ascending.
 pub(crate) fn between<'a>(releases: &'a [Release], from: &Version, to: &Version) -> Vec<&'a Release> {
     let mut out: Vec<&Release> = releases.iter().filter(|r| &r.version > from && &r.version <= to).collect();
     out.sort_by(|a, b| a.version.cmp(&b.version));
     out
 }
 
-/// Feed cache key covering every setting that changes what a feed returns.
 pub(crate) fn cache_key(product: &Product) -> String {
     let policy = if product.prereleases { "include" } else { "stable" };
     let source = match &product.feed {
@@ -71,7 +57,6 @@ pub(crate) fn cache_key(product: &Product) -> String {
     format!("{}|{source}|{policy}|{}", product.id, product.asset.as_deref().unwrap_or(""))
 }
 
-/// Reads `product`'s feed, sending the cached ETag.
 pub(crate) async fn fetch(client: &reqwest::Client, config: &UpdaterConfig, product: &Product, cached: Option<&CachedFeed>) -> Result<Fetched> {
     match &product.feed {
         Feed::GitHub { owner, repo } => github(client, config, product, owner, repo, cached).await,
@@ -79,7 +64,6 @@ pub(crate) async fn fetch(client: &reqwest::Client, config: &UpdaterConfig, prod
     }
 }
 
-/// A listing with its ETag and rate limit, or `None` when the feed answered 304.
 type Listing<T> = Option<(T, Option<String>, Option<RateLimit>)>;
 
 async fn conditional<T: DeserializeOwned>(request: RequestBuilder, url: &str, cached: Option<&CachedFeed>) -> Result<Listing<T>> {
@@ -102,13 +86,11 @@ async fn conditional<T: DeserializeOwned>(request: RequestBuilder, url: &str, ca
     Ok(Some((value, etag, rate_limit.map(|(remaining, reset_unix)| RateLimit { remaining, reset_unix }))))
 }
 
-/// A 403 or 429 with an exhausted limit or a `retry-after` is a rate limit; anything else a status error.
 pub(crate) fn reject(url: &str, status: StatusCode, headers: &HeaderMap) -> Error {
     if matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
         let retry_at = match (header(headers, "x-ratelimit-remaining"), header(headers, "x-ratelimit-reset"), header(headers, "retry-after")) {
             (Some(0), Some(reset), _) => Some(reset),
             (_, _, Some(secs)) => Some(now_secs().saturating_add(secs)),
-            // Exhausted without a reset time: GitHub asks clients to wait at least a minute.
             (Some(0), None, None) => Some(now_secs().saturating_add(60)),
             _ => None,
         };
@@ -148,7 +130,6 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-/// GitHub releases through the REST API, leaving out drafts, non-semver tags and, for stable products, prereleases.
 async fn github(client: &reqwest::Client, config: &UpdaterConfig, product: &Product, owner: &str, repo: &str, cached: Option<&CachedFeed>) -> Result<Fetched> {
     let url = format!("{}/repos/{owner}/{repo}/releases?per_page=100", config.github_api.trim_end_matches('/'));
     let mut request = client.get(&url).header(ACCEPT, "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
@@ -170,14 +151,12 @@ async fn github(client: &reqwest::Client, config: &UpdaterConfig, product: &Prod
     Ok(Some((CachedFeed { etag, releases }, rate_limit)))
 }
 
-/// The asset `name` with its checksum (asset digest or `.sha256` sidecar) and `.sig` URL.
 async fn gh_artifact(client: &reqwest::Client, name: &str, assets: &[GhAsset]) -> Result<Option<Artifact>> {
     let find = |name: &str| assets.iter().find(|a| a.name == name);
     let Some(asset) = find(name) else { return Ok(None) };
     let checksum = match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).and_then(sha256_hex) {
         Some(hex) => Some(hex),
         None => match find(&format!("{name}.sha256")) {
-            // `<hex>` or `<hex>  <file>`; none leaves the artifact unverifiable.
             Some(sidecar) => {
                 let url = &sidecar.browser_download_url;
                 let response = client.get(url).send().await.map_err(http(url))?;
@@ -209,7 +188,6 @@ fn sha256_hex(s: &str) -> Option<String> {
     (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
 }
 
-/// The full packument; the abbreviated install document lacks `time`.
 #[derive(Deserialize)]
 struct Packument {
     #[serde(default, rename = "dist-tags")]
@@ -234,7 +212,6 @@ struct Dist {
     integrity: Option<String>,
 }
 
-/// Package versions from an npm registry, leaving out deprecated ones and, for stable products, those above `latest`.
 async fn npm(client: &reqwest::Client, config: &UpdaterConfig, product: &Product, package: &str, cached: Option<&CachedFeed>) -> Result<Fetched> {
     let url = format!("{}/{}", config.npm_registry.trim_end_matches('/'), package.replace('/', "%2F"));
     let request = client.get(&url).header(ACCEPT, "application/json");
@@ -257,7 +234,6 @@ async fn npm(client: &reqwest::Client, config: &UpdaterConfig, product: &Product
     Ok(Some((CachedFeed { etag, releases }, None)))
 }
 
-/// The SHA-512 of an SRI `integrity` string (`sha512-<base64>`), as hex.
 fn sha512_hex(integrity: &str) -> Option<String> {
     integrity.split_whitespace().find_map(|part| {
         let b64 = part.strip_prefix("sha512-")?;

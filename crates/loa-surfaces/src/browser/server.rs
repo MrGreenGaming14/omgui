@@ -1,6 +1,4 @@
-//! The `browser` surface server: launches Chrome and keeps its tabs.
-
-use crate::OrErr;
+use loa_util::error::OrCode;
 use crate::browser::chrome::{BrowserConfig, JPEG_QUALITY, TAB_SIZE};
 use crate::browser::tab::{Capture, Tab, set_viewport};
 #[cfg(target_os = "linux")]
@@ -24,7 +22,6 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
-/// Xvfb exists only on Linux; no instance of this is ever made elsewhere.
 #[cfg(not(target_os = "linux"))]
 enum VirtualDisplay {}
 
@@ -39,23 +36,17 @@ impl VirtualDisplay {
     }
 }
 
-/// How long Chrome gets to exit after `Browser.close` before it is killed.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Upper bound on virtual display captures per second.
 #[cfg(target_os = "linux")]
 const DISPLAY_FPS: u32 = 60;
 
-/// One running Chrome process and its DevTools connection.
 pub(crate) struct Instance {
     browser: tokio::sync::Mutex<Browser>,
     handler: JoinHandle<()>,
-    /// The Xvfb server the browser draws on, in display mode.
     display: Mutex<Option<VirtualDisplay>>,
     _profile: TempDir,
 }
 
-/// chromiumoxide's default flags without `enable-automation`, plus switches that keep infobars off a headed window:
-/// they would sit on top of the captured page, shifting it away from where input lands.
 const HEADED_ARGS: [&str; 26] = [
     "disable-background-networking", "enable-features=NetworkService,NetworkServiceInProcess",
     "disable-background-timer-throttling", "disable-backgrounding-occluded-windows", "disable-breakpad",
@@ -64,7 +55,6 @@ const HEADED_ARGS: [&str; 26] = [
     "disable-popup-blocking", "disable-prompt-on-repost", "disable-renderer-backgrounding", "disable-sync",
     "force-color-profile=srgb", "metrics-recording-only", "no-first-run", "password-store=basic", "use-mock-keychain",
     "enable-blink-features=IdleDetection", "lang=en_US", "disable-infobars",
-    // Hides the "unsupported command-line flag" bar `--no-sandbox` brings.
     "test-type", "noerrdialogs",
 ];
 
@@ -84,12 +74,11 @@ impl Instance {
         if !config.sandbox {
             builder = builder.no_sandbox();
         }
-        // The builder defaults to headless.
         if let Some(display) = &display {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
             builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
         }
-        let (browser, mut handler) = Browser::launch(builder.build().or_err(Errc::InvalidArgument)?).await.map_err(cdp)?;
+        let (browser, mut handler) = Browser::launch(builder.build().or_code(Errc::InvalidArgument)?).await.map_err(cdp)?;
         let handler = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(error) = event {
@@ -104,7 +93,6 @@ impl Instance {
         self.browser.lock().await.new_page("about:blank").await.map_err(cdp)
     }
 
-    /// Closes Chrome (killing it if it does not exit in time), then the display.
     async fn shutdown(&self) -> Result<()> {
         {
             let mut browser = self.browser.lock().await;
@@ -127,7 +115,6 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // The Chrome and Xvfb processes are killed on drop by their handles.
         self.handler.abort();
     }
 }
@@ -136,10 +123,8 @@ fn closed() -> Error {
     Error::new(Errc::Closed, "the browser is shut down")
 }
 
-/// The `browser` surface server. Tabs are `surface://browser/tab<n>`.
 pub struct BrowserServer {
     config: BrowserConfig,
-    /// The one headless browser all tabs share, in screencast mode.
     shared: Option<Arc<Instance>>,
     tabs: Mutex<BTreeMap<u64, Arc<Tab>>>,
     next: AtomicU64,
@@ -147,7 +132,6 @@ pub struct BrowserServer {
 }
 
 impl BrowserServer {
-    /// Starts the server: headless Chrome now in screencast mode, else a display and browser per tab when it opens.
     pub async fn launch(config: BrowserConfig) -> Result<Self> {
         let shared = match config.xvfb {
             None => Some(Instance::launch(&config, None).await?),
@@ -160,7 +144,6 @@ impl BrowserServer {
         &self.config
     }
 
-    /// Opens a tab at the configured size and loads `url` in it.
     pub async fn open_tab(&self, url: &str) -> Result<Arc<Tab>> {
         if self.closed.load(Ordering::Acquire) {
             return Err(closed());
@@ -239,7 +222,6 @@ impl BrowserServer {
             keyframe: AtomicBool::new(true),
             interval: Duration::from_secs(1) / DISPLAY_FPS,
         });
-        // The thread ends when the tab sets `stop` or the display goes away.
         drop(spawn_capture(capture, target.clone()));
         Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Display { target, screen }))
     }
@@ -249,18 +231,15 @@ impl BrowserServer {
         fail(Errc::Unsupported, format!("virtual display: {}", crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE))
     }
 
-    /// The open tab behind `uri`.
     pub fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
         let tab = self.tabs.locked().values().find(|t| t.uri() == uri).cloned();
         tab.ok_or_else(|| Error::new(Errc::NotFound, format!("no tab {uri}")))
     }
 
-    /// Open tabs in the order they were opened.
     pub fn tabs(&self) -> Vec<Arc<Tab>> {
         self.tabs.locked().values().cloned().collect()
     }
 
-    /// Closes the tab behind `uri`. Its viewers' frame streams end.
     pub async fn close_tab(&self, uri: &SurfaceUri) -> Result<()> {
         let tab = {
             let mut tabs = self.tabs.locked();
@@ -272,7 +251,6 @@ impl BrowserServer {
         Ok(())
     }
 
-    /// Whether `tab` runs on the headless browser all tabs share, not one of its own.
     fn shares(&self, tab: &Tab) -> bool {
         self.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, &tab.instance))
     }
@@ -285,7 +263,6 @@ impl BrowserServer {
         }
     }
 
-    /// Closes every tab and stops every browser and display; later [`open_tab`](Self::open_tab) calls fail.
     pub async fn shutdown(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         let tabs = std::mem::take(&mut *self.tabs.locked());

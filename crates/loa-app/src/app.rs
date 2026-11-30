@@ -1,17 +1,12 @@
-//! The application: one state tree, one message enum, the async helper and the app's own commands.
-
-use std::path::PathBuf;
-
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
 use iced::{Element, Subscription, Task, Theme, window};
-use loa_core::SessionMode;
 use loa_util::error::Result;
 
-use crate::commands::Command;
+use crate::commands::{Command, unknown};
 use crate::services::Services;
-use crate::shell::palette::{ChordKey::{Char as C, Named as N}, PRIMARY};
+use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::{self, Shell};
 use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
 
@@ -38,14 +33,10 @@ pub enum Message {
     Files(panels::files::Msg),
     Diff(panels::diff::Msg),
     Usage(usage::Msg),
-    /// A key press no widget captured.
     Key(keyboard::Event),
     Window(window::Id, window::Event),
-    /// Redraw while a turn runs.
     Tick,
-    /// Run a command by id, with its argument after a trailing `.`.
     Run(String),
-    /// A failure to show under the center.
     Notice(String),
 }
 
@@ -72,31 +63,30 @@ pub struct App {
     pub files: panels::files::State,
     pub diff: panels::diff::State,
     pub usage: usage::State,
-    /// The `config.toml` stamp the app's copies of saved settings (look, pins, access, unattended policy) match.
     pub config_stamp: Option<loa_settings::app::Stamp>,
 }
 
-/// Runs `fut` off the UI thread; its value becomes `ok(value)`, its error `err(error)` ([`notice`] shows it).
-pub fn task<T: Send + 'static, E: Send + 'static>(fut: impl Future<Output = Result<T, E>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static, err: impl Fn(E) -> Message + Send + 'static) -> Task<Message> {
-    Task::perform(fut, move |result| result.map_or_else(&err, &ok))
+pub fn task<T: Send + 'static, E: std::fmt::Display + Send + 'static>(fut: impl Future<Output = Result<T, E>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static) -> Task<Message> {
+    Task::perform(fut, move |r| r.map_or_else(|e| Message::Notice(e.to_string()), &ok))
 }
 
-pub fn notice(error: loa_util::error::Error) -> Message { Message::Notice(error.msg) }
+pub fn fallible<E: std::fmt::Display + Send + 'static>(fut: impl Future<Output = Result<(), E>> + Send + 'static) -> Task<Message> {
+    Task::perform(fut, Result::err).and_then(|e| Task::done(Message::Notice(e.to_string())))
+}
 
-/// Re-applies `config.toml` to the app's copies of saved settings when it changed since the app last read or wrote it.
 pub fn sync_config(app: &mut App) {
     let stamp = app.services.config.stamp();
     if stamp == app.config_stamp { return }
     app.config_stamp = stamp;
     let Some(config) = app.read_config("settings") else { return };
-    app.shell.apply(&config);
+    let problems: Vec<_> = app.shell.apply(&config).iter().map(|e| format!("Theme: {e}")).collect();
+    if !problems.is_empty() { app.notify(problems.join("; ")) }
     shell::sidebar::reorder(app);
     app.harness.access = config.harness.approval_mode;
     app.decisions.policy = config.unattended;
 }
 
 impl App {
-    /// Boots the daemon: the app on this machine's services, with its main window open.
     pub fn boot() -> (Self, Task<Message>) {
         let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
         let (mut app, task) = Self::build(services);
@@ -107,14 +97,13 @@ impl App {
         (app, Task::batch([open, task]))
     }
 
-    /// The app over `services`: the saved project, access and look, every feature booted in order.
     pub fn build(services: Services) -> (Self, Task<Message>) {
         let saved = services.config.load().unwrap_or_default();
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
         let (mut shell, setup) = Shell::new(&saved);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
-        let harness = settings::harness::State::new(services.harnesses.default_id(), saved.harness.approval_mode.clone());
+        let harness = settings::harness::State::new(services.harnesses.default_id());
         let mut app = Self {
             services,
             shell,
@@ -160,25 +149,27 @@ impl App {
             usage::boot(&mut app),
             shell::boot(&mut app),
         ];
-        sync_config(&mut app); // the saved copies below the shell; a file that doesn't read shows a notice
+        sync_config(&mut app);
         (app, Task::batch(boots.into_iter().chain([setup])))
     }
 
-    /// Shows a one line notice under the center content.
     pub fn notify(&mut self, text: impl Into<String>) { self.shell.notice = Some(text.into()) }
 
-    /// The value of `result`; on failure a `{what}: {error}` notice and `None`.
+    pub fn open_link(&mut self, link: &str) {
+        if let Err(error) = self.services.opener.open_url(link) {
+            self.notify(format!("Can't open {link}: {error}"));
+        }
+    }
+
     pub fn report<T>(&mut self, what: &str, result: Result<T, impl std::fmt::Display>) -> Option<T> {
         result.inspect_err(|error| self.notify(format!("{what}: {error}"))).ok()
     }
 
-    /// The central config; on failure a `Can't read the {what}` notice.
     pub fn read_config(&mut self, what: &str) -> Option<loa_settings::app::Config> {
         let read = self.services.config.load();
         self.report(&format!("Can't read the {what}"), read)
     }
 
-    /// Edits the central config; on failure a `Can't save the {what}` notice. Outside edits since the last read reach the app too.
     pub fn edit_config<R>(&mut self, what: &str, change: impl FnOnce(&mut loa_settings::app::Config) -> R) -> Option<R> {
         let outside = self.services.config.stamp() != self.config_stamp;
         let edited = self.services.config.edit(change);
@@ -234,7 +225,6 @@ impl App {
             panels::agents::subscription(self),
             panels::subagents::subscription(self),
             decisions::subscription(self),
-            settings::harness::subscription(self),
             settings::models::subscription(self),
             settings::peers::subscription(self),
             settings::updates::subscription(self),
@@ -242,26 +232,15 @@ impl App {
             tools::subscription(self),
             sandbox::subscription(self),
             surfaces::subscription(self),
-            terminal::subscription(self),
             usage::subscription(self),
         ])
     }
-
-    /// The folder new sessions, files and terminals work in.
-    pub fn cwd(&self) -> &PathBuf { &self.shell.workspace.cwd }
-}
-
-/// `Unknown command {prefix}{arg}`.
-pub fn unknown(app: &mut App, prefix: &str, arg: &str) -> Task<Message> {
-    app.notify(format!("Unknown command {prefix}{arg}"));
-    Task::none()
 }
 
 const NONE: Modifiers = Modifiers::empty();
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const CTRL: Modifiers = Modifiers::CTRL;
 
-/// The app's own commands, in palette order.
 pub const COMMANDS: &[Command] = &[
     Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
     Command::new("panel.toggle", "Toggle right panel", "Commands", |app, _| {
@@ -270,17 +249,11 @@ pub const COMMANDS: &[Command] = &[
     })
     .keys(&[(C('b'), PRIMARY)]),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
-    Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| chat::composer::stop(app)).keys(&[(N(Named::Escape), NONE)]),
-    Command::new("project.tabs.toggle", "", "Commands", |app, _| {
-        let enabled = !app.shell.project_tabs;
-        app.shell.project_tabs = enabled;
-        app.edit_config("settings", |config| config.project_tabs = enabled);
-        Task::none()
-    })
-    .each(|app| vec![(String::new(), (if app.shell.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
+    Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
+    .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|app| shell::all_tabs(app).into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id.clone(), format!("Open {} tab", tab.title))).collect()),
+        .each(|_| shell::all_tabs().into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id.clone(), format!("Open {} tab", tab.title))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !crate::kit::theme::THEMES.iter().any(|(key, ..)| *key == theme) {
             return unknown(app, "theme.", theme);
@@ -292,15 +265,6 @@ pub const COMMANDS: &[Command] = &[
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
     Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
-    Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
-        app.shell.screen = None;
-        if app.sessions.active.is_none() {
-            app.notify("Start or open a session to type a prompt");
-            return Task::none();
-        }
-        operation::focus(chat::composer::EDITOR_ID)
-    })
-    .keys(&[(C('l'), PRIMARY)]),
     Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
     Command::new("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()).keys(&[(N(Named::Tab), NONE)]),
     Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
@@ -331,32 +295,6 @@ pub const COMMANDS: &[Command] = &[
     .each(|app| {
         let pinned = app.sessions.active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
         pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
-    }),
-    Command::new("composer.mode.", "", "Composer", |app, mode| match SessionMode::parse(mode) {
-        Some(mode) => sessions::plan::pick_mode(app, mode),
-        None => unknown(app, "composer.mode.", mode),
-    })
-    .each(|app| match app.sessions.active {
-        Some(_) => SessionMode::ALL.iter().map(|mode| (mode.as_str().to_owned(), format!("Mode: {}", mode.as_str()))).collect(),
-        None => Vec::new(),
-    }),
-    Command::new("composer.effort.", "", "Composer", |app, effort| {
-        if !settings::models::efforts(app).iter().any(|each| each == effort) {
-            return unknown(app, "composer.effort.", effort);
-        }
-        settings::models::pick_effort(app, effort)
-    })
-    .each(|app| match app.sessions.active {
-        Some(_) => settings::models::efforts(app).into_iter().map(|effort| (effort.clone(), format!("Effort: {effort}"))).collect(),
-        None => Vec::new(),
-    }),
-    Command::new("composer.model.", "", "Composer", |app, index| match index.parse::<usize>() {
-        Ok(i) if i < settings::models::models(app).len() => settings::models::pick_model(app, i),
-        _ => unknown(app, "composer.model.", index),
-    })
-    .each(|app| match app.sessions.active {
-        Some(_) => settings::models::models(app).into_iter().enumerate().map(|(i, model)| (i.to_string(), format!("Model: {model}"))).collect(),
-        None => Vec::new(),
     }),
     Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {
         Ok(index) => match app.shell.tabs.get(index.wrapping_sub(1)).map(|tab| tab.id.clone()) {

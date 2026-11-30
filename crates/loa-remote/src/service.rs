@@ -1,31 +1,28 @@
-//! `RemoteService` (limits, approval, the SSH work, one audit row per call) and the `remote_*` tools over it.
-
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::exec::shell_quote;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use loa_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use loa_mcp::detached;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
-use crate::hosts::{Host, HostRegistry, normalize, refused, split, within};
+use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
 use crate::known_hosts::KnownHosts;
 use crate::prompts::{Approval, ApprovalRequest, PromptQueue};
 use crate::sftp::{Sftp, WriteMode, too_large};
 use crate::ssh::{self, Connector, ExecEnd, ExecOutput, Session, Shell};
 
-/// MCP server name.
 pub const SERVER_NAME: &str = "remote";
 pub const REMOTE_BASH: &str = "remote_bash";
 pub const REMOTE_FILE: &str = "remote_file";
-/// Session id audit rows of user opened terminals carry.
 pub const TERMINAL_SESSION: &str = "terminal";
 
 const MAX_OUTPUT: usize = 256 * 1024;
@@ -33,20 +30,14 @@ pub(crate) const MAX_FILE: u64 = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 3600;
 
-/// Arguments of `remote_bash`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct BashArgs {
-    /// Host name from the Remote hosts list.
     host: String,
-    /// Shell command, run by the remote user's login shell.
     command: String,
-    /// Absolute directory to run the command in.
     cwd: Option<String>,
-    /// Seconds before the command is stopped.
     timeout_secs: Option<u64>,
 }
 
-/// What `remote_file` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum FileOpName {
@@ -56,7 +47,6 @@ enum FileOpName {
     Edit,
 }
 
-/// How `content` is encoded.
 #[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Encoding {
@@ -65,21 +55,14 @@ enum Encoding {
     Base64,
 }
 
-/// Arguments of `remote_file`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct FileArgs {
-    /// Host name from the Remote hosts list.
     host: String,
     op: FileOpName,
-    /// Absolute path on the host.
     path: String,
-    /// `write`: the new file content.
     content: Option<String>,
-    /// `write`: how `content` is encoded. Defaults to `utf8`.
     encoding: Option<Encoding>,
-    /// `edit`: exact text to replace; must occur exactly once.
     old: Option<String>,
-    /// `edit`: replacement text.
     new: Option<String>,
 }
 
@@ -126,7 +109,6 @@ struct DirEntry {
     permissions: Option<u32>,
 }
 
-/// Result of a `remote_file` call; `path` is the real path acted on, `encoding` is `utf8` or `base64`.
 #[derive(Debug, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum FileOutput {
@@ -136,7 +118,6 @@ enum FileOutput {
     Edit { path: String, bytes: u64, mode: WriteMode },
 }
 
-/// Limits refusals and unknown hosts are `Refused`; a user's no (`Errc::Rejected`) is `Denied`.
 fn outcome_of(e: &Error) -> Outcome {
     match e.code {
         Errc::PermissionDenied | Errc::NotFound => Outcome::Refused,
@@ -150,21 +131,15 @@ fn cancelled() -> Error {
     Error::new(Errc::Cancelled, "cancelled")
 }
 
-fn preview(s: &str) -> &str {
-    s.char_indices().nth(200).map_or(s, |(i, _)| &s[..i])
-}
+fn preview(s: &str) -> String { loa_util::text::ellipsize(s, 200) }
 
-/// Paths the app passes in.
 pub struct RemoteServiceConfig {
     pub known_hosts: Vec<PathBuf>,
-    /// File accepted host keys are appended to.
     pub known_hosts_write: PathBuf,
-    /// Agent socket for hops without `IdentityAgent` (normally `SSH_AUTH_SOCK`).
     pub agent: Option<PathBuf>,
 }
 
 impl RemoteServiceConfig {
-    /// `~/.ssh/known_hosts`, `~/.ssh/known_hosts2`, the system `ssh_known_hosts` and the SSH agent.
     pub fn from_home(home: &Path) -> Self {
         let user = home.join(".ssh/known_hosts");
         let system = if cfg!(windows) {
@@ -177,13 +152,11 @@ impl RemoteServiceConfig {
     }
 }
 
-/// The `remote` server's logic, shared by every session; host keys and approvals are asked through `prompts`.
 pub struct RemoteService {
     hosts: HostRegistry,
     connector: Connector,
     audit: Arc<Audit>,
     prompts: Arc<PromptQueue>,
-    /// "Allow for session" answers: (session, host, commands?).
     grants: Mutex<HashSet<(String, String, bool)>>,
 }
 
@@ -202,24 +175,21 @@ impl RemoteService {
         &self.audit
     }
 
-    /// Closes the pooled connection to a host.
     pub async fn disconnect(&self, host: &str) {
         self.connector.disconnect(host).await;
     }
 
-    /// Forgets "allow for session" answers given in `session_id`.
     pub fn end_session(&self, session_id: &str) {
         self.grants.locked().retain(|(s, _, _)| s != session_id);
     }
 
-    /// Records one audit row for `result` (`summary` describes a success) and passes it through.
     fn audited<T>(&self, session: &str, host: &str, action: Action, target: &str, result: Result<T>, summary: impl FnOnce(&T) -> (Outcome, String)) -> Result<T> {
         let (outcome, detail) = match &result {
             Ok(value) => summary(value),
             Err(e) => (outcome_of(e), e.to_string()),
         };
         let (host, session_id, target) = (host.to_owned(), session.to_owned(), target.to_owned());
-        self.audit.record(&AuditRecord { id: 0, at: SystemTime::now(), host, session_id, action, target, outcome, detail })?;
+        self.audit.record(&AuditRecord { id: 0, at_ms: loa_util::time::now_ms(), host, session_id, action, target, outcome, detail })?;
         result
     }
 
@@ -228,7 +198,7 @@ impl RemoteService {
     }
 
     async fn approve(&self, session_id: &str, host: &Host, action: Action, target: &str, detail: String) -> Result<()> {
-        if host.limits.auto_approve {
+        if host.entry.auto_approve {
             return Ok(());
         }
         let key = (session_id.to_owned(), host.name.clone(), action == Action::Command);
@@ -270,12 +240,12 @@ impl RemoteService {
 
     async fn bash_inner(&self, session_id: &str, args: &BashArgs, command: &str, cancel: &CancellationToken) -> Result<ExecOutput> {
         let host = self.host(&args.host)?;
-        host.limits.check_action(Action::Command)?;
+        host.entry.check_action(Action::Command)?;
         if args.command.trim().is_empty() {
             return fail(Errc::InvalidArgument, "command is empty");
         }
         if let Some(cwd) = &args.cwd {
-            host.limits.check_path(&normalize(cwd)?)?;
+            host.entry.check_path(&normalize(cwd)?)?;
         }
         let secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
         let detail = match &args.cwd {
@@ -290,20 +260,18 @@ impl RemoteService {
             () = cancel.cancelled() => return Err(cancelled()),
         };
         if let Some(cwd) = &args.cwd
-            && !host.limits.allows_every_path()
+            && !host.entry.allows_every_path()
         {
             real_target(&host, &*session.sftp().await?, cwd, false, &mut String::new()).await?;
         }
         ssh::exec(&session, command, MAX_OUTPUT, Duration::from_secs(secs), cancel).await
     }
 
-    /// A login shell for the terminal pane: host keys are checked, limits and approvals don't apply.
     pub async fn open_shell(&self, host: &str, cols: u16, rows: u16) -> Result<Shell> {
         let result = async { ssh::open_shell(self.connector.session(&self.host(host)?).await?, cols, rows).await };
         self.audited(TERMINAL_SESSION, host, Action::Terminal, "login shell", result.await, |_| (Outcome::Ok, format!("{cols}x{rows}")))
     }
 
-    /// Reads, lists, writes or edits a file on a host (`remote_file`).
     async fn file(&self, session_id: &str, host: &str, path: &str, op: FileOp, cancel: &CancellationToken) -> Result<FileOutput> {
         let action = match op {
             FileOp::Read => Action::Read,
@@ -328,10 +296,10 @@ impl RemoteService {
 
     async fn file_inner(&self, session_id: &str, host: &str, path: &str, op: &FileOp, action: Action, target: &mut String) -> Result<FileOutput> {
         let host = self.host(host)?;
-        host.limits.check_action(action)?;
+        host.entry.check_action(action)?;
         let path = normalize(path)?;
         target.clone_from(&path);
-        host.limits.check_path(&path)?;
+        host.entry.check_path(&path)?;
         match op {
             FileOp::Write(content) if content.len() as u64 > MAX_FILE => return Err(too_large(&path, content.len() as u64)),
             FileOp::Edit { old, .. } if old.is_empty() => return fail(Errc::InvalidArgument, "edit needs a non-empty `old` string"),
@@ -340,7 +308,6 @@ impl RemoteService {
         let session = self.connector.session(&host).await?;
         let result = self.file_on(session_id, &host, &session, op, &path, target).await;
         if result.as_ref().is_err_and(|e| matches!(e.code, Errc::Closed | Errc::Protocol)) {
-            // The channel itself failed; open a fresh one next time.
             session.reset_sftp().await;
         }
         result
@@ -395,7 +362,6 @@ impl RemoteService {
     }
 }
 
-/// The real `path` (a new file's parent resolved), refused unless under a resolved allowed prefix: no symlink escapes.
 async fn real_target(host: &Host, sftp: &Sftp, path: &str, creating: bool, target: &mut String) -> Result<String> {
     let real = if creating && sftp.stat(path, true).await?.is_none() {
         let (dir, name) = split(path);
@@ -409,11 +375,11 @@ async fn real_target(host: &Host, sftp: &Sftp, path: &str, creating: bool, targe
     if real != path {
         *target = format!("{path} -> {real}");
     }
-    if host.limits.allows_every_path() {
+    if host.entry.allows_every_path() {
         return Ok(real);
     }
     let mut prefixes = Vec::new();
-    for prefix in host.limits.prefixes() {
+    for prefix in host.entry.prefixes() {
         match sftp.realpath(&prefix).await {
             Ok(p) => prefixes.extend(normalize(&p).ok()),
             Err(e) if e.code == Errc::Io => {}
@@ -427,13 +393,6 @@ async fn real_target(host: &Host, sftp: &Sftp, path: &str, creating: bool, targe
     }
 }
 
-/// Runs `work` in its own task; dropping the call cancels its token, so the cancellation is still audited.
-async fn detached<T: Send + 'static, F: Future<Output = Result<T>> + Send + 'static>(work: impl FnOnce(CancellationToken) -> F) -> Result<T> {
-    let cancel = CancellationToken::new();
-    let _guard = cancel.clone().drop_guard();
-    tokio::spawn(work(cancel)).await?
-}
-
 fn output<T: Serialize>(result: Result<T>, failed: impl FnOnce(&T) -> bool) -> Result<ToolOutput> {
     Ok(match result {
         Ok(value) => {
@@ -444,7 +403,6 @@ fn output<T: Serialize>(result: Result<T>, failed: impl FnOnce(&T) -> bool) -> R
     })
 }
 
-/// `remote_bash` and `remote_file` over `service`.
 pub fn tools(service: Arc<RemoteService>) -> Vec<ToolSpec> {
     let for_bash = service.clone();
     let bash = move |ctx: CallCtx, args: BashArgs| {

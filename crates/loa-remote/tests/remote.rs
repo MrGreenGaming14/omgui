@@ -1,4 +1,3 @@
-//! End to end: the `remote` tools against in-process russh servers.
 #![cfg(unix)]
 
 mod support;
@@ -6,7 +5,8 @@ mod support;
 use std::collections::BTreeMap;
 
 use loa_contracts::harness::McpTransport;
-use loa_remote::{Action, Approval, Host, HostLimits, OpenSshCli, Outcome, REMOTE_BASH, REMOTE_FILE, RemoteHttp, import_aliases, load};
+use loa_settings::app::RemoteHost;
+use loa_remote::{Action, Approval, Host, OpenSshCli, Outcome, REMOTE_BASH, REMOTE_FILE, RemoteHttp, import_aliases, load};
 use serde_json::{Value, json};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,20 +21,20 @@ fn file(host: &str, op: &str, path: &str, extra: Value) -> Value {
     args
 }
 
-fn open() -> HostLimits {
-    HostLimits { allowed_paths: vec!["/".into()], auto_approve: true, ..HostLimits::default() }
+fn open() -> RemoteHost {
+    limits(&["/"], false, true, true)
 }
 
 #[tokio::test]
 async fn limits_refuse_before_connecting_and_every_refusal_is_audited() {
     let rig = Rig::new(open(), None, false, Vec::new()).await;
     let limits = [
-        ("ro", HostLimits { read_only: true, ..open() }),
-        ("nocmd", HostLimits { commands: false, ..open() }),
-        ("srv", HostLimits { allowed_paths: vec!["/srv".into(), "rel".into()], ..open() }),
-        ("none", HostLimits::default()),
+        ("ro", RemoteHost { read_only: true, ..open() }),
+        ("nocmd", RemoteHost { commands: false, ..open() }),
+        ("srv", RemoteHost { allowed_paths: vec!["/srv".into(), "rel".into()], ..open() }),
+        ("none", limits(&[], false, true, false)),
     ];
-    rig.service.hosts().replace_all(limits.map(|(name, limits)| Host { name: name.into(), target: endpoint(rig.server.port), jumps: Vec::new(), limits }));
+    rig.service.hosts().replace_all(limits.map(|(name, entry)| Host { name: name.into(), target: endpoint(rig.server.port), jumps: Vec::new(), entry }));
     let x = json!({"content": "x"});
     let cases = [
         (REMOTE_FILE, file("ro", "write", "/srv/x", x.clone()), Action::Write, Outcome::Refused),
@@ -98,7 +98,7 @@ async fn proxyjump_chains_resolve_with_ssh_g_and_tunnel_through_each_hop() {
     assert_eq!(failed, [("a", true), ("b", true)]);
     let host = hosts.into_iter().find(|h| h.name == "target").unwrap();
     assert_eq!(host.hops().map(|e| (e.port, e.user.as_str())).collect::<Vec<_>>(), [(outer, USER), (mid, USER), (end, USER)]);
-    rig.service.hosts().replace_all([Host { limits: open(), ..host }]);
+    rig.service.hosts().replace_all([Host { entry: open(), ..host }]);
     assert!(rig.call("s", REMOTE_BASH, bash("target", "echo through")).await.unwrap().contains(r#""stdout": "through\n""#));
     assert_eq!((rig.server.seen("forward"), rig.server.seen("exec")), (vec![mid.to_string()], Vec::<String>::new()));
     assert_eq!((inner.seen("forward"), target.seen("exec")), (vec![end.to_string()], vec!["echo through".to_owned()]));
@@ -107,7 +107,7 @@ async fn proxyjump_chains_resolve_with_ssh_g_and_tunnel_through_each_hop() {
 
 #[tokio::test]
 async fn symlinks_cannot_escape_the_allowed_paths() {
-    let rig = Rig::new(HostLimits { allowed_paths: vec!["/srv".into(), "/www".into()], ..open() }, None, false, Vec::new()).await;
+    let rig = Rig::new(RemoteHost { allowed_paths: vec!["/srv".into(), "/www".into()], ..open() }, None, false, Vec::new()).await;
     for (path, node) in [
         ("/etc", Node::Dir), ("/data", Node::Dir), ("/data/www", Node::Dir),
         ("/etc/shadow", Node::File("secret")), ("/data/ok.txt", Node::File("fine")), ("/data/www/real.html", Node::File("v1")),
@@ -129,7 +129,6 @@ async fn symlinks_cannot_escape_the_allowed_paths() {
         assert!(result.is_err() && (row.outcome, row.target.as_str()) == (Outcome::Refused, target), "{result:?} {row:?}");
     }
     assert!(rig.server.seen("exec").is_empty() && !rig.server.local("/etc/passwd").exists());
-    // An allowed prefix that is itself a symlink, and a link inside it, are followed.
     let out = rig.call("s", REMOTE_FILE, file("box", "write", "/www/index.html", json!({"content": "v2"}))).await.unwrap();
     assert!(out.contains(r#""path": "/data/www/real.html""#) && out.contains(r#""mode": "atomic""#), "{out}");
     let real = std::fs::read_to_string(rig.server.local("/data/www/real.html")).unwrap();
@@ -138,7 +137,7 @@ async fn symlinks_cannot_escape_the_allowed_paths() {
 
 #[tokio::test]
 async fn approvals_gate_writes_and_commands_per_session_and_class() {
-    let limits = HostLimits { allowed_paths: vec!["/".into()], ..HostLimits::default() };
+    let limits = limits(&["/"], false, true, false);
     let approvals = vec![Approval::Deny { reason: Some("not now".into()) }, Approval::AllowSession, Approval::AllowSession];
     let rig = Rig::new(limits, None, false, approvals).await;
     rig.server.put("/srv/f", Node::File("orig"));
@@ -167,7 +166,6 @@ async fn approvals_gate_writes_and_commands_per_session_and_class() {
     assert_eq!(outcomes, [("s1", denied), ("s1", ok), ("s1", ok), ("s1", ok), ("s1", Outcome::TimedOut), ("s2", denied), ("s3", ok)]);
 }
 
-/// Status code of a request to `url` with `authorization`.
 async fn status(url: &str, authorization: &str) -> u16 {
     let (addr, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
     let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();

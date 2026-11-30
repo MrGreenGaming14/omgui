@@ -1,5 +1,3 @@
-//! The host side of the stub protocol.
-
 use crate::provider::Channel;
 use crate::proto::{self, ExecRequest, ExitStatus, Request, Response};
 use loa_util::LockExt;
@@ -13,14 +11,12 @@ use tokio::sync::{mpsc, oneshot};
 
 type Routes = Arc<Mutex<Option<HashMap<u32, mpsc::UnboundedSender<Response>>>>>;
 
-/// A connection to one stub; concurrent requests are answered by request id.
 pub struct StubClient {
     writer: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     routes: Routes,
     next_id: AtomicU32,
 }
 
-/// Everything a command printed and how it ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecOutput {
     pub stdout: Vec<u8>,
@@ -32,7 +28,6 @@ fn disconnected() -> Error {
     Error::new(Errc::Closed, "the sandbox stub disconnected")
 }
 
-/// The error for an answer that isn't the one asked for.
 fn refused(response: Response) -> Error {
     match response {
         Response::Error { message, .. } => Error::new(Errc::Rejected, format!("sandbox: {message}")),
@@ -41,7 +36,6 @@ fn refused(response: Response) -> Error {
 }
 
 impl StubClient {
-    /// Waits for the stub's hello on `channel`, skipping anything printed before it, and starts routing answers.
     pub async fn connect(channel: Channel) -> Result<Self> {
         let routes = Routes::new(Mutex::new(Some(HashMap::new())));
         let (ready, hello) = oneshot::channel();
@@ -58,7 +52,6 @@ impl StubClient {
         writer.flush().await.map_err(|_| disconnected())
     }
 
-    /// Runs a command to the end, collecting its output.
     pub async fn exec(&self, exec: ExecRequest) -> Result<ExecOutput> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -75,7 +68,6 @@ impl StubClient {
         }
     }
 
-    /// Runs a command that must succeed and returns its stdout; a failure carries its stderr.
     pub async fn run(&self, exec: ExecRequest) -> Result<Vec<u8>> {
         let out = self.exec(exec).await?;
         match out.status.success() {
@@ -84,14 +76,11 @@ impl StubClient {
         }
     }
 
-    /// Asks the stub to kill its commands and exit.
     pub async fn shutdown(&self) -> Result<()> {
         self.send(&Request::Shutdown).await
     }
 }
 
-/// Reads the hello, reports it on `ready`, then hands each answer to its request until the stream ends.
-/// Runs on a blocking thread.
 fn route(mut reader: impl Read, routes: &Routes, ready: oneshot::Sender<Result<()>>) {
     let mut buf = Vec::new();
     let hello = match proto::skip_to_magic(&mut reader).and_then(|_| proto::read_frame(&mut reader, &mut buf)) {
@@ -112,13 +101,11 @@ fn route(mut reader: impl Read, routes: &Routes, ready: oneshot::Sender<Result<(
             let mut guard = routes.locked();
             let Some(routes) = guard.as_mut() else { break };
             let done = !matches!(response, Response::Stdout { .. } | Response::Stderr { .. });
-            // A dropped receiver only means the caller stopped listening.
             let _ = routes.get(&id).map(|tx| tx.send(response));
             if done {
                 routes.remove(&id);
             }
         }
     }
-    // Dropping every sender wakes waiting callers with a disconnect.
     routes.locked().take();
 }

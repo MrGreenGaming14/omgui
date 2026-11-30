@@ -13,5 +13,4 @@ loa-sandbox = { path = "../loa-sandbox", default-features = false }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Job Objects: ending a command ends everything it started.
 process-wrap = { version = "10", default-features = false, features = ["std", "job-object"] }

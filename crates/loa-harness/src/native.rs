@@ -1,19 +1,14 @@
-//! Native harness sessions on this machine, for the import picker: each
-//! harness's [`NativeCodec::discover`], plus recognizing a picked file.
-
 #[allow(unused_imports)]
 use crate::kit::NativeCodec;
 pub use crate::kit::NativeSession;
 use std::io::Read;
 use std::path::Path;
 
-/// Harness ids, as [`loa_contracts::harness::Adapter::harness`] returns them.
 pub const OMP: &str = "omp";
 pub const CLAUDE: &str = "claude-code";
 pub const CODEX: &str = "codex";
 pub const OPENCODE: &str = "opencode";
 
-/// Every native session under `home`, newest first. OpenCode sessions are picked by path.
 pub fn discover(home: &Path) -> Vec<NativeSession> {
     let mut out: Vec<NativeSession> = Vec::new();
     #[cfg(feature = "omp")]
@@ -27,7 +22,6 @@ pub fn discover(home: &Path) -> Vec<NativeSession> {
     out
 }
 
-/// The harness a session file belongs to, from where it is and how it starts.
 pub fn harness_of(path: &Path) -> Option<&'static str> {
     let text = path.to_string_lossy();
     if text.contains("/.omp/") {

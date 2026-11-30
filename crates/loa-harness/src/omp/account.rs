@@ -1,7 +1,3 @@
-//! omp outside chat sessions: [`OmpService`], a dedicated `omp --mode rpc --no-session` for sign-in and model listing
-//! (restarted when it exited, so no session's history is touched); OAuth logins on it; where omp keeps its files; and
-//! [`OmpSettingsValidator`] for edited files.
-
 use super::rpc::{self as wire, Command, RpcClient, SpawnOptions};
 use crate::account_support::process;
 use crate::kit::rpc::RpcError;
@@ -10,7 +6,7 @@ use loa_contracts::harness::{CommandSpec, HarnessAccount, LoginControl, LoginKin
 use loa_settings::models::config::OmpConfig;
 use loa_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
 use loa_settings::models::login::OmpProviderAccount;
-use loa_settings::models::rpc::{LoginProvider, LoginUiRequest, LogoutAccount, ModelInfo, OmpRpc, UiResponse};
+use loa_settings::models::rpc::{LoginProvider, LogoutAccount, ModelInfo, OmpRpc};
 use loa_settings::models::selector::{Selector, THINKING_LEVELS};
 use loa_util::LockExt;
 use loa_util::error::{Context, Errc, Error, Result, fail};
@@ -23,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
-/// How to start omp: the executable, its working directory and extra environment (e.g. `PI_CODING_AGENT_DIR`).
 #[derive(Debug, Clone)]
 pub struct OmpLaunch {
     pub executable: PathBuf,
@@ -38,7 +33,6 @@ impl Default for OmpLaunch {
 }
 
 impl OmpLaunch {
-    /// omp's active agent directory (`omp config path`), honouring `PI_CODING_AGENT_DIR` and profiles like omp does.
     fn agent_dir(&self) -> Result<PathBuf> {
         let mut command = std::process::Command::new(loa_util::exec::resolve(&self.executable));
         command.no_window();
@@ -53,17 +47,20 @@ impl OmpLaunch {
         }
         Ok(PathBuf::from(dir))
     }
+
+    fn files(&self) -> Result<OmpFiles> {
+        Ok(OmpFiles::new(self.agent_dir()?))
+    }
 }
 
 #[async_trait]
 impl OmpFilesResolver for OmpLaunch {
     async fn resolve(&self) -> Result<OmpFiles> {
         let launch = self.clone();
-        Ok(OmpFiles::new(tokio::task::spawn_blocking(move || launch.agent_dir()).await??))
+        tokio::task::spawn_blocking(move || launch.files()).await?
     }
 }
 
-/// A failed command is `Errc::Rejected`, anything else a lost connection.
 fn rpc_error(err: RpcError) -> Error {
     match err {
         RpcError::Command { command, message, .. } => Error::new(Errc::Rejected, format!("omp {command} failed: {message}")),
@@ -71,26 +68,17 @@ fn rpc_error(err: RpcError) -> Error {
     }
 }
 
-/// The login frame an omp UI request is; a secret input is never one.
-fn login_frame(request: wire::UiRequest) -> Option<LoginUiRequest> {
-    Some(match request {
-        wire::UiRequest::OpenUrl { id, url, launch_url, instructions } => LoginUiRequest::OpenUrl { id, url, launch_url, instructions },
-        wire::UiRequest::Notify { id, message, notify_type } => LoginUiRequest::Notify { id, message, notify_type },
-        wire::UiRequest::Input { id, title, placeholder, timeout, secret: false } => LoginUiRequest::Input { id, title, placeholder, timeout },
-        wire::UiRequest::Cancel { id, target_id } => LoginUiRequest::Cancel { id, target_id },
-        _ => return None,
-    })
+fn login_frame(request: &wire::UiRequest) -> bool {
+    matches!(request, wire::UiRequest::OpenUrl { .. } | wire::UiRequest::Notify { .. } | wire::UiRequest::Input { secret: false, .. } | wire::UiRequest::Cancel { .. })
 }
 
-/// One running omp, killed on drop; `login` holds the sender of the login receiving its UI frames.
 struct Client {
     rpc: RpcClient,
-    login: Arc<Mutex<Option<UnboundedSender<LoginUiRequest>>>>,
+    login: Arc<Mutex<Option<UnboundedSender<wire::UiRequest>>>>,
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // Dropping the last handle only closes omp's stdin; a replaced or dropped service process ends now.
         self.rpc.kill();
     }
 }
@@ -102,15 +90,14 @@ impl Client {
         options.cwd = launch.cwd.clone();
         options.env = launch.env.clone();
         let (rpc, mut events) = RpcClient::spawn(options).await.map_err(rpc_error)?;
-        let login = Arc::<Mutex<Option<UnboundedSender<LoginUiRequest>>>>::default();
+        let login = Arc::<Mutex<Option<UnboundedSender<wire::UiRequest>>>>::default();
         let (reader, slot) = (rpc.downgrade(), login.clone());
         tokio::spawn(async move {
             while let Some(incoming) = events.recv().await {
                 let wire::Incoming::Ui(request) = incoming else { continue };
                 let dialog = request.is_dialog().then(|| request.id().to_owned());
                 let sender = slot.locked().clone();
-                let forwarded = sender.zip(login_frame(request)).is_some_and(|(sender, frame)| sender.send(frame).is_ok());
-                // A dialog nobody shows (no login running, a secret prompt) is dismissed so omp doesn't wait.
+                let forwarded = sender.filter(|_| login_frame(&request)).is_some_and(|sender| sender.send(request).is_ok());
                 if let (false, Some(id), Some(rpc)) = (forwarded, dialog, reader.upgrade()) {
                     let _ = rpc.respond_ui(&wire::UiResponse::Cancelled { id });
                 }
@@ -124,7 +111,6 @@ impl Client {
     }
 }
 
-/// The [`OmpRpc`] the app holds for its lifetime: starts omp on first use and again after it exited.
 pub struct OmpService {
     launch: OmpLaunch,
     client: tokio::sync::Mutex<Option<Arc<Client>>>,
@@ -148,19 +134,8 @@ impl OmpService {
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.client().await?.request(command).await
     }
-}
 
-#[async_trait]
-impl OmpRpc for OmpService {
-    async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
-        #[derive(Deserialize)]
-        struct Providers {
-            providers: Vec<LoginProvider>,
-        }
-        Ok(self.request::<Providers>(Command::GetLoginProviders).await?.providers)
-    }
-
-    async fn login(&self, provider_id: &str, ui: UnboundedSender<LoginUiRequest>) -> Result<String> {
+    pub(crate) async fn login(&self, provider_id: &str, ui: UnboundedSender<wire::UiRequest>) -> Result<String> {
         let client = self.client().await?;
         {
             let mut slot = client.login.locked();
@@ -174,24 +149,23 @@ impl OmpRpc for OmpService {
         result.map(|_| provider_id.to_owned())
     }
 
-    async fn respond_ui(&self, response: UiResponse) -> Result<()> {
-        let response = match response {
-            UiResponse::Value { id, value } => wire::UiResponse::Value { id, value },
-            UiResponse::Cancelled { id, .. } => wire::UiResponse::Cancelled { id },
-        };
+    pub(crate) async fn respond_ui(&self, response: wire::UiResponse) -> Result<()> {
         self.client().await?.rpc.respond_ui(&response).map_err(rpc_error)
+    }
+}
+
+#[async_trait]
+impl OmpRpc for OmpService {
+    async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
+        #[derive(Deserialize)]
+        struct Providers {
+            providers: Vec<LoginProvider>,
+        }
+        Ok(self.request::<Providers>(Command::GetLoginProviders).await?.providers)
     }
 
     async fn get_available_models(&self) -> Result<Vec<ModelInfo>> {
-        #[derive(Deserialize)]
-        struct Models {
-            models: Vec<ModelInfo>,
-        }
-        Ok(self.request::<Models>(Command::GetAvailableModels).await?.models)
-    }
-
-    async fn set_model(&self, provider: &str, model_id: &str) -> Result<ModelInfo> {
-        self.request(Command::SetModel { provider: provider.to_owned(), model_id: model_id.to_owned() }).await
+        Ok(self.request::<wire::Models>(Command::GetAvailableModels).await?.models)
     }
 
     async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<LogoutAccount>> {
@@ -213,27 +187,26 @@ impl OmpRpc for OmpService {
     }
 }
 
-/// omp's sign-in state and default model role, over the same RPC used for provider discovery.
 pub struct OmpAccount {
-    pub rpc: Arc<dyn OmpRpc>,
+    pub rpc: Arc<OmpService>,
     pub opener: Arc<dyn UrlOpener>,
     pub launch: OmpLaunch,
 }
 
 impl OmpAccount {
     fn config(&self) -> Result<OmpConfig> {
-        OmpConfig::load(&self.launch.agent_dir()?.join("config.yml"))
+        OmpConfig::load(&self.launch.files()?.config())
     }
 }
 
 #[async_trait]
 impl HarnessAccount for OmpAccount {
     fn id(&self) -> &'static str {
-        "omp"
+        super::HARNESS
     }
 
     fn name(&self) -> &'static str {
-        "omp"
+        crate::registry::find(super::HARNESS).map_or(super::HARNESS, |h| h.label)
     }
 
     async fn sign_in_state(&self) -> SignInState {
@@ -257,7 +230,7 @@ impl HarnessAccount for OmpAccount {
     }
 
     fn config_path(&self) -> Option<PathBuf> {
-        self.launch.agent_dir().ok().map(|dir| dir.join("config.yml"))
+        self.launch.files().ok().map(|files| files.config())
     }
 
     fn read_model(&self) -> Result<ModelSettings> {
@@ -272,7 +245,6 @@ impl HarnessAccount for OmpAccount {
         Ok(ModelSettings { model: Some(model), effort })
     }
 
-    /// Sets the first candidate of the `default` role, keeping its fallbacks; no model clears the role.
     fn write_model(&self, settings: &ModelSettings) -> Result<()> {
         let mut config = self.config()?;
         if let Some(model) = &settings.model {
@@ -299,9 +271,8 @@ impl OmpProviderAccount for OmpAccount {
     }
 }
 
-/// omp's OAuth login for one provider, publishing the same updates as CLI logins.
 struct OmpOAuthLogin {
-    rpc: Arc<dyn OmpRpc>,
+    rpc: Arc<OmpService>,
     opener: Arc<dyn UrlOpener>,
     provider: LoginProvider,
 }
@@ -326,7 +297,7 @@ impl LoginStrategy for OmpOAuthLogin {
                 control = controls.recv(), if controls_open => match control {
                     Some(LoginControl::SubmitInput(value)) => {
                         if let Some(id) = pending.take()
-                            && let Err(err) = self.rpc.respond_ui(UiResponse::Value { id, value }).await
+                            && let Err(err) = self.rpc.respond_ui(wire::UiResponse::Value { id, value }).await
                         {
                             let _ = updates.send(LoginUpdate::Failed(err.to_string())).await;
                             return;
@@ -334,7 +305,7 @@ impl LoginStrategy for OmpOAuthLogin {
                     }
                     Some(LoginControl::Cancel) => {
                         if let Some(id) = pending.take() {
-                            let _ = self.rpc.respond_ui(UiResponse::Cancelled { id, cancelled: true }).await;
+                            let _ = self.rpc.respond_ui(wire::UiResponse::Cancelled { id }).await;
                         }
                         let _ = updates.send(LoginUpdate::Cancelled).await;
                         return;
@@ -358,27 +329,27 @@ impl LoginStrategy for OmpOAuthLogin {
 }
 
 impl OmpOAuthLogin {
-    /// Publishes one login frame; `false` once nobody listens.
-    async fn handle_ui(&self, request: LoginUiRequest, updates: &mpsc::Sender<LoginUpdate>, pending: &mut Option<String>) -> bool {
+    async fn handle_ui(&self, request: wire::UiRequest, updates: &mpsc::Sender<LoginUpdate>, pending: &mut Option<String>) -> bool {
         let update = match request {
-            LoginUiRequest::OpenUrl { url, launch_url, instructions, .. } => {
+            wire::UiRequest::OpenUrl { url, launch_url, instructions, .. } => {
                 let error = self.opener.open_url(&url).err();
                 if updates.send(LoginUpdate::Url { url, launch_url, instructions }).await.is_err() {
                     return false;
                 }
                 error.map(|message| LoginUpdate::Progress(format!("Could not open browser: {message}")))
             }
-            LoginUiRequest::Notify { message, .. } => Some(LoginUpdate::Progress(message)),
-            LoginUiRequest::Input { id, title, placeholder, .. } => {
+            wire::UiRequest::Notify { message, .. } => Some(LoginUpdate::Progress(message)),
+            wire::UiRequest::Input { id, title, placeholder, secret: false, .. } => {
                 *pending = Some(id);
                 Some(LoginUpdate::Prompt { message: title, placeholder })
             }
-            LoginUiRequest::Cancel { target_id, .. } => {
+            wire::UiRequest::Cancel { target_id, .. } => {
                 if pending.as_ref() == Some(&target_id) {
                     *pending = None;
                 }
                 None
             }
+            _ => None,
         };
         match update {
             Some(update) => updates.send(update).await.is_ok(),
@@ -387,7 +358,6 @@ impl OmpOAuthLogin {
     }
 }
 
-/// Checks candidate omp files with read-only omp commands (no prompt, no model call) in a temporary agent directory.
 #[derive(Clone, Debug)]
 pub struct OmpSettingsValidator {
     pub program: PathBuf,
@@ -398,7 +368,6 @@ impl OmpSettingsValidator {
         Self { program: program.into() }
     }
 
-    /// Runs omp with `text` as `file` of an empty agent directory; a failure is `Errc::Rejected`.
     async fn command(&self, text: &str, file: &str, args: &[&str]) -> Result<String> {
         let dir = tempfile::tempdir().context("creating a temporary omp agent directory")?;
         std::fs::write(dir.path().join(file), text).with_context(|| format!("writing a temporary {file}"))?;
@@ -417,7 +386,6 @@ impl OmpSettingsValidator {
 #[async_trait]
 impl SettingsValidator for OmpSettingsValidator {
     async fn check_config(&self, text: &str, expected: &[(String, Json)]) -> Result<()> {
-        // Scope global returns exactly the written layer, not merged defaults.
         let stdout = self.command(text, "config.yml", &["config", "list", "--scope", "global", "--json"]).await?;
         let values: Json = serde_json::from_str(&stdout).context("omp config list --json")?;
         match expected.iter().find(|(key, value)| values[key.as_str()]["value"] != *value) {
@@ -427,7 +395,6 @@ impl SettingsValidator for OmpSettingsValidator {
     }
 
     async fn check_models(&self, text: &str) -> Result<()> {
-        // `models ls` loads the model registry without asking a model anything.
         self.command(text, "models.yml", &["models", "ls", "--json", "--no-extensions"]).await.map(drop)
     }
 }
@@ -439,7 +406,7 @@ mod tests {
     #[test]
     fn secret_input_is_never_a_login_frame() {
         let input = |secret| wire::UiRequest::Input { id: "1".into(), title: "Code".into(), placeholder: None, timeout: None, secret };
-        assert!(login_frame(input(true)).is_none());
-        assert!(matches!(login_frame(input(false)), Some(LoginUiRequest::Input { .. })));
+        assert!(!login_frame(&input(true)));
+        assert!(login_frame(&input(false)));
     }
 }

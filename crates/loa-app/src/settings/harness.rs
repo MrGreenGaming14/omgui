@@ -1,11 +1,8 @@
-//! Harness switching and availability: the composer's picker, the palette's "Switch harness" commands, and the
-//! Harnesses tab with each probe's result and an executable field per harness.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use iced::widget::{column, row, scrollable, space, text_input};
-use iced::{Alignment, Element, Fill, Subscription, Task};
+use iced::{Alignment, Element, Fill, Task};
 use loa_contracts::harness::{Availability, AvailabilityStatus};
 
 use crate::app::{App, Message};
@@ -14,14 +11,12 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
 use crate::kit::widgets::{card, label, section_header, text_button};
-use crate::chat::composer::{Choice, picker};
+use crate::shell::picker::{Choice, picker};
 use crate::services::Harness;
 use crate::sessions::{self, Change, Session};
 
-/// Id of the Harnesses panel tab.
 pub const TAB: &str = "harnesses";
 
-/// The permission picker's choices: omp's approval modes, as id, label and detail.
 pub const ACCESS: [(&str, &str, &str); 4] = [
     ("always-ask", "Ask first", "Reads run; edits and commands ask"),
     ("always-ask-cached", "Ask and remember", "Asks before file reads and writes, remembers answers"),
@@ -32,22 +27,16 @@ pub const ACCESS_DEFAULT: &str = "always-ask";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    /// Route new sessions to the harness with this id.
     Pick(String),
-    /// Probe every harness again.
+    Access(String),
     Recheck,
-    /// Harness `id`'s probe number `probe` answered.
     Probed { id: String, probe: u64, availability: Availability },
-    /// The executable field of harness `id` changed.
     EditExecutable(String, String),
-    /// Run harness `id` on its executable field from now on; empty restores the default.
     SaveExecutable(String),
 }
 
 fn own(msg: Msg) -> Message { Message::Harness(msg) }
 
-/// `default` and `access`: the harness and approval mode new sessions start on. `probes` numbers each harness's latest
-/// probe (older answers are dropped); `probing` the ones that haven't answered; `drafts` the executable fields.
 #[derive(Default)]
 pub struct State {
     pub default: Option<String>,
@@ -59,7 +48,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(default: Option<String>, access: Option<String>) -> Self { Self { default, access, ..Self::default() } }
+    pub fn new(default: Option<String>) -> Self { Self { default, ..Self::default() } }
 }
 
 pub const COMMANDS: &[Command] = &[
@@ -71,13 +60,11 @@ pub const COMMANDS: &[Command] = &[
     }),
 ];
 
-/// Applies `[harness]` from the central config and probes every harness.
 pub fn boot(app: &mut App) -> Task<Message> {
     if let Some(config) = app.read_config("harness settings") {
         let settings = config.harness;
-        let (node, omp) = (app.services.node.key.clone(), app.services.dirs.omp.clone());
-        for id in app.services.harnesses.set_executables(&settings.executables, &node, &omp) {
-            app.harness.drafts.insert(id.to_owned(), settings.executables[id].display().to_string());
+        for h in &app.services.harnesses.list {
+            if let Some(path) = &h.configured { app.harness.drafts.insert(h.id.clone(), path.display().to_string()); }
         }
         if app.sessions.active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) { app.harness.default = Some(settings.default) }
     }
@@ -89,7 +76,6 @@ fn probe_all(app: &mut App) -> Task<Message> {
     Task::batch(ids.into_iter().map(|id| probe(app, id)))
 }
 
-/// Runs harness `id`'s availability probe in the background.
 fn probe(app: &mut App, id: String) -> Task<Message> {
     let Some(adapter) = app.services.harnesses.adapter(&id) else { return Task::none() };
     let s = &mut app.harness;
@@ -102,8 +88,6 @@ fn probe(app: &mut App, id: String) -> Task<Message> {
     Task::perform(async move { adapter.availability().await }, move |availability| own(Msg::Probed { id: id.clone(), probe, availability }))
 }
 
-/// A permission level was picked: saved (the `[harness]` table's writer, with `default` and `executables` below), new
-/// sessions start on it, the open one restarts on it.
 pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     if id == app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT) { return Task::none() }
     app.edit_config("settings", |config| config.harness.approval_mode = Some(id.clone()));
@@ -114,16 +98,27 @@ pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     restart
 }
 
-/// The harness the composer shows: the active session's, else the one new sessions start on.
+pub fn access_chip(app: &App) -> Option<Element<'_, Message>> {
+    let (options, current) = access_options(app);
+    if options.is_empty() {
+        return None;
+    }
+    let label = options.iter().find(|(id, ..)| *id == current).map_or("Permissions", |(_, label, _)| *label).to_owned();
+    let choices = options.iter().map(|(id, label, detail)| Choice { label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current, on: Some(own(Msg::Access((*id).to_owned()))) }).collect();
+    Some(picker(app, "access", Icon::Shield, label, false, true, choices))
+}
+
 pub fn current(app: &App) -> Option<&str> { app.sessions.active().and_then(Session::harness_id).or(app.harness.default.as_deref()) }
 
-/// The access levels the active (or next) session's harness offers, and the current one.
+pub const OMP_ONLY: &str = "Available with OMP sessions";
+
+pub fn is_omp(app: &App) -> bool { current(app) == Some(loa_harness::omp::HARNESS) }
+
 pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, &str) {
     let modes = current(app).map_or(&[][..], |h| app.services.harnesses.traits(h).approval_modes);
     (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT))
 }
 
-/// Routes new sessions to harness `id` and makes it the default; an empty idle session gives way to a new one.
 fn switch(app: &mut App, id: String) -> Task<Message> {
     if !app.services.harnesses.get(&id).is_some_and(|h| h.available) {
         let label = app.services.harnesses.label(&id).to_owned();
@@ -149,7 +144,6 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
     Task::batch([replace, sessions::start(app, None)])
 }
 
-/// The picker and new sessions follow the active session's harness.
 fn show_active(app: &mut App) {
     if let Some(id) = app.sessions.active().and_then(|s| s.harness_id()).map(str::to_owned) { app.harness.default = Some(id) }
 }
@@ -157,6 +151,7 @@ fn show_active(app: &mut App) {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Pick(id) => switch(app, id),
+        Msg::Access(id) => set_access(app, id),
         Msg::Recheck => probe_all(app),
         Msg::Probed { id, probe, availability } => {
             if app.harness.probes.get(&id) != Some(&probe) {
@@ -199,9 +194,6 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-pub fn subscription(_app: &App) -> Subscription<Message> { Subscription::none() }
-
-/// The composer's harness chip: shown with more than one harness; unavailable ones are inert.
 pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     let list = &app.services.harnesses.list;
     if list.len() < 2 {
@@ -273,7 +265,6 @@ mod tests {
     #[test]
     fn switching_to_an_unknown_or_starting_harness_says_why() {
         let mut test = App::test("omp");
-        // (starting session, harness, notice)
         let cases = [(false, "nope", "nope is unavailable"), (true, "omp", "A session is already starting")];
         for (starting, id, notice) in cases {
             test.app.sessions.starting = starting.then(|| loa_bus::SessionId::from("s".to_owned()));

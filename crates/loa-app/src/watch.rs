@@ -1,5 +1,3 @@
-//! Subscriptions over async feeds: a feed read item by item, keyed so it runs once per source.
-
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -7,14 +5,12 @@ use iced::Subscription;
 use iced::futures::{Stream, stream};
 use loa_util::LockExt;
 
-/// A feed read item by item until it ends.
 pub trait Source: Send + 'static {
     type Item: Send + 'static;
     fn next(&mut self) -> impl Future<Output = Option<Self::Item>> + Send;
 }
 
 impl<T: Clone + Send + 'static> Source for tokio::sync::broadcast::Receiver<T> {
-    /// `Err(skipped)` after the receiver fell behind.
     type Item = Result<T, u64>;
     async fn next(&mut self) -> Option<Result<T, u64>> {
         match self.recv().await {
@@ -35,14 +31,12 @@ impl<T: Send + 'static> Source for tokio::sync::mpsc::UnboundedReceiver<T> {
     async fn next(&mut self) -> Option<T> { self.recv().await }
 }
 
-/// A subscription key naming a shared value by its address.
 pub struct PtrKey<'a, T: ?Sized>(pub &'a Arc<T>);
 
 impl<T: ?Sized> Hash for PtrKey<'_, T> {
     fn hash<H: Hasher>(&self, state: &mut H) { std::ptr::hash(Arc::as_ptr(self.0).cast::<()>(), state) }
 }
 
-/// The items of the feed `open` returns, mapped to messages (`None` skips one).
 pub fn watch<S: Source, M: Send + 'static>(key: impl Hash, open: impl FnOnce() -> S + Send + 'static, map: fn(S::Item) -> Option<M>) -> Subscription<M> {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);

@@ -1,72 +1,56 @@
-//! Agents: the omp agent definitions on disk and the form that builds, edits, disables or deletes one.
-//! Configs › Agents draws it; the palette's New agent and Edit agent commands open it while the harness is omp.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Space, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Task};
-use loa_mcp::bridge::{self, OmpBridgeConfig};
+use loa_mcp::bridge;
 use loa_models::service::Backend;
 use loa_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSource, FieldError, ModelSpec, Overwrite};
 use loa_settings::models::selector::THINKING_LEVELS;
 use loa_util::error::{Errc, Error, Result};
 
-use crate::kit::widgets::{action, check, editor, errors, field, label, pick, section_header, two_line_row};
+use crate::kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 
-const OMP: &str = "omp";
-const OMP_ONLY: &str = "Available with OMP sessions";
-/// The model choice that leaves `model` out: omp picks its default.
+use loa_harness::omp::HARNESS as OMP;
+use super::harness::{OMP_ONLY, is_omp};
 const MODEL_DEFAULT: &str = "(omp default)";
-/// The thinking level choice that leaves `thinkingLevel` out.
 const THINKING_DEFAULT: &str = "(default)";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
     Loaded { load: Load, result: Result<Data, String> },
-    /// `Pick` edits a listed agent; `Template` fills the form as a copy of one.
     Template(String), Pick(usize), New,
     Name(String), Description(String), Model(String), Thinking(String), Tool(String, bool), Spawn(String, bool), Body(text_editor::Action),
-    /// `Toggle` enables or disables the agent being edited; `Confirm` answers the pending question with yes.
     Save, Toggle, Delete, Confirm, Cancel, Close,
 }
 
 fn own(msg: Msg) -> Message { Message::Agents(msg) }
 
-/// What a read is for; `Refresh` only lists the agents, for the palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Load { Refresh, New, Edit(String) }
 
-/// What a read found; `choices` is not read for [`Load::Refresh`].
 #[derive(Clone, Debug)]
-pub struct Data { agent_dir: PathBuf, files: Vec<AgentFile>, broken: Vec<String>, choices: Option<Choices> }
-
-/// What the form offers, and where the tool list comes from when it isn't omp's own.
-#[derive(Clone, Debug, Default)]
-struct Choices { models: Vec<String>, thinking_levels: Vec<String>, tools: Vec<String>, tools_note: Option<String> }
+pub struct Data { agent_dir: PathBuf, files: Vec<AgentFile>, broken: Vec<String> }
 
 #[derive(Clone, Debug)]
 enum Pending { Replace(PathBuf), Delete(PathBuf) }
 
-/// The agents on disk and the form. `base` is the listed file the form was filled from (keys the form has no field for
-/// stay in it), `editing` the file it edits (`None` for a new agent or a copy), `template` the listed agent the form copies;
-/// after the first Save (`show_errors`) the errors follow the edits. `fixed_tools` replaces asking omp, for tests.
 #[derive(Default)]
 pub struct State {
-    agent_dir: Option<PathBuf>, files: Vec<AgentFile>, choices: Choices, ready: bool,
+    agent_dir: Option<PathBuf>, files: Vec<AgentFile>, ready: bool,
     base: Option<PathBuf>, editing: Option<PathBuf>, template: Option<usize>,
     name: String, description: String, model: Option<ModelSpec>, thinking: Option<String>, tools_on: Vec<String>, spawns_on: Vec<String>, body: text_editor::Content,
-    errors: Vec<FieldError>, pending: Option<Pending>, show_errors: bool, fixed_tools: Option<Vec<String>>,
+    errors: Vec<FieldError>, pending: Option<Pending>, show_errors: bool,
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("agents.new", "New agent", "Agents", |app, _| open_for(app, Load::New)).shown(omp_active),
+    Command::new("agents.new", "New agent", "Agents", |app, _| open_for(app, Load::New)).shown(is_omp),
     Command::new("agents.edit.", "", "Agents", |app, name| open_for(app, Load::Edit(name.to_owned()))).each(|app| {
-        if !omp_active(app) {
+        if !is_omp(app) {
             return Vec::new();
         }
         let mut seen = HashSet::new();
@@ -74,43 +58,50 @@ pub const COMMANDS: &[Command] = &[
     }),
 ];
 
-fn omp_active(app: &App) -> bool { super::harness::current(app) == Some(OMP) }
-
-/// The palette lists the agents it can edit.
 pub fn boot(app: &mut App) -> Task<Message> { if app.services.harnesses.runnable(OMP).is_some() { read(app, Load::Refresh) } else { Task::none() } }
 
 fn read(app: &App, load: Load) -> Task<Message> {
-    let tools = app.agents.fixed_tools.clone().ok_or_else(|| {
-        let mut config = OmpBridgeConfig::new(app.cwd().clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
-        config.program = app.services.harnesses.get(OMP).and_then(|h| h.executable.clone()).unwrap_or_else(|| PathBuf::from(OMP));
-        config
-    });
-    let full = load != Load::Refresh;
-    Task::perform(read_agents(app.services.models.clone(), app.cwd().clone(), tools, full), move |result| own(Msg::Loaded { load: load.clone(), result }))
+    Task::perform(read_agents(app.services.models.clone(), app.shell.workspace.cwd.clone()), move |result| own(Msg::Loaded { load: load.clone(), result }))
+}
+
+pub fn refresh(app: &App) -> Task<Message> { read(app, Load::Refresh) }
+
+pub fn listed(app: &App) -> impl Iterator<Item = (&str, bool)> { app.agents.files.iter().map(|file| (file.definition.name(), file.enabled)) }
+
+fn tool_choices(app: &App) -> (Vec<String>, Option<String>) {
+    let defaults = |reason: String| (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), Some(format!("Showing omp's default tools: {reason}")));
+    match crate::tools::omp_tool_names(app) {
+        Some(Ok(tools)) if !tools.is_empty() => (tools, None),
+        Some(Ok(_)) => defaults("omp reported no tools".to_owned()),
+        Some(Err(error)) => defaults(error),
+        None if crate::tools::omp(app).is_none() => defaults("omp isn't available".to_owned()),
+        None => (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), None),
+    }
 }
 
 pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::New) }
 
-/// Shows the screen and reads for `load`, unless the harness isn't omp.
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
-    if !omp_active(app) {
+    if !is_omp(app) {
         app.notify(OMP_ONLY);
         return Task::none();
     }
     crate::shell::show_screen(app, "agents");
-    read(app, load)
+    let read = read(app, load);
+    Task::batch([read, crate::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
 }
 
-pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (omp_active(app) && app.agents.ready).then(|| app.agents.body()) }
+pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents.ready).then(|| app.agents.body(app)) }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     let close = action("Close", ButtonKind::Ghost, Some(own(Msg::Close))).into();
-    column![section_header("Agents", [close]), app.agents.body()].spacing(sp(SpaceRole::M)).padding(sp(SpaceRole::M)).into()
+    column![section_header("Agents", [close]), app.agents.body(app)].spacing(sp(SpaceRole::M)).padding(sp(SpaceRole::M)).into()
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let is_edit = matches!(msg, Msg::Name(_) | Msg::Description(_) | Msg::Model(_) | Msg::Thinking(_) | Msg::Tool(..) | Msg::Spawn(..) | Msg::Body(_));
     let cwd = app.shell.workspace.cwd.clone();
+    let (tools, _) = tool_choices(app);
     let s = &mut app.agents;
     let notice = match msg {
         Msg::Loaded { load, result: Ok(data) } => loaded(app, load, data),
@@ -121,13 +112,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Save => {
             (s.pending, s.show_errors) = (None, true);
-            s.save(&cwd)
+            s.save(&cwd, &tools)
         }
         Msg::Toggle => s.toggle(&cwd),
         Msg::Delete => set(&mut s.pending, s.editing.clone().map(Pending::Delete)),
         Msg::Cancel => set(&mut s.pending, None),
         Msg::Confirm => match s.pending.take() {
-            Some(Pending::Replace(path)) => s.replace(&path, &cwd),
+            Some(Pending::Replace(path)) => s.replace(&path, &cwd, &tools),
             Some(Pending::Delete(path)) => s.delete(&path, &cwd),
             None => None,
         },
@@ -152,9 +143,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             None
         }
     };
-    // Once Save showed errors, every edit checks again.
     if app.agents.show_errors && is_edit {
-        app.agents.check();
+        app.agents.check(&tools);
     }
     if let Some(notice) = notice {
         app.notify(notice);
@@ -175,15 +165,11 @@ fn toggle(list: &mut Vec<String>, item: String, on: bool) -> Option<String> {
     None
 }
 
-/// A read finished: the listed agents, and for an open the form; the notice to show.
 fn loaded(app: &mut App, load: Load, data: Data) -> Option<String> {
     let s = &mut app.agents;
     s.agent_dir = Some(data.agent_dir);
     s.set_files(data.files);
-    if let Some(choices) = data.choices {
-        s.choices = choices;
-        s.ready = true;
-    }
+    s.ready |= load != Load::Refresh;
     match &load {
         Load::Refresh => return None,
         Load::Edit(name) => match s.files.iter().position(|file| file.definition.name() == name.as_str()) {
@@ -206,8 +192,6 @@ impl State {
         self.template = self.template.filter(|index| *index < self.files.len());
     }
 
-    /// Fills the form from the listed agent at `base` (blank for `None`), as a `-copy` of it with `copy`.
-    /// No notice: `None`, for [`update`]'s arms.
     fn fill(&mut self, base: Option<usize>, copy: bool) -> Option<String> {
         let file = base.and_then(|index| self.files.get(index));
         let def = file.map(|file| &file.definition);
@@ -246,14 +230,13 @@ impl State {
         names
     }
 
-    /// The form's fields over the listed file it started from; only keys that differ are rewritten, so an unedited definition keeps its text.
-    fn definition(&self) -> Result<AgentDefinition> {
+    fn definition(&self, known_tools: &[String]) -> Result<AgentDefinition> {
         let mut def = match self.base.as_ref().and_then(|base| self.files.iter().find(|file| file.path == *base)) {
             Some(file) => file.definition.clone(),
             None => AgentDefinition::new("", "")?,
         };
         let (name, description, body) = (self.name.trim(), self.description.trim(), self.body.text());
-        let (tools, spawns) = (ordered(&self.tools_on, &self.choices.tools), ordered(&self.spawns_on, &self.other_agents()));
+        let (tools, spawns) = (ordered(&self.tools_on, known_tools), ordered(&self.spawns_on, &self.other_agents()));
         if name != def.name() { def.set_name(name)?; }
         if description != def.description() { def.set_description(description)?; }
         if self.model != def.model() { def.set_model(self.model.clone())?; }
@@ -264,12 +247,11 @@ impl State {
         Ok(def)
     }
 
-    /// The app's checks over the form; the definition when it has no problems.
-    fn check(&mut self) -> Option<AgentDefinition> {
+    fn check(&mut self, tools: &[String]) -> Option<AgentDefinition> {
         let known: Vec<String> = self.files.iter().map(|file| file.definition.name().to_owned()).collect();
-        match self.definition() {
+        match self.definition(tools) {
             Ok(def) => {
-                self.errors = agents::validate(&def, &self.choices.tools, &known);
+                self.errors = agents::validate(&def, tools, &known);
                 self.errors.is_empty().then_some(def)
             }
             Err(error) => {
@@ -279,9 +261,8 @@ impl State {
         }
     }
 
-    /// Writes the form: back to the file it edits, or to a new file in the user agents directory. An agent of the same name elsewhere is replaced only after asking.
-    fn save(&mut self, project: &Path) -> Option<String> {
-        let definition = self.check()?;
+    fn save(&mut self, project: &Path, tools: &[String]) -> Option<String> {
+        let definition = self.check(tools)?;
         if self.agent_dir.is_none() {
             return self.set_error("form", "omp's agent directory isn't known yet".to_owned());
         }
@@ -302,17 +283,15 @@ impl State {
         }
     }
 
-    /// The user confirmed replacing the file at `path` with the form.
-    fn replace(&mut self, path: &Path, project: &Path) -> Option<String> {
+    fn replace(&mut self, path: &Path, project: &Path, tools: &[String]) -> Option<String> {
         let old = self.editing.clone();
-        let notice = match self.definition() {
+        let notice = match self.definition(tools) {
             Ok(definition) => {
                 let result = self.overwrite(&definition, path);
                 self.saved(&definition, result, project)
             }
             Err(error) => return self.show_error(error),
         };
-        // Renaming an agent onto another one: the old file goes with the rename.
         if let Some(old) = old.filter(|old| old != path && old.exists())
             && self.editing.as_deref() == Some(path)
             && let Err(error) = agents::delete(&old)
@@ -324,7 +303,6 @@ impl State {
 
     fn user_agents(&self) -> PathBuf { self.agent_dir.clone().unwrap_or_default().join("agents") }
 
-    /// Writes `definition` over the file at `path`, into the same directory and disabled again if it was.
     fn overwrite(&self, definition: &AgentDefinition, path: &Path) -> Result<PathBuf> {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.user_agents());
         let enabled = self.files.iter().find(|file| file.path == path).is_none_or(|file| file.enabled);
@@ -345,7 +323,6 @@ impl State {
         Some(format!("Saved {}. omp sessions started from now on can use it; sessions already running won't.", definition.name()))
     }
 
-    /// Keeps the form open with the reason next to the field it concerns.
     fn show_error(&mut self, error: Error) -> Option<String> {
         let name = error.code == Errc::AlreadyExists || (error.code == Errc::InvalidArgument && error.msg.starts_with("invalid value for name"));
         self.set_error(if name { "name" } else { "form" }, error.to_string())
@@ -389,8 +366,7 @@ impl State {
         self.set_files(files);
     }
 
-    /// The agent list and the form, for a frame that has its own title.
-    fn body(&self) -> Element<'_, Message> {
+    fn body<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
         let mut list = column![action("New agent", ButtonKind::Secondary, Some(own(Msg::New)))].spacing(sp(SpaceRole::Xs));
         if self.files.is_empty() {
             list = list.push(label("No agents yet", TextRole::Label, Tone::Muted));
@@ -401,7 +377,7 @@ impl State {
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth));
-        let form = scrollable(container(self.form()).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(app)).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 
@@ -410,15 +386,14 @@ impl State {
         column![label(name, TextRole::Label, Tone::Muted), input.into()].extend(errors).spacing(sp(SpaceRole::Xs)).into()
     }
 
-    fn form(&self) -> Element<'_, Message> {
+    fn form<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
         let mut form = column![].spacing(sp(SpaceRole::M)).max_width(width(LayoutRole::ContentWidth));
         let question = self.pending.as_ref().map(|pending| match pending {
             Pending::Replace(_) => (format!("Replace {}?", self.name.trim()), "Replace"),
             Pending::Delete(_) => (format!("Delete {}?", self.name), "Delete"),
         });
         if let Some((question, yes)) = question {
-            let (yes, no) = (action(yes, ButtonKind::Danger, Some(own(Msg::Confirm))), action("Cancel", ButtonKind::Secondary, Some(own(Msg::Cancel))));
-            form = form.push(row![label(question, TextRole::Body, Tone::Normal), yes, no].spacing(sp(SpaceRole::S)).align_y(Alignment::Center));
+            form = form.push(confirm(question, yes, Some(own(Msg::Confirm)), own(Msg::Cancel)));
         }
         if let Some(path) = &self.editing {
             let enabled = self.files.iter().find(|file| file.path == *path).is_none_or(|file| file.enabled);
@@ -432,12 +407,12 @@ impl State {
         let templates = self.templates();
         let template = templates[self.template.map_or(0, |index| index + 1)].clone();
         let mut models = vec![MODEL_DEFAULT.to_owned()];
-        models.extend(self.choices.models.iter().cloned());
+        models.extend(super::models::omp_selectors(app));
         let model = self.model.as_ref().map_or_else(|| MODEL_DEFAULT.to_owned(), |spec| spec.entries().join(", "));
         if !models.contains(&model) {
             models.push(model.clone());
         }
-        let levels: Vec<String> = std::iter::once(THINKING_DEFAULT.to_owned()).chain(self.choices.thinking_levels.iter().cloned()).collect();
+        let levels: Vec<String> = std::iter::once(THINKING_DEFAULT.to_owned()).chain(THINKING_LEVELS.map(str::to_owned)).collect();
         let thinking = self.thinking.clone().unwrap_or_else(|| THINKING_DEFAULT.to_owned());
         form = form
             .push(self.field("Template", "template", pick(templates, Some(template), "Blank", |t| own(Msg::Template(t)))))
@@ -445,8 +420,9 @@ impl State {
             .push(self.field("Description", "description", field("What the agent is for", &self.description, |s| own(Msg::Description(s)))))
             .push(self.field("Model", "model", pick(models, Some(model), MODEL_DEFAULT, |s| own(Msg::Model(s)))))
             .push(self.field("Thinking level", "thinkingLevel", pick(levels, Some(thinking), THINKING_DEFAULT, |s| own(Msg::Thinking(s)))));
-        let tools = column![checks(&self.choices.tools, &self.tools_on, Msg::Tool)]
-            .push(self.choices.tools_note.as_ref().map(|note| label(note.as_str(), TextRole::Caption, Tone::Muted)))
+        let (tool_names, tools_note) = tool_choices(app);
+        let tools = column![checks(&tool_names, &self.tools_on, Msg::Tool)]
+            .push(tools_note.map(|note| label(note, TextRole::Caption, Tone::Muted)))
             .push(self.tools_on.is_empty().then(|| label("None ticked: the agent gets omp's default tools", TextRole::Caption, Tone::Muted)))
             .spacing(sp(SpaceRole::Xs));
         let others = self.other_agents();
@@ -477,40 +453,15 @@ fn checks<'a>(names: &[String], selected: &[String], message: fn(String, bool) -
     .into()
 }
 
-/// `selected` in the order of `known`, unknown entries last; `None` when nothing is selected.
 fn ordered(selected: &[String], known: &[String]) -> Option<Vec<String>> {
     let mut out: Vec<String> = known.iter().filter(|item| selected.contains(item)).cloned().collect();
     out.extend(selected.iter().filter(|item| !known.contains(item)).cloned());
     (!out.is_empty()).then_some(out)
 }
 
-/// Resolves omp's agent directory, lists the agents and, when `full`, reads the models and tools the form offers (`tools` fixed, or listed by omp through the bridge).
-async fn read_agents(backend: Backend, project: PathBuf, tools: std::result::Result<Vec<String>, OmpBridgeConfig>, full: bool) -> Result<Data, String> {
+async fn read_agents(backend: Backend, project: PathBuf) -> Result<Data, String> {
     let agent_dir = backend.files().await.map_err(|error| format!("Can't find omp's agent directory: {error}"))?.agent_dir;
     let (files, broken) = agents::list(&agent_dir, Some(&project));
     let broken = broken.into_iter().map(|(path, error)| format!("{}: {error}", path.display())).collect();
-    if !full {
-        return Ok(Data { agent_dir, files, broken, choices: None });
-    }
-    let defaults = |reason: String| (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), Some(format!("Showing omp's default tools: {reason}")));
-    let (tools, tools_note) = match tools {
-        Ok(tools) => (tools, None),
-        Err(bridge) => match bridge::list_omp_tools(&bridge).await {
-            Ok(listed) if !listed.is_empty() => (listed.into_iter().map(|(name, _)| name).collect(), None),
-            Ok(_) => defaults("omp reported no tools".to_owned()),
-            Err(error) => defaults(error.to_string()),
-        },
-    };
-    // omp's role aliases (`@default`), then its `provider/model` ids; empty when the catalog can't be read.
-    let mut models = Vec::new();
-    if let Ok(catalog) = backend.catalog().await {
-        let mut roles: Vec<String> = catalog.roles.iter().map(|assignment| format!("@{}", assignment.role)).collect();
-        let mut ids: Vec<String> = catalog.models.iter().map(|info| info.model.selector()).collect();
-        for list in [&mut roles, &mut ids] {
-            list.sort();
-            list.dedup();
-        }
-        models = roles.into_iter().chain(ids).collect();
-    }
-    Ok(Data { agent_dir, files, broken, choices: Some(Choices { models, thinking_levels: THINKING_LEVELS.map(str::to_owned).to_vec(), tools, tools_note }) })
+    Ok(Data { agent_dir, files, broken })
 }

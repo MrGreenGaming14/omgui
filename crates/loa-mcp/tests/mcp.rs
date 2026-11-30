@@ -1,27 +1,22 @@
-//! The client against a fake MCP server: this test binary re-run as a stdio child (when `LOA_MCP_FAKE_SERVER` is
-//! set), and the same handler behind a loopback streamable HTTP endpoint. libtest-mimic lets `main` turn into the
-//! fake server before libtest prints anything on stdout.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
+use loa_contracts::harness::McpTransport;
 use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput};
 use loa_mcp::import::{self, App, Outcome, Source};
 use loa_mcp::model::{CallToolRequestParams, ResourceContents};
-use loa_mcp::{Backoff, Event, HttpSpec, Manager, Options, Registry, ServerSpec, Status, StdioSpec, Transport, allow_all};
-use loa_settings::app::{ConfigStore, ProjectSettings};
+use loa_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
+use loa_settings::app::{ConfigStore, ProjectTools};
 use loa_util::error::Errc;
 use serde_json::json;
 
 const ROLE_ENV: &str = "LOA_MCP_FAKE_SERVER";
 #[cfg(windows)]
 const DESCENDANT_ENV: &str = "LOA_MCP_TEST_DESCENDANT_PID_FILE";
-/// Upper bound for anything a test waits on; never a synchronization sleep.
 const LIMIT: Duration = Duration::from_secs(20);
-/// A 1x1 PNG the fake's `picture` tool returns.
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf,
@@ -32,11 +27,9 @@ fn main() {
     #[cfg(windows)]
     if let Some(pid_file) = std::env::var_os(DESCENDANT_ENV) {
         if pid_file == "leaf" {
-            // A deadline leaves no permanent orphan even on a regression.
             std::thread::sleep(Duration::from_secs(60));
             return;
         }
-        // Left running on purpose: the test checks the server's job ends it.
         #[expect(clippy::zombie_processes)]
         let child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
         std::fs::write(pid_file, child.id().to_string()).unwrap();
@@ -68,13 +61,13 @@ fn manager() -> Manager {
     Manager::new(Options { backoff: Backoff { initial: Duration::from_millis(10), max: Duration::from_millis(200) }, connect_timeout: LIMIT }).unwrap()
 }
 
-fn fake_stdio() -> StdioSpec {
-    let command = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-    StdioSpec { command, env: BTreeMap::from([(ROLE_ENV.to_owned(), "1".to_owned())]), ..StdioSpec::default() }
+fn fake_stdio() -> (String, BTreeMap<String, String>) {
+    (std::env::current_exe().unwrap().to_string_lossy().into_owned(), BTreeMap::from([(ROLE_ENV.to_owned(), "1".to_owned())]))
 }
 
 fn fake_spec(name: &str) -> ServerSpec {
-    ServerSpec::new(name, Transport::Stdio(fake_stdio())).unwrap()
+    let (command, env) = fake_stdio();
+    ServerSpec::new(name, McpTransport::Stdio { command, args: Vec::new(), env }).unwrap()
 }
 
 async fn wait_status(manager: &Manager, name: &str, wanted: impl Fn(&Status) -> bool) -> Status {
@@ -112,13 +105,12 @@ async fn stdio_shutdown_kills_the_server_descendant() {
 
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("descendant.pid");
-    let mut stdio = fake_stdio();
-    stdio.env.insert(DESCENDANT_ENV.into(), pid_file.to_str().unwrap().into());
+    let (command, mut env) = fake_stdio();
+    env.insert(DESCENDANT_ENV.into(), pid_file.to_str().unwrap().into());
     let manager = manager();
-    manager.add(ServerSpec::new("tree", Transport::Stdio(stdio)).unwrap()).unwrap();
+    manager.add(ServerSpec::new("tree", McpTransport::Stdio { command, args: Vec::new(), env }).unwrap()).unwrap();
     wait_status(&manager, "tree", running).await;
     let pid = std::fs::read_to_string(pid_file).unwrap().parse::<u32>().unwrap();
-    // Keep the process handle across shutdown so a reused PID can't affect the check.
     let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid)) };
     assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle(), 0) }, WAIT_TIMEOUT);
     tokio::time::timeout(LIMIT, manager.shutdown()).await.unwrap();
@@ -128,7 +120,7 @@ async fn stdio_shutdown_kills_the_server_descendant() {
 async fn stdio_server_lists_calls_reads_and_filters() {
     let manager = manager();
     manager.add(fake_spec("fake")).unwrap();
-    manager.add(ServerSpec::new("ghost", Transport::Stdio(StdioSpec::parse("/nonexistent/loa-mcp-ghost --x").unwrap())).unwrap()).unwrap();
+    manager.add(ServerSpec::new("ghost", loa_mcp::parse_command("/nonexistent/loa-mcp-ghost --x").unwrap()).unwrap()).unwrap();
     wait_status(&manager, "fake", running).await;
     let ghost = wait_status(&manager, "ghost", |status| matches!(status, Status::Error(_))).await;
     assert!(matches!(&ghost, Status::Error(message) if message.contains("/nonexistent/loa-mcp-ghost")), "{ghost:?}");
@@ -144,7 +136,6 @@ async fn stdio_server_lists_calls_reads_and_filters() {
     let contents = manager.read_resource("fake", "file:///notes.txt").await.unwrap();
     assert!(matches!(contents.as_slice(), [ResourceContents::TextResourceContents { text, .. }] if text == "the notes"), "{contents:?}");
 
-    // A peer whose grant allows only `echo` on `fake`.
     let grant = |server: &str, tool: &str| server == "fake" && tool == "echo";
     assert_eq!(manager.tools("fake", &grant).unwrap().len(), 1);
     let view = manager.view(&grant).into_iter().find(|view| view.spec.name == "fake").unwrap();
@@ -188,12 +179,11 @@ async fn registry_saves_probes_edits_and_imports() {
     let registry = Registry::open(store.clone(), manager()).await.unwrap();
     let manager = registry.manager();
 
-    // An HTTP server is saved only once it answers with the configured headers.
     let url = fake::serve_http("secret").await;
-    let without = ServerSpec::new("web", Transport::Http(HttpSpec::new(url.clone(), []).unwrap())).unwrap();
+    let without = ServerSpec::new("web", loa_mcp::http(url.clone(), []).unwrap()).unwrap();
     assert_eq!(registry.add(without).await.unwrap_err().code, Errc::Io);
     assert!(saved().is_empty() && manager.status("web").is_none());
-    let with = ServerSpec::new("web", Transport::Http(HttpSpec::new(url, [("X-Api-Key".to_owned(), "secret".to_owned())]).unwrap())).unwrap();
+    let with = ServerSpec::new("web", loa_mcp::http(url, [("X-Api-Key".to_owned(), "secret".to_owned())]).unwrap()).unwrap();
     assert_eq!(registry.add(with).await.unwrap().len(), 6);
     wait_status(manager, "web", running).await;
     assert_eq!(call_text(manager, "web", "echo", json!({"text": "over http"})).await, "over http");
@@ -201,7 +191,7 @@ async fn registry_saves_probes_edits_and_imports() {
     registry.add(fake_spec("one")).await.unwrap();
     assert_eq!(registry.add(fake_spec("one")).await.unwrap_err().code, Errc::AlreadyExists);
     assert_eq!(registry.edit("nope", fake_spec("x")).await.unwrap_err().code, Errc::NotFound);
-    let broken = ServerSpec::new("two", Transport::Stdio(StdioSpec::parse("/nonexistent/loa-mcp-ghost").unwrap())).unwrap();
+    let broken = ServerSpec::new("two", loa_mcp::parse_command("/nonexistent/loa-mcp-ghost").unwrap()).unwrap();
     assert!(registry.edit("one", broken).await.is_err());
     assert_eq!(saved(), ["one", "web"]);
     registry.edit("one", fake_spec("two")).await.unwrap();
@@ -212,13 +202,12 @@ async fn registry_saves_probes_edits_and_imports() {
     registry.remove("two").await.unwrap();
     assert_eq!(registry.set_enabled("two", true).await.unwrap_err().code, Errc::NotFound);
 
-    // A reopened registry reads the saved servers back; imports start new servers once.
     manager.shutdown().await;
     let registry = Registry::open(store.clone(), self::manager()).await.unwrap();
     assert_eq!(registry.specs().await.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>(), ["web"]);
-    let stdio = fake_stdio();
+    let (command, env) = fake_stdio();
     let path = dir.path().join(".mcp.json");
-    std::fs::write(&path, json!({"mcpServers": {"imported": {"command": stdio.command, "env": stdio.env}}}).to_string()).unwrap();
+    std::fs::write(&path, json!({"mcpServers": {"imported": {"command": command, "env": env}}}).to_string()).unwrap();
     let files = [Source { app: App::Claude, path, project: None }];
     let report = registry.import_found(import::scan(&files).0).await.unwrap();
     assert!(matches!(report.entries[0].outcome, Outcome::Imported(_)));
@@ -226,9 +215,7 @@ async fn registry_saves_probes_edits_and_imports() {
     let again = registry.import_found(import::scan(&files).0).await.unwrap();
     assert_eq!((again.entries[0].outcome.clone(), saved().len()), (Outcome::Duplicate { existing: "imported".to_owned() }, 2));
 
-    let session = loa_mcp::session_spec(&fake_spec("fs"));
-    assert_eq!(loa_mcp::from_session_spec(&session), fake_spec("fs"));
-    let mut settings = ProjectSettings::default();
+    let mut settings = ProjectTools::default();
     settings.disabled_tools.insert("bash".into());
     settings.disabled_mcp_tools.entry("git".into()).or_default().insert("git_push".into());
     assert_eq!(loa_mcp::session_disabled_tools(&settings), ["bash", "mcp__git__git_push"]);
@@ -255,12 +242,12 @@ async fn import_fixture_table() {
     let names: Vec<_> = found.iter().map(|f| (f.name.as_str(), f.spec.is_ok())).collect();
     assert_eq!(names, [("a", true), ("b", true), ("c", false), ("d", false), ("e", false), ("f", true), ("g", true), ("h", false)]);
     let spec = |name: &str| found.iter().find(|f| f.name == name).unwrap().spec.clone().unwrap();
-    let Transport::Stdio(a) = spec("a").transport else { panic!("stdio") };
-    assert_eq!((a.args, a.env["N"].as_str()), (vec!["-v".to_owned()], "1"));
+    let McpTransport::Stdio { args, env, .. } = spec("a").transport else { panic!("stdio") };
+    assert_eq!((args, env["N"].as_str()), (vec!["-v".to_owned()], "1"));
     let (b, g) = (spec("b"), spec("g"));
     assert!(!b.enabled && !g.enabled);
-    let Transport::Http(g) = g.transport else { panic!("http") };
-    assert_eq!(g.headers["Authorization"], "Bearer t");
+    let McpTransport::Http { headers, .. } = g.transport else { panic!("http") };
+    assert_eq!(headers["Authorization"], "Bearer t");
     let report = import::plan_found(&[spec("a")], found);
     assert_eq!(report.entries[0].outcome, Outcome::Duplicate { existing: "a".into() });
     assert_eq!(report.imported().count(), 3);
@@ -330,7 +317,6 @@ async fn omp_bridge_serves_omp_tools_over_mcp() {
     client.cancel().await.unwrap();
 }
 
-/// The fake MCP server.
 mod fake {
     use super::*;
     use axum::response::IntoResponse;
@@ -401,7 +387,6 @@ mod fake {
         });
     }
 
-    /// Serves the fake on `127.0.0.1:<free port>/mcp`, refusing requests without `X-Api-Key: <key>`. Returns the url.
     pub async fn serve_http(key: &'static str) -> String {
         let service: StreamableHttpService<Fake, LocalSessionManager> =
             StreamableHttpService::new(|| Ok(Fake::default()), Arc::default(), StreamableHttpServerConfig::default());

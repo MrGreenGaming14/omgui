@@ -1,5 +1,3 @@
-# Private key material is never read by this crate: authentication goes
-# through ssh-agent only. Every loader and decoder of private keys is banned.
 disallowed-methods = [
     { path = "russh::keys::load_secret_key", reason = "private keys are never read; authenticate through ssh-agent" },
     { path = "russh::keys::decode_secret_key", reason = "private keys are never read; authenticate through ssh-agent" },

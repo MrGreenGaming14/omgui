@@ -1,6 +1,3 @@
-//! The left sidebar: machine switcher, New session, Search, Projects (the highlighted one lists its
-//! sessions), Pinned, Recents and a footer.
-
 use std::collections::BTreeSet;
 
 use iced::widget::{Column, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
@@ -10,25 +7,17 @@ use loa_contracts::session::SessionSummary;
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::text::has_terms;
 use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{label, meter};
-use crate::settings;
+use crate::kit::widgets::{label, meter, tip};
+use crate::settings::{self, peers::NodeStatus};
+use crate::shell::palette::CommandId;
 use crate::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
 
 pub const SEARCH_ID: &str = "loa-sidebar-search";
-/// Recents rows drawn at first, and added by each "Show more".
 pub const RECENTS_PAGE: usize = 50;
-/// Sessions listed under the highlighted project.
 pub const PROJECT_SESSIONS: usize = 8;
 
-/// The footer's usage meter: the used share of the tightest limit and its window.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UsageMeter {
-    pub fraction: f32,
-    pub label: String,
-}
-
-/// Which machine's sessions the sidebar lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum NodeFilter {
     #[default]
@@ -40,25 +29,13 @@ impl NodeFilter {
     pub fn matches(&self, node: &str) -> bool { if let Self::Node(key) = self { key == node } else { true } }
 }
 
-/// A machine the sidebar lists sessions of; `local` is this one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeStatus {
-    pub key: String,
-    pub name: String,
-    pub online: bool,
-    pub local: bool,
-}
-
 #[derive(Debug, Default)]
 pub struct State {
     pub pins: BTreeSet<String>,
     pub pinned_projects: BTreeSet<String>,
     query: String,
-    pub active_project: Option<String>,
-    /// `None` lists this computer.
     machine: Option<NodeFilter>,
     filter: NodeFilter,
-    /// Ids of the listed pinned and unpinned sessions, newest first.
     pinned_order: Vec<String>,
     recent_order: Vec<String>,
     recents_pages: usize,
@@ -85,27 +62,14 @@ pub enum Msg {
     AskDeleteProject(String),
 }
 
-/// The listed sessions of `ids`, as `app.sessions` has them.
 fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions.summary(id)) }
 
-/// Listed unpinned sessions, newest first.
 pub fn recents(app: &App) -> Vec<&SessionSummary> { listed(app, &app.shell.sidebar.recent_order).collect() }
 
 impl State {
     fn recents_limit(&self) -> usize { RECENTS_PAGE * (self.recents_pages + 1) }
-
-    /// The node `key`, or an offline stand-in named by its first eight characters.
-    pub fn node(&self, app: &App, key: &str) -> NodeStatus {
-        let nodes = settings::peers::nodes(app);
-        nodes.into_iter().find(|n| n.key == key).unwrap_or_else(|| NodeStatus { key: key.to_owned(), name: short(key).to_owned(), online: false, local: false })
-    }
 }
 
-fn short(key: &str) -> &str { key.char_indices().nth(8).map_or(key, |(cut, _)| &key[..cut]) }
-
-fn name_of(nodes: &[NodeStatus], key: &str) -> String { nodes.iter().find(|n| n.key == key).map_or_else(|| short(key).to_owned(), |n| n.name.clone()) }
-
-/// Pins or unpins `key` in the sidebar and in `pinned` (`pinned_projects` for a `project`): the one writer of both tables.
 pub fn save_pin(app: &mut App, project: bool, key: &str, on: bool) {
     let set = |pins: &mut BTreeSet<String>| if on { pins.insert(key.to_owned()); } else { pins.remove(key); };
     let s = &mut app.shell.sidebar;
@@ -113,7 +77,6 @@ pub fn save_pin(app: &mut App, project: bool, key: &str, on: bool) {
     app.edit_config("pins", |config| set(if project { &mut config.pinned_projects } else { &mut config.pinned }));
 }
 
-/// Rebuilds the listed orders from the sessions, pins, search, machine and the peers' nodes.
 pub fn reorder(app: &mut App) {
     let nodes = settings::peers::nodes(app);
     let s = &mut app.shell.sidebar;
@@ -121,12 +84,13 @@ pub fn reorder(app: &mut App) {
     if filter != s.filter {
         (s.filter, s.recents_pages) = (filter, 0);
     }
+    let shared: &App = app;
+    let s = &shared.shell.sidebar;
     let query = s.query.to_lowercase();
-    let terms: Vec<&str> = query.split_whitespace().collect();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
-    for summary in app.sessions.rows() {
-        let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&name_of(&nodes, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
-        if s.filter.matches(&summary.node) && terms.iter().all(|t| hay.contains(t)) {
+    for summary in shared.sessions.rows() {
+        let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&settings::peers::name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
+        if s.filter.matches(&summary.node) && has_terms(&hay, &query) {
             if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
         }
     }
@@ -134,16 +98,16 @@ pub fn reorder(app: &mut App) {
     pinned.sort_by(newest);
     recent.sort_by(newest);
     let ids = |rows: Vec<&SessionSummary>| rows.into_iter().map(|summary| summary.id.clone()).collect();
-    (s.pinned_order, s.recent_order) = (ids(pinned), ids(recent));
+    let orders = (ids(pinned), ids(recent));
+    let s = &mut app.shell.sidebar;
+    (s.pinned_order, s.recent_order) = orders;
 }
 
-/// Session ids in the sidebar's order: Pinned, then Recents, as searched.
 pub fn order(app: &App) -> Vec<String> {
     let s = &app.shell.sidebar;
     s.pinned_order.iter().chain(&s.recent_order).cloned().collect()
 }
 
-/// Shows the next (or previous) session after the highlighted one, wrapping.
 pub fn step(app: &mut App, forward: bool) -> Task<Message> {
     let order = order(app);
     if order.is_empty() {
@@ -161,7 +125,6 @@ pub fn step(app: &mut App, forward: bool) -> Task<Message> {
     open_session(app, order[index].clone())
 }
 
-/// Opens `id` as a click on its row does.
 pub fn open_session(app: &mut App, id: String) -> Task<Message> { update(app, Msg::OpenSession(id)) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -176,7 +139,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::OpenSession(id) => {
             app.shell.windows.overlay = None;
-            return if settings::peers::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::sessions::open(app, loa_bus::SessionId::from(id)) };
+            return if crate::sessions::remote::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::sessions::open(app, loa_bus::SessionId::from(id)) };
         }
         Msg::TogglePin(id) => {
             let on = !s.pins.contains(&id);
@@ -199,7 +162,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.move_menu = None;
             return settings::projects::move_session(app, id, project);
         }
-        Msg::Delete(id) if settings::peers::is_remote(&id) => {
+        Msg::Delete(id) if crate::sessions::remote::is_remote(&id) => {
             app.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
             return Task::none();
         }
@@ -216,28 +179,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Sidebar(msg)) }
 fn window(msg: Window) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
 
-/// The message opening `project`'s page.
 pub fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
 
-/// The sidebar. The highlighted project lists its sessions under its row.
 pub fn view(app: &App) -> Element<'_, Message> {
     let s = &app.shell.sidebar;
     let nodes = settings::peers::nodes(app);
     let projects = settings::projects::names(app);
     let plus = container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(sp(Sp::Xl)).style(style::fill(C::Accent, tokens().radius(RadiusRole::Pill)));
-    let new = row![plus, label("New session", T::Body, Tone::Normal).width(Fill), label("Ctrl N", T::Caption, Tone::Faint)];
+    let keys = app.shell.keymap.chord_for(&CommandId::from_static("session.new")).map(|c| label(c.label(app.shell.keymap.platform()), T::Caption, Tone::Faint));
+    let new = row![plus, label("New session", T::Body, Tone::Normal).width(Fill), keys];
     let icon = text_input::Icon { font: iced::Font::default(), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
     let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).style(style::input).padding(row_pad());
-    let top = column![machine_switcher(s, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search].spacing(sp(Sp::Xs));
+    let top = column![machine_switcher(app, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
     let active_session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
     let shown = settings::projects::shown(app).map(str::to_owned);
-    let highlighted = shown.clone().or_else(|| s.active_project.clone()).or_else(|| active_session.and_then(|a| a.project.clone()));
+    let highlighted = shown.clone().or_else(|| app.shell.workspace.project.clone()).or_else(|| active_session.and_then(|a| a.project.clone()));
     let query = s.query.to_lowercase();
-    let terms: Vec<&str> = query.split_whitespace().collect();
-    let mut visible: Vec<&String> = projects.iter().filter(|p| terms.iter().all(|t| p.to_lowercase().contains(t))).collect();
+    let mut visible: Vec<&String> = projects.iter().filter(|p| has_terms(&p.to_lowercase(), &query)).collect();
     visible.sort_by_key(|p| !s.pinned_projects.contains(*p));
     if visible.is_empty() { lists = lists.push(hint(if projects.is_empty() { "No projects yet" } else { "No match" })) }
     for project in visible {
@@ -266,7 +227,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(column![top, list, footer(app)].spacing(sp(Sp::Xs)).padding(sp(Sp::S))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
 }
 
-fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && app.sessions.running(&s.id) }
+fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && crate::sessions::busy(app, Some(&loa_bus::SessionId::from(s.id.as_str()))) }
 
 fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool) -> Column<'a, Message> {
     let s = &app.shell.sidebar;
@@ -287,19 +248,20 @@ fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &
     lists
 }
 
-fn describe(nodes: &[NodeStatus], filter: &NodeFilter) -> (String, String, bool) {
+fn describe(app: &App, nodes: &[NodeStatus], filter: &NodeFilter) -> (String, String, bool) {
     let node_label = |n: &NodeStatus| if n.local { "This computer" } else if n.online { "Peer · online" } else { "Peer · offline" };
     match filter {
         NodeFilter::All => ("All machines".into(), "Recents from every machine".into(), true),
         NodeFilter::Node(key) => match nodes.iter().find(|n| n.key == *key) {
             Some(n) => (n.name.clone(), node_label(n).into(), n.local || n.online),
-            None => (short(key).into(), "Unknown machine".into(), false),
+            None => (settings::peers::name(app, key), "Unknown machine".into(), false),
         },
     }
 }
 
-fn machine_switcher<'a>(s: &'a State, nodes: &[NodeStatus]) -> Element<'a, Message> {
-    let (name, sub, online) = describe(nodes, &s.filter);
+fn machine_switcher<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> {
+    let s = &app.shell.sidebar;
+    let (name, sub, online) = describe(app, nodes, &s.filter);
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Body) };
     let chevron = tinted(if s.machines_open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Body, Tone::Muted);
     let names = column![label(name, T::Body, Tone::Normal).font(bold), label(sub, T::Caption, Tone::Muted)].width(Fill);
@@ -310,7 +272,7 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
     let s = &app.shell.sidebar;
     let filters = std::iter::once(NodeFilter::All).chain(nodes.iter().map(|n| NodeFilter::Node(n.key.clone())));
     let rows = filters.map(|filter| {
-        let (name, sub, online) = describe(nodes, &filter);
+        let (name, sub, online) = describe(app, nodes, &filter);
         let (count, waiting) = app.sessions.rows().filter(|each| filter.matches(&each.node)).fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
@@ -337,13 +299,12 @@ fn footer(app: &App) -> Element<'_, Message> {
     column![rule::horizontal(1).style(style::rule), items.spacing(sp(Sp::Xs) / 2.0)].spacing(sp(Sp::Xs)).into()
 }
 
-/// A session row with its hover actions and, while open, its "Move to project" list.
 fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
     let shown = app.sessions.is_active(&s.id) || (app.shell.screen == Some("peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
-    let node = (sidebar.filter == NodeFilter::All).then(|| label(sidebar.node(app, &s.node).name, T::Caption, Tone::Faint));
+    let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));
     let actions = [row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone()))), row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone()))), row_action(Icon::X, own(Msg::Delete(s.id.clone())))];
     let status: Option<Element<'a, Message>> = if s.waiting {
         Some(label("Needs you", T::Caption, Tone::Warn).into())
@@ -386,6 +347,5 @@ fn footer_item<'a>(glyph: Icon, text: &'a str, trailing: Option<Element<'a, Mess
 fn header_row(text: &str) -> Element<'_, Message> { container(label(text, T::Caption, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left]).top(sp(Sp::M))).into() }
 fn hint(text: &str) -> Element<'_, Message> { container(label(text, T::Label, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left])).into() }
 fn running_indicator<'a>() -> Element<'a, Message> {
-    let tip = container(label("Running", T::Caption, Tone::Normal)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::container(Surface::Tooltip));
-    tooltip(tinted(Icon::LoaderCircle, T::Caption, Tone::Accent), tip, tooltip::Position::Bottom).into()
+    tip(tinted(Icon::LoaderCircle, T::Caption, Tone::Accent), "Running", tooltip::Position::Bottom)
 }

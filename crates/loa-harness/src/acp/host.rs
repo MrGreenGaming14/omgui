@@ -1,5 +1,3 @@
-//! The client methods agents call: `fs/*` and `terminal/*`, confined to the session cwd.
-
 use crate::kit::RpcError;
 use crate::kit::proc::TailBuffer;
 use loa_util::LockExt;
@@ -15,17 +13,14 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{oneshot, watch};
 
-const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
-const INTERNAL: i64 = -32603;
+use crate::kit::jsonrpc::{INTERNAL, INVALID_PARAMS, METHOD_NOT_FOUND};
+
 const RESOURCE_NOT_FOUND: i64 = -32002;
 
 #[derive(Deserialize)]
 struct ReadRequest {
     path: String,
-    /// 1-based first line.
     line: Option<u32>,
-    /// Number of lines.
     limit: Option<u32>,
 }
 
@@ -74,9 +69,7 @@ fn params<T: DeserializeOwned>(params: Json) -> Result<T, RpcError> {
     serde_json::from_value(params).map_err(|e| fail(INVALID_PARAMS, e.to_string()))
 }
 
-/// One session's files and terminals.
 pub struct Host {
-    /// The session cwd, canonical.
     root: PathBuf,
     terminals: Mutex<HashMap<String, Arc<Terminal>>>,
     next: AtomicU64,
@@ -105,7 +98,6 @@ impl Host {
         &self.root
     }
 
-    /// `path` (absolute, or relative to the root) inside the root; `..`, and symlinks that lead out, are refused.
     pub fn resolve(&self, path: &str) -> io::Result<PathBuf> {
         let path = Path::new(path);
         let rel = match path.strip_prefix(&self.root) {
@@ -118,7 +110,6 @@ impl Host {
         loa_util::fs::confine(&self.root, rel)
     }
 
-    /// Serves one request of `method`.
     pub async fn serve(&self, method: &str, request: Json) -> Result<Json, RpcError> {
         match method {
             "fs/read_text_file" => {
@@ -150,7 +141,6 @@ impl Host {
                 let status = exit.wait_for(Option::is_some).await.map_err(|_| RpcError::Closed)?.clone();
                 Ok(status.unwrap_or(Json::Null))
             }
-            // `kill` keeps the terminal so its output stays readable; `release` forgets it.
             "terminal/kill" => self.terminal(params(request)?).map(|t| t.kill()).map(|()| json!({})),
             "terminal/release" => {
                 let TerminalRef { terminal_id } = params(request)?;
@@ -168,20 +158,13 @@ impl Host {
             None => self.root.clone(),
         };
         let env = request.env.unwrap_or_default();
-        // The command is looked up on the PATH it runs with; the last entry wins, as in `envs`.
-        let path_var = env.iter().rev().find(|var| loa_util::exec::is_path_var(&var.name)).map(|var| std::ffi::OsStr::new(&var.value));
-        let mut command = tokio::process::Command::new(loa_util::exec::resolve_in(Path::new(&request.command), path_var));
+        let mut command = loa_util::exec::command_with_env(Path::new(&request.command), env.iter().map(|var| (var.name.as_str(), var.value.as_str())));
         command.args(request.args.unwrap_or_default()).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        command.envs(env.into_iter().map(|var| (var.name, var.value)));
         let start_failed = |e| fail(INTERNAL, format!("can't run `{}`: {e}", request.command));
-        // Windows: a job object, so a kill also ends what the command spawned.
         #[cfg(windows)]
         let (mut child, stdout, stderr) = {
-            use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
-            use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
-            let mut command = CommandWrap::from(command);
-            // `JobObject` sets the creation flags itself; `CreationFlags` is how ours survive it.
-            command.wrap(KillOnDrop).wrap(JobObject).wrap(CreationFlags(PROCESS_CREATION_FLAGS(loa_util::exec::CREATE_NO_WINDOW)));
+            let mut command = process_wrap::tokio::CommandWrap::from(command);
+            loa_util::exec::job_tree(&mut command);
             let mut child = command.spawn().map_err(start_failed)?;
             let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
             (child, stdout, stderr)
@@ -198,7 +181,6 @@ impl Host {
         let (exit_tx, exit) = watch::channel(None);
         let (kill, killed) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            // Windows: the job's own wait would also wait for background helpers, so wait for the command itself and end the job after.
             #[cfg(windows)]
             let status = {
                 let status = tokio::select! {
@@ -213,7 +195,6 @@ impl Host {
             };
             #[cfg(not(windows))]
             let status = crate::kit::proc::reap(child, Some(killed)).await;
-            // Publish the exit only once all output is in.
             for reader in readers.into_iter().flatten() {
                 let _ = reader.await;
             }
@@ -228,7 +209,6 @@ impl Host {
         self.terminals.locked().get(&terminal_id).cloned().ok_or_else(|| unknown(&terminal_id))
     }
 
-    /// Kills every command; the session is gone.
     pub fn release_all(&self) {
         self.terminals.locked().drain().for_each(|(_, terminal)| terminal.kill());
     }

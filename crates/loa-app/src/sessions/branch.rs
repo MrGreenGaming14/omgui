@@ -1,5 +1,3 @@
-//! Branching a session into a new one: fork, rewind and compaction share one spawn.
-
 use std::sync::Arc;
 
 use iced::Task;
@@ -10,19 +8,10 @@ use loa_core::{Dom, Draft, NodeId, PatchSink, attr};
 use loa_session::Compaction;
 use loa_session::library::Library;
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, fallible};
 use crate::commands::Command;
 use super::{Spawn, SpawnStart};
 
-/// Model or omp role of the compaction summary.
-const SMALL_MODEL: &str = "@smol";
-
-#[derive(Clone, Debug)]
-pub enum Msg {
-    Done(Result<(), String>),
-}
-
-/// A branch being started: a fork or rewind shows the Session tree tab once active, a compacted successor replaces its source.
 pub enum Branching { Tree, Compacts(SessionId) }
 
 pub const COMMANDS: &[Command] = &[
@@ -31,14 +20,13 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.compact", "Compact session", "Session", compact).session(),
 ];
 
-/// How a new session branches off its source.
 enum Branch {
     Fork(Dom),
     Rewind { current: Dom, target: Dom },
     Compact { running: Arc<dyn HarnessSession>, source: Dom, writer: Arc<SessionWriter>, small: loa_projects::Summarizers, instructions: Option<String> },
 }
 
-fn title_of(dom: &Dom) -> String { SessionSummary::from_dom(dom, false).map_or_else(|| "session".to_owned(), |s| s.title) }
+fn title_of(dom: &Dom) -> String { SessionSummary::from_dom(dom).map_or_else(|| "session".to_owned(), |s| s.title) }
 
 impl Branch {
     fn verb(&self) -> &'static str {
@@ -70,36 +58,25 @@ impl Branch {
             Branch::Fork(target) => loa_session::fork(adapter, library, target, config).await.map_err(text),
             Branch::Rewind { current, target } => loa_session::rewind(adapter, library, current, target, config).await.map_err(text),
             Branch::Compact { running, source, writer, small, instructions } => {
-                let request = Compaction { running: running.as_ref(), source, source_sink: writer.as_ref() as &dyn PatchSink, next: config, smol_model: SMALL_MODEL, instructions: instructions.as_deref() };
-                let compacted = loa_session::compact(adapter, library, &small(Some(SMALL_MODEL)).0, request).await.map_err(text)?;
+                let request = Compaction { running: running.as_ref(), source, source_sink: writer.as_ref() as &dyn PatchSink, next: config, smol_model: super::SMALL_MODEL, instructions: instructions.as_deref() };
+                let compacted = loa_session::compact(adapter, library, &small(Some(super::SMALL_MODEL)).0, request).await.map_err(text)?;
                 compacted.ok_or_else(|| "the harness compacted the session itself".to_owned())
             }
         }
     }
 }
 
-pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let Msg::Done(result) = msg;
-    if let Err(error) = result {
-        app.notify(error);
-    }
-    Task::none()
-}
-
-/// A compacted successor replaces its source once active; a fork or rewind shows the Session tree tab.
 pub(super) fn activated(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some((_, branching)) = app.sessions.branching.take_if(|(new, _)| new == id) else { return Task::none() };
     match branching {
         Branching::Tree => crate::shell::reveal_tab(app, "session"),
         Branching::Compacts(old) => {
-            // The compacted session's harness already stopped: closing must not stop it again.
             if let Some(session) = app.sessions.get_mut(old.as_str()) { session.harness = None }
             super::replace(app, old.as_str(), Some(id.clone()), false)
         }
     }
 }
 
-/// Starts the session `branch` makes of session `source`; it becomes the active one.
 fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
     let verb = branch.verb();
     let Some(harness) = branch.harness() else {
@@ -135,7 +112,6 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
     super::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None })
 }
 
-/// Titles the new session `id`.
 fn name(library: &Library, id: &str, title: &str) -> Result<(), String> {
     let live = library.live(id).ok_or_else(|| format!("session {id} isn't open"))?;
     let root = live.writer.with_dom(|dom| dom.root().map(|root| root.id)).ok_or_else(|| format!("session {id} has no root"))?;
@@ -147,7 +123,7 @@ fn fork_active(app: &mut App) -> Task<Message> {
         app.notify("Open a session to fork it");
         return Task::none();
     };
-    match app.services.library.load(&id) {
+    match app.services.library.load(&id).map(Arc::unwrap_or_clone) {
         Ok(target) => spawn(app, &id, Branch::Fork(target)),
         Err(error) => notice(app, format!("Can't fork this session: {error}")),
     }
@@ -158,7 +134,6 @@ fn notice(app: &mut App, text: String) -> Task<Message> {
     Task::none()
 }
 
-/// Forks session `id` through turn `turn`.
 pub fn fork_at(app: &mut App, id: &str, turn: NodeId) -> Task<Message> {
     match app.services.library.through_turn(id, turn) {
         Ok(target) => spawn(app, id, Branch::Fork(target)),
@@ -166,27 +141,24 @@ pub fn fork_at(app: &mut App, id: &str, turn: NodeId) -> Task<Message> {
     }
 }
 
-/// Rewinds session `session` to before the turn holding `node`.
 pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message> {
     let (id, library) = (session.as_str(), Arc::clone(&app.services.library));
-    match library.load(id).and_then(|current| Ok(Branch::Rewind { target: library.before_turn(id, node)?, current })) {
+    match library.load(id).and_then(|current| Ok(Branch::Rewind { target: library.before_turn(id, node)?, current: Arc::unwrap_or_clone(current) })) {
         Ok(branch) => spawn(app, id, branch),
         Err(error) => notice(app, format!("Can't rewind this session: {error}")),
     }
 }
 
-/// Compacts the active session: natively when its harness can, else into a summarized new session.
 fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let instructions = (!instructions.is_empty()).then(|| instructions.to_owned());
     let Some(session) = app.sessions.active() else { return notice(app, "Open a session to compact it".to_owned()) };
     let Some(running) = session.harness.clone() else { return notice(app, "Compaction needs the session running: send a message to resume it first".to_owned()) };
     if session.turn_busy() { return notice(app, "Wait for the turn to end before compacting".to_owned()) }
-    if app.services.harnesses.adapter(running.harness()).is_some_and(|a| a.capabilities().has(Feature::Compaction)) {
+    if app.services.harnesses.has(running.harness(), Feature::Compaction) {
         app.notify("Compacting…");
-        return Task::perform(async move { running.compact(instructions).await.map_err(|e| e.msg) }, |r| Message::Sessions(super::Msg::Branch(Msg::Done(r))));
+        return fallible(async move { running.compact(instructions).await });
     }
-    // Tests never make model calls; omp runs the small model.
-    if cfg!(test) || loa_util::exec::which("omp").is_none() {
+    if !super::small_model_available() {
         return notice(app, "Compaction needs a small model call through omp, and omp isn't installed".to_owned());
     }
     let Some(writer) = session.writer.clone() else { return Task::none() };

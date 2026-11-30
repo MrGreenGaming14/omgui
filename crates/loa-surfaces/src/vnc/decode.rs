@@ -1,15 +1,11 @@
-//! RFB rectangle decoding: a pixel encoding reads one rectangle into a scratch picture its size, which the
-//! caller blits into the framebuffer.
-
 use crate::pixels::RgbaImage;
-use crate::vnc::protocol;
+use crate::protocol;
 use crate::vnc::proto::BPP;
 use flate2::{Decompress, FlushDecompress, Status};
 use loa_contracts::surface::Rect;
 use loa_util::error::Result;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// Upper bound for one ZRLE rectangle's compressed data.
 const MAX_ZRLE: u32 = 64 << 20;
 
 const RAW: i32 = 0;
@@ -17,24 +13,17 @@ const COPY_RECT: i32 = 1;
 const ZRLE: i32 = 16;
 const DESKTOP_SIZE: i32 = -223;
 
-/// The encodings the client asks for, best first. Every RFB server speaks Raw; without the cursor pseudo-encoding
-/// the server draws the pointer.
 pub(crate) const ENCODINGS: [i32; 4] = [COPY_RECT, ZRLE, RAW, DESKTOP_SIZE];
 
 pub(crate) type Reader<'a> = dyn AsyncRead + Unpin + Send + 'a;
 
-/// What a decoded rectangle does to the framebuffer.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
-    /// The scratch picture holds the rectangle's pixels.
     Blit,
-    /// Copy the rectangle's area from `(x, y)`.
     Copy { x: u32, y: u32 },
-    /// The desktop is now the rectangle's size.
     Resize,
 }
 
-/// One connection's decoding state: the ZRLE zlib stream and the scratch picture.
 pub(crate) struct Decoders {
     inflate: Decompress,
     zbuf: Vec<u8>,
@@ -47,7 +36,6 @@ impl Decoders {
         Self { inflate: Decompress::new(true), zbuf: Vec::new(), zout: Vec::new(), scratch: RgbaImage::default() }
     }
 
-    /// Decodes rectangle `r` of `encoding` from `rd`.
     pub async fn decode(&mut self, encoding: i32, r: Rect, rd: &mut Reader<'_>) -> Result<Update> {
         let out = &mut self.scratch;
         match encoding {
@@ -57,7 +45,6 @@ impl Decoders {
             }
             COPY_RECT => return Ok(Update::Copy { x: u32::from(rd.read_u16().await?), y: u32::from(rd.read_u16().await?) }),
             ZRLE => {
-                // Zlib compressed 64x64 tiles of CPIXELs (`R G B`); one zlib stream per connection.
                 let len = rd.read_u32().await?;
                 if len > MAX_ZRLE {
                     return Err(protocol(format!("ZRLE rectangle of {len} bytes")));
@@ -82,7 +69,6 @@ fn reset(out: &mut RgbaImage, r: Rect) {
     out.data.resize(r.width as usize * r.height as usize * BPP, 0);
 }
 
-/// Reads wire pixels (`R G B X`) into `buf` as opaque RGBA.
 async fn read_opaque(rd: &mut Reader<'_>, buf: &mut [u8]) -> Result<()> {
     rd.read_exact(buf).await?;
     for px in buf.as_chunks_mut::<BPP>().0 {
@@ -91,7 +77,6 @@ async fn read_opaque(rd: &mut Reader<'_>, buf: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// Reads a rectangle as four u16 fields.
 pub(crate) async fn read_rect<R: AsyncRead + Unpin + ?Sized>(rd: &mut R) -> Result<Rect> {
     let mut f = [0u32; 4];
     for v in &mut f {
@@ -100,7 +85,6 @@ pub(crate) async fn read_rect<R: AsyncRead + Unpin + ?Sized>(rd: &mut R) -> Resu
     Ok(Rect { x: f[0], y: f[1], width: f[2], height: f[3] })
 }
 
-/// Reads and discards `len` bytes.
 pub(crate) async fn skip<R: AsyncRead + Unpin + ?Sized>(rd: &mut R, len: u64) -> Result<()> {
     let copied = tokio::io::copy(&mut rd.take(len), &mut tokio::io::sink()).await?;
     if copied < len {
@@ -109,7 +93,6 @@ pub(crate) async fn skip<R: AsyncRead + Unpin + ?Sized>(rd: &mut R, len: u64) ->
     Ok(())
 }
 
-/// Inflates all of `input` (one sync flushed chunk of the stream) into `out`.
 fn inflate(z: &mut Decompress, input: &[u8], out: &mut Vec<u8>) -> Result<()> {
     out.clear();
     let mut consumed = 0;
@@ -130,7 +113,6 @@ fn inflate(z: &mut Decompress, input: &[u8], out: &mut Vec<u8>) -> Result<()> {
     }
 }
 
-/// Bounds checked reader over inflated ZRLE data.
 struct TileData<'a>(&'a [u8]);
 
 impl<'a> TileData<'a> {
@@ -152,7 +134,6 @@ impl<'a> TileData<'a> {
         Ok([p[0], p[1], p[2], 255])
     }
 
-    /// A run length: bytes summed until one is not 255, plus one.
     fn run(&mut self) -> Result<usize> {
         let mut len = 1;
         loop {
@@ -172,7 +153,6 @@ impl<'a> TileData<'a> {
     }
 }
 
-/// Decodes the inflated tiles of one ZRLE rectangle into `out`.
 fn decode_zrle_tiles(data: &[u8], out: &mut RgbaImage) -> Result<()> {
     let (width, height) = (out.width, out.height);
     let mut rd = TileData(data);

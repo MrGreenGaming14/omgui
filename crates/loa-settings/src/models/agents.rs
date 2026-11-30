@@ -1,7 +1,3 @@
-//! omp agent files: Markdown with a YAML frontmatter and the system prompt as body, in `<agent_dir>/agents/`
-//! (user) or `<project>/.omp/agents/` (project); `<name>.md.disabled` is disabled. Unknown keys, order and
-//! comments survive an edit, and an unedited file is written back byte for byte.
-
 use std::path::{Path, PathBuf};
 
 use loa_util::error::{Context, Errc, Error, Result, fail};
@@ -13,7 +9,6 @@ use super::yaml::{Yaml, YamlDocument, ystr, ystrs};
 
 const MAX_NAME_LEN: usize = 64;
 
-/// The `model` key: one model or role alias, or a fallback chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelSpec {
     One(String),
@@ -29,20 +24,16 @@ impl ModelSpec {
     }
 }
 
-/// A parsed agent file.
 #[derive(Debug, Clone)]
 pub struct AgentDefinition {
-    /// The `---` lines, with their line endings.
     open: String,
     close: String,
     crlf: bool,
-    /// Frontmatter with LF line endings.
     front: YamlDocument,
     body: String,
 }
 
 impl AgentDefinition {
-    /// A blank agent with only `name` and `description`.
     pub fn new(name: &str, description: &str) -> Result<Self> {
         let front = YamlDocument::parse("", "agent")?;
         let mut def = Self { open: "---\n".into(), close: "---\n".into(), crlf: false, front, body: String::new() };
@@ -54,7 +45,6 @@ impl AgentDefinition {
     pub fn name(&self) -> &str { self.str_key("name").unwrap_or("") }
     pub fn description(&self) -> &str { self.str_key("description").unwrap_or("") }
     pub fn thinking_level(&self) -> Option<&str> { self.str_key("thinkingLevel") }
-    /// `None` when absent (omp's default tools).
     pub fn tools(&self) -> Option<Vec<String>> { self.list_key("tools") }
     pub fn spawns(&self) -> Option<Vec<String>> { self.list_key("spawns") }
     pub fn body(&self) -> &str { &self.body }
@@ -80,7 +70,6 @@ impl AgentDefinition {
         }))
     }
 
-    /// The file text; the parsed input when nothing was edited.
     pub fn to_text(&self) -> String {
         let front = self.front.text();
         let front = if self.crlf { front.replace('\n', "\r\n") } else { front.to_owned() };
@@ -100,8 +89,15 @@ impl AgentDefinition {
     }
 }
 
-/// Parses an agent file.
-pub fn parse(text: &str) -> Result<AgentDefinition> {
+pub struct FrontMatter<'a> {
+    pub open: &'a str,
+    pub close: &'a str,
+    pub crlf: bool,
+    pub front: String,
+    pub body: &'a str,
+}
+
+pub fn split_front_matter(text: &str) -> Result<FrontMatter<'_>> {
     let mut lines = text.split_inclusive('\n');
     let Some(open) = lines.next().filter(|l| l.trim_end() == "---") else {
         return fail(Errc::Parse, "agent file: the first line must be `---`");
@@ -120,18 +116,21 @@ pub fn parse(text: &str) -> Result<AgentDefinition> {
         return fail(Errc::Parse, "agent file: the frontmatter is not closed by a `---` line");
     };
     let front = if crlf { front.replace("\r\n", "\n") } else { front };
-    let front = YamlDocument::parse(&front, "agent frontmatter")?;
-    Ok(AgentDefinition { open: open.to_owned(), close: close.to_owned(), crlf, front, body: text[offset..].to_owned() })
+    Ok(FrontMatter { open, close, crlf, front, body: &text[offset..] })
 }
 
-/// Where an agent file was found.
+pub fn parse(text: &str) -> Result<AgentDefinition> {
+    let FrontMatter { open, close, crlf, front, body } = split_front_matter(text)?;
+    let front = YamlDocument::parse(&front, "agent frontmatter")?;
+    Ok(AgentDefinition { open: open.to_owned(), close: close.to_owned(), crlf, front, body: body.to_owned() })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSource {
     User,
     Project,
 }
 
-/// An agent file on disk.
 #[derive(Debug, Clone)]
 pub struct AgentFile {
     pub definition: AgentDefinition,
@@ -140,7 +139,6 @@ pub struct AgentFile {
     pub enabled: bool,
 }
 
-/// The user's and, when given, the project's agents sorted by name, and the files that fail to read or parse.
 pub fn list(agent_dir: &Path, project: Option<&Path>) -> (Vec<AgentFile>, Vec<(PathBuf, Error)>) {
     let (mut files, mut broken) = (Vec::new(), Vec::new());
     let dirs = [(agent_dir.join("agents"), AgentSource::User)].into_iter().chain(project.map(|p| (p.join(".omp").join("agents"), AgentSource::Project)));
@@ -170,7 +168,6 @@ pub fn list(agent_dir: &Path, project: Option<&Path>) -> (Vec<AgentFile>, Vec<(P
     (files, broken)
 }
 
-/// A problem with one field of an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldError {
     pub field: &'static str,
@@ -187,7 +184,6 @@ fn name_problem(name: &str) -> Option<String> {
     }
 }
 
-/// Checks an agent; tool and agent names only against non-empty lists.
 pub fn validate(def: &AgentDefinition, known_tools: &[String], known_agents: &[String]) -> Vec<FieldError> {
     let mut errors = Vec::new();
     let mut push = |field: &'static str, message: String| errors.push(FieldError { field, message });
@@ -217,7 +213,6 @@ pub fn validate(def: &AgentDefinition, known_tools: &[String], known_agents: &[S
     errors
 }
 
-/// Whether [`write`] may replace an existing agent file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overwrite {
     No,
@@ -237,7 +232,6 @@ fn refuse_existing(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes `<dir>/<name>.md` atomically; [`Overwrite::No`] refuses an existing file or `.md.disabled` twin.
 pub fn write(dir: &Path, def: &AgentDefinition, overwrite: Overwrite) -> Result<PathBuf> {
     if let Some(problem) = name_problem(def.name()) {
         return Err(invalid("name", problem));
@@ -251,7 +245,6 @@ pub fn write(dir: &Path, def: &AgentDefinition, overwrite: Overwrite) -> Result<
     Ok(path)
 }
 
-/// Renames `.md` ⇄ `.md.disabled`; returns the new path, or `path` when already in that state.
 pub fn set_enabled(path: &Path, enabled: bool) -> Result<PathBuf> {
     let name = path.to_string_lossy();
     let target = match name.strip_suffix(".disabled") {

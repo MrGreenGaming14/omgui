@@ -1,6 +1,3 @@
-//! The Session tree tab: the active session's fork family from the `parent_session` / `forked_at` links and
-//! the sessions' turn rows (read off the UI thread by `sessions`), forks under the turn they started after.
-
 use std::collections::{HashMap, HashSet};
 
 use iced::font::{self, Font};
@@ -17,19 +14,15 @@ use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as 
 use crate::kit::widgets::{icon_button, label, text_button};
 use crate::sessions::{self, Change};
 
-/// Every `usize` is an index into the layout.
 #[derive(Clone, Debug)]
 pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize) }
 
-/// A family member: id, parent, fork sequence, title, turns as (node, seq, first line).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Info { id: String, parent: Option<String>, forked_at: Option<u64>, title: String, turns: Vec<(NodeId, u64, String)> }
 
-/// A layout row as indices into the family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot { Session(usize), ForkPoint { session: usize, seq: u64, turn: Option<usize> }, Turn { session: usize, turn: usize } }
 
-/// `loading`: a turn read is in flight.
 #[derive(Default)]
 pub struct State {
     loading: bool, family: Vec<Info>, current: Option<usize>, on_path: Vec<bool>,
@@ -80,13 +73,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
-/// The turn read finished.
 pub fn turns_read(app: &mut App) -> Task<Message> {
     app.tree.loading = false;
     refresh(app)
 }
 
-/// Rebuilds the tab for the active session's family; asks `sessions` for the turn rows it lacks.
 pub fn refresh(app: &mut App) -> Task<Message> {
     let Some(current) = app.sessions.active.as_ref().map(ToString::to_string) else {
         app.tree.set_family(Vec::new(), "");
@@ -99,7 +90,6 @@ pub fn refresh(app: &mut App) -> Task<Message> {
         let forked_at = root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|seq| u64::try_from(seq).ok());
         links.insert(id.as_str(), (root.and_then(|r| r.str_attr(attr::PARENT_SESSION)), forked_at));
     }
-    // The family's root: the oldest ancestor still stored.
     let mut top = current.as_str();
     let mut seen = HashSet::from([top]);
     while let Some(parent) = links.get(top).and_then(|l| l.0) {
@@ -122,7 +112,7 @@ pub fn refresh(app: &mut App) -> Task<Message> {
         let (parent, forked_at) = links.get(id).copied().unwrap_or_default();
         let turns = if id == current || children.contains_key(id) {
             let read = match s.get(id).filter(|session| session.is_local()) {
-                Some(open) => open.turns.as_ref().map(|seqs| seqs.iter().filter(|(n, _)| open.dom.contains(*n)).map(|&(n, seq)| (n, seq, sessions::first_line(&open.dom, n))).collect()),
+                Some(open) => open.turns.as_ref().map(|seqs| seqs.iter().filter(|(n, _)| open.dom.contains(*n)).map(|&(n, seq)| (n, seq, loa_contracts::session::turn_prompt(&open.dom, n).unwrap_or_default())).collect()),
                 None => s.stored.get(id).and_then(|row| row.turns.clone()),
             };
             read.unwrap_or_else(|| {
@@ -142,7 +132,6 @@ pub fn refresh(app: &mut App) -> Task<Message> {
 }
 
 impl State {
-    /// Replaces the family; `current` is the session open in the chat. Cycles become roots.
     fn set_family(&mut self, sessions: Vec<Info>, current: &str) {
         let n = sessions.len();
         let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(n);
@@ -150,7 +139,6 @@ impl State {
             by_id.entry(&s.id).or_insert(i);
         }
         let declared: Vec<_> = sessions.iter().map(|s| s.parent.as_deref().and_then(|p| by_id.get(p).copied())).collect();
-        // A session whose ancestry continues after more steps than there are sessions reaches a cycle.
         let parent: Vec<_> = (0..n).map(|i| if (0..=n).try_fold(i, |at, _| declared[at]).is_some() { None } else { declared[i] }).collect();
         let mut children = vec![Vec::new(); n];
         (0..n).for_each(|i| if let Some(p) = parent[i] { children[p].push(i) });
@@ -179,8 +167,6 @@ impl State {
     }
 }
 
-/// Appends the rows of `session` and its subtree: the current session lists every turn with its fork point
-/// after it (forks before the first turn first); others only fork points.
 fn emit(sessions: &[Info], children: &[Vec<usize>], current: Option<usize>, session: usize, depth: u16, out: &mut Vec<(u16, Slot)>) {
     out.push((depth, Slot::Session(session)));
     let turns = &sessions[session].turns;
@@ -228,7 +214,6 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
             Slot::Session(s) => {
                 let info = &t.family[s];
                 let current = t.current == Some(s);
-                // The layout row after a session is deeper exactly when it has a subtree.
                 let chevron = match (t.layout.get(i + 1).is_some_and(|&(d, _)| d > depth), t.collapsed.contains(&info.id)) {
                     (false, _) => space().width(indent).into(),
                     (true, true) => icon_button(Icon::ChevronRight, "Expand", Some(own(Msg::Toggle(i)))),

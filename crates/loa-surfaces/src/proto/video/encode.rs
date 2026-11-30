@@ -1,7 +1,5 @@
-//! RGBA pictures to H.264/HEVC access units: the [`VideoEncoder`] port, the
-//! software H.264 encoder and [`LiveEncoder`].
-
 use super::{ffmpeg, video_error};
+use crate::pixels::{self, MAX_EDGE};
 use loa_util::error::Result;
 use bytes::Bytes;
 use loa_contracts::surface::{Encoding, Frame, Rect};
@@ -9,9 +7,7 @@ use rusty_h264::{Encoder, EncoderConfig, YuvPlanes};
 use std::ops::RangeInclusive;
 
 pub(crate) const FPS: u32 = 60;
-/// Frames between periodic keyframes; requested keyframes come on top.
 pub(crate) const KEYFRAME_INTERVAL: u32 = 600;
-/// Constant quantizer, 0 (best) to 51.
 pub(crate) const QP: u8 = 26;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -36,16 +32,11 @@ impl Codec {
     }
 }
 
-/// What a codec's NAL unit types mean.
 pub(crate) struct Nal {
-    /// The codec's name in ffmpeg.
     pub name: &'static str,
-    /// Right shift and mask of the type in a NAL unit's first byte.
     shift: u8,
     mask: u8,
-    /// Access unit delimiter.
     pub aud: u8,
-    /// IDR (H.264) or IRAP (HEVC) slices.
     keyframe: RangeInclusive<u8>,
     picture: RangeInclusive<u8>,
     parameter_sets: &'static [u8],
@@ -77,7 +68,6 @@ impl Accel {
     }
 }
 
-/// e.g. `ffmpeg h264_vaapi` or `rusty_h264`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncoderInfo {
     pub name: String,
@@ -86,32 +76,29 @@ pub struct EncoderInfo {
 }
 
 pub(crate) fn check_video_size(width: u32, height: u32) -> Result<()> {
-    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) || width > 8192 || height > 8192 {
-        return Err(video_error(format!("{width}x{height}: 4:2:0 video needs an even, nonzero size up to 8192")));
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) || width > MAX_EDGE || height > MAX_EDGE {
+        return Err(video_error(format!("{width}x{height}: 4:2:0 video needs an even, nonzero size up to {MAX_EDGE}")));
     }
     Ok(())
 }
 
 pub(crate) fn check_picture(rgba: &[u8], width: u32, height: u32) -> Result<()> {
-    if rgba.len() != width as usize * height as usize * 4 {
+    if pixels::rgba_len(width, height) != Some(rgba.len()) {
         return Err(video_error(format!("{} bytes for a {width}x{height} picture", rgba.len())));
     }
     Ok(())
 }
 
-/// One coded picture: an Annex B access unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessUnit {
     pub data: Bytes,
     pub keyframe: bool,
 }
 
-/// The encoder port: RGBA in, one access unit per picture out, no B-frames.
 pub trait VideoEncoder: Send {
     fn encode(&mut self, rgba: &[u8], keyframe: bool) -> Result<AccessUnit>;
 }
 
-/// Codes pictures into frames, skipping unchanged ones.
 pub struct LiveEncoder {
     size: (u32, u32),
     codec: Codec,
@@ -133,7 +120,6 @@ impl LiveEncoder {
         self.keyframe_pending = true;
     }
 
-    /// `None` when nothing changed. The caller numbers the frames.
     pub fn encode(&mut self, rgba: &[u8], input_seq: u64, captured_us: u64) -> Result<Option<Frame>> {
         let (width, height) = self.size;
         check_picture(rgba, width, height)?;
@@ -158,7 +144,6 @@ impl LiveEncoder {
     }
 }
 
-/// `error` says why the encoder can't code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeResult {
     pub info: EncoderInfo,
@@ -171,14 +156,12 @@ impl ProbeResult {
     }
 }
 
-/// Every encoder this machine could use; software always comes last.
 pub fn probe(ffmpeg: Option<&ffmpeg::FfmpegConfig>) -> Vec<ProbeResult> {
     let mut found = ffmpeg.map(ffmpeg::probe).unwrap_or_default();
     found.push(ProbeResult { info: software_info(), error: None });
     found
 }
 
-/// Start codes of an Annex B buffer: where each code starts and where its NAL unit starts.
 pub(crate) fn start_codes(stream: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut from = 0;
     std::iter::from_fn(move || {
@@ -216,7 +199,6 @@ pub fn software_info() -> EncoderInfo {
     EncoderInfo { name: "rusty_h264".into(), codec: Codec::H264, accel: Accel::Software }
 }
 
-/// In-process Constrained Baseline H.264 for when no hardware encoder works.
 pub struct SoftwareH264 {
     encoder: Encoder,
     width: usize,
@@ -229,14 +211,12 @@ impl SoftwareH264 {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         check_video_size(width, height)?;
         let (width, height) = (width as usize, height as usize);
-        // Low latency: CAVLC, no B-frames, no lookahead, one reference.
         let mut config = EncoderConfig::baseline(width, height);
         config.gop_size = KEYFRAME_INTERVAL;
         config.min_keyint = 1;
         config.qp = QP;
         config.bitrate = 0;
         config.framerate = FPS as f32;
-        // Smallest level whose frame size limit (in macroblocks) fits.
         config.level_idc = match width.div_ceil(16) * height.div_ceil(16) {
             0..=1620 => 30,
             1621..=3600 => 31,
@@ -248,7 +228,6 @@ impl SoftwareH264 {
         let encoder = Encoder::new(config).map_err(|e| video_error(e.to_string()))?;
         let luma = width * height;
         let planes = [vec![0; luma], vec![0; luma / 4], vec![0; luma / 4]];
-        // An IDR at low QP can approach the raw 4:2:0 size.
         Ok(Self { encoder, width, height, planes, out: vec![0; luma * 3 / 2 + 4096] })
     }
 }
@@ -269,7 +248,6 @@ impl VideoEncoder for SoftwareH264 {
     }
 }
 
-/// Tightly packed RGBA to I420 (BT.601, limited range); even sizes only.
 fn rgba_to_i420(rgba: &[u8], width: usize, height: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     for (px, out) in rgba.as_chunks::<4>().0.iter().zip(y.iter_mut()) {
         let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));

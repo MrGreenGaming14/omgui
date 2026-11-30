@@ -1,10 +1,8 @@
-//! The `<digest>` element (at most one under the `<session>`), its prompt and answer, and debounced rebuilds.
-
 use crate::Summarizers;
 use crate::sessions::{LiveSessions, blocking, is_excluded, session_project};
 use crate::settings::FileSettingsStore;
-use loa_core::{CallStatus, DecisionStatus, Dom, Draft, ElementKind as K, MessageKind, Node, NodeId, Role, TodoState, Value, attr};
-use loa_settings::projects::{DigestContent, DigestState, FileNote};
+use loa_core::{CallStatus, Dom, Draft, ElementKind as K, Node, NodeId, Role, TodoState, Value, attr};
+use crate::model::{DigestContent, DigestState, FileNote};
 use loa_util::error::{Errc, Error, Result};
 use loa_util::text::clip;
 use std::collections::BTreeMap;
@@ -13,7 +11,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-/// Extension attribute: patches the digest's own write committed (old removed, new inserted).
 const OWN_PATCHES: &str = "x-own_patches";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +39,6 @@ pub(crate) fn digest_of(dom: &Dom) -> Option<Digest> {
         open_items: list(attr::OPEN_ITEMS),
         pointers: pointers.iter().filter_map(Value::as_int).map(|id| NodeId(id.max(0) as u64)).collect(),
     };
-    // Flagged, or the session has patches beyond those the digest was built from and its own write.
     let stale = node.bool_attr(attr::STALE) == Some(true) || dom.seq() > uint(node, attr::SOURCE_SEQ).saturating_add(uint(node, OWN_PATCHES));
     Some(Digest { content, stale, model: node.str_attr(attr::MODEL).map(str::to_owned) })
 }
@@ -51,19 +47,17 @@ pub(crate) fn digest_state(dom: &Dom) -> DigestState {
     digest_of(dom).map_or(DigestState::Missing, |d| if d.stale { DigestState::Stale } else { DigestState::Fresh })
 }
 
-/// The drafts, committed in order back to back, that replace the digest with `content` built at `source_seq`.
 pub(crate) fn write_drafts(dom: &Dom, content: &DigestContent, source_seq: u64, model: Option<&str>, created: i64) -> Vec<Draft> {
     let Some(root) = dom.root() else { return Vec::new() };
     let mut drafts: Vec<Draft> = dom.children_of_kind(root.id, K::Digest).map(|d| Draft::remove(d.id)).collect();
-    let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
     let strings = |items: &mut dyn Iterator<Item = String>| Value::List(items.map(Value::Str).collect());
     let mut attrs = vec![
-        (attr::SOURCE_SEQ, int(source_seq)),
-        (OWN_PATCHES, int(drafts.len() as u64 + 1)),
+        (attr::SOURCE_SEQ, Value::from(source_seq)),
+        (OWN_PATCHES, Value::from(drafts.len() as u64 + 1)),
         (attr::DECISIONS, strings(&mut content.decisions.iter().cloned())),
         (attr::FILES, strings(&mut content.files.iter().map(FileNote::encode))),
         (attr::OPEN_ITEMS, strings(&mut content.open_items.iter().cloned())),
-        (attr::POINTERS, Value::List(content.pointers.iter().map(|p| int(p.0)).collect())),
+        (attr::POINTERS, Value::List(content.pointers.iter().map(|p| Value::from(*p)).collect())),
         (attr::CREATED, Value::Int(created)),
     ];
     attrs.extend(model.map(|m| (attr::MODEL, Value::from(m))));
@@ -71,7 +65,6 @@ pub(crate) fn write_drafts(dom: &Dom, content: &DigestContent, source_seq: u64, 
     drafts
 }
 
-/// Prompt bounds in bytes (transcript, message, tool part, abbreviated message) and the newest turns rendered whole.
 const MAX_CHARS: usize = 24_000;
 const MESSAGE_CHARS: usize = 2_000;
 const TOOL_CHARS: usize = 400;
@@ -88,13 +81,11 @@ Answer with exactly one JSON object and nothing else, in this shape:
 Every key is required; use [] when there is nothing. Pointers must be labels that appear below.
 "#;
 
-/// A rendered transcript and the node ids of its `T<n>` turn labels.
 pub(crate) struct Prompt {
     pub text: String,
     labels: Vec<NodeId>,
 }
 
-/// Recent turns whole, older ones abbreviated, tool output clipped; `InvalidArgument` without turns.
 pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
     let root = dom.root();
     let turns: Vec<&Node> = root.map(|r| dom.children_of_kind(r.id, K::Turn).collect()).unwrap_or_default();
@@ -107,7 +98,6 @@ pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
     if let Some(compaction) = dom.children_of_kind(root.id, K::Compaction).last() {
         let _ = writeln!(text, "\n## Earlier summary\n{}", clip_marked(&compaction.text, MESSAGE_CHARS));
     }
-    // Newest first until the budget runs out, then emitted oldest first.
     let mut sections: Vec<String> = Vec::new();
     let mut used = 0;
     for (age, (i, turn)) in turns.iter().enumerate().rev().enumerate() {
@@ -131,7 +121,6 @@ pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
     Ok(Prompt { text, labels: turns.iter().map(|t| t.id).collect() })
 }
 
-/// `s` cut to `max` bytes, noting how many were cut.
 fn clip_marked(s: &str, max: usize) -> String {
     let kept = clip(s, max);
     if kept.len() == s.len() { s.to_owned() } else { format!("{kept}… [{} more bytes]", s.len() - kept.len()) }
@@ -140,7 +129,7 @@ fn clip_marked(s: &str, max: usize) -> String {
 fn render_open_items(dom: &Dom, root: &Node, out: &mut String) {
     let open = |n: &&Node| match n.kind {
         K::Todo => n.str_attr(attr::STATE).and_then(TodoState::parse).is_none_or(|s| matches!(s, TodoState::Pending | TodoState::InProgress)),
-        K::Decision => n.str_attr(attr::STATUS).and_then(DecisionStatus::parse) == Some(DecisionStatus::Waiting),
+        K::Decision => n.is_waiting_decision(),
         _ => false,
     };
     let mut items: Vec<&Node> = dom.descendants(root.id).filter(open).collect();
@@ -160,7 +149,7 @@ fn render_turn(dom: &Dom, turn: &Node, label: usize, full: bool) -> String {
     let mut tools: Vec<String> = Vec::new();
     for node in dom.children(turn.id) {
         match node.kind {
-            K::Message if node.str_attr(attr::KIND).and_then(MessageKind::parse) == Some(MessageKind::Thinking) => {}
+            K::Message if node.is_thinking() => {}
             K::Message => {
                 let who = match node.str_attr(attr::ROLE).and_then(Role::parse) {
                     Some(Role::User) => "User",
@@ -224,7 +213,6 @@ struct Answer {
     pointers: Vec<String>,
 }
 
-/// Parses and validates an answer to `prompt`, ignoring text around the JSON object; failures are `Errc::Parse`.
 pub(crate) fn parse_answer(text: &str, prompt: &Prompt) -> Result<DigestContent> {
     let bad = |why: &str| Error::new(Errc::Parse, format!("invalid digest answer: {why}"));
     let json = match (text.find('{'), text.rfind('}')) {
@@ -258,8 +246,6 @@ pub(crate) fn parse_answer(text: &str, prompt: &Prompt) -> Result<DigestContent>
     Ok(DigestContent { summary: summary.to_owned(), decisions: lines(answer.decisions), files, open_items: lines(answer.open_items), pointers })
 }
 
-/// Reported once per handled session. `Skipped`: up to date, excluded or without turns. After `Failed` the old
-/// digest, if any, is flagged stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RebuildOutcome {
     Rebuilt { session: String, source_seq: u64 },
@@ -267,8 +253,6 @@ pub enum RebuildOutcome {
     Failed { session: String, error: String },
 }
 
-/// Rebuilds missing or stale digests one at a time, each once its session has been quiet for `debounce`. Runs on the
-/// current runtime until every sender is dropped and pending sessions are handled.
 pub(crate) fn spawn_rebuilds(
     sessions: LiveSessions,
     settings: FileSettingsStore,
@@ -278,11 +262,9 @@ pub(crate) fn spawn_rebuilds(
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (out, out_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        // Each session's deadline; a trigger pushes it out by `debounce`.
         let mut due: BTreeMap<String, Instant> = BTreeMap::new();
         let mut open = true;
         while open || !due.is_empty() {
-            // Once the last sender is gone, pending sessions run right away.
             let wake = if open { due.values().min().copied() } else { Some(Instant::now()) };
             tokio::select! {
                 message = rx.recv(), if open => match message {
@@ -321,7 +303,7 @@ async fn handle(sessions: &LiveSessions, settings: &FileSettingsStore, summarize
         let (summarize, model) = summarizers(model.as_deref());
         let answer = summarize(INSTRUCTIONS.to_owned(), prompt.text.clone()).await.map_err(|e| Error::new(e.code, format!("summarizer failed: {e}")))?;
         let content = parse_answer(&answer, &prompt)?;
-        for draft in write_drafts(&dom, &content, dom.seq(), model.as_deref(), loa_core::now_ms()) {
+        for draft in write_drafts(&dom, &content, dom.seq(), model.as_deref(), loa_util::time::now_ms()) {
             sessions.commit(&session, draft)?;
         }
         Ok::<_, Error>(dom.seq())
@@ -330,7 +312,6 @@ async fn handle(sessions: &LiveSessions, settings: &FileSettingsStore, summarize
         Ok(source_seq) => RebuildOutcome::Rebuilt { session, source_seq },
         Err(error) => {
             let mut error = error.to_string();
-            // Flags the old digest stale, unless it already is.
             let stale = digest_node(&dom).filter(|node| node.bool_attr(attr::STALE) != Some(true)).map(|node| Draft::set(node.id, attr::STALE, true));
             if let Some(Err(e)) = stale.map(|draft| sessions.commit(&session, draft)) {
                 error = format!("{error}; flagging the old digest stale failed: {e}");

@@ -1,4 +1,3 @@
-//! Message-scoped gesture state shared by the selectable Markdown blocks in document order.
 use super::{Message, Selectable};
 use iced::advanced::graphics::text::cosmic_text::Cursor;
 use iced::advanced::widget::{Operation, Tree, tree};
@@ -11,7 +10,6 @@ use std::rc::Rc;
 #[derive(Clone, Default)]
 pub(in crate::chat::transcript) struct Group(Rc<Shared>);
 
-// The tree owns gestures across rebuilds; Group shares them with the current view's blocks.
 #[derive(Default)]
 struct Shared {
     next: Cell<usize>,

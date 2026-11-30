@@ -1,17 +1,10 @@
-//! Classifies peers by app version and shared protocol labels for the Peers list.
-//!
-//! Nodes talk over exact ALPN labels (`omp/<family>/<n>`): a family is shared
-//! only when both sides announce the same label.
-
-use loa_settings::updates::{PeerInfo, PeerStanding, ProtocolStatus, Standing};
+use crate::model::{PeerInfo, PeerStanding, ProtocolStatus, Standing};
 use semver::Version;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Families a node must share with a peer to talk at all.
 const REQUIRED_FAMILIES: [&str; 2] = ["control", "session"];
 
-/// Splits an `omp/<family>/<n>` label into family and version.
 pub fn parse_alpn(label: &str) -> Option<(&str, u32)> {
     let (family, version) = label.strip_prefix("omp/")?.split_once('/')?;
     let digits = !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit());
@@ -19,7 +12,6 @@ pub fn parse_alpn(label: &str) -> Option<(&str, u32)> {
     Some((family, version.parse().ok()?))
 }
 
-/// Classifies `peers`; sorted with peers that can't talk first, then the most behind, then by node.
 pub fn classify(local_version: &Version, local_alpns: &[impl AsRef<str>], peers: &[PeerInfo]) -> Vec<PeerStanding> {
     let local = families(local_alpns.iter().map(AsRef::as_ref));
     let mut rows: Vec<PeerStanding> = peers
@@ -68,19 +60,20 @@ fn protocols(
         })
         .collect()
 }
-fn standing(local: &Version, peer: Option<&Version>) -> Standing {
+pub fn parse_version(v: &str) -> Result<Version, semver::Error> {
+    Version::parse(v.trim_start_matches('v'))
+}
+pub fn standing(local: &Version, peer: Option<&Version>) -> Standing {
     let Some(peer) = peer else { return Standing::Unknown };
     match peer.cmp_precedence(local) {
         Ordering::Equal => Standing::Current,
         Ordering::Greater => Standing::Ahead,
-        // The first differing component of the peer is the smaller one, so nothing wraps.
         Ordering::Less if peer.major != local.major => Standing::Behind { majors: local.major - peer.major, minors: 0, patches: 0 },
         Ordering::Less if peer.minor != local.minor => Standing::Behind { majors: 0, minors: local.minor - peer.minor, patches: 0 },
         Ordering::Less => Standing::Behind { majors: 0, minors: 0, patches: local.patch - peer.patch },
     }
 }
 
-/// Lower sorts first: the most behind, then unknown, current, ahead.
 fn rank(standing: &Standing) -> (u8, Reverse<(u64, u64, u64)>) {
     match standing {
         Standing::Behind { majors, minors, patches } => (0, Reverse((*majors, *minors, *patches))),

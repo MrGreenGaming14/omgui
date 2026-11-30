@@ -1,37 +1,27 @@
-//! XLSX workbooks: cell queries for the agent, and a grid renderer with one page per worksheet.
-
 use crate::docs::raster::{Canvas, Fonts, TextStyle};
 use crate::docs::{DataQuery, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at, request};
 use calamine::{CellType, Data, Dimensions as Area, Range, Reader, SheetType, Xlsx};
 use std::borrow::Cow;
 use std::io::Cursor;
 
-/// Rows and columns in an Excel worksheet.
 const MAX_ROWS: u32 = 1_048_576;
 const MAX_COLUMNS: u32 = 16_384;
-/// Most cells one [`XlsxDoc::cells`] call returns.
 pub const MAX_BLOCK_CELLS: u64 = 10_000;
 
-/// Rows and columns drawn on a rendered page, counted from A1.
 const RENDER_ROWS: u32 = 50;
 const RENDER_COLUMNS: u32 = 20;
-/// Grid geometry at scale 1, in points.
 const COLUMN_WIDTH: f32 = 64.0;
 const ROW_HEIGHT: f32 = 20.0;
 const ROW_HEADER_WIDTH: f32 = 40.0;
 const CELL_PADDING: f32 = 3.0;
-/// Most `#` shown instead of a number too wide for its cell, as Excel does.
 const MAX_HASHES: usize = 64;
 
-/// Horizontal alignment as the fraction of the free cell width left of the text.
 const LEFT: f32 = 0.0;
 const CENTER: f32 = 0.5;
 const RIGHT: f32 = 1.0;
 
-/// A 0-based (row, column) cell position.
 type Pos = (u32, u32);
 
-/// A parsed XLSX workbook: every worksheet in workbook order with its values and formulas.
 #[derive(Clone, Debug)]
 pub struct XlsxDoc {
     sheets: Vec<Sheet>,
@@ -41,36 +31,27 @@ pub struct XlsxDoc {
 struct Sheet {
     name: String,
     values: Range<Data>,
-    /// Formula text without the leading `=`, empty where a cell has none.
     formulas: Range<String>,
-    /// Bounding box of the non-empty values and formulas.
     used: Option<Area>,
 }
 
-/// The smallest area holding `area` and `p`.
 fn include(area: Area, p: Pos) -> Area {
     Area::new((area.start.0.min(p.0), area.start.1.min(p.1)), (area.end.0.max(p.0), area.end.1.max(p.1)))
 }
 
-/// A1 notation: `B3` for one cell, `B3:D5` otherwise.
 fn area_name(area: Area) -> String {
     let start = address(area.start);
     if area.start == area.end { start } else { format!("{start}:{}", address(area.end)) }
 }
 
-/// A worksheet as listed to the agent.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct SheetInfo {
     pub name: String,
-    /// Size of the used range (the box around every non-empty cell).
     pub rows: u32,
     pub columns: u32,
-    /// Top left cell of the used range, like `A1`; `None` for an empty sheet.
     pub start: Option<String>,
 }
 
-/// A cell value with its type. Serialized as `{"type": "float", "value": 1.5}`;
-/// `empty` has no `value`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Cell {
@@ -79,11 +60,8 @@ pub enum Cell {
     Float(f64),
     Int(i64),
     Bool(bool),
-    /// An error value such as `#DIV/0!`.
     Error(String),
-    /// A date and/or time: the Excel serial number when stored, and ISO 8601.
     DateTime { serial: Option<f64>, iso: String },
-    /// A time span: serial days when stored, and an ISO 8601 duration such as `PT1H30M0S`.
     Duration { serial: Option<f64>, iso: String },
 }
 
@@ -115,18 +93,14 @@ impl Cell {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct CellOut {
-    /// Absolute A1 address, like `B3`.
     pub address: String,
     pub value: Cell,
-    /// Formula without the leading `=`; `value` is its cached result.
     pub formula: Option<String>,
 }
 
-/// A rectangle of cells, row by row.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct CellBlock {
     pub sheet: String,
-    /// The rectangle returned, in A1 notation.
     pub range: String,
     pub rows: Vec<Vec<CellOut>>,
 }
@@ -156,9 +130,6 @@ impl XlsxDoc {
         self.sheets.iter().map(info).collect()
     }
 
-    /// The cells of `range` (`B2:D5` or `C3`) on `sheet` (the first sheet when `None`), with absolute
-    /// addresses. The bottom right corner is pulled in to the sheet's used range (never above or left
-    /// of the top left corner), and at most [`MAX_BLOCK_CELLS`] cells are returned.
     pub fn cells(&self, sheet: Option<&str>, range: &str) -> Result<CellBlock> {
         let sheet = self.sheet(sheet)?;
         let mut area = parse_range(range)?;
@@ -182,7 +153,6 @@ impl XlsxDoc {
         Ok(CellBlock { sheet: sheet.name.clone(), range: area_name(area), rows })
     }
 
-    /// The sheet called `name` (exact match first, then ignoring case), or the first sheet when `None`.
     fn sheet(&self, name: Option<&str>) -> Result<&Sheet> {
         let Some(name) = name else {
             return self.sheets.first().ok_or_else(|| request("the workbook has no sheets"));
@@ -272,27 +242,22 @@ impl Sheet {
         self.formulas.get_value((row, col)).map(String::as_str).filter(|f| !f.is_empty())
     }
 
-    /// Rows and columns drawn, from A1 to the end of the used range, capped.
     fn render_extent(&self) -> (u32, u32) {
         self.used.map_or((1, 1), |u| ((u.end.0 + 1).min(RENDER_ROWS), (u.end.1 + 1).min(RENDER_COLUMNS)))
     }
 }
 
-/// Absolute positions of the non-empty cells of `range`.
 fn used_cells<T: CellType>(range: &Range<T>) -> impl Iterator<Item = Pos> + '_ {
     let (row0, col0) = range.start().unwrap_or_default();
-    // The range spans at most the sheet's u32 rows and columns, so relative indexes fit in u32.
     range.used_cells().map(move |(r, c, _)| (row0 + r as u32, col0 + c as u32))
 }
 
-/// Parses `B2:D5` or `C3` into a normalized area.
 fn parse_range(range: &str) -> Result<Area> {
     let (a, b) = range.split_once(':').unwrap_or((range, range));
     let a = parse_cell(a)?;
     Ok(include(Area::new(a, a), parse_cell(b)?))
 }
 
-/// Parses an A1 cell reference (`$` markers allowed, case insensitive).
 fn parse_cell(text: &str) -> Result<Pos> {
     let s = text.trim();
     let s = s.strip_prefix('$').unwrap_or(s);
@@ -312,20 +277,16 @@ fn address((row, col): Pos) -> String {
     format!("{}{}", column_name(col), u64::from(row) + 1)
 }
 
-/// The letters of 0-based column `col` (`A`, `Z`, `AA`, ...).
 fn column_name(col: u32) -> String {
     let letter = char::from(b'A' + (col % 26) as u8);
     if col < 26 { letter.to_string() } else { format!("{}{letter}", column_name(col / 26 - 1)) }
 }
 
-/// Sign, hours, minutes, seconds and milliseconds of a span of `ms` milliseconds.
 fn hms(ms: i64) -> (&'static str, u64, u64, u64, u64) {
     let abs = ms.unsigned_abs();
     (if ms < 0 { "-" } else { "" }, abs / 3_600_000, abs / 60_000 % 60, abs / 1000 % 60, abs % 1000)
 }
 
-/// The text a cell shows and its alignment, Excel style: numbers and dates right, booleans and
-/// errors centered, text left.
 fn display(data: &Data) -> (Cow<'_, str>, f32) {
     match data {
         Data::Empty => ("".into(), LEFT),
@@ -351,8 +312,6 @@ fn display(data: &Data) -> (Cow<'_, str>, f32) {
     }
 }
 
-/// A number the way the General format shows it: integers whole, very large or small magnitudes
-/// in scientific notation, otherwise up to nine decimals.
 fn general(v: f64) -> String {
     if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{v:.0}")
@@ -364,7 +323,6 @@ fn general(v: f64) -> String {
     }
 }
 
-/// The longest prefix of `text` no wider than `max` pixels.
 fn fit(text: &str, max: f32, width_of: impl Fn(&str) -> f32) -> &str {
     if width_of(text) <= max {
         return text;
@@ -385,7 +343,6 @@ mod tests {
 
     #[test]
     fn a_workbook_round_trips_to_sheets_cells_and_a_grid() {
-        // `Data` from A1 with text, numbers, a bool, a formula and a date; `Offset` starting at D3.
         let mut book = Workbook::new();
         let data = book.add_worksheet().set_name("Data").unwrap();
         data.write_string(0, 0, "Name").unwrap();
@@ -417,7 +374,6 @@ mod tests {
                 ("B4", Cell::Empty, None),
             ]
         );
-        // Ranges are absolute even when the data starts elsewhere, and clipped to the used area.
         assert_eq!(doc.cells(Some("offset"), "$E$4").unwrap().rows[0][0].value, Cell::Float(42.0));
         let wide = doc.cells(Some("Offset"), "A1:Z1000").unwrap();
         assert_eq!((wide.range.as_str(), &wide.rows[2][3].value), ("A1:E4", &Cell::String("origin".into())));
@@ -430,7 +386,6 @@ mod tests {
         assert_eq!(doc.page_size(1).unwrap(), size);
         let image = doc.render_page(1, 1.0, &Fonts::none()).unwrap();
         let dark = |x: u32, y: u32| (y..y + 18).any(|py| (x..x + 62).any(|px| image.pixel(px, py).is_some_and(|p| p[0] < 128)));
-        // Inside cell A1, empty, and D3, which holds `origin`.
         assert!(!dark(41, 21) && dark(233, 61));
         assert_ne!(image.pixel(ROW_HEADER_WIDTH as u32 + 3, 3), Some([255; 4]));
         assert_eq!(doc.render_page(2, 1.0, &Fonts::none()).unwrap_err().code, Errc::InvalidArgument);

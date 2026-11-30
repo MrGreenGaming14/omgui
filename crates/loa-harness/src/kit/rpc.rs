@@ -1,6 +1,3 @@
-//! Line-delimited JSON RPC over a child's stdio: a [`Framing`] maps the harness's envelope onto [`Incoming`];
-//! [`StdioRpc`] correlates responses, serves inbound requests through [`Inbound`] and reports the exit.
-
 use super::proc;
 use async_trait::async_trait;
 use loa_util::LockExt;
@@ -19,21 +16,16 @@ use tokio::task::AbortHandle;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
-    /// The executable couldn't be started because it doesn't exist.
     #[error("the executable `{0}` wasn't found")]
     NotFound(String),
     #[error("harness i/o failed: {0}")]
     Io(#[from] std::io::Error),
-    /// The process exited, or closed its stdout, while the client still
-    /// needed it. `stderr` holds the tail of what it wrote to stderr.
     #[error("the harness exited ({}){}", status.map_or_else(|| "unknown status".to_owned(), |s| s.to_string()), if stderr.is_empty() { String::new() } else { format!(": {stderr}") })]
     Exited { status: Option<ExitStatus>, stderr: String },
-    /// The harness speaks no protocol version this client supports.
     #[error("the harness offers RPC protocol versions {offered:?}, this client supports {min}..={max}")]
     Version { offered: Vec<u32>, min: u32, max: u32 },
     #[error("RPC protocol error: {0}")]
     Protocol(String),
-    /// A request failed on the harness side.
     #[error("the harness rejected `{command}`: {message}")]
     Command { command: String, message: String, code: Option<String> },
     #[error("the harness didn't become ready within {0:?}")]
@@ -45,7 +37,6 @@ pub enum RpcError {
 }
 
 impl RpcError {
-    /// The machine readable code of a failed request (`session_busy`, …).
     pub fn code(&self) -> Option<&str> {
         match self {
             RpcError::Command { code, .. } => code.as_deref(),
@@ -73,25 +64,18 @@ impl From<RpcError> for Error {
 
 pub type Result<T, E = RpcError> = std::result::Result<T, E>;
 
-/// One decoded line, as the framing classifies it.
 #[derive(Debug)]
 pub enum Incoming {
-    /// The answer to a request this side sent; `id` as [`id_key`] renders it.
     Response { id: String, result: Result<Json> },
-    /// A request the harness sends; answered with [`Framing::response`].
     Request { id: Json, method: String, params: Json },
     Notification { method: String, params: Json },
-    /// The harness withdrew its request `id`.
     Cancel { id: Json },
 }
 
-/// The envelope of one harness protocol.
 pub trait Framing: Send + Sync + 'static {
     fn request(&self, id: &Json, method: &str, params: Json) -> Json;
     fn notification(&self, method: &str, params: Json) -> Json;
-    /// The reply to an inbound [`Incoming::Request`] for `method`.
     fn response(&self, id: Json, method: &str, result: Result<Json>) -> Json;
-    /// `None` when the line was consumed (a partial chunk) or is not a frame.
     fn classify(&self, msg: Json) -> Option<Incoming>;
 }
 
@@ -102,30 +86,42 @@ impl Framing for &'static dyn Framing {
     fn classify(&self, msg: Json) -> Option<Incoming> { (**self).classify(msg) }
 }
 
-/// What the harness sends that isn't a response.
 #[async_trait]
 pub trait Inbound: Send + Sync + 'static {
     async fn on_request(&self, method: &str, _params: Json) -> Result<Json> {
         Err(RpcError::Protocol(format!("the harness sent an unexpected request `{method}`")))
     }
-    /// Called in order; the read loop waits, so a slow consumer backpressures the harness.
     async fn on_notification(&self, method: &str, params: Json);
     async fn on_closed(&self, status: Option<ExitStatus>, stderr: &str);
-    /// True when requests go to [`Inbound::on_deferred`] in read order, answered later through [`StdioRpc::writer`].
     fn defers_requests(&self) -> bool {
         false
     }
     async fn on_deferred(&self, _id: Json, _method: &str, _params: Json) {}
-    /// Sees every response, in read order, before the request waiting for it does.
     async fn on_response(&self, _id: &str, _result: &Result<Json>) {}
 }
 
-/// The id as a pending-map key: a string id as is, anything else as JSON text.
 pub fn id_key(id: &Json) -> String {
     id.as_str().map_or_else(|| id.to_string(), str::to_owned)
 }
 
-/// Decodes a result as `T`; a missing or `null` result decodes like `{}`.
+pub fn v1_command(id: Option<&Json>, method: &str, params: Json) -> Json {
+    let mut frame = if let Json::Object(map) = params { map } else { serde_json::Map::new() };
+    frame.entry("type").or_insert_with(|| method.into());
+    match id {
+        Some(id) => frame.insert("id".to_owned(), id.clone()),
+        None => frame.remove("id"),
+    };
+    Json::Object(frame)
+}
+
+pub fn v1_result(msg: &Json) -> Result<Json> {
+    let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
+    match msg["success"].as_bool() {
+        Some(true) => Ok(msg.get("data").cloned().unwrap_or(Json::Null)),
+        _ => Err(RpcError::Command { command: text("command"), message: text("error"), code: msg["code"].as_str().map(str::to_owned) }),
+    }
+}
+
 pub fn decode<T: DeserializeOwned>(data: Json) -> Result<T> {
     let data = if data.is_null() { Json::Object(serde_json::Map::new()) } else { data };
     Ok(serde_json::from_value(data)?)
@@ -150,14 +146,12 @@ struct State {
     exited: Option<Exit>,
 }
 
-/// Shared by the handle, the read loop and inbound tasks; holds no sender clone, so dropping the handle closes stdin.
 struct Core<F> {
     framing: F,
     out: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     state: Mutex<State>,
 }
 
-/// Per-frame traces: `RUST_LOG=loa_harness::frames=trace`.
 const FRAMES: &str = "loa_harness::frames";
 
 impl<F: Framing> Core<F> {
@@ -207,11 +201,9 @@ impl<F: Framing> Core<F> {
         }
     }
 
-    /// Answers one inbound request on its own task, abortable by [`Incoming::Cancel`].
     fn serve(self: &Arc<Self>, id: Json, method: String, params: Json, inbound: Arc<dyn Inbound>) {
         let core = self.clone();
         let key = id_key(&id);
-        // Held across the spawn so the task's own removal can't run before the insert.
         let mut state = self.state.locked();
         let task = tokio::spawn({
             let key = key.clone();
@@ -226,7 +218,6 @@ impl<F: Framing> Core<F> {
         state.tasks.insert(key, task.abort_handle());
     }
 
-    /// Records the exit and fails everything still waiting.
     fn exited(&self, exit: &Exit) {
         let mut state = self.state.locked();
         state.exited = Some(exit.clone());
@@ -238,7 +229,6 @@ impl<F: Framing> Core<F> {
     }
 }
 
-/// A running harness process spoken to through framing `F`; dropping it closes stdin and kills the process.
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
@@ -247,7 +237,6 @@ pub struct StdioRpc<F: Framing> {
 }
 
 impl<F: Framing> StdioRpc<F> {
-    /// Starts `cmd` with piped stdio; everything that isn't a response goes to `inbound`.
     pub fn spawn(mut cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         let proc::Piped { child, mut stdin, stdout, stderr } = proc::spawn_piped(&mut cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -278,7 +267,6 @@ impl<F: Framing> StdioRpc<F> {
                 }
             }
             let status = proc::reap(child, (!killed).then_some(kill_rx)).await;
-            // A grandchild holding stderr open must not keep the exit report back forever.
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
             let exit = Exit { status, stderr: stderr.joined().trim().to_owned() };
             reader.exited(&exit);
@@ -288,12 +276,10 @@ impl<F: Framing> StdioRpc<F> {
         Ok(Self { core, next: AtomicU64::new(1), exit, kill: Mutex::new(Some(kill)) })
     }
 
-    /// A fresh request id number; ids are never reused.
     pub fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Sends a request under `id` and waits for its result.
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
         let key = id_key(&id);
         let (tx, rx) = oneshot::channel();
@@ -315,12 +301,10 @@ impl<F: Framing> StdioRpc<F> {
         self.core.send(&self.core.framing.notification(method, params))
     }
 
-    /// Writes a frame as is.
     pub fn send(&self, frame: &Json) -> Result<()> {
         self.core.send(frame)
     }
 
-    /// A handle that writes frames without keeping the process alive.
     pub fn writer(&self) -> Writer<F> {
         Writer(Arc::downgrade(&self.core))
     }
@@ -329,20 +313,17 @@ impl<F: Framing> StdioRpc<F> {
         self.exit.borrow().is_some()
     }
 
-    /// Resolves once the process is gone, with the error requests now fail with.
     pub async fn closed(&self) -> RpcError {
         let mut exit = self.exit.clone();
         exit.wait_for(Option::is_some).await.ok().and_then(|exit| exit.as_ref().map(Exit::error)).unwrap_or(RpcError::Closed)
     }
 
-    /// Kills the process without waiting.
     pub fn kill(&self) {
         if let Some(kill) = self.kill.locked().take() {
             let _ = kill.send(());
         }
     }
 
-    /// Closes stdin, waits up to `grace` for the exit, then kills; returns the exit status when known.
     pub async fn shutdown(&self, grace: Duration) -> Option<ExitStatus> {
         self.core.out.locked().take();
         let mut exit = self.exit.clone();
@@ -359,7 +340,6 @@ impl<F: Framing> Drop for StdioRpc<F> {
     }
 }
 
-/// Writes frames to a [`StdioRpc`] while it lives; see [`StdioRpc::writer`].
 pub struct Writer<F>(std::sync::Weak<Core<F>>);
 
 impl<F> Clone for Writer<F> {

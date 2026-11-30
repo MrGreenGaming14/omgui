@@ -1,6 +1,3 @@
-//! The typed config schema. Defaults live in serde attributes; the non-derivable
-//! `Default`s deserialize an empty table, so the two can't drift apart.
-
 use super::UnknownKey;
 use loa_contracts::harness::McpTransport;
 use loa_core::DecisionKind;
@@ -10,9 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use toml::Table;
 
-/// Schema version this build reads and writes.
 pub const CURRENT_VERSION: u32 = 1;
-/// The p2p port (UDP for iroh, TCP fallback). The one definition; loa-p2p re-exports it.
 pub const DEFAULT_PORT: u16 = 31415;
 
 macro_rules! serde_default {
@@ -22,30 +17,25 @@ macro_rules! serde_default {
         }
     )*};
 }
-serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectSettings);
+serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectTools, SandboxSettings);
 
 fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
 fn port() -> u16 { DEFAULT_PORT }
 fn six_hours() -> u64 { 6 * 60 * 60 }
-fn smol() -> String { "smol".to_owned() }
-fn budget() -> u32 { 8_000 }
+fn docker_image() -> String { "debian:stable-slim".to_owned() }
 
-/// The whole central config file. `version` is checked by the loader and written by the encoder.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     #[serde(rename = "theme")]
     pub appearance: Appearance,
-    /// Session ids pinned in the sidebar.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned_projects: BTreeSet<String>,
-    /// Restored at startup while its folder exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_project: Option<ActiveProject>,
-    /// Whether open projects show as tabs across the top.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub project_tabs: bool,
     pub harness: HarnessSettings,
@@ -54,12 +44,34 @@ pub struct Config {
     pub unattended: UnattendedSettings,
     pub surfaces: SurfaceSettings,
     pub mcp_servers: BTreeMap<String, McpServer>,
-    /// SSH hosts the `remote` MCP server may reach, by name.
     pub remote_hosts: BTreeMap<String, RemoteHost>,
-    /// By project id.
-    pub projects: BTreeMap<String, ProjectSettings>,
+    pub projects: BTreeMap<String, ProjectTools>,
+    #[serde(skip_serializing_if = "SandboxSettings::is_default")]
+    pub sandbox: SandboxSettings,
     #[serde(skip)]
     pub(crate) unknown: Vec<UnknownKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxSettings {
+    #[serde(default = "docker_image")]
+    pub docker_image: String,
+    #[serde(default)]
+    pub docker_network: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firecracker_kernel: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firecracker_rootfs: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_disk: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_kernel: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_hosts: Vec<String>,
+}
+
+impl SandboxSettings {
+    fn is_default(&self) -> bool { *self == Self::default() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +80,6 @@ pub struct ActiveProject {
     pub cwd: PathBuf,
 }
 
-/// A theme by registry name or file path; the legacy `system`, `dark` and `light` are registry names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ThemeRef(pub String);
@@ -82,8 +93,6 @@ impl Default for ThemeRef {
     fn default() -> Self { Self(Self::SYSTEM.to_owned()) }
 }
 
-/// The UI theme plus token overrides; config names a theme, never its colors. Written as
-/// `theme = "<name>"`, or as a `[theme]` table with `name` and the overrides.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AppearanceRepr", into = "AppearanceRepr")]
 pub struct Appearance {
@@ -118,14 +127,12 @@ impl From<Appearance> for AppearanceRepr {
     }
 }
 
-/// How live surfaces stream: H.264/HEVC video, and where browser frames come from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurfaceSettings {
     #[serde(default = "yes")] pub video: bool,
     #[serde(default)] pub browser_capture: BrowserCapture,
 }
 
-/// Headless Chrome's own screencast, or headed Chrome on an Xvfb display captured raw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BrowserCapture {
@@ -134,7 +141,6 @@ pub enum BrowserCapture {
     VirtualDisplay,
 }
 
-/// The harness new sessions use, executable overrides by harness name, and omp's approval mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessSettings {
     #[serde(default = "omp")] pub default: String,
@@ -153,7 +159,6 @@ pub struct NetworkSettings {
     #[serde(default)] pub discovery: Discovery,
 }
 
-/// Relay used when no direct path to a peer exists: `"default"` (iroh's), `"off"` or an `http(s)` URL.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Relay {
@@ -164,18 +169,15 @@ pub enum Relay {
     Url(String),
 }
 
-/// How peers are found without typing their key: mDNS and Tailscale MagicDNS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     #[serde(default = "yes")] pub mdns: bool,
     #[serde(default = "yes")] pub tailscale: bool,
 }
 
-/// Update checks; `pins` holds a version per component, `trusted_keys` hex ed25519 release keys.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdaterSettings {
     #[serde(default = "six_hours")] pub check_interval_secs: u64,
-    #[serde(default)] pub pins: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub github_token: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub trusted_keys: Vec<String>,
 }
@@ -184,7 +186,6 @@ impl UpdaterSettings {
     pub fn check_interval(&self) -> Duration { Duration::from_secs(self.check_interval_secs) }
 }
 
-/// Default answers for decisions nobody answers in time; a kind without one waits forever.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UnattendedSettings {
@@ -205,7 +206,6 @@ impl UnattendedSettings {
     }
 }
 
-/// What to answer when a decision has waited `timeout_secs`; `reason` is recorded with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionDefault {
     pub timeout_secs: u64,
@@ -213,7 +213,6 @@ pub struct DecisionDefault {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub reason: Option<String>,
 }
 
-/// A registered MCP server; a disabled one stays registered but isn't started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "McpServerRepr", into = "McpServerRepr")]
 pub struct McpServer {
@@ -221,7 +220,6 @@ pub struct McpServer {
     pub enabled: bool,
 }
 
-/// File shape of [`McpServer`]: `command` (stdio) or `url` (HTTP), never both.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct McpServerRepr {
@@ -258,9 +256,6 @@ impl From<McpServer> for McpServerRepr {
     }
 }
 
-/// An SSH host (name, address or `~/.ssh/config` alias) and what the agent may do there:
-/// touch the absolute `allowed_paths` and below, run commands, skip approval cards.
-/// loa-remote enforces the limits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteHost {
     pub host: String,
@@ -273,24 +268,16 @@ pub struct RemoteHost {
     #[serde(default)] pub auto_approve: bool,
 }
 
-/// Settings shared by every session of one project: instructions, always-included files,
-/// the omp role and token budget for session digests, and switched-off tools.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectSettings {
-    #[serde(default)] pub instructions: String,
-    #[serde(default)] pub pinned_files: Vec<PathBuf>,
-    #[serde(default = "smol")] pub digest_role: String,
-    #[serde(default = "budget")] pub token_budget: u32,
+pub struct ProjectTools {
     #[serde(default)] pub disabled_tools: BTreeSet<String>,
-    /// By MCP server name.
     #[serde(default)] pub disabled_mcp_tools: BTreeMap<String, BTreeSet<String>>,
 }
 
-impl ProjectSettings {
+impl ProjectTools {
     pub fn mcp_tool_enabled(&self, server: &str, tool: &str) -> bool { self.disabled_mcp_tools.get(server).is_none_or(|tools| !tools.contains(tool)) }
 }
 
 impl Config {
-    /// Settings of project `id`, or the defaults when it has none.
-    pub fn project(&self, id: &str) -> ProjectSettings { self.projects.get(id).cloned().unwrap_or_default() }
+    pub fn project_tools(&self, id: &str) -> ProjectTools { self.projects.get(id).cloned().unwrap_or_default() }
 }

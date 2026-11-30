@@ -1,11 +1,8 @@
-//! Installs a release beside the active version under `<root>/versions/<product>/<version>/`
-//! (`payload/`, `artifact/`, `staged.json`), and checks Ed25519 signatures over the artifact's SHA-256.
-//! Staging happens in a temporary directory renamed into place with `staged.json` written last.
-
 use crate::feeds::http;
-use crate::{read_json, unpack, write_json};
+use crate::unpack;
+use loa_util::fs::{read_json, write_json_atomic};
 use ed25519_dalek::{Signature, VerifyingKey};
-use loa_settings::updates::{Artifact, Checksum, Release};
+use crate::model::{Artifact, Checksum, Release};
 use loa_util::error::{Context, Errc, Error, Result, fail};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -16,29 +13,23 @@ use std::path::{Component, Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
 pub(crate) const MANIFEST_FILE: &str = "staged.json";
-/// Largest detached signature accepted.
 const SIGNATURE_LIMIT: u64 = 64 * 1024;
-/// Ceiling even when a registry reports no artifact size.
 const MAX_ARTIFACT_SIZE: u64 = 1024 * 1024 * 1024;
 
-/// Directory holding every version of `product`.
 pub(crate) fn product_dir(root: &Path, product: &str) -> PathBuf {
     root.join("versions").join(product)
 }
 
-/// Written to `staged.json` once a version is fully staged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedManifest {
     pub product: String,
     pub version: Version,
-    /// File name inside `artifact/`.
     pub artifact_name: String,
     pub sha256: String,
     pub size: u64,
     pub signature_name: Option<String>,
 }
 
-/// A fully staged version.
 #[derive(Clone, Debug)]
 pub(crate) struct Staged {
     pub dir: PathBuf,
@@ -55,14 +46,12 @@ impl Staged {
     }
 }
 
-/// The fully staged `product` at `version`, when its manifest names that version.
 pub(crate) fn staged(root: &Path, product: &str, version: &Version) -> Result<Option<Staged>> {
     let dir = product_dir(root, product).join(version.to_string());
     let manifest: Option<StagedManifest> = read_json(&dir.join(MANIFEST_FILE))?;
     Ok(manifest.filter(|m| m.product == product && m.version == *version).map(|manifest| Staged { dir, manifest }))
 }
 
-/// Downloads, verifies and unpacks `release`; returns the existing staging when that version is already staged.
 pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Release) -> Result<Staged> {
     let unverifiable = |what: &str| Error::new(Errc::PermissionDenied, format!("{} {} has no {what}; refusing to install it", release.product, release.version));
     let artifact = release.artifact.as_ref().ok_or_else(|| unverifiable("artifact for this platform"))?;
@@ -106,12 +95,10 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
         size: got.size,
         signature_name,
     };
-    write_json(&tmp.path().join(MANIFEST_FILE), &manifest)?;
+    write_json_atomic(&tmp.path().join(MANIFEST_FILE), &manifest)?;
     if let Err(e) = fs::rename(tmp.path(), &final_dir) {
-        // Another stager may have finished the same version first.
         return staged(root, &release.product, &release.version)?.map_or_else(|| Err(e).context(final_dir.display()), Ok);
     }
-    // The directory now lives at `final_dir`; the guard must not delete it.
     let _ = tmp.keep();
     loa_util::fs::sync_dir(&product_dir).context(product_dir.display())?;
     Ok(Staged { dir: final_dir, manifest })
@@ -123,7 +110,6 @@ struct Downloaded {
     sha512: Option<String>,
 }
 
-/// Streams `url` into `dest`, hashing as it writes; fails once more than `limit` bytes arrive.
 async fn download(client: &reqwest::Client, url: &str, dest: &Path, limit: u64, sha512: bool) -> Result<Downloaded> {
     let too_large = || Error::new(Errc::InvalidArgument, format!("{url} sent more than {limit} bytes"));
     let mut response = client.get(url).send().await.map_err(http(url))?;
@@ -155,7 +141,6 @@ fn mismatch(what: &str, expected: &str, actual: &str) -> Error {
     Error::new(Errc::Corrupt, format!("artifact {what} mismatch: expected {expected}, got {actual}"))
 }
 
-/// Checks a download against the feed's size and checksum.
 fn verify(artifact: &Artifact, checksum: &Checksum, got: &Downloaded) -> Result<()> {
     if let Some(expected) = artifact.size.filter(|expected| *expected != got.size) {
         return Err(mismatch("size", &expected.to_string(), &got.size.to_string()));
@@ -171,7 +156,6 @@ fn verify(artifact: &Artifact, checksum: &Checksum, got: &Downloaded) -> Result<
     Ok(())
 }
 
-/// Fails unless `name` is one normal path component.
 fn single_name(name: &str) -> Result<()> {
     let mut components = Path::new(name).components();
     match (components.next(), components.next()) {
@@ -180,8 +164,6 @@ fn single_name(name: &str) -> Result<()> {
     }
 }
 
-/// Re-hashes the staged artifact against its manifest and checks its `<artifact>.sig` (hex) by one of `trusted`.
-/// A missing signature is `Errc::NotFound`; any other refusal `Errc::PermissionDenied`.
 pub(crate) fn verify_signature(staged: &Staged, trusted: &[VerifyingKey]) -> Result<()> {
     let artifact = staged.artifact_file(&staged.manifest.artifact_name);
     let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature", artifact.display()));
@@ -216,7 +198,6 @@ fn artifact_digest(path: &Path) -> io::Result<[u8; 32]> {
     }
 }
 
-/// A 32-byte Ed25519 public key from hex.
 pub fn parse_public_key(key_hex: &str) -> Result<VerifyingKey> {
     let invalid = |e: String| Error::new(Errc::InvalidArgument, format!("invalid public key: {e}"));
     let bytes: [u8; 32] = hex::decode(key_hex.trim())

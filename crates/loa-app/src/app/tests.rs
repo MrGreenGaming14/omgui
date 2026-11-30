@@ -1,5 +1,3 @@
-//! The app driven headless over a scripted harness: routing tables and the session lifecycle.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +23,8 @@ use tokio::runtime::Runtime;
 use super::*;
 use crate::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
 use crate::chat::composer;
-use crate::shell::palette::{CommandId, Platform};
+use crate::shell::keymap::Platform;
+use crate::shell::palette::CommandId;
 use crate::shell::windows::{self, Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -35,7 +34,6 @@ fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
     keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key, location: keyboard::Location::Standard, modifiers, repeat: false, text: None }
 }
 
-/// The app on a scripted harness in a temp home, with tasks and subscriptions run on its own runtime.
 pub(crate) struct TestApp {
     pub app: App,
     pub harness: ScriptedAdapter,
@@ -46,7 +44,6 @@ pub(crate) struct TestApp {
 }
 
 impl App {
-    /// An app on harness `id` in a fresh home, as tests drive it.
     pub(crate) fn test(id: &'static str) -> TestApp {
         let capabilities = loa_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -64,16 +61,15 @@ impl TestApp {
         config.save(&settings).expect("config saved");
         let mut harnesses = Harnesses::default();
         let id = harness.harness();
-        harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, None);
+        harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, Some(dir.path().join("omp-usage")));
         let identity = NodeIdentity::from_secret_bytes(&[name.len() as u8; 32]);
         let node = NodeServices::open(identity, name.to_owned(), loa_trust::KeySource::Memory { reason: "test".into() }, &dirs.data).expect("the node");
         let launch = OmpLaunch { executable: dir.path().join("no-omp"), cwd: None, env: Vec::new() };
         let models = loa_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
         let summarize: loa_contracts::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
-        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener: Arc::new(NoBrowser), omp: dir.path().join("omp-usage") };
+        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener: Arc::new(NoBrowser) };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
-        // Startup tasks reach outside the test: dropped, Recents read here instead.
         let (app, startup) = App::build(services);
         drop((startup, entered));
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
@@ -82,7 +78,6 @@ impl TestApp {
         test
     }
 
-    /// The app started again over the same home.
     fn reopen(self) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
@@ -124,13 +119,13 @@ impl TestApp {
 
     fn type_text(&mut self, text: &str) {
         for c in text.chars() {
-            self.send(Message::Chat(chat::Msg::Composer(composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
+            self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
         }
     }
 
     pub(crate) fn prompt(&mut self, text: &str) {
         self.type_text(text);
-        self.send(Message::Chat(chat::Msg::Composer(composer::Message::Submit)));
+        self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Submit)));
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
@@ -160,7 +155,6 @@ impl TestApp {
         }
     }
 
-    /// Starts a session with `text` and waits for its turn to end.
     pub(crate) fn session(&mut self, text: &str) -> String {
         self.prompt(text);
         self.until("the session ran", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && crate::sessions::turns(&s.dom).next().is_some() && !s.busy()));
@@ -169,7 +163,7 @@ impl TestApp {
 
     fn active(&self) -> Option<&str> { self.app.sessions.active.as_ref().map(|id| id.as_str()) }
     fn notice(&self) -> &str { self.app.shell.notice.as_deref().unwrap_or_default() }
-    fn composer(&self) -> String { self.app.chat.composer.text() }
+    fn composer(&self) -> String { chat::text(&self.app, self.app.sessions.active.as_ref()) }
 }
 
 struct NoBrowser;
@@ -268,7 +262,6 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     test.type_text("second");
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
     assert_eq!(test.composer(), "queued\n\ntyped", "the queue went back into the first session's own draft");
-    // Esc dismisses the focused card first, then interrupts the turn.
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 1, "Esc interrupts the harness");
@@ -276,22 +269,21 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert_eq!(test.composer(), "second");
     let delete = crate::sessions::delete(&mut test.app, &second);
     test.run(delete);
-    assert!(test.app.sessions.get(&second).is_none_or(|s| s.draft.is_none()), "a deleted session's draft is dropped");
+    assert!(chat::text(&test.app, Some(&loa_bus::SessionId::from(second.clone()))).is_empty(), "a deleted session's draft is dropped");
 
     let test = test.reopen();
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
-    assert!(!test.app.sessions.running(&first), "disk recents are never marked running");
+    assert!(!crate::sessions::busy(&test.app, Some(&loa_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
 }
 
 #[test]
 fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let mut test = App::test("omp");
     let config = test.app.services.config.clone();
-    // Each outside edit lengthens the file, so its stamp changes within the clock's resolution too.
     config.edit(|c| (c.pinned.insert("outside".into()), c.project_tabs = true)).unwrap();
     test.send(Message::Shell(shell::Msg::CheckConfig));
-    assert!(test.app.shell.sidebar.pins.contains("outside") && test.app.shell.project_tabs, "the check applies the edit");
+    assert!(test.app.shell.sidebar.pins.contains("outside") && test.app.shell.workspace.project_tabs, "the check applies the edit");
     config.edit(|c| c.pinned_projects.insert("outside".into())).unwrap();
     test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::TogglePin("mine".into()))));
     let saved = config.load().unwrap();

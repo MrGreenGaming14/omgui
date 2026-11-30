@@ -1,5 +1,3 @@
-//! The terminal grid on an iced canvas (background, decoration and text passes over resolved cells) and its input.
-
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::{index::Side, selection::SelectionType, term::{cell::Flags, color::Colors}, vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb}};
@@ -10,7 +8,6 @@ use super::{GridSize, Msg, Tab, ViewportCell};
 use crate::app::Message;
 use crate::kit::theme::{AlphaRole, ColorRole as C, for_theme};
 
-/// Two clicks on one cell closer than this are a double click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 const LINE_HEIGHT: f32 = 1.25;
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,7 +23,6 @@ impl Metrics {
         let fit = |space: f32, cell: f32| if cell <= 0.0 { 0 } else { (space / cell).floor().clamp(0.0, f32::from(u16::MAX)) as u16 };
         GridSize { cols: fit(area.width, self.cell.width).max(2), rows: fit(area.height, self.cell.height).max(1), cell_width: self.cell.width.round() as u16, cell_height: self.cell.height.round() as u16 }
     }
-    /// The cell under a canvas position and which half of it; outside positions clamp.
     fn cell_at(&self, p: Point, grid: GridSize) -> (ViewportCell, Side) {
         let (x, y) = ((p.x / self.cell.width).max(0.0), (p.y / self.cell.height).max(0.0));
         let cell = ViewportCell { col: (x as usize).min(usize::from(grid.cols.saturating_sub(1))), row: (y as usize).min(usize::from(grid.rows.saturating_sub(1))) };
@@ -36,7 +32,6 @@ impl Metrics {
     fn span(&self, cells: usize, height: f32) -> Size { Size::new(cells as f32 * self.cell.width, height) }
 }
 
-/// Canvas input: `Scroll` lines are positive up; `SelectStart` is simple, semantic (2 clicks) or lines (3).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasEvent {
     Resized(GridSize),
@@ -50,8 +45,6 @@ pub enum CanvasEvent {
 #[derive(Debug, Default)]
 pub struct CanvasState { focused: bool, selecting: bool, grid: Option<GridSize>, last_click: Option<(Instant, ViewportCell, u8)>, scroll_remainder: f32 }
 pub struct TerminalCanvas<'a> { pub tab: &'a Tab, pub metrics: Metrics }
-/// A visible cell, colours resolved (inverse, selection, dim), `c` blank for spaces/tabs/hidden text; `run` is the text colour
-/// and bold/italic, blanks continue the run before them and wide cells (`None`) stand alone.
 struct Painted<'a> { row: usize, col: usize, width: usize, fg: Color, bg: Color, flags: Flags, c: char, zerowidth: Option<&'a [char]>, run: Option<(Color, Flags)> }
 fn adjacent(a: &Painted, b: &Painted) -> bool { a.row == b.row && a.col + a.width == b.col }
 
@@ -121,7 +114,6 @@ impl<'a> TerminalCanvas<'a> {
             _ => frame.stroke_rectangle(origin, size, Stroke::default().with_color(palette.cursor).with_width(thickness / 2.0)),
         }
     }
-    /// A mouse or key event the terminal handles, as a captured message; keys only while focused.
     fn input(&self, state: &mut CanvasState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor, grid: GridSize) -> Option<Action<Message>> {
         let event = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -158,7 +150,6 @@ impl canvas::Program<Message> for TerminalCanvas<'_> {
     fn update(&self, state: &mut CanvasState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action<Message>> {
         let grid = self.metrics.grid_for(bounds.size());
         let input = self.input(state, event, bounds, cursor, grid);
-        // An action carries one message, so a size change waits for an event that isn't input.
         if input.is_some() || state.grid == Some(grid) { return input }
         state.grid = Some(grid);
         Some(self.publish(CanvasEvent::Resized(grid)))
@@ -182,17 +173,14 @@ impl canvas::Program<Message> for TerminalCanvas<'_> {
     }
 }
 
-/// `ansi` holds the normal (0..8) and bright (8..16) ANSI colours.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TermPalette { ansi: [Color; 16], foreground: Color, background: Color, cursor: Color, selection: Color }
 impl TermPalette {
-    /// The colours of the tokens behind `theme`; a new set after a theme change redraws.
     fn from_theme(theme: &Theme) -> Self {
         let t = for_theme(theme);
         let selection = t.color(C::Accent).scale_alpha(t.alpha(AlphaRole::Tint));
         Self { ansi: std::array::from_fn(|n| t.color(C::term(n))), foreground: t.color(C::Text), background: t.color(C::Ground), cursor: t.color(C::CursorRing), selection }
     }
-    /// A cell colour; `overrides` set by the program (OSC 4/10/11) win over the theme.
     fn resolve(&self, color: AnsiColor, overrides: &Colors) -> Color {
         let rgb = |c: Rgb| color!(c.r, c.g, c.b);
         match color {
@@ -208,7 +196,6 @@ impl TermPalette {
             NamedColor::Background => self.background,
             NamedColor::Cursor => self.cursor,
             NamedColor::DimForeground => mix(self.foreground, self.background, 0.33),
-            // DimBlack..=DimWhite follow Cursor in declaration order.
             dim => mix(self.ansi[(dim as usize).saturating_sub(NamedColor::DimBlack as usize) % 8], self.background, 0.33),
         }
     }

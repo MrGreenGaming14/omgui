@@ -1,5 +1,3 @@
-//! PDF pages rendered and read with `hayro`.
-
 use crate::docs::raster::Fonts;
 use crate::docs::{DataQuery, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at, request};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -23,7 +21,6 @@ pub struct PdfDoc {
 }
 
 impl PdfDoc {
-    /// Parses a PDF file. Encrypted files that need a password are rejected.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Pdf::new(bytes.to_vec()).map(|pdf| Self { pdf }).map_err(|e| match e {
             LoadPdfError::Decryption(e) => invalid(Format::Pdf, format!("cannot decrypt the document ({e:?})")),
@@ -31,7 +28,6 @@ impl PdfDoc {
         })
     }
 
-    /// Text of every page, one entry per page.
     pub fn text(&self) -> Vec<String> {
         let cache = InterpreterCache::new();
         self.pdf.pages().iter().map(|page| extract_text(page, &cache)).collect()
@@ -85,27 +81,18 @@ impl Paged for PdfDoc {
     }
 }
 
-/// A placed glyph: in device space (points, y down, page rotation applied) while collecting, then
-/// in reading space (`x` along the line, `y` down the page) during layout.
 struct PlacedGlyph {
     origin: Point,
-    /// Where the next glyph would start without extra spacing.
     end: Point,
-    /// Font size in device units.
     size: f64,
-    /// Baseline direction in quarter turns clockwise from left to right.
     quadrant: usize,
-    /// The glyph's characters in [`TextCollector::text`].
     text: Range<usize>,
 }
 
-/// A device that records the glyphs a page shows, with their unicode text.
 #[derive(Default)]
 struct TextCollector {
     text: String,
     glyphs: Vec<PlacedGlyph>,
-    /// Glyph count and first origin of the last filled run, to skip the stroke pass of
-    /// fill-and-stroke text, which repeats the same glyphs.
     last_fill: Option<(usize, Point)>,
 }
 
@@ -132,8 +119,6 @@ impl<'a> Device<'a> for TextCollector {
                 Glyph::Outline(g) => g.advance_width(),
                 Glyph::Type3(g) => g.advance_width(),
             };
-            // Glyph space is 1000 units per em, so the transformed vertical unit vector times 1000 is
-            // the font size on the page.
             let full = props.transform * positioned.transform();
             let [a, b, c, d, _, _] = full.as_coeffs();
             self.glyphs.push(PlacedGlyph {
@@ -154,13 +139,9 @@ impl<'a> Device<'a> for TextCollector {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// Fraction of the font size two glyphs' baselines may differ by and still share a line.
 const LINE_TOLERANCE: f64 = 0.4;
-/// Fraction of the font size a horizontal gap must exceed to count as a space.
 const SPACE_GAP: f64 = 0.15;
 
-/// The page's text in reading order: lines top to bottom joined with `\n`, words separated by a space.
-/// Invisible text (OCR layers) is included.
 fn extract_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>) -> String {
     let (width, height) = page.render_dimensions();
     let mut collector = TextCollector::default();
@@ -174,7 +155,6 @@ fn extract_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>) -> String {
     interpret_page(page, &mut context, &mut collector);
     let TextCollector { text, mut glyphs, .. } = collector;
 
-    // Read along the direction most glyphs run in, so rotated text still comes out line by line.
     let count = |q: usize| glyphs.iter().filter(|g| g.quadrant == q).count();
     let quadrant = (0..4).max_by_key(|&q| (count(q), std::cmp::Reverse(q))).unwrap_or(0);
     let (sin, cos) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][quadrant];
@@ -221,7 +201,6 @@ fn extract_text<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>) -> String {
 mod tests {
     use super::*;
 
-    /// A PDF of `(width, height, rotate, content)` pages with a Helvetica `/F1` and correct xref offsets.
     fn build_pdf(pages: &[(f32, f32, i32, &str)]) -> Vec<u8> {
         let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
         let mut objects = vec![
@@ -249,10 +228,8 @@ mod tests {
 
     #[test]
     fn a_pdf_round_trips_to_sizes_reading_order_text_and_pixels() {
-        // Lower lines come first to check ordering; "Split words" is placed word by word, "Kern" uses TJ.
         let first = "BT /F1 12 Tf 72 600 Td (Second line) Tj ET BT /F1 12 Tf 72 500 Td (Split) Tj 40 0 Td (words) Tj ET \
                      BT /F1 12 Tf 72 450 Td [(Ke) -20 (rn)] TJ ET BT /F1 24 Tf 72 700 Td (Hello PDF) Tj ET 0 0 1 rg 100 100 50 50 re f";
-        // Drawn rotated on a /Rotate 90 page, so it reads upright on screen.
         let rotated = "BT /F1 12 Tf 0 1 -1 0 280 100 Tm (Body text) Tj ET BT /F1 20 Tf 0 1 -1 0 250 100 Tm (Upright title) Tj ET \
                        1 0 0 rg 0 0 50 50 re f";
         let doc = PdfDoc::parse(&build_pdf(&[(612.0, 792.0, 0, first), (842.0, 595.0, 0, ""), (612.0, 792.0, 90, rotated)])).unwrap();
@@ -262,12 +239,10 @@ mod tests {
 
         let image = doc.render_page(0, 2.0, &Fonts::none()).unwrap();
         assert_eq!((image.width, image.height), (1224, 1584));
-        // PDF y 100..150 is device y (792 - 150)..(792 - 100), doubled.
         assert_eq!(image.pixel(250, 1334), Some([0, 0, 255, 255]));
         assert_eq!(image.pixel(350, 1334), Some([255, 255, 255, 255]));
         let text_ink = (144..360).flat_map(|x| (144..184).map(move |y| (x, y))).filter(|&(x, y)| image.pixel(x, y).unwrap()[0] < 128);
         assert!(text_ink.count() > 50);
-        // Rotating 90 degrees clockwise moves the bottom left corner to the top left.
         let image = doc.render_page(2, 1.0, &Fonts::none()).unwrap();
         assert_eq!((image.width, image.height, image.pixel(25, 25)), (792, 612, Some([255, 0, 0, 255])));
         assert_eq!(doc.render_page(0, 1.3, &Fonts::none()).map(|i| (i.width, i.height)).unwrap(), (796, 1030));

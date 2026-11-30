@@ -1,38 +1,29 @@
-//! The message composer: editor with `/` and `@` popups, highlighting, images, queue, per-session
-//! drafts and the working indicator. Its pickers read the owning features' data when drawn.
-
 mod highlight;
 mod input;
 mod working;
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::Alignment::Center;
-use iced::advanced::input_method;
-use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{button, column, container, row, space, text, text_input, tooltip};
+use iced::widget::{self as w, button, column, container, row, space, text, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use loa_bus::SessionId;
 use loa_contracts::harness::{Attachment, Prompt};
-use loa_core::{ElementKind, SessionMode, attr};
 
+use super::Key;
 use crate::app::{App, Message as AppMessage};
 use crate::kit::icons::{Icon, colored, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{popover, width_responsive};
-use crate::sessions::{self, Session};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, width};
+use crate::kit::widgets::{popover, tip, width_responsive};
+use crate::sessions;
 use crate::settings::{self, harness};
-use crate::shell::workspace::{self, Chip};
+use iced::widget::tooltip::Position::Top;
 use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Trigger};
 pub use working::Activity;
 
-pub const EDITOR_ID: &str = "loa-composer-editor";
-pub const WORKSPACE_CHIP_ID: &str = "loa-composer-workspace";
 const MAX_EDITOR_HEIGHT: f32 = 240.0;
 const MAX_ITEMS: usize = 50;
 const VISIBLE_POPUP_ROWS: usize = 8;
@@ -40,8 +31,6 @@ pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
 pub const MENTION_LABEL: &str = "Mention a file (@)";
-/// `type` of the `<ext>` where adapters record the harness's slash commands.
-pub const COMMANDS_EXT: &str = crate::chat::transcript::COMMANDS_EXT;
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -55,34 +44,21 @@ pub enum Message {
     PopupAccept(Option<usize>),
     PopupClose,
     Queue(u64, Option<String>),
-    /// Opens or closes the picker menu with this id.
-    Toggle(&'static str),
-    /// A picker row: closes the menu, then runs the message.
-    Picked(Box<AppMessage>),
-    PickerClosed,
-    Composing(bool),
     MentionPressed,
     PasteImage,
     ImagePasted(Result<Option<(PathBuf, u32, u32)>, String>),
     RemoveImage(u32),
-    Shimmer(i64),
-    Access(String),
-    Folder(PathBuf),
-    Browse,
 }
 
-/// An image pasted or dropped since the last send, shown as `[Image #n]` in the text.
 #[derive(Clone, Debug)]
 struct Image {
     n: u32,
     path: PathBuf,
     size: Option<(u32, u32)>,
-    shown: bool,
 }
 
-/// What the composer holds unsent.
 #[derive(Debug)]
-pub struct Draft {
+pub(super) struct Draft {
     text: String,
     cursor: Cursor,
     images: Vec<Image>,
@@ -91,11 +67,10 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn is_empty(&self) -> bool { self.text.is_empty() }
+    pub(super) fn is_empty(&self) -> bool { self.text.is_empty() }
 
-    /// Puts `earlier` ahead of this draft with a blank line between; the cursor stays in this draft's text.
-    pub fn prepend(&mut self, earlier: Draft) {
-        if earlier.is_empty() {
+    pub(super) fn prepend(&mut self, earlier: Draft) {
+        if earlier.text.is_empty() {
             return;
         }
         let offset = self.next_image;
@@ -126,51 +101,35 @@ impl Draft {
     }
 }
 
-/// A `/` command offered in the popup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    pub name: String,
-    pub description: String,
-}
-
-#[derive(Default)]
 pub struct State {
     content: Content,
     history: History,
-    composing: bool,
-    can_send: bool,
     queue: Queue,
-    /// The `/` commands: the app's, then the active session's harness's.
-    commands: Vec<Command>,
-    files: Vec<String>,
     mentions: Vec<String>,
     popup: Option<Popup>,
     dismissed: Option<Trigger>,
-    /// The picker whose menu is open.
-    pub open: Option<&'static str>,
-    keyword: bool,
-    shimmer: u8,
-    now: i64,
-    /// The main window lost focus.
-    pub blurred: bool,
     images: Vec<Image>,
     next_image: u32,
-    /// The session the composer shows, `None` for the center without one.
-    shown: Option<SessionId>,
-    /// The unsent content of the center without a session, while a session is shown.
-    center: Option<Draft>,
-    /// The draft of a session replaced by the next one that starts, until it does.
-    carried: Option<Draft>,
-    /// The width of the chip bar above the editor, as last laid out; the project chip takes at most a third.
-    bar_width: Cell<f32>,
+    pub(super) editor: w::Id,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None, dismissed: None, images: Vec::new(), next_image: 0, editor: w::Id::unique() }
+    }
 }
 
 impl State {
     pub fn text(&self) -> String { self.content.text() }
 
+    pub(super) fn is_idle(&self) -> bool { self.content.text().is_empty() && self.queue.items.is_empty() }
+
     fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor() } }
 
-    fn take_draft(&mut self) -> Draft {
+    fn focus(&self) -> Task<AppMessage> { w::operation::focus(self.editor.clone()) }
+
+    pub(super) fn take_draft(&mut self) -> Draft {
+        self.unqueue();
         let (text, cursor) = (self.content.text(), self.content.cursor());
         let draft = if self.queue.items.is_empty() {
             Draft { text, cursor, images: std::mem::take(&mut self.images), mentions: std::mem::take(&mut self.mentions), next_image: std::mem::take(&mut self.next_image) }
@@ -182,15 +141,7 @@ impl State {
         draft
     }
 
-    fn restore_draft(&mut self, draft: Draft) {
-        if self.queue.items.is_empty() {
-            (self.images, self.mentions, self.next_image) = (Vec::new(), Vec::new(), 0);
-        }
-        self.content = Content::new();
-        self.prepend_draft(draft);
-    }
-
-    fn prepend_draft(&mut self, draft: Draft) {
+    pub(super) fn prepend(&mut self, draft: Draft) {
         let images = std::mem::take(&mut self.images);
         let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
         current.prepend(draft);
@@ -201,9 +152,8 @@ impl State {
     }
 
     fn reset_editing(&mut self) {
-        self.text_changed();
         self.history.clear();
-        (self.popup, self.dismissed, self.composing) = (None, None, false);
+        (self.popup, self.dismissed) = (None, None);
     }
 
     fn replace(&mut self, text: &str) {
@@ -211,23 +161,15 @@ impl State {
         let line = self.content.line_count().saturating_sub(1);
         let column = self.content.line(line).map_or(0, |l| l.text.len());
         self.content.move_to(Cursor { position: Position { line, column }, selection: None });
-        self.text_changed();
     }
 
-    fn set_text(&mut self, text: &str) -> Task<AppMessage> {
+    pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
+        let typed = self.content.text();
+        let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
-        self.replace(text);
-        iced::widget::operation::focus(EDITOR_ID)
-    }
-
-    fn text_changed(&mut self) {
-        self.can_send = !self.content.is_empty() && self.content.lines().any(|line| !line.text.trim().is_empty());
-        self.keyword = self.content.lines().any(|line| highlight::has_keyword(&line.text));
-        for image in &mut self.images {
-            let token = highlight::image_token(image.n);
-            image.shown = self.content.lines().any(|line| line.text.contains(&token));
-        }
+        self.replace(&text);
+        self.focus()
     }
 
     fn after_word(&self) -> bool {
@@ -243,47 +185,35 @@ impl State {
         self.history.break_group();
     }
 
-    /// Applies an editor action; `true` when an `@` popup opened and wants the files.
-    fn edit(&mut self, action: Action) -> bool {
-        if !matches!(action, Action::Scroll { .. }) {
-            self.open = None;
-        }
+    fn edit(&mut self, action: Action) {
         let kind = match &action {
-            Action::Scroll { .. } => {
-                self.content.perform(action);
-                return self.refresh_popup();
-            }
             Action::Edit(edit) => edit_kind(edit),
+            Action::Scroll { .. } => return self.content.perform(action),
             _ => {
                 self.history.break_group();
-                self.content.perform(action);
-                return self.refresh_popup();
+                return self.content.perform(action);
             }
         };
         if self.history.continues(kind) {
             self.content.perform(action);
             self.history.extend(kind);
-        } else {
-            let before = self.snapshot();
-            let line_count = self.content.line_count();
-            self.content.perform(action);
-            let moved = self.content.cursor() != before.cursor || self.content.line_count() != line_count;
-            if !moved && self.content.text() == before.text { self.history.break_group() } else { self.history.begin(kind, before) }
+            return;
         }
-        self.text_changed();
-        self.refresh_popup()
+        let before = self.snapshot();
+        let line_count = self.content.line_count();
+        self.content.perform(action);
+        let moved = self.content.cursor() != before.cursor || self.content.line_count() != line_count;
+        if !moved && self.content.text() == before.text { self.history.break_group() } else { self.history.begin(kind, before) }
     }
 
-    fn step(&mut self, step: fn(&mut History, Snapshot) -> Option<Snapshot>) -> bool {
+    fn step(&mut self, step: fn(&mut History, Snapshot) -> Option<Snapshot>) {
         let current = self.snapshot();
-        let Some(target) = step(&mut self.history, current) else { return false };
+        let Some(target) = step(&mut self.history, current) else { return };
         self.content = Content::with_text(&target.text);
         self.content.move_to(target.cursor);
-        self.text_changed();
-        self.refresh_popup()
     }
 
-    fn remove_image(&mut self, n: u32) -> bool {
+    fn remove_image(&mut self, n: u32) {
         let token = highlight::image_token(n);
         let before = self.snapshot();
         if before.text.contains(&token) {
@@ -292,11 +222,9 @@ impl State {
             self.history.begin(EditKind::Other, before);
             self.replace(&text);
         }
-        self.refresh_popup()
     }
 
-    /// Moves queued messages back into the editor, ahead of what is typed.
-    fn unqueue(&mut self) {
+    pub(super) fn unqueue(&mut self) {
         let queued: Vec<String> = self.queue.items.drain(..).map(|m| m.text).collect();
         if queued.is_empty() {
             return;
@@ -309,30 +237,27 @@ impl State {
         self.popup = None;
     }
 
-    /// The prompt for `message`, with its mentioned files and images attached.
-    fn prompt(&mut self, message: &str) -> Prompt {
-        let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(&self.files).any(|m| m == path));
+    fn prompt(&mut self, message: &str, files: &[String]) -> Prompt {
+        let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(files).any(|m| m == path));
         for image in &self.images {
             if message.contains(&highlight::image_token(image.n)) && !attachments.iter().any(|a| a.path == image.path) {
                 attachments.push(Attachment { path: image.path.clone(), mime: loa_util::text::mime_of(&image.path).map(str::to_owned) });
             }
         }
         if self.queue.items.is_empty() && self.content.is_empty() {
-            self.mentions.clear();
-            self.images.clear();
-            self.next_image = 0;
+            (self.mentions, self.images, self.next_image) = (Vec::new(), Vec::new(), 0);
         }
         Prompt { text: message.to_owned(), attachments, by: String::new() }
     }
 
     fn accept(&mut self, row: Option<usize>) {
         let Some(popup) = self.visible_popup() else { return };
-        let Some(&index) = popup.matches.get(row.unwrap_or(popup.selected)) else { return };
+        let Some((name, _)) = popup.matches.get(row.unwrap_or(popup.selected)) else { return };
         let trigger = popup.trigger.clone();
         let replacement = match trigger.kind {
-            PopupKind::Command => format!("/{} ", self.commands[index].name),
+            PopupKind::Command => format!("/{name} "),
             PopupKind::File => {
-                let path = self.files[index].clone();
+                let path = name.clone();
                 let token = input::token(&path);
                 if !self.mentions.contains(&path) {
                     self.mentions.push(path);
@@ -345,220 +270,143 @@ impl State {
         let at = |column| Position { line: trigger.line, column };
         self.content.move_to(Cursor { position: at(trigger.end), selection: Some(at(trigger.start)) });
         self.content.perform(Action::Edit(Edit::Paste(Arc::new(replacement))));
-        self.text_changed();
         self.history.begin(EditKind::Other, before);
         (self.popup, self.dismissed) = (None, None);
     }
 
-    /// Opens, updates or closes the popup for the word under the cursor; `true` when a file popup just opened.
-    fn refresh_popup(&mut self) -> bool {
+    fn trigger(&self) -> Option<Trigger> {
         let cursor = self.content.cursor();
-        let line = self.content.line(cursor.position.line).filter(|_| cursor.selection.is_none());
-        let Some(trigger) = line.and_then(|l| input::detect(cursor.position.line, &l.text, cursor.position.column)) else {
-            (self.popup, self.dismissed) = (None, None);
-            return false;
-        };
-        if self.dismissed.as_ref().is_some_and(|d| d.same_anchor(&trigger)) {
-            self.popup = None;
-            return false;
-        }
-        self.dismissed = None;
-        let previous = self.popup.take().filter(|p| p.trigger.same_anchor(&trigger));
-        let files = previous.is_none() && trigger.kind == PopupKind::File;
-        let selected = previous.filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
-        let matches = self.matches(&trigger);
-        self.popup = Some(Popup { selected: selected.min(matches.len().saturating_sub(1)), trigger, matches });
-        files
-    }
-
-    fn refilter(&mut self) {
-        let Some(trigger) = self.popup.as_ref().map(|p| p.trigger.clone()) else { return };
-        let matches = self.matches(&trigger);
-        if let Some(p) = &mut self.popup {
-            (p.selected, p.matches) = (p.selected.min(matches.len().saturating_sub(1)), matches);
-        }
-    }
-
-    fn matches(&self, trigger: &Trigger) -> Vec<usize> {
-        match trigger.kind {
-            PopupKind::Command => crate::kit::text::filter(&trigger.query, self.commands.iter().map(|c| c.name.as_str()), MAX_ITEMS),
-            PopupKind::File => crate::kit::text::filter(&trigger.query, self.files.iter().map(String::as_str), MAX_ITEMS),
-        }
+        let line = self.content.line(cursor.position.line).filter(|_| cursor.selection.is_none())?;
+        input::detect(cursor.position.line, &line.text, cursor.position.column)
     }
 
     fn visible_popup(&self) -> Option<&Popup> { self.popup.as_ref().filter(|p| !p.matches.is_empty()) }
+
+    fn can_send(&self) -> bool { self.content.lines().any(|line| !line.text.trim().is_empty()) }
+
+    pub(super) fn keyword(&self) -> bool { self.content.lines().any(|line| highlight::has_keyword(&line.text)) }
 }
 
-fn own(msg: Message) -> AppMessage { AppMessage::Chat(crate::chat::Msg::Composer(msg)) }
+fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::Chat(super::Msg::Composer(key.clone(), msg)) }
 
-/// Whether a turn runs or was asked for in the shown session, or a session starts for a prompt.
-pub fn busy(app: &App) -> bool {
-    let s = &app.sessions;
-    s.active().is_some_and(|s| s.sent || (s.harness.is_some() && s.turn_busy())) || s.starting().is_some_and(|s| s.sent)
-}
+fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions.get(id.as_str()).is_none_or(sessions::Session::is_local)) }
 
-/// The `/` commands: the app's, then the harness's own from the latest list its adapter recorded.
-pub fn refresh_commands(app: &mut App) {
-    let mut commands: Vec<Command> = crate::commands::slash_rows().map(|(name, description)| Command { name: name.to_owned(), description: description.to_owned() }).collect();
-    let listed = app.sessions.active().and_then(|s| s.dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS_EXT)).max_by_key(|node| node.id));
-    if let Some(listed) = listed {
-        let harness = listed.str_attr(attr::HARNESS).unwrap_or("harness");
-        let json = serde_json::from_str::<serde_json::Value>(&listed.text).unwrap_or_default();
-        let list = json.get("commands").or_else(|| json.get("availableCommands")).and_then(serde_json::Value::as_array);
-        for command in list.into_iter().flatten() {
-            let Some(name) = command.get("name").and_then(serde_json::Value::as_str) else { continue };
-            if !commands.iter().any(|known| known.name == name) {
-                let description = command.get("description").and_then(serde_json::Value::as_str).unwrap_or_default();
-                commands.push(Command { name: name.to_owned(), description: format!("{harness}: {description}") });
+fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat.convs.get_mut(key).map(|c| &mut c.composer) }
+
+fn refresh_popup(app: &mut App, key: &Key) {
+    let local = local(app, key);
+    let Some(state) = composer(app, key) else { return };
+    let Some(trigger) = state.trigger().filter(|_| local) else { return (state.popup, state.dismissed) = (None, None) };
+    if state.dismissed.as_ref().is_some_and(|d| d.same_anchor(&trigger)) {
+        state.popup = None;
+        return;
+    }
+    state.dismissed = None;
+    let previous = state.popup.take().filter(|p| p.trigger.same_anchor(&trigger));
+    let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
+    let rows: Vec<(String, String)> = match trigger.kind {
+        PopupKind::Command => {
+            let mut rows: Vec<(String, String)> = crate::commands::slash_rows().map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
+            let dom = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|s| &s.dom);
+            for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
+                if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
             }
+            rows
         }
-    }
-    let state = &mut app.chat.composer;
-    state.commands = commands;
-    state.refilter();
-}
-
-/// The composer follows the active session: the old one keeps the editor as its draft and the new one's draft comes back.
-/// Shown again while idle, its queued messages move back into the editor.
-pub fn follow(app: &mut App) {
-    let shown = app.sessions.active.clone();
-    let starting = app.sessions.starting.is_some();
-    let idle = !busy(app);
-    let sent = app.sessions.active().is_some_and(|s| s.sent);
-    let state = &mut app.chat.composer;
-    if shown != state.shown {
-        let left = std::mem::replace(&mut state.shown, shown.clone());
-        // A prompt sent from the center goes on in the session started for it, with the editor as it is.
-        if left.is_some() || !sent || starting {
-            state.unqueue();
-            let draft = Some(state.take_draft()).filter(|draft| !draft.is_empty());
-            if let Some(slot) = draft_slot(&mut state.center, &mut app.sessions, left.as_ref()) { *slot = draft }
-            if let Some(draft) = draft_slot(&mut state.center, &mut app.sessions, shown.as_ref()).and_then(Option::take) { state.restore_draft(draft) }
+        PopupKind::File => {
+            if previous.is_none() {
+                let _ = crate::panels::files::refresh(app);
+            }
+            crate::panels::files::paths(app).into_iter().map(|path| (path, String::new())).collect()
         }
-    } else if idle {
-        state.unqueue();
-    }
-    refresh_commands(app);
-}
-
-/// Where the draft of session `id` (`None`: the center) waits while the composer shows another; `None` when it isn't open.
-fn draft_slot<'a>(center: &'a mut Option<Draft>, sessions: &'a mut sessions::State, id: Option<&SessionId>) -> Option<&'a mut Option<Draft>> {
-    match id {
-        None => Some(center),
-        Some(id) => sessions.get_mut(id.as_str()).map(|s| &mut s.draft),
+    };
+    let hits = crate::kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
+    let matches: Vec<(String, String)> = hits.into_iter().map(|i| rows[i].clone()).collect();
+    if let Some(state) = composer(app, key) {
+        state.popup = Some(Popup { selected: selected.min(matches.len().saturating_sub(1)), trigger, matches });
     }
 }
 
-/// Puts `draft` ahead of what session `to` (`None`: the center) holds, in the editor when it shows `to`.
-pub fn hand_over(app: &mut App, to: Option<SessionId>, draft: Draft) {
-    let state = &mut app.chat.composer;
-    if state.shown == to {
-        return state.prepend_draft(draft);
-    }
-    let Some(slot) = draft_slot(&mut state.center, &mut app.sessions, to.as_ref()) else { return carry(app, draft) };
-    *slot = Some(match slot.take() {
-        Some(mut own) => {
-            own.prepend(draft);
-            own
-        }
-        None => draft,
-    });
+pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
+    let Some(next) = composer(app, key).and_then(|s| s.queue.pop_sendable()) else { return Task::none() };
+    send_text(app, key, next.text.trim())
 }
 
-/// Keeps `draft` for the next session that starts.
-pub fn carry(app: &mut App, mut draft: Draft) {
-    let state = &mut app.chat.composer;
-    if let Some(earlier) = state.carried.take() { draft.prepend(earlier) }
-    state.carried = Some(draft);
-}
-
-/// A session started: the draft carried from the session it replaces lands in it.
-pub fn started(app: &mut App, id: &SessionId) { if let Some(draft) = app.chat.composer.carried.take() { hand_over(app, Some(id.clone()), draft) } }
-
-/// A start failed: the carried draft goes back to the center.
-pub fn start_failed(app: &mut App) { if let Some(draft) = app.chat.composer.carried.take() { hand_over(app, None, draft) } }
-
-/// The turn ended, or a submit could not start one: the next queued message goes out.
-pub fn release(app: &mut App) -> Task<AppMessage> {
-    let state = &mut app.chat.composer;
-    let Some(next) = state.queue.pop_sendable() else { return Task::none() };
-    let text = next.text.trim().to_owned();
-    send_text(app, &text)
-}
-
-/// A prompt that couldn't be sent goes back into the editor, ahead of anything typed since.
-pub fn give_back(app: &mut App, text: &str) -> Task<AppMessage> {
-    let state = &mut app.chat.composer;
-    let typed = state.content.text();
-    let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
-    state.set_text(&text).map(|never: AppMessage| never)
-}
-
-/// Interrupts the turn; queued messages go back into the editor.
-pub fn stop(app: &mut App) -> Task<AppMessage> {
-    if !busy(app) && !app.sessions.active().is_some_and(Session::turn_busy) {
+pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if !local(app, key) || !sessions::busy(app, key.as_ref()) {
         return Task::none();
     }
-    app.chat.composer.unqueue();
-    sessions::interrupt(app)
+    if let Some(state) = composer(app, key) { state.unqueue() }
+    key.as_ref().map_or_else(Task::none, |id| sessions::interrupt(app, id))
 }
 
-/// Runs `text`: a `/` command of the app's runs here, anything else goes to the active session or starts one.
-fn send_text(app: &mut App, text: &str) -> Task<AppMessage> {
+fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    if !local(app, key) && let Some(id) = key.clone() {
+        return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
+    }
     if let Some((command, args)) = crate::commands::find_slash(text) {
-        // Not a turn: the composer is ready again and a message queued behind the command goes out.
         let task = (command.run)(app, args);
-        return Task::batch([task, release(app)]);
+        return Task::batch([task, release(app, key)]);
     }
-    let prompt = app.chat.composer.prompt(text);
-    match app.sessions.active.clone() {
+    let files = crate::panels::files::paths(app);
+    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
+    match key.clone() {
         Some(id) => sessions::send(app, id, prompt),
-        None => sessions::start(app, Some(prompt)),
+        None => {
+            let before = app.sessions.starting.clone();
+            let task = sessions::start(app, Some(prompt));
+            app.chat.pending = app.sessions.starting.is_some() && app.sessions.starting != before;
+            task
+        }
     }
 }
 
-fn submit(app: &mut App) -> Task<AppMessage> {
-    let state = &mut app.chat.composer;
+fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
+    let busy = sessions::busy(app, key.as_ref());
+    let Some(state) = composer(app, key) else { return Task::none() };
     let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
     state.content = Content::new();
-    state.text_changed();
-    state.history.clear();
-    (state.popup, state.dismissed) = (None, None);
-    if busy(app) {
-        app.chat.composer.queue.push(message);
+    state.reset_editing();
+    if busy {
+        state.queue.push(message);
         return Task::none();
     }
-    send_text(app, &message)
+    send_text(app, key, &message)
 }
 
-/// A file dropped on a window: an image gets a card, anything else is mentioned by path.
-pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<AppMessage> {
+pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {
+    if !local(app, key) {
+        app.notify("This conversation takes text only".to_owned());
+        return Task::none();
+    }
     if is_image(&path) {
         let size = image::image_dimensions(&path).ok();
-        return attach_image(app, path, size);
+        return attach_image(app, key, path, size);
     }
-    let state = &mut app.chat.composer;
     let path = path.to_string_lossy().into_owned();
-    if !state.mentions.contains(&path) {
-        state.mentions.push(path.clone());
-    }
-    state.insert_word(&input::token(&path));
-    iced::widget::operation::focus(EDITOR_ID)
+    insert(app, key, &input::token(&path), |state| if !state.mentions.contains(&path) { state.mentions.push(path.clone()) })
 }
 
-fn attach_image(app: &mut App, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
-    let state = &mut app.chat.composer;
-    state.next_image += 1;
-    let n = state.next_image;
-    state.images.push(Image { n, path, size, shown: false });
-    state.insert_word(&highlight::image_token(n));
-    iced::widget::operation::focus(EDITOR_ID)
+fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
+    let n = composer(app, key).map_or(0, |state| state.next_image + 1);
+    insert(app, key, &highlight::image_token(n), |state| {
+        state.next_image = n;
+        state.images.push(Image { n, path, size });
+    })
 }
 
-/// Whether a dropped file is an image the composer attaches as a card.
-pub fn is_image(path: &Path) -> bool { loa_util::text::mime_of(path).is_some_and(|mime| mime.starts_with("image/") && mime != "image/svg+xml") }
+fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
+    let Some(state) = composer(app, key) else { return Task::none() };
+    prepare(state);
+    state.insert_word(word);
+    let focus = state.focus();
+    crate::shell::picker::close(app);
+    refresh_popup(app, key);
+    focus
+}
 
-/// The clipboard's image saved as a PNG in `dir`; `None` when it holds none.
+pub fn is_image(path: &Path) -> bool { loa_util::text::mime_of(path).is_some_and(loa_contracts::harness::is_inline_image) }
+
 fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, String> {
     let Ok(mut clipboard) = arboard::Clipboard::new() else { return Ok(None) };
     let image = match clipboard.get_image() {
@@ -574,26 +422,28 @@ fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, Strin
     Ok(Some((path, w, h)))
 }
 
-pub fn update(app: &mut App, msg: Message) -> Task<AppMessage> {
+pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
-    let state = &mut app.chat.composer;
-    if matches!(msg, Message::Picked(_) | Message::PickerClosed) {
-        state.open = None;
+    let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
+    if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
+        crate::shell::picker::close(app);
     }
-    let mut wants_files = false;
+    let is_local = local(app, &key);
+    let Some(state) = composer(app, &key) else { return Task::none() };
+    let editor = state.editor.clone();
     let task = match msg {
         Message::Edit(action) => {
-            wants_files = state.edit(action);
+            state.edit(action);
             Task::none()
         }
-        Message::Submit | Message::Send => submit(app),
-        Message::Interrupt => stop(app),
+        Message::Submit | Message::Send => submit(app, &key),
+        Message::Interrupt => stop(app, &key),
         Message::Undo => {
-            wants_files = state.step(History::undo);
+            state.step(History::undo);
             Task::none()
         }
         Message::Redo => {
-            wants_files = state.step(History::redo);
+            state.step(History::redo);
             Task::none()
         }
         Message::PopupStep(by) => {
@@ -612,263 +462,119 @@ pub fn update(app: &mut App, msg: Message) -> Task<AppMessage> {
             state.queue.edit(id, text);
             Task::none()
         }
-        Message::Toggle(picker) => {
-            state.open = (state.open != Some(picker)).then_some(picker);
-            Task::none()
-        }
-        Message::Picked(message) => app.update(*message),
-        Message::PickerClosed => Task::none(),
-        Message::Composing(composing) => {
-            state.composing = composing;
-            Task::none()
-        }
         Message::MentionPressed => {
             let mention = if state.after_word() { " @" } else { "@" };
-            wants_files = state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
+            state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
             Task::none()
         }
+        Message::PasteImage if !is_local => Task::none(),
         Message::PasteImage => {
             let dir = app.services.dirs.data.join("pasted");
             let read = async move { tokio::task::spawn_blocking(move || read_clipboard_image(&dir)).await.unwrap_or_else(|error| Err(error.to_string())) };
-            Task::perform(read, |pasted| own(Message::ImagePasted(pasted)))
+            let key = key.clone();
+            Task::perform(read, move |pasted| own(&key, Message::ImagePasted(pasted)))
         }
-        Message::ImagePasted(Ok(Some((path, w, h)))) => attach_image(app, path, Some((w, h))),
+        Message::ImagePasted(Ok(Some((path, w, h)))) => attach_image(app, &key, path, Some((w, h))),
         Message::ImagePasted(Ok(None)) => Task::none(),
         Message::ImagePasted(Err(error)) => {
             app.notify(format!("Can't paste the image: {error}"));
             Task::none()
         }
         Message::RemoveImage(n) => {
-            wants_files = state.remove_image(n);
+            state.remove_image(n);
             Task::none()
         }
-        Message::Shimmer(now) => {
-            state.now = now;
-            if !state.blurred {
-                state.shimmer = working::phase_at(now);
-            }
-            Task::none()
-        }
-        Message::Access(id) => harness::set_access(app, id),
-        Message::Folder(path) => workspace::switch_folder(app, path),
-        Message::Browse => workspace::browse(app),
     };
-    if wants_files {
-        let _ = crate::panels::files::refresh(app);
-        let files = crate::panels::files::paths(app);
-        let state = &mut app.chat.composer;
-        state.files = files;
-        state.refilter();
+    if refresh {
+        refresh_popup(app, &key);
     }
-    if focus { Task::batch([task, iced::widget::operation::focus(EDITOR_ID)]) } else { task }
+    if focus { Task::batch([task, w::operation::focus(editor)]) } else { task }
 }
 
-pub fn subscription(app: &App) -> Subscription<AppMessage> {
-    let state = &app.chat.composer;
-    let events = iced::event::listen_with(|event, _, _| match event {
-        iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(own(Message::Composing(!content.is_empty()))),
-        iced::Event::InputMethod(input_method::Event::Closed) => Some(own(Message::Composing(false))),
-        _ => None,
-    });
-    let mut subscriptions = vec![events];
-    if state.open.is_some() {
-        subscriptions.push(iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(own(Message::PickerClosed)),
-            _ => None,
-        }));
-    }
-    let working = indicator(app).is_some();
-    let tick = match (!state.blurred, state.keyword) {
+pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
+    let keyword = app.chat.convs.values().any(|c| c.composer.keyword());
+    let working = app.chat.convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
+    let tick = match (!crate::shell::windows::main_blurred(app), keyword) {
         (true, true) => Some(working::EVERY_STEP),
         (true, false) => working.then_some(working::FRAME),
         (false, _) => working.then_some(working::UNFOCUSED),
     };
-    subscriptions.extend(tick.map(|every| working::ticks(every).map(|now| own(Message::Shimmer(now)))));
-    Subscription::batch(subscriptions)
+    Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::Chat(super::Msg::Shimmer(now)))))
 }
 
-/// What the shown session's agent is doing; nothing while no harness runs it.
-fn activity(app: &App) -> Activity {
-    app.sessions.active().filter(|s| s.harness.is_some()).map_or(Activity::Idle, |s| Activity::of(&s.dom))
+pub(super) fn phase_at(now: i64) -> u8 { working::phase_at(now) }
+
+fn activity(app: &App, key: Option<&SessionId>) -> Activity {
+    key.and_then(|id| app.sessions.get(id.as_str())).filter(|_| sessions::running(app, key)).map_or(Activity::Idle, |s| Activity::of(&s.dom))
 }
 
-/// The working indicator's label; hidden while idle or waiting on a decision.
-fn indicator(app: &App) -> Option<String> {
-    let running = app.sessions.active().is_some_and(|s| s.harness.is_some() && s.turn_busy());
-    match (busy(app), activity(app)) {
+fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
+    match (sessions::busy(app, key), activity(app, key)) {
         (false, _) | (_, Activity::Waiting) => None,
         (_, Activity::Working { label, .. }) => Some(label),
-        (true, Activity::Idle) if running => Some(working::WORKING.to_owned()),
+        (true, Activity::Idle) if sessions::running(app, key) => Some(working::WORKING.to_owned()),
         (true, Activity::Idle) => Some(working::STARTING.to_owned()),
     }
 }
 
-/// A picker row: label, note, check on the current one; `on` runs when picked, none makes it inert.
-pub struct Choice {
-    pub label: String,
-    pub detail: Option<String>,
-    pub current: bool,
-    pub on: Option<AppMessage>,
-}
-
-/// A ghost chip with a menu of `choices` that floats from it; `compact` for the bar above the editor.
-pub fn picker<'a>(app: &'a App, id: &'static str, glyph: Icon, label: String, compact: bool, two_line: bool, choices: Vec<Choice>) -> Element<'a, AppMessage> {
-    let menu_width = if two_line { width(LayoutRole::ListWidth) } else { width(LayoutRole::NavWidth) };
-    let rows = choices.into_iter().map(|c| option_row(c.label, c.detail, c.current, two_line, c.on.map(|on| own(Message::Picked(Box::new(on))))));
-    let menu = container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).width(menu_width).style(kit::container(Surface::Popup));
-    picker_with(app, id, glyph, label, compact, menu.into())
-}
-
-/// A ghost chip whose open menu is `menu`; its rows close the menu with [`picked`].
-pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: Icon, label: String, compact: bool, menu: Element<'a, AppMessage>) -> Element<'a, AppMessage> {
-    let size = if compact { ts(T::Caption) } else { ts(T::Body) };
-    let (label_size, font) = (if compact { ts(T::Caption) } else { ts(T::Label) }, tokens().font(if compact { T::Caption } else { T::Label }));
-    // The project chip takes at most a third of the bar.
-    let label = if id == "project" { ellipsize_text(&label, app.chat.composer.bar_width.get() / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
-    let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), text(label).size(label_size).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
-    toggle(app, id, content.into(), compact, menu)
-}
-
-/// The message a custom menu row sends: closes the menu, then runs `message`.
-pub fn picked(message: AppMessage) -> AppMessage { own(Message::Picked(Box::new(message))) }
-
-fn toggle<'a>(app: &'a App, id: &'static str, content: Element<'a, AppMessage>, compact: bool, menu: Element<'a, AppMessage>) -> Element<'a, AppMessage> {
-    let open = app.chat.composer.open == Some(id);
-    let chevron = icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, ts(T::Caption)).style(kit::tint(Tone::Faint));
-    let content = row![content, chevron].spacing(if compact { sp(Sp::Xs) } else { sp(Sp::S) }).align_y(Center);
-    let padding = if compact { [sp(Sp::Xs) / 2.0, sp(Sp::Xs)] } else { [sp(Sp::Xs), sp(Sp::S)] };
-    let button = button(content).padding(padding).style(kit::button(ButtonKind::Tab { active: open })).on_press(own(Message::Toggle(id)));
-    popover(button, open.then_some(menu)).own_width().on_dismiss(own(Message::PickerClosed)).into()
-}
-
-fn option_row<'a>(label: String, detail: Option<String>, current: bool, two_line: bool, pick: Option<AppMessage>) -> Element<'a, AppMessage> {
-    let detail = detail.map(|d| text(d).size(ts(T::Caption)).style(kit::text(Tone::Muted)));
-    let label = text(label).size(ts(T::Body));
-    let content = if two_line { row![column![label].push(detail).spacing(sp(Sp::Xs)).width(Length::Fill)] } else { row![label].push(detail).push(space::horizontal()) };
-    let content = content.push(current.then(|| icon(Icon::Check, ts(T::Body)))).spacing(sp(Sp::S)).align_y(Center);
-    button(content).padding(sp(Sp::S)).width(Length::Fill).style(kit::button(ButtonKind::Row { selected: false })).on_press_maybe(pick).into()
-}
-
-/// `content` with `label` as a tooltip above it.
-pub fn tip<'a>(content: impl Into<Element<'a, AppMessage>>, label: impl text::IntoFragment<'a>) -> Element<'a, AppMessage> {
-    let tip = container(text(label).size(ts(T::Caption))).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::container(Surface::Popup));
-    tooltip(content, tip, tooltip::Position::Top).into()
-}
-
-/// `medium` reads `Medium`.
-pub fn capitalized(label: &str) -> String {
-    let mut chars = label.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-}
-
-fn access_chip(app: &App) -> Option<Element<'_, AppMessage>> {
-    let (options, current) = harness::access_options(app);
-    if options.is_empty() {
-        return None;
-    }
-    let label = options.iter().find(|(id, ..)| *id == current).map_or("Permissions", |(_, label, _)| *label).to_owned();
-    let choices = options.iter().map(|(id, label, detail)| Choice { label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current, on: Some(own(Message::Access((*id).to_owned()))) }).collect();
-    Some(picker(app, "access", Icon::Shield, label, false, true, choices))
-}
-
-fn mode_chip(app: &App) -> Element<'_, AppMessage> {
-    let mode = app.sessions.active().map_or(SessionMode::Normal, Session::mode);
-    let choices = SessionMode::ALL.iter().map(|m| Choice { label: m.as_str().to_owned(), detail: None, current: *m == mode, on: Some(AppMessage::Run(format!("composer.mode.{}", m.as_str()))) }).collect();
-    picker(app, "mode", Icon::FileText, capitalized(mode.as_str()), true, false, choices)
-}
-
-/// The folder chip: the folder and git branch; its menu lists recent folders, then Browse and Files.
-fn folder_chip(app: &App) -> Element<'_, AppMessage> {
-    let cwd = app.sessions.active().and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone());
-    let current = workspace::chip(&cwd);
-    width_responsive(move |available| {
-        let font = tokens().font(T::Label);
-        let size = ts(T::Label);
-        let (path, branch) = fit_folder_parts(&current, available, size, font);
-        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), text(path).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
-        if let Some(branch) = branch {
-            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(text(branch).size(size).font(font).style(kit::text(Tone::Faint)).wrapping(text::Wrapping::None));
-        }
-        let folders = std::iter::once(cwd.clone()).chain(app.shell.workspace.recent.iter().filter(|f| **f != cwd).cloned());
-        let mut choices: Vec<Choice> = folders.map(|folder| {
-            let shown = workspace::chip(&folder);
-            Choice { label: shown.path, detail: shown.branch, current: folder == cwd, on: Some(own(Message::Folder(folder))) }
-        }).collect();
-        choices.push(Choice { label: "Choose another folder…".to_owned(), detail: None, current: false, on: Some(own(Message::Browse)) });
-        choices.push(Choice { label: "Show in Files".to_owned(), detail: None, current: false, on: Some(AppMessage::Run("tab.files".into())) });
-        let rows = choices.into_iter().map(|c| option_row(c.label, c.detail, c.current, false, c.on.map(picked)));
-        let menu = container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).width(width(LayoutRole::ListWidth)).style(kit::container(Surface::Popup));
-        let open = app.chat.composer.open == Some("folder");
-        let chip = toggle(app, "folder", chip.into(), false, menu.into());
-        let chip = if open { chip } else { tip(chip, current.full.clone()) };
-        container(chip).id(WORKSPACE_CHIP_ID).max_width(available).clip(true).into()
-    })
-}
-
-fn fit_folder_parts(chip: &Chip, available: f32, size: f32, font: iced::Font) -> (String, Option<String>) {
-    let budget = (available - 2.0 * sp(Sp::S) - sp(Sp::S) - ts(T::Caption) - ts(T::Body) - sp(Sp::S) - if chip.branch.is_some() { 2.0 * sp(Sp::S) + size } else { 0.0 }).max(0.0);
-    let path_w = measure_text_width(&chip.path, size, font);
-    let branch_w = chip.branch.as_deref().map_or(0.0, |b| measure_text_width(b, size, font));
-    if path_w + branch_w <= budget {
-        return (chip.path.clone(), chip.branch.clone());
-    }
-    match chip.branch.as_deref() {
-        None => (ellipsize_text(&chip.path, budget, size, font, EllipsisMode::Path), None),
-        Some(branch) => {
-            let path_budget = (budget - branch_w.min(budget * 0.35)).min(path_w).max(0.0);
-            let path = ellipsize_text(&chip.path, path_budget, size, font, EllipsisMode::Path);
-            let rest = (budget - measure_text_width(&path, size, font)).max(0.0);
-            (path, Some(ellipsize_text(branch, rest, size, font, EllipsisMode::End)))
-        }
-    }
-}
-
-pub fn view(app: &App) -> Element<'_, AppMessage> {
-    let state = &app.chat.composer;
-    let is_busy = busy(app);
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: state.composing, busy: is_busy, selection: state.content.cursor().selection.is_some() };
-    let harness = harness::current(app);
-    let placeholder = match harness {
+pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
+    let local = local(app, &key.cloned());
+    let owned: Key = key.cloned();
+    let own = move |msg: Message| own(&owned, msg);
+    let is_busy = sessions::busy(app, key);
+    let chat = &app.chat;
+    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some() };
+    let placeholder = match harness::current(app) {
         _ if is_busy => "Queue a message…".to_owned(),
+        _ if !local => "Message this session".to_owned(),
         Some(h) => format!("Ask {} anything. Type / for commands", app.services.harnesses.label(h)),
         None => "Ask anything. Type / for commands".to_owned(),
     };
-    let editor = iced::widget::text_editor(&state.content).id(EDITOR_ID).placeholder(placeholder).on_action(|a| own(Message::Edit(a))).height(Length::Shrink);
+    let bind = own.clone();
+    let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
     let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(sp(Sp::S)).size(ts(T::Body)).style(editor_style);
-    let editor = editor.key_binding(move |press| input::bind(press, ctx));
-    let phase = if state.keyword { state.shimmer } else { 0 };
+    let editor = editor.key_binding(move |press| input::bind(press, ctx, &bind));
+    let phase = if state.keyword() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase }, highlight::format);
-    let (glyph, size, on_press, label) = if is_busy { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send.then(|| own(Message::Send)), SEND_LABEL) };
+    let (glyph, size, on_press, label) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
     let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
-    let controls = row![tip(mention.on_press(own(Message::MentionPressed)), MENTION_LABEL)].spacing(sp(Sp::Xs)).align_y(Center);
-    let chips = [settings::harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), access_chip(app), settings::workflows::rules(app)];
-    let controls = controls.extend(chips.into_iter().flatten()).push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label));
+    let controls = if local {
+        let controls = row![tip(mention.on_press(own(Message::MentionPressed)), MENTION_LABEL, Top)].spacing(sp(Sp::Xs)).align_y(Center);
+        let chips = [harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
+        controls.extend(chips.into_iter().flatten())
+    } else {
+        row![].align_y(Center)
+    };
+    let controls = controls.push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
-    let images = state.images.iter().any(|image| image.shown).then(|| image_cards(state));
-    let started = match activity(app) {
+    let text = state.content.text();
+    let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
+    let images = (!shown.is_empty()).then(|| image_cards(shown, &own));
+    let started = match activity(app, key) {
         Activity::Working { started, .. } => started,
         _ => None,
     };
-    let running = app.sessions.active().is_some_and(|s| s.harness.is_some() && s.turn_busy());
-    let working = indicator(app).map(|label| working::view(label, running.then(|| working::trailer(started, state.now)), state.shimmer).map(own));
+    let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
+    let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let frame = container(column![slot(working), slot(images), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
-    let queue = (!state.queue.items.is_empty()).then(|| queue_view(state));
-    let popup = state.visible_popup().filter(|_| state.open.is_none()).map(|popup| popup_view(state, popup));
+    let queue = (!state.queue.items.is_empty()).then(|| queue_view(state, &own));
+    let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
-        app.chat.composer.bar_width.set(available);
-        row![].push(settings::projects::chip(app)).push(mode_chip(app)).push(folder_chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        app.chat.bar_width.set(available);
+        row![].push(settings::projects::chip(app)).push(sessions::plan::chip(app)).push(crate::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
+    let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
 }
 
 fn slot(content: Option<Element<'_, AppMessage>>) -> Element<'_, AppMessage> { content.unwrap_or_else(|| space().into()) }
 
-fn image_cards(state: &State) -> Element<'_, AppMessage> {
+fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT };
-    let cards = state.images.iter().filter(|image| image.shown).map(|image| {
+    let cards = images.into_iter().map(|image| {
         let color = highlight::image_color(image.n);
         let remove = button(muted(Icon::X, ts(T::Caption))).padding(sp(Sp::Xs) / 2.0).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::RemoveImage(image.n)));
         let header = row![colored(Icon::Image, ts(T::Body), color), text(format!("#{}", image.n)).size(ts(T::Caption)).font(bold).color(color), space::horizontal(), remove].spacing(sp(Sp::Xs)).align_y(Center);
@@ -880,25 +586,22 @@ fn image_cards(state: &State) -> Element<'_, AppMessage> {
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
-fn queue_view(state: &State) -> Element<'_, AppMessage> {
+fn queue_view<'a>(state: &'a State, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
     let rows = state.queue.items.iter().map(|item| {
-        let id = item.id;
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| own(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
+        let (id, edit) = (item.id, own.clone());
+        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
         let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::Queue(id, None)));
-        row![text("Queued").size(ts(T::Caption)).style(kit::text(Tone::Muted)), input, tip(remove, REMOVE_QUEUED_LABEL)].spacing(sp(Sp::S)).align_y(Center).into()
+        row![text("Queued").size(ts(T::Caption)).style(kit::text(Tone::Muted)), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
     container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
-fn popup_view<'a>(state: &'a State, popup: &'a Popup) -> Element<'a, AppMessage> {
+fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let first = popup.selected.saturating_sub(VISIBLE_POPUP_ROWS - 1);
-    let rows = popup.matches.iter().enumerate().skip(first).take(VISIBLE_POPUP_ROWS).map(|(n, &index)| {
+    let rows = popup.matches.iter().enumerate().skip(first).take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
         let label = match popup.trigger.kind {
-            PopupKind::Command => {
-                let command = &state.commands[index];
-                row![text(format!("/{}", command.name)).size(ts(T::Body)), text(&command.description).size(ts(T::Caption)).style(kit::text(Tone::Muted))].spacing(sp(Sp::M))
-            }
-            PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), text(&state.files[index]).size(ts(T::Body))].spacing(sp(Sp::S)),
+            PopupKind::Command => row![text(format!("/{name}")).size(ts(T::Body)), text(about).size(ts(T::Caption)).style(kit::text(Tone::Muted))].spacing(sp(Sp::M)),
+            PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), text(name).size(ts(T::Body))].spacing(sp(Sp::S)),
         };
         let style = kit::button(ButtonKind::Row { selected: n == popup.selected });
         button(label.align_y(Center)).padding(sp(Sp::S)).style(style).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()

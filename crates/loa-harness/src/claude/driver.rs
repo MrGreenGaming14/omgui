@@ -1,36 +1,27 @@
-//! Runs `claude` headlessly in stream JSON mode with `--permission-prompt-tool stdio` (the Agent SDK's mode).
-
 use crate::claude::mapper::{Mapper, Output, UUID_ATTR, control_response};
 use crate::claude::{HARNESS, native::ClaudeNative};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use base64::Engine as _;
 use loa_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
+    Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
     ModelSwitch, Prompt, SessionConfig, SessionState,
 };
 use loa_contracts::tools::{self, CallCtx, ToolSpec};
 use loa_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
-use loa_util::exec::NoWindow;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use tokio::process::Command;
 use tokio::sync::watch;
 
-/// How long `shutdown` waits for the CLI to exit after stdin closes.
 const EXIT_GRACE: Duration = Duration::from_secs(10);
-/// The host tool server's name; Claude Code shows its tools as `mcp__loa-host__<tool>`.
 pub const HOST_SERVER: &str = "loa-host";
-/// MCP revision answered when the client asks for none.
 const MCP_VERSION: &str = "2025-06-18";
 
-/// The Claude Code harness, running `executable`.
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
     executable: PathBuf,
@@ -41,11 +32,9 @@ impl ClaudeAdapter {
         Self { executable: executable.into() }
     }
 
-    async fn launch(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
-        let mut command = Command::new(loa_util::exec::resolve(config.executable.get_or_insert_with(|| self.executable.clone())));
-        command.no_window();
-        command.args(command_args(&config, resume)).current_dir(&config.cwd).envs(&config.env);
-        // Set inside a Claude Code shell; the child must not think it is nested.
+    async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+        let mut command = crate::kit::proc::session_command(&config, &self.executable);
+        command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
@@ -58,7 +47,6 @@ impl ClaudeAdapter {
     }
 }
 
-/// The CLI arguments for a session; `resume` picks up a native session.
 fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
     let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
@@ -90,14 +78,12 @@ fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
     args
 }
 
-/// `--resume=<id>` (equals form, so an id can't read as a flag), plus the fork flags.
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
     let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) else {
         return fail(Errc::Parse, "the session has no Claude Code session id");
     };
     let mut args = vec![format!("--resume={id}")];
     if fork {
-        // The uuid of the latest line the DOM holds (node ids grow with insertion), so a fork of a cut DOM keeps only that much.
         fn uuid(n: &loa_core::Node) -> Option<&str> {
             match n.kind {
                 ElementKind::Message => n.str_attr(attr::ID),
@@ -123,7 +109,6 @@ impl Adapter for ClaudeAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // `set_model` applies from the next request.
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
         let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
@@ -154,8 +139,6 @@ impl Adapter for ClaudeAdapter {
     }
 }
 
-/// Claude Code's SDK control protocol: `control_request`/`control_response` lines correlated by `request_id`;
-/// every other line is an event for the mapper, delivered in order as a notification named by its `type`.
 struct ClaudeControl;
 
 impl Framing for ClaudeControl {
@@ -195,8 +178,6 @@ impl Framing for ClaudeControl {
     }
 }
 
-/// The SDK MCP server (`"type": "sdk"`) serving the host tools: answers one JSON-RPC message; notifications get an
-/// empty result as the ack the control protocol needs.
 async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Value {
     let method = message["method"].as_str().unwrap_or_default();
     let result = match method {
@@ -225,12 +206,10 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
     json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "result": result})
 }
 
-/// A method-not-found JSON-RPC error answering `message`.
 fn mcp_error(message: &Value, text: String) -> Value {
-    json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": -32601, "message": text}})
+    json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": crate::kit::jsonrpc::METHOD_NOT_FOUND, "message": text}})
 }
 
-/// The [`Inbound`] side of a session: the mapper and what it needs to answer.
 struct Shared {
     me: Weak<Shared>,
     mapper: Mutex<Mapper>,
@@ -240,7 +219,6 @@ struct Shared {
 }
 
 impl Shared {
-    /// Runs `f` on the mapper and publishes the resulting state.
     fn mapped<T>(&self, f: impl FnOnce(&mut Mapper) -> T) -> T {
         let mut mapper = self.mapper.locked();
         let out = f(&mut mapper);
@@ -266,7 +244,6 @@ impl Inbound for Shared {
                     tracing::warn!(%err, "writing to claude failed");
                 }
             }
-            // Host tools can take a while; the reader keeps going.
             Ok(Some(Output::Mcp { request_id, server, message })) => {
                 let Some(shared) = self.me.upgrade() else { return };
                 tokio::spawn(async move {
@@ -294,7 +271,6 @@ impl Inbound for Shared {
     }
 }
 
-/// A running `claude` process; `models` are those of the `initialize` response, `None` when it lists none.
 struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<ClaudeControl>,
@@ -302,7 +278,6 @@ struct ClaudeSession {
 }
 
 impl ClaudeSession {
-    /// Sends a control request and waits for the CLI's answer.
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         let id = Value::from(format!("loa_{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
@@ -312,7 +287,6 @@ impl ClaudeSession {
     }
 }
 
-/// One model of an `initialize` response: `value` is what `set_model` takes.
 fn model(model: &Value) -> Option<HarnessModel> {
     let id = model["value"].as_str()?.to_owned();
     let efforts = model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|level| level.as_str().map(str::to_owned)).collect();
@@ -320,14 +294,10 @@ fn model(model: &Value) -> Option<HarnessModel> {
     Some(HarnessModel { name, id, provider: "anthropic".to_owned(), efforts })
 }
 
-/// An attachment as a content block: images inline, other files by path for Claude Code's Read tool.
-async fn attachment_block(path: &Path, mime: Option<&str>) -> Result<Value> {
-    match mime.or_else(|| loa_util::text::mime_of(path)).filter(|m| m.starts_with("image/") && *m != "image/svg+xml") {
-        Some(media_type) => {
-            let data = base64::engine::general_purpose::STANDARD.encode(tokio::fs::read(path).await?);
-            Ok(json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}))
-        }
-        None => Ok(json!({"type": "text", "text": format!("Attached file: {}", path.display())})),
+async fn attachment_block(attachment: &Attachment) -> Result<Value> {
+    match crate::kit::image_base64(attachment).await? {
+        Some((media_type, data)) => Ok(json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})),
+        None => Ok(json!({"type": "text", "text": format!("Attached file: {}", attachment.path.display())})),
     }
 }
 
@@ -341,7 +311,7 @@ impl HarnessSession for ClaudeSession {
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
             for attachment in &prompt.attachments {
-                blocks.push(attachment_block(&attachment.path, attachment.mime.as_deref()).await?);
+                blocks.push(attachment_block(attachment).await?);
             }
             content = Value::Array(blocks);
         }
@@ -399,14 +369,12 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn wait_idle(&self) -> Result<()> {
-        // The sender lives in `self.shared`, so it can't drop while we wait.
         let _ = self.shared.state.subscribe().wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await;
         Ok(())
     }
 
     async fn shutdown(&self) -> Result<()> {
         self.shared.mapped(Mapper::interrupt)?;
-        // Closing stdin ends the CLI's input stream; it exits on its own.
         self.rpc.shutdown(EXIT_GRACE).await;
         self.shared.mapped(Mapper::exited)
     }

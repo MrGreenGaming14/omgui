@@ -1,16 +1,11 @@
-//! omp's `models.yml`: custom providers (`providers.<id>`) and per-model overrides
-//! (`providers.<id>.modelOverrides.<model>`). The app never writes an API key: `apiKey` is only ever
-//! an environment variable name, and an inline key or secret command is reported without its text.
-
 use std::path::Path;
 
 use loa_util::error::Result;
 use loa_util::fs::Snapshot;
 
-use super::files::{SettingsValidator, save_snapshot};
+use super::files::SettingsValidator;
 use super::yaml::{Yaml, YamlDocument, load_doc};
 
-/// The `api` values omp accepts for providers and models.
 pub const APIS: [&str; 14] = [
     "openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages",
     "bedrock-converse-stream", "google-generative-ai", "google-gemini-cli", "google-vertex", "typesafe",
@@ -18,28 +13,23 @@ pub const APIS: [&str; 14] = [
 ];
 
 loa_util::str_enum! {
-    /// How a provider authenticates (`auth`).
     #[derive(Default)]
     pub AuthMode { #[default] ApiKey => "apiKey", None => "none", OAuth => "oauth" }
 }
 
-/// What a provider's `apiKey` holds, deliberately never its value: a variable name, a `!command`, or an inline key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeySetting { EnvVar(String), Command, Literal }
 
-/// Whether `name` looks like an environment variable name (upper case, digits, `_`), so a pasted key is refused.
 pub fn is_env_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_uppercase() || c == '_')
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Whether `id` is a provider id omp accepts: letters, digits, `-`, `_` or `.`.
 pub fn is_provider_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// A provider entry as read from the file; `models` are the ids of its custom models.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderEntry {
     pub id: String,
@@ -51,7 +41,6 @@ pub struct ProviderEntry {
     pub models: Vec<String>,
 }
 
-/// omp's `models.yml`, loaded for editing.
 #[derive(Debug, Clone)]
 pub struct ModelsYml {
     pub(crate) doc: YamlDocument,
@@ -59,19 +48,15 @@ pub struct ModelsYml {
 }
 
 impl ModelsYml {
-    /// Loads `path`; a missing file is an empty document.
     pub fn load(path: &Path) -> Result<Self> {
         let (snapshot, doc) = load_doc(path)?;
         Ok(Self { doc, snapshot })
     }
 
     pub fn text(&self) -> &str { self.doc.text() }
-    /// Writes the edits atomically.
-    pub fn save(&mut self) -> Result<()> { save_snapshot(&mut self.snapshot, self.doc.text()) }
-    /// Asks omp (`validator`) to load the edited file. Writes nothing.
+    pub fn save(&mut self) -> Result<()> { self.snapshot.save_checked(self.doc.text().as_bytes()) }
     pub async fn validate(&self, validator: &dyn SettingsValidator) -> Result<()> { validator.check_models(self.doc.text()).await }
 
-    /// Every provider entry, in file order.
     pub fn providers(&self) -> Vec<ProviderEntry> {
         let map = self.doc.get(&["providers"]).and_then(Yaml::as_hash);
         map.into_iter().flatten().filter_map(|(k, v)| Some(read_provider(k.as_str()?, v))).collect()

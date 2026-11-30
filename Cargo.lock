@@ -4731,7 +4731,6 @@ dependencies = [
  "toml_edit",
  "tracing",
  "uuid",
- "windows 0.62.2",
 ]
 
 [[package]]
@@ -4754,7 +4753,6 @@ dependencies = [
  "process-wrap",
  "reqwest",
  "rmcp",
- "rustls",
  "serde",
  "serde_json",
  "shlex",
@@ -4764,8 +4762,6 @@ dependencies = [
  "toml",
  "tracing",
  "url",
- "webpki-roots",
- "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
@@ -4789,6 +4785,7 @@ dependencies = [
  "futures",
  "iroh",
  "loa-bus",
+ "loa-contracts",
  "loa-core",
  "loa-session",
  "loa-settings",
@@ -4815,7 +4812,7 @@ dependencies = [
  "loa-bus",
  "loa-contracts",
  "loa-core",
- "loa-settings",
+ "loa-session",
  "loa-util",
  "schemars",
  "serde",
@@ -4829,18 +4826,15 @@ dependencies = [
 name = "loa-remote"
 version = "0.1.0"
 dependencies = [
- "axum",
  "base64 0.22.1",
  "bytes",
  "hmac 0.12.1",
- "http",
  "loa-contracts",
  "loa-core",
  "loa-mcp",
  "loa-settings",
  "loa-util",
  "rand 0.10.4",
- "rmcp",
  "rusqlite",
  "russh",
  "russh-sftp",
@@ -4860,8 +4854,10 @@ name = "loa-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "loa-bus",
  "loa-contracts",
  "loa-core",
+ "loa-settings",
  "loa-util",
  "postcard",
  "schemars",
@@ -4896,6 +4892,7 @@ dependencies = [
  "loa-util",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4906,7 +4903,6 @@ dependencies = [
  "loa-contracts",
  "loa-core",
  "loa-util",
- "semver",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -4923,7 +4919,6 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "async-trait",
- "axum",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -4989,10 +4984,8 @@ dependencies = [
  "hex",
  "loa-contracts",
  "loa-harness",
- "loa-settings",
  "loa-util",
  "reqwest",
- "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -5001,7 +4994,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "webpki-roots",
  "zip 9.7.2",
 ]
 
@@ -5011,11 +5003,15 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
+ "process-wrap",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "time",
  "tokio",
+ "webpki-roots",
+ "windows 0.62.2",
 ]
 
 [[package]]

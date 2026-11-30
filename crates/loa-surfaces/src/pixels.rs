@@ -1,5 +1,3 @@
-//! RGBA pictures (8 bit, straight alpha, row major, no padding) and the still codecs every surface and viewer shares.
-
 use bytes::Bytes;
 use loa_contracts::surface::{Encoding, Frame, Rect};
 use loa_util::error::{Errc, Error, Result, fail};
@@ -8,19 +6,40 @@ fn codec(format: &'static str) -> impl Fn(String) -> Error {
     move |message| Error::new(Errc::Parse, format!("{format}: {message}"))
 }
 
-/// Bytes of a `width` by `height` RGBA picture, `None` on overflow.
+pub const MAX_EDGE: u32 = 8192;
+
+#[derive(Default)]
+pub struct Decoder {
+    #[cfg(feature = "remote-video")]
+    h264: Option<Box<crate::proto::video::decode::VideoDecoder>>,
+}
+
+impl Decoder {
+    pub fn apply(&mut self, frame: &Frame, dst: &mut [u8], width: u32, height: u32) -> Result<bool> {
+        #[cfg(feature = "remote-video")]
+        if frame.encoding == Encoding::H264 {
+            return self.h264.get_or_insert_with(Box::default).decode(frame, dst);
+        }
+        apply_still(dst, width, height, frame).map(|()| true)
+    }
+
+    pub fn reset(&mut self) {
+        #[cfg(feature = "remote-video")]
+        if let Some(decoder) = &mut self.h264 {
+            decoder.reset();
+        }
+    }
+}
+
 pub fn rgba_len(width: u32, height: u32) -> Option<usize> {
     (width as usize).checked_mul(height as usize)?.checked_mul(4)
 }
 
-/// Whether `region` lies inside a `width` by `height` picture.
 pub fn region_fits(region: Rect, width: u32, height: u32) -> bool {
     u64::from(region.x) + u64::from(region.width) <= u64::from(width)
         && u64::from(region.y) + u64::from(region.height) <= u64::from(height)
 }
 
-/// Copies the RGBA rows of `src` into `region` of `dst`, a `width` by
-/// `height` picture. Nothing is written when the sizes don't match.
 pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -> Result<()> {
     let expected = rgba_len(width, height).unwrap_or(usize::MAX);
     if dst.len() != expected {
@@ -29,7 +48,6 @@ pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -
     if !region_fits(region, width, height) {
         return fail(Errc::InvalidArgument, format!("region {region:?} is outside the {width}x{height} picture"));
     }
-    // The region fits inside a picture whose byte length fits in usize.
     let row = region.width as usize * 4;
     if src.len() != row * region.height as usize {
         return fail(Errc::InvalidArgument, format!("region needs {} bytes of RGBA, got {}", row * region.height as usize, src.len()));
@@ -45,7 +63,6 @@ pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -
     Ok(())
 }
 
-/// The first and last row that differ between two pictures of `width`, `None` when equal.
 pub fn changed_rows(previous: &[u8], current: &[u8], width: u32) -> Option<(u32, u32)> {
     let row = (width as usize * 4).max(1);
     let rows = current.len() / row;
@@ -55,7 +72,6 @@ pub fn changed_rows(previous: &[u8], current: &[u8], width: u32) -> Option<(u32,
     Some((first as u32, last as u32))
 }
 
-/// An owned RGBA picture.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RgbaImage {
     pub width: u32,
@@ -64,12 +80,10 @@ pub struct RgbaImage {
 }
 
 impl RgbaImage {
-    /// A picture of one colour.
     pub fn filled(width: u32, height: u32, pixel: [u8; 4]) -> Self {
         Self { width, height, data: pixel.repeat(width as usize * height as usize) }
     }
 
-    /// Transparent black.
     pub fn new(width: u32, height: u32) -> Self {
         Self::filled(width, height, [0; 4])
     }
@@ -78,7 +92,6 @@ impl RgbaImage {
         Rect { x: 0, y: 0, width: self.width, height: self.height }
     }
 
-    /// The pixel at `(x, y)`.
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         (x < self.width && y < self.height).then(|| {
             let i = (y as usize * self.width as usize + x as usize) * 4;
@@ -86,12 +99,10 @@ impl RgbaImage {
         })
     }
 
-    /// Writes `src`, RGBA rows covering `region`.
     pub fn blit(&mut self, region: Rect, src: &[u8]) -> Result<()> {
         blit(&mut self.data, self.width, self.height, src, region)
     }
 
-    /// The pixels of `region`, which lies inside the picture.
     pub fn crop(&self, region: Rect) -> Bytes {
         if region == self.full() {
             return Bytes::copy_from_slice(&self.data);
@@ -105,7 +116,6 @@ impl RgbaImage {
         out.into()
     }
 
-    /// Copies the `region` sized area at `(src_x, src_y)` to `region`; both inside, may overlap.
     pub fn copy_rect(&mut self, src_x: u32, src_y: u32, region: Rect) {
         let (row, stride) = (region.width as usize * 4, self.width as usize * 4);
         let mut copy = |i: usize| {
@@ -125,7 +135,6 @@ impl RgbaImage {
     }
 }
 
-/// Encodes RGBA pixels as PNG.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     use image::ImageEncoder;
     let mut out = Vec::new();
@@ -142,7 +151,6 @@ pub fn decode_png(data: &[u8]) -> Result<RgbaImage> {
     Ok(RgbaImage { width: image.width(), height: image.height(), data: image.into_raw() })
 }
 
-/// Decodes a JPEG with `jpeg-decoder`, which reads Chrome's one-scan-per-component frames right.
 pub fn decode_jpeg(data: &[u8]) -> Result<RgbaImage> {
     let error = codec("JPEG");
     let mut decoder = jpeg_decoder::Decoder::new(data);
@@ -171,10 +179,8 @@ pub fn decode_jpeg(data: &[u8]) -> Result<RgbaImage> {
     Ok(RgbaImage { width, height, data: rgba })
 }
 
-/// Encodings [`apply_still`] decodes.
 pub const STILL_ENCODINGS: [Encoding; 3] = [Encoding::Rgba, Encoding::Png, Encoding::Jpeg];
 
-/// Applies an RGBA, PNG or JPEG frame at its region onto `dst`, a `width` by `height` picture; unchanged on error.
 pub fn apply_still(dst: &mut [u8], width: u32, height: u32, frame: &Frame) -> Result<()> {
     let region = frame.region;
     let picture = match frame.encoding {
@@ -190,7 +196,6 @@ pub fn apply_still(dst: &mut [u8], width: u32, height: u32, frame: &Frame) -> Re
     blit(dst, width, height, &picture.data, region)
 }
 
-/// Width and height from a PNG header.
 pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
         return None;
@@ -199,7 +204,6 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((size(16), size(20)))
 }
 
-/// Width and height of any image format the build decodes, from its header.
 pub fn image_size(data: &[u8]) -> Result<(u32, u32)> {
     let error = codec("image");
     image::ImageReader::new(std::io::Cursor::new(data))

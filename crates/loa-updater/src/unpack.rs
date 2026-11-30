@@ -1,13 +1,9 @@
-//! Unpacks artifacts through one [`EntrySink`] that keeps every entry inside the payload.
-
-use loa_settings::updates::ArchiveFormat;
+use crate::model::ArchiveFormat;
 use loa_util::error::{Context, Errc, Error, Result};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-/// Unpacks `artifact` into the `payload` directory it creates. npm tarballs drop their `package/` root;
-/// a raw artifact is one executable kept under its own name.
 pub(crate) fn unpack(format: ArchiveFormat, artifact: &Path, payload: &Path) -> Result<()> {
     fs::create_dir(payload).context(payload.display())?;
     let sink = EntrySink { root: payload.to_owned() };
@@ -78,7 +74,6 @@ fn unsafe_entry(entry: &str, reason: &str) -> Error {
     Error::new(Errc::PermissionDenied, format!("archive entry {entry:?} rejected: {reason}"))
 }
 
-/// The payload-relative path of an entry minus `strip` leading parts; `None` when nothing remains.
 fn relative(raw: &Path, strip: usize, shown: &str) -> Result<Option<PathBuf>> {
     let mut out = PathBuf::new();
     for (index, part) in raw.components().filter(|c| *c != Component::CurDir).enumerate() {
@@ -92,7 +87,6 @@ fn relative(raw: &Path, strip: usize, shown: &str) -> Result<Option<PathBuf>> {
     Ok((!out.as_os_str().is_empty()).then_some(out))
 }
 
-/// Writes entries under `root`; every path is confined to it, links included.
 struct EntrySink {
     root: PathBuf,
 }
@@ -121,7 +115,6 @@ impl EntrySink {
         Ok(path)
     }
 
-    /// A fresh leaf at `rel`: parents made, an earlier file or link there removed.
     fn leaf(&self, rel: &Path, shown: &str) -> Result<PathBuf> {
         let name = rel.file_name().ok_or_else(|| unsafe_entry(shown, "no file name"))?;
         let dest = self.dirs(rel.parent().unwrap_or(Path::new("")), shown)?.join(name);
@@ -136,7 +129,6 @@ impl EntrySink {
         let dest = self.leaf(rel, shown)?;
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&dest).context(dest.display())?;
         io::copy(data, &mut file).context(dest.display())?;
-        // Closed synced so no writable descriptor stays open once it may run.
         file.sync_all().context(dest.display())?;
         drop(file);
         #[cfg(unix)]
@@ -149,7 +141,6 @@ impl EntrySink {
         Ok(())
     }
 
-    /// A relative link that may only climb before it descends, and never above the payload.
     fn symlink(&self, rel: &Path, target: &Path, shown: &str) -> Result<()> {
         let mut depth = rel.parent().map_or(0, |p| p.components().count());
         let mut descended = false;

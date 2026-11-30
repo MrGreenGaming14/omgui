@@ -1,5 +1,3 @@
-//! Assistant Markdown: parsed incrementally while it streams, and drawn in the transcript's look.
-
 use super::rows::copy_button;
 use super::selection::Group;
 use super::Message;
@@ -7,21 +5,17 @@ use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
 use iced::widget::{checkbox, column, container, row, scrollable, span, text};
-use iced::{Background, Element, Fill, Font, Padding, border};
+use iced::{Element, Fill, Padding};
 use crate::kit::style::{self as kit, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp};
+use crate::kit::theme::{SpaceRole as Sp, TokenSet, generation, pad_x, sp};
 use std::cell::Cell;
 
-/// Line height of body text, relative to its size.
 pub(crate) const LINE_HEIGHT: f32 = 1.6;
 
-/// Parsed markdown of one message, fed only the text that arrives.
 #[derive(Debug, Default)]
 pub struct Streamed {
     content: markdown::Content,
-    /// Bytes of message text handed to the parser so far.
     pub fed: usize,
-    /// Newlines so far, for height estimates.
     pub lines: usize,
 }
 
@@ -38,7 +32,6 @@ impl Streamed {
         self.lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
 
-    /// Catches up with `text` after `chunk` was appended: pushes the chunk when the parse holds exactly the text before it, re-parses otherwise.
     pub(crate) fn append(&mut self, text: &str, chunk: &str) {
         if self.fed + chunk.len() == text.len() && text.ends_with(chunk) { self.push(chunk) } else { *self = Self::new(text) }
     }
@@ -46,7 +39,6 @@ impl Streamed {
     pub(crate) fn items(&self) -> &[Item] { self.content.items() }
 }
 
-/// Every newline as a markdown hard break, so replies keep the model's line breaks.
 pub(crate) fn hard_breaks(text: &str) -> String {
     let mut result = String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count());
     for line in text.split_inclusive('\n') {
@@ -60,7 +52,6 @@ pub(crate) fn hard_breaks(text: &str) -> String {
     result
 }
 
-/// Undo the transcript's hard-break decoration on fenced code only.
 fn code_text(code: &str) -> String {
     let mut result = String::with_capacity(code.len());
     for line in code.split_inclusive('\n') {
@@ -68,7 +59,6 @@ fn code_text(code: &str) -> String {
             result.push_str(content);
             result.push('\n');
         } else if line == " \n" {
-            // Indented fences can consume one of the two synthetic spaces on a blank line.
             result.push('\n');
         } else {
             result.push_str(line);
@@ -77,7 +67,6 @@ fn code_text(code: &str) -> String {
     result
 }
 
-/// Colour-taking widget settings of one token generation; rebuilt when it changes.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub markdown: Settings,
@@ -86,19 +75,7 @@ pub struct Look {
 
 impl Look {
     pub(crate) fn new(t: &TokenSet) -> Self {
-        let style = markdown::Style {
-            font: Font::DEFAULT,
-            inline_code_highlight: markdown::Highlight { background: Background::Color(t.color(C::Raised)), border: border::rounded(t.radius(RadiusRole::Pill)) },
-            inline_code_padding: Padding::ZERO.left(t.space(Sp::Xs) / 2.0).right(t.space(Sp::Xs) / 2.0),
-            inline_code_color: t.color(C::Text),
-            inline_code_font: t.font(T::Mono),
-            code_block_font: t.font(T::Mono),
-            link_color: t.color(C::Accent),
-        };
-        let mut markdown = Settings::with_text_size(t.text(T::Body), style);
-        markdown.code_size = t.text(T::Mono).into();
-        markdown.spacing = t.space(Sp::M).into();
-        Self { markdown, generation: generation() }
+        Self { markdown: kit::markdown(t), generation: generation() }
     }
 }
 
@@ -182,7 +159,6 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
-        // Display-only hard breaks and Iced's streaming tail handling must not alter clipboard code.
         let copy = copy_button("Copy code block", move || {
             let mut index = index;
             take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))

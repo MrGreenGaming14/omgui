@@ -1,5 +1,3 @@
-//! The `surface_*` agent tools.
-
 use crate::browser::Tab;
 use crate::docs::DataQuery;
 use crate::hub::{Opened, SurfaceHub, normalize_url};
@@ -9,7 +7,7 @@ use loa_contracts::tools::{OutputBlock, ToolOutput, ToolSpec};
 use loa_util::error::{Context, Errc, Result, fail};
 use loa_util::time::now_us;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -25,7 +23,6 @@ fn pretty<T: serde::Serialize>(value: &T) -> Result<ToolOutput> {
     Ok(ToolOutput::text(serde_json::to_string_pretty(value)?))
 }
 
-/// What every tool works on: the hub and the built-in server it is limited to (`None`: all, as host tools).
 #[derive(Clone)]
 struct Ctx {
     hub: Arc<SurfaceHub>,
@@ -45,7 +42,6 @@ impl Ctx {
         self.hub.open(&self.uri(uri)?).await
     }
 
-    /// A surface that takes input; documents are refused.
     async fn pixel(&self, uri: &str) -> Result<Opened> {
         let opened = self.opened(uri).await?;
         if opened.info.mode == SurfaceMode::Document {
@@ -66,7 +62,6 @@ impl Ctx {
         Ok(())
     }
 
-    /// The PNG as an image; host tools also save it and say where, for harnesses that take only text.
     async fn screenshot(&self, uri: &str) -> Result<ToolOutput> {
         let png = self.opened(uri).await?.surface.screenshot().await?;
         let mut blocks = vec![OutputBlock::Image { mime: "image/png".into(), data: png.clone() }];
@@ -99,76 +94,97 @@ struct NoArgs {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UriArgs {
-    /// The surface, e.g. surface://browser/tab1
     uri: String,
 }
 
-#[derive(Copy, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum ClickButton {
+pub(crate) enum ClickButton {
     #[default]
     Left,
     Middle,
     Right,
 }
 
-#[derive(Copy, Clone, PartialEq, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum ModifierKey {
+pub(crate) enum ModifierKey {
     Shift,
     Ctrl,
     Alt,
     Meta,
 }
 
+impl TryFrom<MouseButton> for ClickButton {
+    type Error = MouseButton;
+    fn try_from(b: MouseButton) -> std::result::Result<Self, MouseButton> {
+        match b {
+            MouseButton::Left => Ok(Self::Left),
+            MouseButton::Middle => Ok(Self::Middle),
+            MouseButton::Right => Ok(Self::Right),
+            MouseButton::Back | MouseButton::Forward => Err(b),
+        }
+    }
+}
+
+impl From<ClickButton> for MouseButton {
+    fn from(b: ClickButton) -> Self {
+        match b {
+            ClickButton::Left => Self::Left,
+            ClickButton::Middle => Self::Middle,
+            ClickButton::Right => Self::Right,
+        }
+    }
+}
+
+pub(crate) fn modifier_keys(m: Modifiers) -> Vec<ModifierKey> {
+    let all = [(m.shift, ModifierKey::Shift), (m.ctrl, ModifierKey::Ctrl), (m.alt, ModifierKey::Alt), (m.meta, ModifierKey::Meta)];
+    all.into_iter().filter_map(|(on, k)| on.then_some(k)).collect()
+}
+
+fn modifiers(keys: &[ModifierKey]) -> Modifiers {
+    let has = |k| keys.contains(&k);
+    Modifiers { shift: has(ModifierKey::Shift), ctrl: has(ModifierKey::Ctrl), alt: has(ModifierKey::Alt), meta: has(ModifierKey::Meta) }
+}
+
 fn one() -> u32 {
     1
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ClickArgs {
-    /// The surface, e.g. surface://browser/tab1
-    uri: String,
-    /// Pixels from the left edge of the surface
-    x: f32,
-    /// Pixels from the top edge of the surface
-    y: f32,
+pub(crate) struct ClickArgs {
+    pub(crate) uri: String,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
     #[serde(default)]
-    button: ClickButton,
-    /// 2 for a double click, 3 for a triple click
+    pub(crate) button: ClickButton,
     #[serde(default = "one")]
     #[schemars(range(min = 1, max = 3))]
-    count: u32,
-    /// Keys held during the click
+    pub(crate) count: u32,
     #[serde(default)]
-    modifiers: Vec<ModifierKey>,
+    pub(crate) modifiers: Vec<ModifierKey>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TypeArgs {
-    /// The surface, e.g. surface://browser/tab1
-    uri: String,
-    text: String,
-    /// Press Enter after the text
+pub(crate) struct TypeArgs {
+    pub(crate) uri: String,
+    pub(crate) text: String,
     #[serde(default)]
-    submit: bool,
+    pub(crate) submit: bool,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ScrollArgs {
-    /// The surface, e.g. surface://browser/tab1
-    uri: String,
-    x: f32,
-    y: f32,
-    /// Pixels to scroll right
+pub(crate) struct ScrollArgs {
+    pub(crate) uri: String,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
     #[serde(default)]
-    dx: f32,
-    /// Pixels to scroll down
+    pub(crate) dx: f32,
     #[serde(default)]
-    dy: f32,
+    pub(crate) dy: f32,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -180,7 +196,6 @@ struct UrlArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NavigateArgs {
-    /// The surface, e.g. surface://browser/tab1
     uri: String,
     url: String,
 }
@@ -188,12 +203,10 @@ struct NavigateArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DataArgs {
-    /// The surface, e.g. surface://docs/1
     uri: String,
     query: DataQuery,
 }
 
-/// The tools served for `scope` (a built-in server name), or every tool for `None`.
 pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<ToolSpec> {
     let c = Ctx { hub: hub.clone(), scope };
     let within = |server: &str| scope.is_none_or(|s| s == server);
@@ -219,13 +232,8 @@ pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<
                 return fail(Errc::InvalidArgument, format!("bad arguments for {CLICK}: count must be 1, 2 or 3"));
             }
             let opened = c.pixel(&a.uri).await?;
-            let has = |k| a.modifiers.contains(&k);
-            let modifiers = Modifiers { shift: has(ModifierKey::Shift), ctrl: has(ModifierKey::Ctrl), alt: has(ModifierKey::Alt), meta: has(ModifierKey::Meta) };
-            let button = match a.button {
-                ClickButton::Left => MouseButton::Left,
-                ClickButton::Middle => MouseButton::Middle,
-                ClickButton::Right => MouseButton::Right,
-            };
+            let modifiers = modifiers(&a.modifiers);
+            let button = MouseButton::from(a.button);
             let presses = (0..a.count).flat_map(|_| [true, false]);
             let clicks = presses.map(|pressed| Input::MouseButton { x: a.x, y: a.y, button, pressed, modifiers });
             c.input(&opened, std::iter::once(Input::MouseMove { x: a.x, y: a.y }).chain(clicks)).await?;

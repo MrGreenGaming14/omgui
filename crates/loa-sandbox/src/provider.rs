@@ -1,6 +1,4 @@
-//! Sandbox providers: one row per kind that probes this machine and starts the stub in a sandbox.
-
-use crate::task::SandboxConfig;
+use loa_settings::app::SandboxSettings;
 use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::exec::{NoWindow, run_checked, shell_quote, which};
 use serde::Deserialize;
@@ -16,7 +14,6 @@ use Availability::*;
 pub(crate) type Fut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 loa_util::str_enum! {
-    /// The kinds of sandbox: `Local` is a host child without isolation, `Vm` is qemu.
     pub SandboxKind { Local => "local", Docker => "docker", Firecracker => "firecracker", Vm => "vm", Ssh => "ssh", Peer => "peer" }
 }
 
@@ -28,58 +25,43 @@ impl schemars::JsonSchema for SandboxKind {
     }
 }
 
-/// Per call options of `sandbox_task`; each provider reads the ones that apply to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxOptions {
-    /// Container image (docker).
     pub image: Option<String>,
-    /// SSH host alias or `user@host` (ssh).
     pub host: Option<String>,
-    /// Node key or name of the peer (peer).
     pub peer: Option<String>,
-    /// Allow network access from inside the sandbox (docker, firecracker, vm).
     pub network: Option<bool>,
     pub memory_mib: Option<u32>,
     pub cpus: Option<u32>,
 }
 
-/// What a provider needs to start one sandbox.
 #[derive(Clone, Debug)]
 pub struct SandboxSpec {
-    /// Unique per run: names containers and remote directories.
     pub name: String,
-    /// Host directory the worker works on.
     pub workspace: PathBuf,
-    /// The whole environment the stub and its commands get.
     pub env: Vec<(String, String)>,
     pub options: SandboxOptions,
 }
 
-/// How the workspace reaches the stub root: the host directory itself (or a mount), or copied in and out.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceMode {
     Shared,
     Copied,
 }
 
-/// Byte streams to and from a running stub.
 pub struct Channel {
     pub reader: Box<dyn AsyncRead + Send + Unpin>,
     pub writer: Box<dyn AsyncWrite + Send + Unpin>,
 }
 
-/// Whether a provider can be used on this machine now.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Availability {
     Ready,
-    /// Installed, but it needs settings (an image, a host, a grant).
     NotConfigured,
-    /// Missing software, hardware or permission.
     Unavailable,
 }
 
-/// One provider's availability with the reason, as the Tools panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
     pub kind: SandboxKind,
@@ -87,35 +69,27 @@ pub struct ProviderStatus {
     pub detail: String,
 }
 
-/// Streams to the peers that granted this node sandbox access; the app backs it with its node.
 pub struct PeerLink {
-    /// The peers that can run a sandbox now as `(key, name besides the key)`; `None` while peer networking is off.
     pub peers: Box<dyn Fn() -> Option<Vec<(String, Option<String>)>> + Send + Sync>,
-    /// Opens a stream to the peer's [`serve_stub`].
     pub open: Box<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Channel>> + Send>> + Send + Sync>,
 }
 
-/// What the providers read: the settings, the stub binary and the peer link.
 #[derive(Clone, Default)]
 pub struct Machine {
-    pub config: SandboxConfig,
+    pub config: SandboxSettings,
     pub stub: Option<PathBuf>,
     pub peers: Option<Arc<PeerLink>>,
 }
 
-/// One running sandbox with the stub started in it; dropping it cleans up on a best effort basis.
 pub struct Sandbox {
-    /// The channel to the stub, taken once.
     pub channel: Option<Channel>,
     pub mode: WorkspaceMode,
     child: Option<Child>,
-    /// Removes what the sandbox leaves outside its process, with the stderr text that means nothing was left.
     teardown: Option<(std::process::Command, Option<&'static str>)>,
     provider: &'static str,
 }
 
 impl Sandbox {
-    /// Spawns `command` with the stub on its stdio.
     pub(crate) fn process(provider: &'static str, mut command: Command, mode: WorkspaceMode, teardown: Option<(std::process::Command, Option<&'static str>)>) -> Result<Self> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         let mut child = command.spawn()?;
@@ -123,7 +97,6 @@ impl Sandbox {
         Ok(Self { channel: Some(channel), mode, child: Some(child), teardown, provider })
     }
 
-    /// Stops the sandbox and removes what its provider created for it.
     pub async fn stop(mut self) -> Result<()> {
         if let Some((cmd, gone)) = self.teardown.take()
             && let Err(error) = run_checked(Command::from(cmd)).await
@@ -150,12 +123,9 @@ impl Drop for Sandbox {
     }
 }
 
-/// One kind of sandbox.
 pub(crate) struct Provider {
     pub(crate) kind: SandboxKind,
-    /// Whether `sandbox_task` offers it; it can still fail at run time (a stopped daemon, an unreachable host).
     pub(crate) offered: fn(&Machine) -> bool,
-    /// What it is and which options it takes, for the agent.
     pub(crate) describe: fn(&Machine) -> String,
     pub(crate) probe: fn(Machine) -> Fut<(Availability, String)>,
     pub(crate) start: fn(Machine, SandboxSpec) -> Fut<Result<Sandbox>>,
@@ -164,7 +134,6 @@ pub(crate) struct Provider {
 pub(crate) fn now<T: Send + 'static>(value: T) -> Fut<T> { Box::pin(std::future::ready(value)) }
 
 const NO_STUB: &str = "loa-sandbox-stub was not found next to the app or on PATH (set LOA_SANDBOX_STUB)";
-/// Docker and SSH run the stub in a Linux guest; a Windows host only has a Windows stub.
 const REMOTE_STUB_UNSUPPORTED: &str = "the sandbox stub on Windows runs only on the local provider";
 
 static PROVIDERS: &[Provider] = &[
@@ -219,7 +188,6 @@ static PROVIDERS: &[Provider] = &[
                 format!("a peer node; set options.peer to one of {}", peers.join(", "))
             }
         },
-        // The user knows peers by name; the key stands in for an unnamed one.
         probe: |m| now(match peers(&m) {
             None => (Unavailable, "Peer networking is not running".into()),
             Some(peers) if peers.is_empty() => (NotConfigured, "No peer has granted this device sandbox access".into()),
@@ -229,12 +197,10 @@ static PROVIDERS: &[Provider] = &[
     },
 ];
 
-/// The kinds `sandbox_task` offers on `machine`, each with its description.
 pub(crate) fn offered(machine: &Machine) -> Vec<(SandboxKind, String)> {
     PROVIDERS.iter().filter(|row| (row.offered)(machine)).map(|row| (row.kind, (row.describe)(machine))).collect()
 }
 
-/// Checks every provider kind on `machine`.
 pub(crate) async fn probe(machine: Machine) -> Vec<ProviderStatus> {
     let mut statuses = Vec::new();
     for row in PROVIDERS {
@@ -244,7 +210,6 @@ pub(crate) async fn probe(machine: Machine) -> Vec<ProviderStatus> {
     statuses
 }
 
-/// Starts a `kind` sandbox for `spec`.
 pub async fn start(machine: &Machine, kind: SandboxKind, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(row) = PROVIDERS.iter().find(|row| row.kind == kind) else { return fail(Errc::NotFound, format!("no provider for sandbox kind `{kind}`")) };
     (row.start)(machine.clone(), spec).await
@@ -258,7 +223,6 @@ fn stub(machine: &Machine) -> Result<PathBuf> {
     machine.stub.clone().ok_or_else(|| Error::new(Errc::NotFound, NO_STUB))
 }
 
-/// The stub: `LOA_SANDBOX_STUB`, then next to the executable or up to five directories above it, then `PATH`.
 pub(crate) fn find_stub() -> Option<PathBuf> {
     const STUB: &str = "loa-sandbox-stub";
     let explicit = std::env::var_os("LOA_SANDBOX_STUB").map(PathBuf::from);
@@ -267,8 +231,6 @@ pub(crate) fn find_stub() -> Option<PathBuf> {
     explicit.into_iter().chain(near).find_map(which).or_else(|| which(STUB))
 }
 
-/// What Windows processes need to start, and nothing a secret could hide in: the system locations, with
-/// `PATH` limited to the system directories and the host's POSIX `sh`. Unix needs nothing.
 fn system_env() -> Vec<(String, String)> {
     if !cfg!(windows) {
         return Vec::new();
@@ -281,7 +243,6 @@ fn system_env() -> Vec<(String, String)> {
     env
 }
 
-/// Runs `stub` in `root` with only [`system_env`] and `env`.
 fn stub_command(stub: &Path, root: &Path, env: Vec<(String, String)>) -> Command {
     let mut cmd = Command::new(stub);
     cmd.no_window().arg(root).current_dir(root).env_clear().envs(system_env()).envs(env);
@@ -292,10 +253,8 @@ async fn local_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     Sandbox::process("local", stub_command(&stub(&m)?, &spec.workspace, spec.env), WorkspaceMode::Shared, None)
 }
 
-/// Where the host stub is mounted read only in a container; the image's C library must match the host's.
 const MOUNTED_STUB: &str = "/opt/loa/loa-sandbox-stub";
 
-/// Host variables the Docker CLI needs to find its daemon; they never reach the container.
 const CLIENT_ENV: &[&str] = &[
     "PATH", "HOME", "XDG_RUNTIME_DIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
     "SystemRoot", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles",
@@ -344,20 +303,16 @@ async fn docker_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     cmd.args([image, MOUNTED_STUB, "/workspace"]);
     let mut remove = docker(&program);
     remove.args(["rm", "-f", &spec.name]);
-    // `--rm` may have removed the container already when the stub exited.
     Sandbox::process("docker", cmd.into(), WorkspaceMode::Shared, Some((remove, Some("No such container"))))
 }
 
-/// The hosts of the settings, else the aliases of `~/.ssh/config`.
-fn ssh_hosts(config: &SandboxConfig) -> Vec<String> {
+fn ssh_hosts(config: &SandboxSettings) -> Vec<String> {
     match (&config.ssh_hosts[..], loa_util::fs::home()) {
         ([], Some(home)) => loa_util::ssh::aliases(&home.join(".ssh/config")),
         (hosts, _) => hosts.to_vec(),
     }
 }
 
-/// The host's `ssh` connects, so keys stay in `ssh-agent` and `~/.ssh/config` applies. The stub is uploaded to a
-/// private directory under `/tmp/loa-sandbox`, beside the workspace root so copying out never brings it back.
 async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let (ssh, local_stub) = (program("ssh")?, stub(&m)?);
     let hosts = ssh_hosts(&m.config);
@@ -371,7 +326,6 @@ async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     }
     let dir = format!("/tmp/loa-sandbox/{}", spec.name);
     let (q_dir, q_root, q_stub) = (shell_quote(&dir), shell_quote(&format!("{dir}/workspace")), shell_quote(&format!("{dir}/loa-sandbox-stub")));
-    // Never prompts: the app has no terminal to answer on.
     let remote = |script: String| {
         let mut cmd = std::process::Command::new(&ssh);
         cmd.no_window().args(["-T", "-o", "BatchMode=yes", "--", host, &script]);
@@ -405,16 +359,12 @@ async fn peer_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     }
 }
 
-/// Protocol name for peer sandbox streams on the node's router.
 pub const PROTOCOL: &str = "loa-sandbox";
 
-/// The peer side of a sandbox stream: runs `stub` in a new temporary directory with an empty environment and
-/// pipes the stream to it until either side ends.
 pub async fn serve_stub(channel: Channel, stub: &Path) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut sandbox = Sandbox::process("peer", stub_command(stub, root.path(), Vec::new()), WorkspaceMode::Copied, None)?;
     let (Channel { mut reader, mut writer }, Channel { reader: mut stdout, writer: mut stdin }) = (channel, sandbox.channel.take().expect("a new sandbox"));
-    // Closing the stub's stdin ends it, which ends the outbound copy.
     let inbound = async move { tokio::io::copy(&mut reader, &mut stdin).await };
     let outbound = async {
         let copied = tokio::io::copy(&mut stdout, &mut writer).await;

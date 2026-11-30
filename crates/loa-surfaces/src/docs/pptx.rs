@@ -1,5 +1,3 @@
-//! PPTX presentations: slide text and shape geometry for the agent, and a simple slide renderer.
-
 use crate::docs::ooxml::{Package, XmlResult, attr, find_attr, num_attr, xml_reader};
 use crate::docs::raster::{Canvas, Fonts};
 use crate::docs::{DataQuery, Format, PageSize, Paged, RenderOpts, Result, Rgba, json, page_at};
@@ -8,11 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// English Metric Units per point.
 const EMU_PER_POINT: f64 = 12700.0;
-/// Slide size when `p:sldSz` is missing (4:3).
 const DEFAULT_SLIDE_SIZE: PageSize = PageSize { width: 720.0, height: 540.0 };
-/// Default left/right and top text insets of a text body, in points.
 const INSET_X: f32 = 7.2;
 const INSET_Y: f32 = 3.6;
 
@@ -22,24 +17,18 @@ const REL_NOTES: &str = "/notesSlide";
 const REL_LAYOUT: &str = "/slideLayout";
 const REL_MASTER: &str = "/slideMaster";
 
-/// A parsed presentation: slides in presentation order and the bytes of the pictures they show.
 #[derive(Clone, Debug)]
 pub struct PptxDoc {
     size: PageSize,
     slides: Vec<Slide>,
-    /// Picture bytes by part path (`ppt/media/image1.png`).
     media: HashMap<String, Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Slide {
-    /// Position in presentation order, from 0 (the page index).
     pub index: usize,
-    /// Text of the first title or centered title placeholder.
     pub title: Option<String>,
-    /// Non empty paragraphs (table rows for tables) of the other text shapes, in document order.
     pub body: Vec<String>,
-    /// Text of the notes slide's body placeholder.
     pub notes: Option<String>,
     pub shapes: Vec<Shape>,
 }
@@ -54,32 +43,23 @@ pub enum ShapeKind {
     Other,
 }
 
-/// A shape on a slide. Geometry is in points from the slide's top left corner, after group
-/// transforms; placeholders without their own geometry take it from the slide layout or master.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Shape {
     pub name: String,
     pub kind: ShapeKind,
-    /// The `p:ph` type (`title`, `ctrTitle`, `body`, `subTitle`, `obj`, ...).
     pub placeholder: Option<String>,
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// One entry per paragraph, line breaks as `\n`. Tables give one entry per row, cells
-    /// separated by ` | `.
     pub paragraphs: Vec<String>,
-    /// Part path of the picture (`ppt/media/image1.png`).
     pub image: Option<String>,
-    /// Drawing style of each entry of `paragraphs`.
     #[serde(skip)]
     styles: Vec<ParaStyle>,
 }
 
-/// How a paragraph is drawn, from its first run's properties.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 struct ParaStyle {
-    /// Font size in points.
     size: Option<f32>,
     bold: bool,
 }
@@ -104,7 +84,6 @@ impl PptxDoc {
         Ok(Self { size: size.unwrap_or(DEFAULT_SLIDE_SIZE), slides, media })
     }
 
-    /// Plain text: per slide a `Slide N` header, the title, the body paragraphs and the notes.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for slide in &self.slides {
@@ -122,7 +101,6 @@ impl PptxDoc {
         out
     }
 
-    /// Draws a picture into its box, or a rule coloured box when it can't be decoded.
     fn draw_picture(&self, canvas: &mut Canvas, opts: &RenderOpts, path: Option<&str>, (x, y, w, h): Rect32) {
         let decoded = path.and_then(|p| self.media.get(p)).and_then(|bytes| ::image::load_from_memory(bytes).ok());
         match decoded {
@@ -135,7 +113,6 @@ impl PptxDoc {
     }
 }
 
-/// A box in points or pixels: x, y, width, height.
 type Rect32 = (f32, f32, f32, f32);
 
 impl Paged for PptxDoc {
@@ -179,8 +156,6 @@ fn is_title(placeholder: Option<&str>) -> bool {
     matches!(placeholder, Some("title" | "ctrTitle"))
 }
 
-/// The box a shape is drawn in, in points. Placeholders whose geometry couldn't be resolved get
-/// the usual title or body area.
 fn shape_box(shape: &Shape, is_title: bool, slide: PageSize) -> Option<Rect32> {
     if shape.width > 0.0 && shape.height > 0.0 {
         return Some((shape.x, shape.y, shape.width, shape.height));
@@ -192,7 +167,6 @@ fn shape_box(shape: &Shape, is_title: bool, slide: PageSize) -> Option<Rect32> {
     Some(if is_title { (w * 0.05, h * 0.04, w * 0.9, h * 0.16) } else { (w * 0.05, h * 0.24, w * 0.9, h * 0.7) })
 }
 
-/// Draws a shape's paragraphs wrapped to its box, top aligned.
 fn draw_paragraphs(
     canvas: &mut Canvas,
     fonts: &Fonts,
@@ -221,7 +195,6 @@ fn draw_paragraphs(
     }
 }
 
-/// Reads one slide part with its pictures and notes.
 fn read_slide(
     pkg: &mut Package<'_>,
     templates: &mut HashMap<String, Template>,
@@ -286,20 +259,16 @@ fn read_slide(
     Ok(Slide { index, title, body, notes, shapes })
 }
 
-/// Non empty paragraphs joined with newlines, `None` when there are none.
 fn joined_text<'a>(paragraphs: impl Iterator<Item = &'a String>) -> Option<String> {
     let lines: Vec<&str> = paragraphs.map(String::as_str).filter(|p| !p.trim().is_empty()).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// Placeholder geometry of a slide layout or master.
 struct Template {
-    /// Placeholder type, index and geometry.
     placeholders: Vec<(String, Option<String>, Option<Rect>)>,
     parent: Option<String>,
 }
 
-/// Parses a layout or master part (and a layout's master) into `templates`.
 fn load_template(pkg: &mut Package<'_>, templates: &mut HashMap<String, Template>, part: &str) -> Result<()> {
     if templates.contains_key(part) {
         return Ok(());
@@ -311,7 +280,6 @@ fn load_template(pkg: &mut Package<'_>, templates: &mut HashMap<String, Template
         .filter_map(|s| Some((s.placeholder?, s.ph_idx, s.rect)))
         .collect();
     let parent = pkg.rels(part)?.into_iter().find(|r| r.kind.ends_with(REL_MASTER)).map(|r| r.target);
-    // Inserted before the parent is loaded so a cycle of relationships ends.
     templates.insert(part.to_owned(), Template { placeholders, parent: parent.clone() });
     match parent {
         Some(parent) => load_template(pkg, templates, &parent),
@@ -319,7 +287,6 @@ fn load_template(pkg: &mut Package<'_>, templates: &mut HashMap<String, Template
     }
 }
 
-/// Placeholder types that inherit from the same master placeholder.
 fn placeholder_family(kind: &str) -> &str {
     match kind {
         "ctrTitle" => "title",
@@ -328,8 +295,6 @@ fn placeholder_family(kind: &str) -> &str {
     }
 }
 
-/// Geometry of a placeholder from the layout (matched by index, then type) or its master
-/// (matched by type).
 fn inherited_rect(
     templates: &HashMap<String, Template>,
     layout: Option<&str>,
@@ -352,7 +317,6 @@ fn inherited_rect(
     None
 }
 
-/// Slide size and the slide relationship ids in presentation order.
 fn parse_presentation(xml: &str) -> XmlResult<(Option<PageSize>, Vec<String>)> {
     let (mut size, mut order) = (None, Vec::new());
     crate::docs::ooxml::each_element(xml, |e| {
@@ -368,7 +332,6 @@ fn parse_presentation(xml: &str) -> XmlResult<(Option<PageSize>, Vec<String>)> {
                 size = Some(PageSize { width: pt(cx), height: pt(cy) });
             }
             "sldId" => {
-                // The relationship id is the prefixed `r:id`; the bare `id` is a number.
                 let rid = find_attr(e, |key| key.prefix().is_some() && key.local_name().as_ref() == "id")?;
                 order.push(rid.ok_or("p:sldId lacks r:id")?.into_owned());
             }
@@ -379,7 +342,6 @@ fn parse_presentation(xml: &str) -> XmlResult<(Option<PageSize>, Vec<String>)> {
     Ok((size, order))
 }
 
-/// A rectangle in EMU.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 struct Rect {
     x: f64,
@@ -388,7 +350,6 @@ struct Rect {
     h: f64,
 }
 
-/// A group's transform from its child coordinate space to its parent's.
 #[derive(Copy, Clone, Debug, Default)]
 struct Frame {
     off: Rect,
@@ -403,22 +364,18 @@ impl Frame {
     }
 }
 
-/// A shape as read from a slide, layout, master or notes part.
 #[derive(Default)]
 struct ParsedShape {
     name: String,
     kind: ShapeKind,
     placeholder: Option<String>,
     ph_idx: Option<String>,
-    /// Geometry on the slide, `None` when the shape has no `xfrm`.
     rect: Option<Rect>,
     paragraphs: Vec<String>,
     styles: Vec<ParaStyle>,
-    /// Relationship id of the picture.
     embed: Option<String>,
 }
 
-/// The elements the shape parser tracks while they are open.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Tag {
     Group,
@@ -428,7 +385,6 @@ enum Tag {
     Text,
     TableRow,
     TableCell,
-    /// Content that is not read (`mc:Fallback`, which repeats `mc:Choice`).
     Skip,
     Other,
 }
@@ -436,7 +392,6 @@ enum Tag {
 #[derive(Default)]
 struct Builder {
     shape: ParsedShape,
-    /// The element the shape was opened from (`sp`, `pic`, `graphicFrame`, `cxnSp`).
     element: &'static str,
     is_table: bool,
     in_paragraph: bool,
@@ -448,7 +403,6 @@ struct Builder {
     row_style: Option<ParaStyle>,
 }
 
-/// Reads the shapes of a part's shape tree in document order, groups flattened.
 fn parse_shapes(xml: &str) -> XmlResult<Vec<ParsedShape>> {
     let mut reader = xml_reader(xml);
     let mut parser = ShapeParser::default();
@@ -484,10 +438,8 @@ fn parse_shapes(xml: &str) -> XmlResult<Vec<ParsedShape>> {
     Ok(parser.shapes)
 }
 
-/// What an opening element does to the parser, and what to track until it closes.
 type Handler = fn(&mut ShapeParser, &BytesStart<'_>, &'static str) -> XmlResult<Tag>;
 
-/// Opening element handlers by local name.
 const HANDLERS: &[(&str, Handler)] = &[
     ("spTree", ShapeParser::group),
     ("grpSp", ShapeParser::group),
@@ -517,14 +469,12 @@ const HANDLERS: &[(&str, Handler)] = &[
 #[derive(Default)]
 struct ShapeParser {
     stack: Vec<Tag>,
-    /// Transforms of the open groups, the shape tree first.
     frames: Vec<Frame>,
     current: Option<Builder>,
     shapes: Vec<ParsedShape>,
 }
 
 impl ShapeParser {
-    /// Appends character data to the paragraph when inside `a:t`.
     fn push_text(&mut self, text: &str) {
         if self.stack.last() == Some(&Tag::Text)
             && let Some(builder) = self.current.as_mut().filter(|b| b.in_paragraph)
@@ -533,7 +483,6 @@ impl ShapeParser {
         }
     }
 
-    /// Applies `f` to the open shape, if any, and tracks the element as `tag`.
     fn edit(&mut self, tag: Tag, f: impl FnOnce(&mut Builder)) -> XmlResult<Tag> {
         if let Some(builder) = self.current.as_mut() {
             f(builder);
@@ -630,7 +579,6 @@ impl ShapeParser {
         Ok(Tag::Other)
     }
 
-    /// Handles the end of an element opened as `tag`.
     fn close(&mut self, tag: Tag) {
         if tag == Tag::Group {
             self.frames.pop();
@@ -711,8 +659,6 @@ mod tests {
         format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:{root} {NS}><p:cSld><p:spTree><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld></p:{root}>"#).into_bytes()
     }
 
-    /// Two slides listed in the reverse of their file names, the first with a title, a body
-    /// inheriting its geometry from the layout, a grouped picture and notes.
     fn sample() -> Vec<u8> {
         let presentation = format!(
             r#"<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#

@@ -1,5 +1,3 @@
-//! Create key files with a protected DACL; never write a key to an inherited ACL.
-
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
@@ -26,32 +24,25 @@ struct Acl(*mut ACL);
 
 impl Drop for Acl {
     fn drop(&mut self) {
-        // SAFETY: SetEntriesInAclW returned this LocalAlloc allocation.
         unsafe { LocalFree(self.0.cast()) };
     }
 }
 
 pub(super) fn create(path: &Path) -> io::Result<File> {
     let mut token = null_mut();
-    // SAFETY: the current-process pseudo-handle is valid; `token` receives an owned handle.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: OpenProcessToken succeeded, so `token` is an open handle we own.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut needed = 0;
-    // SAFETY: a zero-length buffer asks for the size.
     unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut needed) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
-    // A TOKEN_USER and its SID must be aligned and remain alive until the ACL is built.
     let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-    // SAFETY: `buffer` holds at least `needed` bytes, aligned for TOKEN_USER.
     if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, buffer.as_mut_ptr().cast(), needed, &mut needed) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: GetTokenInformation filled `buffer` with a TOKEN_USER.
     let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
     let access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_ALL_ACCESS,
@@ -66,7 +57,6 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
         },
     };
     let mut acl = null_mut();
-    // SAFETY: `access` names a SID that `buffer` keeps alive; `acl` receives a LocalAlloc allocation.
     let result = unsafe { SetEntriesInAclW(1, &access, null(), &mut acl) };
     if result != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(result as i32));
@@ -74,7 +64,6 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
     let acl = Acl(acl);
     let mut descriptor = SECURITY_DESCRIPTOR::default();
     let desc = (&raw mut descriptor).cast();
-    // SAFETY: descriptor and ACL live through CreateFileW. The protected DACL prevents inheritance.
     if unsafe {
         InitializeSecurityDescriptor(desc, SECURITY_DESCRIPTOR_REVISION) == 0
             || SetSecurityDescriptorDacl(desc, 1, acl.0, 0) == 0
@@ -87,17 +76,12 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
     if wide[..wide.len() - 1].contains(&0) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "key path contains NUL"));
     }
-    // SAFETY: `wide` is NUL terminated and `attrs` points to a live descriptor.
-    // CREATE_NEW won't open a pre-existing path; share-delete allows atomic publish.
     let handle = unsafe { CreateFileW(wide.as_ptr(), GENERIC_WRITE, FILE_SHARE_DELETE, &attrs, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: CreateFileW succeeded, so `handle` is an open file handle we own.
     let file = File::from(unsafe { OwnedHandle::from_raw_handle(handle) });
-    // FAT and exFAT ignore the DACL; never write a key that anyone can read.
     let mut flags = 0;
-    // SAFETY: `file` is an open handle; unused outputs are null with zero sizes.
     let queried = unsafe {
         GetVolumeInformationByHandleW(file.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0)
     };

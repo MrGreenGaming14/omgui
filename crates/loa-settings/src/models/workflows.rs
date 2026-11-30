@@ -1,14 +1,12 @@
-//! Workflows stored as omp model roles and sections of the agent RULES.md.
-
 use std::fmt::Display;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use loa_util::error::{Context, Errc, Error, Result, fail};
+use loa_util::error::{Context, Error, Result};
 use loa_util::fs::{self, Snapshot};
 
 use super::config::OmpConfig;
-use super::files::{OmpFiles, SettingsValidator, invalid, load_snapshot, read_optional, save_snapshot};
+use super::files::{OmpFiles, SettingsValidator, invalid, read_optional};
 use super::selector::{Selector, validate_role_name};
 
 const START: &str = "<!-- omp-gui:workflow ";
@@ -21,7 +19,6 @@ const DISALLOWED: &str = "- Disallowed agents: ";
 const FIELD: &str = "<!-- loa:workflow-field -->";
 const NOTES_FIELD: &str = "<!-- loa:workflow-notes -->";
 
-/// The structured fields of a managed section: "When to use", "Routing", "Steps" and other `###` blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManagedFields { pub description: String, pub routing: Vec<RoutingNote>, pub steps: Vec<String>, pub blocks: Vec<RuleBlock> }
 
@@ -31,21 +28,17 @@ pub struct RoutingNote { pub agent: String, pub note: String }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuleBlock { pub heading: String, pub text: String }
 
-/// A workflow: an omp model role and its section of `RULES.md`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workflow { pub role: String, pub models: Vec<Selector>, pub rules: Rules }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rules {
-    /// A marker-delimited section; `name` is its display name.
     Managed { name: String, allowed: Vec<String>, disallowed: Vec<String>, notes: String, fields: ManagedFields },
-    /// A marker-delimited body that cannot be represented by the structured editor.
     External { text: String },
     HandWritten { text: String },
     None,
 }
 
-/// Immutable load-time contents of both files, used to reject stale edits.
 #[derive(Clone, Debug)]
 pub struct WorkflowSnapshot { config: Snapshot, rules: Snapshot }
 
@@ -57,7 +50,6 @@ struct Parsed { blocks: Vec<Block>, crlf: bool }
 
 fn malformed(reason: impl Display) -> Error { invalid("RULES.md", reason) }
 
-/// Derives a role from a display name.
 pub fn role_for(name: &str) -> Result<String> {
     let mut role = String::new();
     let mut gap = false;
@@ -156,7 +148,6 @@ fn parse(text: &str) -> Result<Parsed> {
             }
             let close = close.ok_or_else(|| malformed("workflow start marker has no end marker"))?;
             let body = &lines[i + 1..close];
-            // The first role declaration binds the marked section. Notes may quote other modes.
             let when = body.iter().position(|(_, line)| line.starts_with(WHEN));
             if let Some((named, _)) = when.and_then(|i| body[i].1[WHEN.len()..].split_once('`'))
                 && named != role
@@ -225,7 +216,6 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
         Rules::None => Ok(String::new()),
         Rules::HandWritten { text } => {
             if text.contains("omp-gui:workflow") { return Err(invalid("rules", "hand-written rules must not contain workflow markers")); }
-            // The editor keeps old lines' endings and gives typed lines its own: the section takes the file's.
             let lf = text.replace("\r\n", "\n");
             Ok(if crlf { lf.replace('\n', "\r\n") } else { lf })
         }
@@ -274,8 +264,6 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
                 section("Steps", &steps);
             }
             for block in &fields.blocks { section(&block.heading, &block.text.replace("\r\n", "\n")); }
-            // When copied Markdown contains reserved lines, a terminal Notes field
-            // takes the remainder verbatim instead of interpreting those lines.
             if marked_notes {
                 out.push_str("\n");
                 out.push_str(NOTES_FIELD);
@@ -289,9 +277,6 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
     }
 }
 
-/// Refuses `new_rules` unless every section other than the edited one reads as before (blank
-/// lines that now separate it from a new section aside) and the edited one spans `edited`
-/// (empty when it has no section).
 fn check_blocks(text: &str, parsed: &Parsed, previous_role: Option<&str>, new_rules: &str, workflow: &Workflow, edited: Range<usize>) -> Result<()> {
     let after = parse(new_rules)?;
     let before = parsed.blocks.iter().filter(|b| Some(b.role.as_str()) != previous_role).map(|b| (b.role.as_str(), text[b.span.clone()].trim_end()));
@@ -310,13 +295,12 @@ fn check_blocks(text: &str, parsed: &Parsed, previous_role: Option<&str>, new_ru
 impl WorkflowFiles {
     pub fn new(files: &OmpFiles) -> Self { Self { config: files.config(), rules: files.agent_dir.join("RULES.md") } }
 
-    /// Loads all config roles and an optimistic-concurrency snapshot of both files.
     pub fn load(&self) -> Result<(Vec<Workflow>, WorkflowSnapshot)> {
-        let (rules, text) = load_snapshot(&self.rules)?;
-        let parsed = parse(text.as_deref().unwrap_or(""))?;
-        let (config_snapshot, _) = load_snapshot(&self.config)?;
+        let rules = Snapshot::load(&self.rules).with_context(|| self.rules.display())?;
+        let parsed = parse(rules.text()?)?;
+        let config_snapshot = Snapshot::load(&self.config).with_context(|| self.config.display())?;
         let config = OmpConfig::load(&self.config)?;
-        self.check_one(&config_snapshot)?;
+        config_snapshot.ensure_current()?;
         let workflows = config.model_roles()?.into_iter().map(|assignment| {
             let rules = parsed.blocks.iter().find(|b| b.role == assignment.role).map_or(Rules::None, |b| b.rules.clone());
             Workflow { role: assignment.role, models: assignment.candidates, rules }
@@ -324,19 +308,12 @@ impl WorkflowFiles {
         Ok((workflows, WorkflowSnapshot { config: config_snapshot, rules }))
     }
 
-    fn check_one(&self, snapshot: &Snapshot) -> Result<()> {
-        let current = fs::read_optional(snapshot.path()).with_context(|| snapshot.path().display())?;
-        if current.as_deref() != snapshot.contents() { return fail(Errc::Conflict, format!("{} changed on disk since it was loaded", snapshot.path().display())); }
-        Ok(())
-    }
     fn check_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<()> {
         if snapshot.config.path() != self.config || snapshot.rules.path() != self.rules { return Err(invalid("snapshot", "snapshot belongs to different workflow files")); }
-        self.check_one(&snapshot.config)?;
-        self.check_one(&snapshot.rules)
+        snapshot.config.ensure_current()?;
+        snapshot.rules.ensure_current()
     }
 
-    /// Creates (`previous_role` `None`), updates or renames a workflow; hand-written sections stay hand-written.
-    /// Load again after a successful edit for a fresh snapshot.
     pub async fn save(&self, workflow: &Workflow, previous_role: Option<&str>, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator) -> Result<()> {
         self.check_snapshot(snapshot)?;
         validate_role_name(&workflow.role)?;
@@ -391,7 +368,6 @@ impl WorkflowFiles {
             if let Some(previous) = previous_role && previous != workflow.role {
                 replacement = replacement.replace(&format!("`{previous}`"), &format!("`{}`", workflow.role));
             }
-            // Text that follows must still start on its own line.
             if !replacement.ends_with('\n') && existing.is_none_or(|block| block.span.end < text.len()) { replacement.push_str(eol); }
             let checked = parse(&replacement)?;
             if checked.blocks.len() != 1 || checked.blocks[0].role != workflow.role || checked.blocks[0].span != (0..replacement.len()) { return Err(invalid("rules", "hand-written text must remain one mode section naming its role")); }
@@ -444,10 +420,9 @@ impl WorkflowFiles {
         self.check_snapshot(snapshot)?;
         let edited = config.is_edited();
         if edited { config.validate(validator).await?; self.check_snapshot(snapshot)?; config.save()?; }
-        // A models-only edit leaves RULES.md alone, absent or not.
         if snapshot.rules.contents().unwrap_or_default() == new_rules.as_bytes() { return Ok(()); }
         let mut rules_snapshot = snapshot.rules.clone();
-        if let Err(err) = save_snapshot(&mut rules_snapshot, new_rules) {
+        if let Err(err) = rules_snapshot.save_checked(new_rules.as_bytes()) {
             if !edited { return Err(err); }
             match read_optional(&self.config) {
                 Ok(current) if current.as_deref() == Some(config.text()) => {
@@ -467,8 +442,8 @@ impl WorkflowFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loa_util::error::{Errc, fail};
 
-    /// omp's check of the edited `config.yml`: accepts all, or rejects all.
     struct Omp(bool);
     #[async_trait::async_trait]
     impl SettingsValidator for Omp {

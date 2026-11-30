@@ -9,8 +9,7 @@ publish.workspace = true
 loa-util.workspace = true
 loa-core.workspace = true
 loa-contracts.workspace = true
-loa-bus = { path = "../loa-bus" }
-loa-settings = { path = "../loa-settings" }
+loa-session = { path = "../loa-session" }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
@@ -19,4 +18,5 @@ tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 tracing.workspace = true
 
 [dev-dependencies]
+loa-bus = { path = "../loa-bus" }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }

@@ -1,14 +1,11 @@
-//! The omp [`Adapter`]: launch settings as CLI arguments, one `omp --mode rpc-ui` per session, its frames fed to the [`Mapper`].
-
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
-use super::rpc::{self, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, ModelInfo, PromptAck, PromptStatus, RpcClient, SpawnOptions, WeakRpcClient};
+use loa_settings::models::rpc::ModelInfo;
+use super::rpc::{self, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromptAck, PromptStatus, RpcClient, SpawnOptions, WeakRpcClient};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use loa_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, SubagentTranscript, unsupported};
 use loa_contracts::tools::CallCtx;
 use loa_core::{DecisionKind, Dom, DomWriter, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, attr};
@@ -24,33 +21,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// Who gives sessions their cross-session memory; one switch, so a session never receives two summaries.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MemoryMode {
-    /// The app delivers `SessionConfig::context` through `--append-system-prompt`; omp's memory is off ([`MEMORY_OFF`]).
     #[default]
     AppDigests,
-    /// omp's memory runs as configured; `SessionConfig::context` is ignored.
     OmpMemory,
 }
 
-/// Settings of the omp adapter that aren't per session.
 #[derive(Clone, Debug)]
 pub struct OmpAdapterConfig {
-    /// Owner node key written to `<session node>` of imported sessions.
     pub node: String,
-    /// Used when `SessionConfig::executable` is unset.
     pub executable: PathBuf,
     pub memory: MemoryMode,
-    /// Where the memory overlay and per-session context files are written.
     pub state_dir: PathBuf,
-    /// `--approval-mode` unless the session sets one; `None` keeps omp's.
     pub approval_mode: Option<String>,
-    /// `--session-dir`; `None` uses omp's default location.
     pub session_dir: Option<PathBuf>,
-    /// How long `start` waits for omp's `ready` frame.
     pub ready_timeout: Duration,
-    /// How long `shutdown` waits for omp to exit after closing its stdin.
     pub shutdown_grace: Duration,
 }
 
@@ -61,10 +47,8 @@ impl OmpAdapterConfig {
         Self { node, executable, memory: MemoryMode::AppDigests, state_dir, approval_mode: None, session_dir: None, ready_timeout, shutdown_grace }
     }
 
-    /// The spawn options of one session (`resume`: `--resume <file>`), writing the files they name.
     fn spawn_options(&self, session: &SessionConfig, resume: Option<&str>) -> Result<SpawnOptions> {
         let mut opts = SpawnOptions::new(session.executable.clone().unwrap_or_else(|| self.executable.clone()));
-        // `rpc-ui` keeps the tool UI context, so the `ask` tool reaches the app.
         opts.rpc_ui = true;
         opts.ready_timeout = self.ready_timeout;
         opts.cwd = Some(session.cwd.clone());
@@ -82,7 +66,6 @@ impl OmpAdapterConfig {
         if !prompt.is_empty() {
             let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
             let name = format!("context-{}.md", if id.is_empty() { "session" } else { id.as_str() });
-            // omp reads an argument naming an existing file as that file.
             arg("--append-system-prompt", write_state_file(&self.state_dir, &name, &prompt.join("\n\n"))?.into());
         }
         if let Some(dir) = &self.session_dir {
@@ -98,7 +81,6 @@ impl OmpAdapterConfig {
             arg("--resume", file.into());
         }
         if !session.disabled_tools.is_empty() {
-            // Host tools (`set_host_tools`) aren't built-ins and stay enabled.
             let tools: Vec<&str> = DEFAULT_TOOLS.iter().copied().filter(|tool| !session.disabled_tools.iter().any(|off| off == tool)).collect();
             opts.args.push(tools_arg(&tools));
         }
@@ -106,15 +88,12 @@ impl OmpAdapterConfig {
     }
 }
 
-/// omp's built-in tools that are on by default (`omp --help`); one its settings switch off stays off when listed.
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
 
 fn tools_arg(tools: &[&str]) -> OsString {
     if tools.is_empty() { "--no-tools".into() } else { format!("--tools={}", tools.join(",")).into() }
 }
 
-/// omp refuses to start when `--tools` names a built-in this session can't have ("Built-in tool(s) unavailable in this
-/// session: find, lsp."); drops those from `opts`. `false` when `stderr` isn't that error.
 fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     const MARKER: &str = " unavailable in this session: ";
     let Some((_, list)) = stderr.lines().filter(|line| line.contains("Built-in tool")).find_map(|line| line.split_once(MARKER)) else { return false };
@@ -128,7 +107,6 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     }
 }
 
-/// Writes `content` to `dir/name` unless it already holds it, so concurrent starts don't rewrite a file omp reads.
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
@@ -138,7 +116,6 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The omp harness adapter.
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
@@ -149,10 +126,8 @@ impl OmpAdapter {
         Self { config }
     }
 
-    /// `titled`: the session already has a title, so omp isn't asked for one.
     async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let mut options = self.config.spawn_options(&config, resume)?;
-        // Each retry drops at least one tool, so this ends.
         let (client, mut events) = loop {
             match RpcClient::spawn(options.clone()).await {
                 Err(RpcError::Exited { stderr, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
@@ -250,7 +225,6 @@ impl Adapter for OmpAdapter {
 
     fn import(&self, native_path: &Path, sink: &dyn PatchSink) -> Result<()> {
         native::import(native_path, sink, &self.config.node)?;
-        // The app resumes from this file; an import starts from an empty DOM, whose first node has id 1.
         DomWriter::new(sink).set(NodeId(1), X_SESSION_FILE, native_path.to_string_lossy().into_owned())
     }
 
@@ -259,14 +233,12 @@ impl Adapter for OmpAdapter {
     }
 }
 
-/// The root, its native session file and whether it has a title.
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "missing session root"))?;
     let file = root.str_attr(X_SESSION_FILE).ok_or_else(|| Error::new(Errc::Parse, format!("resuming omp needs the native session file in {X_SESSION_FILE}")))?;
     Ok((root.id, file.to_owned(), root.str_attr(attr::TITLE).is_some_and(|title| !title.trim().is_empty())))
 }
 
-/// A model as the picker lists it; efforts from omp's `thinking.efforts`, none when the model doesn't reason.
 fn harness_model(model: &ModelInfo) -> HarnessModel {
     let efforts = model.extra.get("thinking").and_then(|t| t.get("efforts")).and_then(Json::as_array).filter(|_| model.reasoning);
     let efforts = efforts.into_iter().flatten().filter_map(|l| l.as_str().map(str::to_owned)).collect();
@@ -274,7 +246,6 @@ fn harness_model(model: &ModelInfo) -> HarnessModel {
     HarnessModel { id: model.selector(), name, provider: model.provider.clone(), efforts }
 }
 
-/// How long omp may take to accept [`RENAME`].
 const RENAME_ACK: Duration = Duration::from_secs(30);
 
 struct Shared {
@@ -282,12 +253,10 @@ struct Shared {
     mapper: Mutex<Mapper>,
     state: watch::Sender<SessionState>,
     failure: Mutex<Option<String>>,
-    /// Weak, so the reader and a pending title request never keep omp running.
     client: WeakRpcClient,
 }
 
 impl Shared {
-    /// Applies `input` and sends the dialog answers the mapper gives itself.
     fn feed(self: &Arc<Self>, input: Input) -> Result<()> {
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
@@ -299,7 +268,6 @@ impl Shared {
         Ok(())
     }
 
-    /// Runs `f` on the mapper and publishes the resulting state.
     fn update<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
         let mut mapper = self.mapper.locked();
         let result = f(&mut mapper, &DomWriter::new(&*self.sink));
@@ -309,7 +277,6 @@ impl Shared {
         result
     }
 
-    /// Has omp title the session once a turn completed ([`Mapper::take_rename`]); the mapper hides the command's output.
     fn rename_if_due(self: &Arc<Self>) {
         if !self.mapper.locked().take_rename() {
             return;
@@ -343,16 +310,13 @@ impl Shared {
     }
 }
 
-/// A running omp session.
 pub struct OmpSession {
     client: RpcClient,
     shared: Arc<Shared>,
     shutdown_grace: Duration,
-    /// What has been read of each subagent's conversation, by subagent id.
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
 }
 
-/// One subagent's conversation so far: the byte cursor of the next read, its records as JSONL, their DOM until more arrive.
 #[derive(Default)]
 struct ChildTranscript {
     next_byte: u64,
@@ -360,7 +324,6 @@ struct ChildTranscript {
     dom: Option<Dom>,
 }
 
-/// `data` of `get_subagent_messages`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SubagentMessages {
@@ -386,15 +349,14 @@ impl OmpSession {
 impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
         self.open()?;
-        // omp's prompt carries images only; other files stay the `@path` reference the text already holds.
-        let images = prompt.attachments.iter().filter_map(|attachment| {
-            let mime = attachment.mime.as_deref().filter(|mime| mime.starts_with("image/"))?;
-            Some(std::fs::read(&attachment.path).map(|data| ImageContent { data: STANDARD.encode(data), mime_type: mime.into() }))
-        });
-        let images = images.collect::<std::io::Result<Vec<_>>>()?;
+        let mut images = Vec::new();
+        for attachment in &prompt.attachments {
+            if let Some((mime, data)) = crate::kit::image_base64(attachment).await? {
+                images.push(ImageContent { data, mime_type: mime.into() });
+            }
+        }
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() })?;
-        // As a follow-up, omp runs it at once when idle and after the running work otherwise.
         let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("followUp") };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
@@ -403,7 +365,6 @@ impl HarnessSession for OmpSession {
                     mapper.withdraw(&id);
                     Ok(())
                 })?;
-                // The withdrawn prompt may have been all that kept a due title waiting.
                 self.shared.rename_if_due();
                 return Err(error.into());
             }
@@ -415,7 +376,6 @@ impl HarnessSession for OmpSession {
         Ok(())
     }
 
-    /// Aborts and withdraws queued follow-ups (a plain `abort` leaves them queued); each `prompt_result` cancels its turn.
     async fn interrupt(&self) -> Result<()> {
         self.open()?;
         if self.state() != SessionState::Idle {
@@ -439,7 +399,7 @@ impl HarnessSession for OmpSession {
         if selection.role.is_some() {
             return Err(unsupported(HARNESS, "model role updates over RPC"));
         }
-        let split = selection.model.split_once('/').filter(|(p, m)| !p.is_empty() && !m.is_empty());
+        let split = loa_settings::models::selector::ModelRef::split(&selection.model);
         let (provider, model) = split.ok_or_else(|| Error::new(Errc::InvalidArgument, format!("model `{}` isn't a provider/model selector", selection.model)))?;
         let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into() }).await?;
         self.shared.write(|w, session| w.set(session, attr::MODEL, model.selector()))
@@ -447,12 +407,7 @@ impl HarnessSession for OmpSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.open()?;
-        #[derive(Deserialize)]
-        struct Models {
-            #[serde(default)]
-            models: Vec<ModelInfo>,
-        }
-        Ok(self.request::<Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
+        Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
@@ -471,7 +426,6 @@ impl HarnessSession for OmpSession {
         let list: Json = self.request(Command::GetSubagents).await?;
         let running = |agent: &Json| agent["status"].as_str().is_some_and(|s| !matches!(s, "completed" | "failed" | "aborted" | "cancelled"));
         let addressable = list["subagents"].as_array().into_iter().flatten().any(|agent| agent["id"] == id && running(agent));
-        // One read at a time per subagent keeps its cursor consistent; other subagents read in parallel.
         let child = Arc::clone(self.transcripts.locked().entry(id.to_owned()).or_default());
         let mut child = child.lock().await;
         let response: SubagentMessages = self.request(Command::GetSubagentMessages { subagent_id: id.into(), from_byte: child.next_byte }).await?;

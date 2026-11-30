@@ -1,6 +1,3 @@
-//! PTY channels: a local program (a thread reads output chunks, a second reaps the child, and the exit status follows
-//! the output) or a login shell on a Remote host.
-
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,20 +11,14 @@ use tokio::sync::mpsc;
 
 use super::Target;
 
-/// Output joined into one read; a flood still reaches the pane in bounded pieces.
 const BURST_LIMIT: usize = 256 * 1024;
 const READ_CHUNK: usize = 64 * 1024;
-/// Chunks buffered toward the pane; when it falls behind, the kernel throttles the program.
 const READ_QUEUE: usize = 64;
-/// `EIO`: a PTY master's reads fail with it once every slave descriptor is closed.
 const EIO: i32 = 5;
-/// A terminal grid in cells, plus one cell's pixel size (0 when unknown) for programs that ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridSize { pub cols: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
 impl Default for GridSize { fn default() -> Self { Self { cols: 80, rows: 24, cell_width: 0, cell_height: 0 } } }
 pub enum Reader {
-    /// Local output queued by the reader thread; pending chunks are joined into a burst. `pending` is what ended the
-    /// last burst, returned by the next read.
     Local { queue: mpsc::Receiver<Result<ShellRead>>, pending: Option<Result<ShellRead>> },
     Remote(ShellReader),
 }
@@ -91,12 +82,11 @@ impl Writer {
 
 pub struct PtyChannel { pub reader: Reader, pub writer: Writer }
 impl std::fmt::Debug for PtyChannel { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("PtyChannel") } }
-pub async fn open(target: Target, size: GridSize, remote: Option<Arc<RemoteService>>) -> Result<PtyChannel> {
+pub async fn open(target: Target, size: GridSize, remote: Arc<RemoteService>) -> Result<PtyChannel> {
     let host = match target {
         Target::Local(cwd) => return spawn(&cwd, size, CommandBuilder::new_default_prog()),
         Target::Remote(host) => host,
     };
-    let remote = remote.ok_or_else(|| Error::new(Errc::Unsupported, "no remote transport is configured"))?;
     let shell = remote.open_shell(&host, size.cols, size.rows).await.map_err(|e| Error::new(e.code, format!("remote host {host}: {}", e.msg)))?;
     Ok(PtyChannel { reader: Reader::Remote(shell.reader), writer: Writer::Remote(shell.writer) })
 }
@@ -110,7 +100,6 @@ pub fn read_stream(reader: Reader) -> impl futures::Stream<Item = Result<ShellRe
     })
 }
 
-/// The PTY master, shared by the writer and (on Windows) the wait thread; `None` once released.
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 fn pty_size(s: GridSize) -> PtySize { PtySize { rows: s.rows, cols: s.cols, pixel_width: s.cell_width.saturating_mul(s.cols), pixel_height: s.cell_height.saturating_mul(s.rows) } }
 fn spawn_error(e: impl std::fmt::Display) -> Error { Error::new(Errc::Io, format!("cannot start shell: {e}")) }
@@ -122,7 +111,6 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> Result<PtyC
     command.cwd(cwd);
     for (k, v) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")] { command.env(k, v) }
     let mut child = pair.slave.spawn_command(command).map_err(spawn_error)?;
-    // The master sees EOF on exit only once this slave end is closed.
     drop(pair.slave);
     let mut killer = child.clone_killer();
     let master: Master = Arc::new(Mutex::new(Some(pair.master)));
@@ -131,7 +119,6 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> Result<PtyC
     let (exit_tx, exit_rx) = std::sync::mpsc::channel();
     let wait = move || {
         let exit_code = child.wait().ok().filter(|s| s.signal().is_none()).map(|s| s.exit_code());
-        // ConPTY keeps its output pipe open after the shell exits; closing the pseudoconsole lets the reader reach EOF.
         #[cfg(windows)]
         drop(console.locked().take());
         let _ = exit_tx.send(exit_code);
@@ -148,7 +135,6 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> Result<PtyC
 }
 
 fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ShellRead>>) {
-    // Every read lands in one scratch buffer; each chunk is copied out at its real length.
     let mut scratch = vec![0u8; READ_CHUNK];
     loop {
         let chunk = match reader.read(&mut scratch) {
@@ -163,13 +149,11 @@ fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ShellRea
     }
 }
 
-/// A running child's PTY; killing or dropping it hangs up (SIGHUP, like closing a terminal window).
 pub struct LocalWriter { writer: Arc<Mutex<Box<dyn Write + Send>>>, master: Master, killer: Option<Box<dyn ChildKiller + Send + Sync>> }
 
 impl Drop for LocalWriter {
     fn drop(&mut self) {
         self.kill();
-        // ClosePseudoConsole can wait for its output to drain, which needs the reader this caller may be polling.
         #[cfg(windows)]
         if let Some(master) = self.master.locked().take() { let _ = std::thread::Builder::new().name("loa-pty-close".into()).spawn(move || drop(master)); }
     }
@@ -178,7 +162,6 @@ impl Drop for LocalWriter {
 impl LocalWriter {
     async fn write(&mut self, bytes: Bytes) -> Result<()> {
         let writer = Arc::clone(&self.writer);
-        // A full PTY input buffer blocks, so the write runs off the executor.
         let write = move || { let mut w = writer.locked(); w.write_all(&bytes).and_then(|()| w.flush()) };
         Ok(tokio::task::spawn_blocking(write).await??)
     }

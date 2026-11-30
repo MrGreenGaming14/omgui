@@ -1,23 +1,15 @@
-//! Software drawing used by the simple page renderers (XLSX grid, DOCX page, PPTX slide): an RGBA canvas,
-//! rectangles, scaled image blits and text through a system font found at runtime. Without a font, text
-//! degrades to one outlined box per character so the layout stays visible.
-
 use crate::docs::Rgba;
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, PxScaleFont, ScaleFont, point};
 use std::path::{Path, PathBuf};
 
-/// Straight (not premultiplied) RGBA color.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Color(pub [u8; 4]);
 
-/// Colours of rendered pages.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocPalette {
     pub page: Color,
     pub text: Color,
-    /// Table borders, header rules and picture placeholders.
     pub rule: Color,
-    /// Sheet grid lines and slide table outlines.
     pub grid: Color,
     pub header: Color,
     pub header_text: Color,
@@ -30,10 +22,8 @@ impl Default for DocPalette {
     }
 }
 
-/// Default font sizes in points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocTypography {
-    /// DOCX body text, including table cells; pagination follows this size.
     pub body: f32,
     pub cell: f32,
     pub slide: f32,
@@ -45,7 +35,6 @@ impl Default for DocTypography {
     }
 }
 
-/// How pages are drawn; the UI fills it from its theme tokens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderOpts {
     pub palette: DocPalette,
@@ -53,7 +42,6 @@ pub struct RenderOpts {
 }
 
 impl RenderOpts {
-    /// Body text of `size` canvas pixels in the palette's text colour.
     pub fn text(&self, size: f32) -> TextStyle {
         TextStyle { size, bold: false, color: self.palette.text }
     }
@@ -61,7 +49,6 @@ impl RenderOpts {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextStyle {
-    /// Font size in canvas pixels.
     pub size: f32,
     pub bold: bool,
     pub color: Color,
@@ -74,7 +61,6 @@ impl TextStyle {
     }
 }
 
-/// Font files known by name, most preferred first.
 const REGULAR_NAMES: &[&str] = &[
     "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "FreeSans.ttf", "Ubuntu-R.ttf",
     "Arial.ttf", "arial.ttf", "SFNS.ttf", "segoeui.ttf",
@@ -83,13 +69,10 @@ const BOLD_NAMES: &[&str] = &[
     "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "FreeSansBold.ttf", "Ubuntu-B.ttf",
     "Arial Bold.ttf", "arialbd.ttf", "segoeuib.ttf",
 ];
-/// System wide font directories on Linux, macOS and Windows.
 const SYSTEM_FONT_DIRS: &[&str] =
     &["/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts", "C:\\Windows\\Fonts"];
-/// How deep font directories are searched.
 const MAX_DEPTH: usize = 4;
 
-/// The fonts text is drawn with. Cheap to clone.
 #[derive(Clone, Debug, Default)]
 pub struct Fonts {
     regular: Option<FontArc>,
@@ -97,12 +80,10 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// No font: text is drawn as boxes.
     pub fn none() -> Self {
         Self::default()
     }
 
-    /// Searches the system font directories for a sans serif font: known families first, else any `.ttf`/`.otf`.
     pub fn system() -> Self {
         let mut files = Vec::new();
         for dir in SYSTEM_FONT_DIRS {
@@ -124,7 +105,6 @@ impl Fonts {
         size * 1.25
     }
 
-    /// Horizontal advance of `text` drawn at `size` pixels.
     pub fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         match self.pick(bold) {
             Some(font) => glyphs(&font.as_scaled(PxScale::from(size)), text, |_, _, _, _| {}),
@@ -132,7 +112,6 @@ impl Fonts {
         }
     }
 
-    /// Word wraps `text` to `max_width`; newlines always break, a word wider than the line gets its own line.
     pub fn wrap<'t>(&self, text: &'t str, size: f32, bold: bool, max_width: f32) -> Vec<&'t str> {
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
@@ -152,7 +131,6 @@ impl Fonts {
     }
 }
 
-/// Lays `text` out with kerning, calling `f(char, glyph, caret, advance)` per character; returns the advance.
 fn glyphs(scaled: &PxScaleFont<&FontArc>, text: &str, mut f: impl FnMut(char, GlyphId, f32, f32)) -> f32 {
     let (mut caret, mut last) = (0.0, None);
     for c in text.chars() {
@@ -168,7 +146,6 @@ fn glyphs(scaled: &PxScaleFont<&FontArc>, text: &str, mut f: impl FnMut(char, Gl
     caret
 }
 
-/// Words with their byte offsets, each with its leading spaces.
 fn word_starts(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut offset = 0;
     std::iter::from_fn(move || {
@@ -179,7 +156,6 @@ fn word_starts(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-/// Advance of a box drawn for a character without a font, in ems.
 const BOX_ADVANCE: f32 = 0.6;
 
 fn collect_font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -196,7 +172,6 @@ fn collect_font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// An RGBA drawing surface in pixels.
 #[derive(Clone, Debug)]
 pub struct Canvas(Rgba);
 
@@ -209,7 +184,6 @@ impl Canvas {
         self.0.height
     }
 
-    /// Blends `color` at `coverage` (0 to 1) over the pixel at `(x, y)`.
     fn blend(&mut self, x: i64, y: i64, color: Color, coverage: f32) {
         if x < 0 || y < 0 || x >= i64::from(self.0.width) || y >= i64::from(self.0.height) {
             return;
@@ -228,7 +202,6 @@ impl Canvas {
         px[3] = ((alpha + dst_a * (1.0 - alpha)) * 255.0).round() as u8;
     }
 
-    /// Clamps a float span to pixel indexes inside `0..limit`.
     fn span(start: f32, len: f32, limit: u32) -> (i64, i64) {
         (start.round().max(0.0) as i64, ((start + len).round() as i64).min(i64::from(limit)))
     }
@@ -243,7 +216,6 @@ impl Canvas {
         }
     }
 
-    /// Outline of a rectangle, `thickness` pixels wide, drawn inside it.
     pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, thickness: f32, color: Color) {
         let t = thickness.max(1.0);
         self.fill_rect(x, y, w, t, color);
@@ -252,7 +224,6 @@ impl Canvas {
         self.fill_rect(x + w - t, y, t, h, color);
     }
 
-    /// Draws `image` scaled (nearest neighbour) into the given rectangle.
     pub fn blit(&mut self, image: &Rgba, x: f32, y: f32, w: f32, h: f32) {
         if image.width == 0 || image.height == 0 || w <= 0.0 || h <= 0.0 {
             return;
@@ -270,11 +241,9 @@ impl Canvas {
         }
     }
 
-    /// Draws one line of text with its top edge at `y`. Returns the advance.
     pub fn draw_text(&mut self, fonts: &Fonts, style: TextStyle, x: f32, y: f32, text: &str) -> f32 {
         let (size, color) = (style.size, style.color);
         let Some(font) = fonts.pick(style.bold) else {
-            // One box per character.
             let (advance, h) = (size * BOX_ADVANCE, size * 0.7);
             for (i, c) in text.chars().enumerate() {
                 if !c.is_whitespace() {

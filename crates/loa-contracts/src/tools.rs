@@ -1,5 +1,3 @@
-//! Agent tools: one [`ToolSpec`] value per tool, served as host tools or over MCP.
-
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt};
 use loa_util::error::{Errc, Error, Result, fail};
@@ -7,7 +5,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::sync::Arc;
 
-/// One block of a tool result; image `data` is raw bytes, not base64.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutputBlock {
     Text(String),
@@ -29,23 +26,19 @@ impl ToolOutput {
         Self { is_error: true, ..Self::text(text) }
     }
 
-    /// The text blocks joined by newlines.
     pub fn joined_text(&self) -> String {
         let texts = self.blocks.iter().filter_map(|b| if let OutputBlock::Text(t) = b { Some(t.as_str()) } else { None });
         texts.collect::<Vec<_>>().join("\n")
     }
 }
 
-/// Who is calling.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallCtx {
     pub session_id: String,
 }
 
-/// Runs a tool on JSON arguments.
 pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;
 
-/// A tool: what the model sees (`name`, `description`, JSON Schema `input_schema`, hints) plus `run`.
 #[derive(Clone)]
 pub struct ToolSpec {
     pub name: String,
@@ -63,7 +56,6 @@ impl std::fmt::Debug for ToolSpec {
 }
 
 impl ToolSpec {
-    /// Schema from `A`; JSON arguments parse into `A`, failures are `Errc::InvalidArgument`.
     pub fn typed<A, F, Fut>(name: impl Into<String>, description: impl Into<String>, run: F) -> Self
     where
         A: DeserializeOwned + schemars::JsonSchema + Send + 'static,
@@ -90,7 +82,6 @@ impl ToolSpec {
     pub fn destructive(self) -> Self { Self { destructive: true, ..self } }
 }
 
-/// Runs tool `name` from `tools`; unknown names are `Errc::NotFound`, null or blank `args` mean `{}`.
 pub async fn call(tools: &[ToolSpec], ctx: CallCtx, name: &str, args: Json) -> Result<ToolOutput> {
     let Some(tool) = tools.iter().find(|t| t.name == name) else { return fail(Errc::NotFound, format!("unknown tool `{name}`")) };
     let args = match args {

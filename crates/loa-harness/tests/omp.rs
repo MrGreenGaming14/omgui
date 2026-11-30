@@ -1,6 +1,3 @@
-//! omp: the mapper on hand-fed frames, native round trips, project history, one-shot calls, and sessions and the
-//! account service against a scripted fake omp.
-
 use loa_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionState, UrlOpener};
 use loa_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use loa_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
@@ -17,10 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Feeds `{"$":"send","id","text"}` lines and omp frames to `mapper` on a fresh session root.
 fn feed(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, Dom) {
     let sink = MemorySink::new();
-    let attrs = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
+    let attrs: Vec<(&str, loa_core::Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
     let mut mapper = mapper(sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
     let w = DomWriter::new(&sink);
     for line in lines.iter().cloned() {
@@ -126,7 +122,6 @@ fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
 #[tokio::test]
 async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     let dir = tempfile::tempdir().unwrap();
-    // Forward slashes: Git Bash on Windows reads them, every Unix shell accepts them.
     let d = dir.path().display().to_string().replace('\\', "/");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat > '{d}/stdin'\n\
@@ -155,7 +150,6 @@ fn failure(command: &str, error: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":false,\"error\":\"{error}\"}}\n")
 }
 
-/// The startup frames of an app session; `get_state` answers `state`.
 fn session_script(state: &str) -> String {
     let mut script = handshake_v2();
     for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
@@ -181,7 +175,6 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     script.push_str("> {\"type\":\"extension_ui_request\",\"id\":\"approval\",\"method\":\"confirm\",\"title\":\"Run?\",\"message\":\"write files\"}\n< extension_ui_response\n");
     script.push_str(&update(r#"{"type":"text_end","contentIndex":0,"content":"Working"}"#));
     script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
-    // The completed turn of an untitled session has omp title it.
     script.push_str("< prompt rename\n> {\"type\":\"response\",\"id\":\"{{rename}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":false}}\n");
     script.push_str("> {\"type\":\"session_info_update\",\"title\":\"Read a file\",\"sessionId\":\"native-1\"}\n");
     script.push_str("> {\"type\":\"command_output\",\"text\":\"Session renamed to Read a file.\"}\n");
@@ -276,7 +269,6 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
     script.push_str("> {\"type\":\"response\",\"id\":\"{{login}}\",\"command\":\"login\",\"success\":true}\n");
     script.push_str("< get_available_models gm\n> {\"type\":\"extension_ui_request\",\"id\":\"d1\",\"method\":\"confirm\",\"title\":\"Trust?\"}\n< extension_ui_response\n");
     script.push_str("> {\"type\":\"response\",\"id\":\"{{gm}}\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"m1\",\"name\":\"M One\",\"provider\":\"gw\"}]}}\n");
-    script.push_str(&failure("set_model", "Model not found: gw/nope"));
     let accounts = r#"{"accounts":[{"credentialId":7,"provider":"anthropic","label":"me@example.com","detail":"Claude Max","type":"oauth","active":true}]}"#;
     script.push_str(&reply("get_logout_accounts", accounts));
     script.push_str(&reply("logout", r#"{"remainingSource":"ANTHROPIC_API_KEY"}"#));
@@ -304,8 +296,6 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
     assert_eq!(updates.last(), Some(&LoginUpdate::Succeeded { account: None }));
     assert_eq!(*opener.0.lock().unwrap(), ["https://auth.example/authorize"]);
     assert_eq!(service.get_available_models().await.unwrap()[0].id, "m1");
-    let error = service.set_model("gw", "nope").await.unwrap_err();
-    assert_eq!((error.code, error.msg.as_str()), (Errc::Rejected, "omp set_model failed: Model not found: gw/nope"));
     let account = |credential_id, label: &str| LogoutAccount { credential_id, provider: "anthropic".into(), label: label.into(), detail: "Claude Max".into(), kind: "oauth".into(), active: true };
     assert_eq!(service.get_logout_accounts("anthropic").await.unwrap(), [account(7, "me@example.com")]);
     assert_eq!(service.logout("anthropic", 7).await.unwrap().as_deref(), Some("ANTHROPIC_API_KEY"));

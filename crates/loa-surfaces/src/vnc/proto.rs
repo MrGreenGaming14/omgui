@@ -1,25 +1,17 @@
-//! RFB wire format (RFC 6143): the handshake and the client to server messages.
-
-use crate::vnc::protocol;
+use crate::protocol;
 use loa_util::error::{Errc, Error, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The pixel format the client asks for: 32 bits per pixel, depth 24, little
-/// endian true color with red in the lowest byte. A pixel on the wire is then
-/// `R G B X`, and a ZRLE CPIXEL is `R G B`.
 pub(crate) const PIXEL_FORMAT: [u8; 16] = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0];
 
-/// Bytes per pixel in [`PIXEL_FORMAT`].
 pub(crate) const BPP: usize = 4;
 
 const SEC_INVALID: u32 = 0;
 const SEC_NONE: u8 = 1;
 const SEC_VNC_AUTH: u8 = 2;
 
-/// Upper bound for server supplied strings (reasons, desktop name).
 const MAX_STRING: u32 = 1 << 16;
 
-/// What the server says about the desktop after the handshake.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ServerInit {
     pub width: u16,
@@ -27,12 +19,9 @@ pub(crate) struct ServerInit {
     pub name: String,
 }
 
-/// Runs the handshake up to ServerInit (`password` answers VNC Authentication; other viewers stay connected), then
-/// sends SetPixelFormat, SetEncodings and a full FramebufferUpdateRequest.
 pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, endpoint: &str, password: Option<String>) -> Result<ServerInit> {
     let mut banner = [0u8; 12];
     stream.read_exact(&mut banner).await?;
-    // The protocol minor version spoken: 3, 7 or 8.
     let version = parse_version(&banner)?;
     stream.write_all(format!("RFB 003.{version:03}\n").as_bytes()).await?;
 
@@ -86,7 +75,6 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S,
     Ok(ServerInit { width, height, name })
 }
 
-/// The minor version the client answers a server banner with.
 fn parse_version(banner: &[u8; 12]) -> Result<u32> {
     let bad = || protocol(format!("bad version banner {:?}", String::from_utf8_lossy(banner)));
     let text = std::str::from_utf8(banner).map_err(|_| bad())?;
@@ -108,7 +96,6 @@ async fn security_result<S: AsyncRead + Unpin>(stream: &mut S, version: u32) -> 
     }
 }
 
-/// Reads a u32 length prefixed string.
 async fn read_string<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String> {
     let len = stream.read_u32().await?;
     if len > MAX_STRING {
@@ -119,19 +106,16 @@ async fn read_string<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// A client to server message.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Msg<'a> {
     SetPixelFormat,
     SetEncodings(&'a [i32]),
-    /// FramebufferUpdateRequest for the whole `width` x `height` framebuffer.
     UpdateRequest { incremental: bool, width: u16, height: u16 },
     Key { down: bool, keysym: u32 },
     Pointer { mask: u8, x: u16, y: u16 },
 }
 
 impl Msg<'_> {
-    /// Appends the message's bytes to `buf`.
     pub fn write(self, buf: &mut Vec<u8>) {
         match self {
             Self::SetPixelFormat => buf.extend([0, 0, 0, 0].iter().chain(&PIXEL_FORMAT)),
@@ -155,9 +139,6 @@ impl Msg<'_> {
     }
 }
 
-/// The response to a VNC Authentication challenge: the challenge encrypted
-/// with DES in ECB mode, keyed by the first eight bytes of `password` (zero
-/// padded) with every key byte bit-mirrored as VNC servers expect.
 pub(crate) fn vnc_response(password: &[u8], challenge: &[u8; 16]) -> [u8; 16] {
     use des::cipher::{BlockCipherEncrypt, KeyInit};
     let mut key = [0u8; 8];
@@ -180,11 +161,8 @@ mod tests {
     fn version_banners_and_vnc_responses() {
         let banners = [b"RFB 003.008\n", b"RFB 003.889\n", b"RFB 003.007\n", b"RFB 003.005\n", b"RFB 004.000\n", b"HTTP/1.1 200"];
         assert_eq!(banners.map(|b| parse_version(b).ok()), [Some(8), Some(8), Some(7), Some(3), None, None]);
-        // "\x80" mirrors to the key 0100000000000000, zero up to parity: the
-        // known DES answer for a zero key and block, twice (ECB).
         let zero = 0x8CA6_4DE9_C1B1_23A7u64.to_be_bytes();
         assert_eq!(vnc_response(b"\x80", &[0; 16]), [zero, zero].concat()[..]);
-        // FIPS 81 "Now is t" vector: key 0123456789ABCDEF, mirrored back.
         let key: Vec<u8> = 0x0123_4567_89AB_CDEFu64.to_be_bytes().iter().map(|b| b.reverse_bits()).collect();
         let mut challenge = [0; 16];
         challenge[..8].copy_from_slice(b"Now is t");

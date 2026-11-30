@@ -5,13 +5,12 @@ use loa_util::error::Errc;
 const TURN: NodeId = NodeId(2);
 const MSG: NodeId = NodeId(3);
 
-/// Session 1 > turn 2 > user message 3 "hi".
 fn seeded() -> Dom {
     let mut dom = Dom::new();
-    let session = attrs! { ID: "s1", HARNESS: "omp", NODE: "k", CREATED: 1i64 };
+    let session = [(attr::ID, Value::from("s1")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))];
     dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session, ""), 1).unwrap();
     dom.commit(Draft::insert(NodeId(1), ElementKind::Turn, Attrs::new(), ""), 1).unwrap();
-    dom.commit(Draft::insert(TURN, ElementKind::Message, attrs! { ROLE: Role::User }, "hi"), 1).unwrap();
+    dom.commit(Draft::insert(TURN, ElementKind::Message, [(attr::ROLE, Value::from(Role::User))], "hi"), 1).unwrap();
     dom
 }
 
@@ -26,11 +25,11 @@ fn apply_cases() {
         ("append", |d| d.prepare(Draft::append(MSG, " there"), 0), None),
         ("set text", |d| d.prepare(Draft::set_text(MSG, "new"), 0), None),
         ("clear text", |d| d.prepare(Draft::clear(MSG, TEXT), 0), None),
-        ("insert at 0", |d| d.prepare(insert_at(TURN, 0, ElementKind::Message, attrs! { ROLE: Role::System }), 0), None),
+        ("insert at 0", |d| d.prepare(insert_at(TURN, 0, ElementKind::Message, [(attr::ROLE, Value::from(Role::System))].into_attrs()), 0), None),
         ("x- attribute", |d| d.prepare(Draft::set(MSG, "x-uuid", "abc"), 0), None),
-        ("ext keeps any attr", |d| d.prepare(Draft::insert(MSG, ElementKind::Ext, attrs! { HARNESS: "c", "any": vec![1u8] }, "{}"), 0), None),
+        ("ext keeps any attr", |d| d.prepare(Draft::insert(MSG, ElementKind::Ext, [(attr::HARNESS, Value::from("c")), ("any", Value::from(vec![1u8]))], "{}"), 0), None),
         ("remove subtree", |d| d.prepare(Draft::remove(TURN), 0), None),
-        ("index past end", |d| d.prepare(insert_at(TURN, 9, ElementKind::Message, attrs! { ROLE: Role::User }), 0), Some(Errc::InvalidArgument)),
+        ("index past end", |d| d.prepare(insert_at(TURN, 9, ElementKind::Message, [(attr::ROLE, Value::from(Role::User))].into_attrs()), 0), Some(Errc::InvalidArgument)),
         ("seq gap", |d| Patch { seq: d.seq() + 2, node: TURN, ts: 0, op: Op::Remove }, Some(Errc::Conflict)),
         ("missing node", |d| d.prepare(Draft::append(NodeId(99), "x"), 0), Some(Errc::NotFound)),
         ("second root", |d| d.prepare(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, Attrs::new(), ""), 0), Some(Errc::AlreadyExists)),
@@ -59,7 +58,6 @@ fn apply_cases() {
             (want, got) => panic!("{name}: expected {want:?}, got {got:?}"),
         }
     }
-    // A removed id is never handed out again, and remove takes the subtree.
     let mut dom = seeded();
     dom.commit(Draft::remove(TURN), 0).unwrap();
     assert_eq!((dom.len(), dom.contains(MSG)), (1, false));
@@ -78,8 +76,8 @@ fn from_parts_and_memory_sink_round_trip() {
 
     let sink = MemorySink::new();
     let w = DomWriter::new(&sink).at(7);
-    let s = w.insert(NodeId::DOCUMENT, ElementKind::Session, attrs! { ID: "s", HARNESS: "h", NODE: "k", CREATED: 1i64 }, "");
-    let turn = w.insert(s.unwrap(), ElementKind::Turn, attrs! { STATUS: TurnStatus::Running }, "").unwrap();
+    let s = w.insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("h")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], "");
+    let turn = w.insert(s.unwrap(), ElementKind::Turn, [(attr::STATUS, Value::from(TurnStatus::Running))], "").unwrap();
     w.close(turn, TurnStatus::Done).unwrap();
     assert!(w.append(NodeId(77), "x").is_err());
     let mut replayed = Dom::new();
@@ -92,10 +90,10 @@ fn from_parts_and_memory_sink_round_trip() {
 fn xml_golden() {
     let sink = MemorySink::from_dom(seeded());
     let w = DomWriter::new(&sink);
-    let call = w.insert(TURN, ElementKind::Call, attrs! { TOOL: "bash", "x-n": 1.0 }, "").unwrap();
-    let d = w.insert(call, ElementKind::Decision, attrs! { KIND: DecisionKind::Question }, "").unwrap();
+    let call = w.insert(TURN, ElementKind::Call, [(attr::TOOL, Value::from("bash")), ("x-n", Value::from(1.0))], "").unwrap();
+    let d = w.insert(call, ElementKind::Decision, [(attr::KIND, Value::from(DecisionKind::Question))], "").unwrap();
     w.set(d, attr::OPTIONS, vec!["Yes".to_owned(), "It's \\ fine".to_owned()]).unwrap();
-    let raw = attrs! { HARNESS: "c", "raw": b"\x00\xffhi".to_vec(), "weird name": "a", "_xA": "b", "x-l": vec![Value::Int(1), Value::Bytes(vec![1, 2])] };
+    let raw = [(attr::HARNESS, Value::from("c")), ("raw", Value::from(b"\x00\xffhi".to_vec())), ("weird name", Value::from("a")), ("_xA", Value::from("b")), ("x-l", Value::from(vec![Value::Int(1), Value::Bytes(vec![1, 2])]))];
     w.insert(NodeId(1), ElementKind::Ext, raw, "a < b && \"d\"\r").unwrap();
     let expected = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!-- loa session dom: schema 1, seq 7, next nid 7 -->

@@ -1,5 +1,3 @@
-//! W3C `KeyboardEvent.key` values to X11 keysyms, as RFB KeyEvents carry them.
-
 pub(crate) const SHIFT_L: u32 = 0xffe1;
 pub(crate) const CONTROL_L: u32 = 0xffe3;
 pub(crate) const ALT_L: u32 = 0xffe9;
@@ -8,7 +6,6 @@ pub(crate) const RETURN: u32 = 0xff0d;
 pub(crate) const TAB: u32 = 0xff09;
 pub(crate) const BACKSPACE: u32 = 0xff08;
 
-/// Named keys with no left or right variant.
 #[rustfmt::skip]
 const NAMED: &[(&str, u32)] = &[
     ("Backspace", BACKSPACE), ("Tab", TAB), ("Clear", 0xff0b), ("Enter", RETURN), ("Pause", 0xff13),
@@ -19,7 +16,6 @@ const NAMED: &[(&str, u32)] = &[
     ("NumLock", 0xff7f), ("CapsLock", 0xffe5), ("AltGraph", 0xfe03), ("Delete", 0xffff),
 ];
 
-/// Modifier keys: W3C key, left keysym, right keysym.
 const MODIFIERS: &[(&str, u32, u32)] = &[
     ("Shift", SHIFT_L, 0xffe2),
     ("Control", CONTROL_L, 0xffe4),
@@ -27,17 +23,13 @@ const MODIFIERS: &[(&str, u32, u32)] = &[
     ("Meta", SUPER_L, 0xffec),
 ];
 
-/// Keypad keys by their W3C `key` value, used when `code` names a numpad key.
 #[rustfmt::skip]
 const KEYPAD: &[(&str, u32)] = &[
     ("Enter", 0xff8d), ("*", 0xffaa), ("+", 0xffab), (",", 0xffac), ("-", 0xffad), (".", 0xffae), ("/", 0xffaf), ("=", 0xffbd),
 ];
 
-/// Keysym of the first function key, F1. F2 to F35 follow it.
 const F1: u32 = 0xffbe;
 
-/// The keysym for a key event, or `None` when the key has no keysym
-/// (`Unidentified`, `Dead`, unknown names).
 pub(crate) fn keysym(key: &str, code: &str) -> Option<u32> {
     if code.starts_with("Numpad") {
         if let Some(&(_, sym)) = KEYPAD.iter().find(|(k, _)| *k == key) {
@@ -61,9 +53,6 @@ pub(crate) fn keysym(key: &str, code: &str) -> Option<u32> {
     (1..=35).contains(&n).then(|| F1 + n - 1)
 }
 
-/// The keysym typing `c` produces. Latin-1 characters map to themselves,
-/// other characters to the Unicode keysym range, and the control characters
-/// a text field can hold to their editing keys.
 pub(crate) fn char_keysym(c: char) -> Option<u32> {
     let cp = u32::from(c);
     match c {
@@ -76,7 +65,6 @@ pub(crate) fn char_keysym(c: char) -> Option<u32> {
     }
 }
 
-/// Whether `key` is one of the four modifiers [`crate::vnc::Modifiers`] tracks.
 pub(crate) fn is_modifier(key: &str) -> bool {
     MODIFIERS.iter().any(|(k, _, _)| *k == key)
 }
@@ -99,7 +87,6 @@ mod tests {
             ("PrintScreen", "", Some(0xff61)), ("ContextMenu", "", Some(0xff67)),
             ("F1", "F1", Some(0xffbe)), ("F12", "F12", Some(0xffc9)), ("F35", "F35", Some(0xffe0)), ("F36", "F36", None), ("F0", "F0", None), ("Fn", "Fn", None),
             ("7", "Numpad7", Some(0xffb7)), ("Enter", "NumpadEnter", Some(0xff8d)), ("+", "NumpadAdd", Some(0xffab)), (".", "NumpadDecimal", Some(0xffae)),
-            // Num Lock off: the numpad key reports a navigation key.
             ("Home", "Numpad7", Some(0xff50)),
             ("Unidentified", "", None), ("Dead", "Quote", None), ("", "", None),
         ];
