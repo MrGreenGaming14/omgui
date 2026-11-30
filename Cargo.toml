@@ -52,6 +52,7 @@ opt-level = 0
 [profile.ci]
 inherits = "dev"
 opt-level = 0
+debug = false
 
 [profile.ci.package."*"]
 opt-level = 0
