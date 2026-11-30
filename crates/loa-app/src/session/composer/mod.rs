@@ -2,11 +2,9 @@
 
 mod highlight;
 mod input;
-mod shimmer;
 mod working;
 
 use input::PopupKind;
-pub use input::QueuedMessage;
 pub use working::Activity;
 
 use iced::Alignment::Center;
@@ -155,31 +153,13 @@ pub enum Intent {
     OpenRules,
 }
 
-/// A listed picker option: its label and note, an id for [`State::pick_key`] and whether it can be picked.
-trait Opt {
-    fn label(&self) -> Cow<'_, str>;
-    fn detail(&self) -> Option<Cow<'_, str>>;
-    fn key(&self) -> &str;
-    fn enabled(&self) -> bool;
-}
+/// A picker's menu row: its key for [`State::pick_key`], label, note, and whether it can be picked.
+type Row<'a> = (&'a str, Cow<'a, str>, Option<Cow<'a, str>>, bool);
 
-macro_rules! opt {
-    ($t:ty, |$s:ident| $key:expr, $label:expr, $detail:expr, $enabled:expr) => {
-        #[allow(unused_variables)]
-        impl Opt for $t {
-            fn label(&self) -> Cow<'_, str> { let $s = self; Cow::Borrowed($label) }
-            fn detail(&self) -> Option<Cow<'_, str>> { let $s = self; $detail }
-            fn key(&self) -> &str { let $s = self; $key }
-            fn enabled(&self) -> bool { let $s = self; $enabled }
-        }
-    };
-}
-opt!(HarnessOption, |s| &s.id, &s.label, s.detail.as_deref().map(Cow::Borrowed), s.available);
-opt!(ModelOption, |s| &s.id, &s.name, Some(s.role.as_ref().map_or(Cow::Borrowed(s.provider.as_str()), |r| Cow::Owned(format!("{} · {r}", s.provider)))), true);
-opt!(AccessOption, |s| &s.id, &s.label, Some(Cow::Borrowed(s.detail.as_str())), true);
-opt!(Workspace, |s| &s.full, &s.path, s.branch.as_deref().map(Cow::Borrowed), true);
-opt!(Label, |s| &s.0, &s.0, None, true);
-opt!(WorkflowOption, |s| &s.role, &s.label, None, true);
+/// The rows of picker `p` and its current one.
+fn rows<'a, T>(p: &'a Picker<T>, row: impl Fn(&'a T) -> Row<'a>) -> (Vec<Row<'a>>, Option<usize>) { (p.options.iter().map(row).collect(), p.selected) }
+
+fn label_row(label: &Label) -> Row<'_> { (label.0.as_str(), Cow::Borrowed(label.0.as_str()), None, true) }
 
 /// One of the composer's pickers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -244,21 +224,6 @@ pub(crate) struct Pickers {
     pub(crate) open: Option<PickerId>,
 }
 
-/// What the view needs of any picker.
-trait Menu {
-    fn len(&self) -> usize;
-    fn row(&self, i: usize) -> (Cow<'_, str>, Option<Cow<'_, str>>, bool);
-    fn key(&self, i: usize) -> &str;
-    fn current(&self) -> Option<usize>;
-}
-
-impl<T: Opt> Menu for Picker<T> {
-    fn len(&self) -> usize { self.options.len() }
-    fn row(&self, i: usize) -> (Cow<'_, str>, Option<Cow<'_, str>>, bool) { (self.options[i].label(), self.options[i].detail(), self.options[i].enabled()) }
-    fn key(&self, i: usize) -> &str { self.options[i].key() }
-    fn current(&self) -> Option<usize> { self.selected }
-}
-
 /// Selects option `i` of `p` and returns it when that changes the selection.
 fn select<T: Clone>(p: &mut Picker<T>, i: usize) -> Option<T> {
     let option = p.options.get(i).filter(|_| p.selected != Some(i))?.clone();
@@ -266,8 +231,9 @@ fn select<T: Clone>(p: &mut Picker<T>, i: usize) -> Option<T> {
     Some(option)
 }
 
-fn select_by<T: Opt>(options: Vec<T>, current: Option<&str>) -> Picker<T> {
-    let selected = current.and_then(|c| options.iter().position(|o| o.key() == c));
+/// A picker of `options` with the one whose key is `current` selected.
+fn select_by<T>(options: Vec<T>, current: Option<&str>, key: impl Fn(&T) -> &str) -> Picker<T> {
+    let selected = current.and_then(|c| options.iter().position(|o| key(o) == c));
     Picker { options, selected, open: false }
 }
 
@@ -337,31 +303,28 @@ pub struct State {
     content: Content,
     history: History,
     composing: bool,
-    /// The editor holds text the send button can send; kept in step with the editor, so `view` does not read the text.
+    /// The editor holds text to send, kept in step so `view` does not read the text.
     can_send: bool,
     phase: Phase,
     queue: Queue,
     commands: Vec<Command>,
     files: Vec<String>,
-    /// Paths picked from the `@` popup or dropped since the last send, resolved even if the file list moves on.
+    /// Paths picked from the `@` popup or dropped since the last send.
     mentions: Vec<String>,
     popup: Option<Popup>,
     /// A popup closed with Esc stays closed while its word is edited.
     dismissed: Option<Trigger>,
-    pub(crate) pickers: Pickers,
+    pickers: Pickers,
     /// The text holds a magic keyword, so its gradient shimmers.
-    pub(crate) keyword: bool,
-    /// Shimmer step, see [`shimmer::phase_at`].
-    pub(crate) shimmer: u8,
-    /// Wall-clock time of the last shimmer step, Unix milliseconds; the working indicator's elapsed time counts to it.
+    keyword: bool,
+    shimmer: u8,
+    /// Wall-clock time of the last shimmer step, Unix ms; the working indicator's elapsed time counts to it.
     now: i64,
-    /// What the shown session's agent is doing.
     activity: Activity,
     /// The window the composer is in, once the app names it; until then any window's focus counts.
     window: Option<iced::window::Id>,
-    /// The window has focus.
-    pub(crate) focused: bool,
-    pub(crate) images: Vec<Image>,
+    focused: bool,
+    images: Vec<Image>,
     /// Number of the last image added since the last send.
     next_image: u32,
     /// The effort level index under the slider while it is dragged.
@@ -408,19 +371,17 @@ impl State {
         self.refilter();
     }
 
-    pub fn commands(&self) -> &[Command] { &self.commands }
-
     /// Files for the `@` popup, project relative and `/` separated.
     pub fn set_files(&mut self, files: Vec<String>) {
         self.files = files;
         self.refilter();
     }
 
-    pub fn set_models(&mut self, models: Vec<ModelOption>, current: Option<&str>) { self.pickers.model = select_by(models, current) }
+    pub fn set_models(&mut self, models: Vec<ModelOption>, current: Option<&str>) { self.pickers.model = select_by(models, current, |m| m.id.as_str()) }
     /// Rows listed under the models, e.g. "All models…".
     pub fn set_model_actions(&mut self, actions: Vec<PickerAction>) { self.pickers.model_actions = actions }
     /// Effort levels of the current model; none hides the picker.
-    pub fn set_efforts(&mut self, efforts: Vec<String>, current: Option<String>) { self.pickers.effort = select_by(efforts.into_iter().map(Label).collect(), current.as_deref()) }
+    pub fn set_efforts(&mut self, efforts: Vec<String>, current: Option<String>) { self.pickers.effort = select_by(efforts.into_iter().map(Label).collect(), current.as_deref(), |e| e.0.as_str()) }
     pub fn models(&self) -> (&[ModelOption], Option<&ModelOption>) { (&self.pickers.model.options, chosen(&self.pickers.model)) }
 
     pub fn efforts(&self) -> (Vec<&str>, Option<&str>) {
@@ -430,9 +391,9 @@ impl State {
 
     pub fn set_mode(&mut self, mode: SessionMode) { self.pickers.mode.selected = SessionMode::ALL.iter().position(|m| *m == mode) }
     /// Permission levels and the current one; none hides the picker.
-    pub fn set_access(&mut self, options: Vec<AccessOption>, current: Option<&str>) { self.pickers.access = select_by(options, current) }
+    pub fn set_access(&mut self, options: Vec<AccessOption>, current: Option<&str>) { self.pickers.access = select_by(options, current, |a| a.id.as_str()) }
     /// Harnesses prompts can be routed to; the picker shows with at least two.
-    pub fn set_harnesses(&mut self, harnesses: Vec<HarnessOption>, current: Option<&str>) { self.pickers.harness = select_by(harnesses, current) }
+    pub fn set_harnesses(&mut self, harnesses: Vec<HarnessOption>, current: Option<&str>) { self.pickers.harness = select_by(harnesses, current, |h| h.id.as_str()) }
     pub fn harness(&self) -> Option<&HarnessOption> { chosen(&self.pickers.harness) }
 
     /// Sets the available workflows and whether this harness supports them.
@@ -452,9 +413,8 @@ impl State {
 
     /// The message picking the option or action row with id `key`, if listed.
     pub fn pick_key(&self, picker: PickerId, key: &str) -> Option<Message> {
-        let menu = self.menu(picker);
         let actions = self.pickers.model_actions.iter().map(|a| a.id.as_str()).filter(|_| picker == PickerId::Model);
-        Some(Message::Pick(picker, (0..menu.len()).map(|i| menu.key(i)).chain(actions).position(|k| k == key)?))
+        Some(Message::Pick(picker, self.menu(picker).0.iter().map(|row| row.0).chain(actions).position(|k| k == key)?))
     }
 
     pub fn turn_started(&mut self) { self.phase = Phase::Running }
@@ -507,11 +467,13 @@ impl State {
         draft
     }
 
-    /// Puts `draft` in the editor, cursor where it was, replacing what is there.
+    /// Puts `draft` in the editor, cursor where it was, replacing what is there; the queued messages keep their images.
     pub fn restore_draft(&mut self, draft: Draft) {
-        let mut kept = self.queued_attachments();
-        kept.prepend(draft);
-        self.show_draft(kept);
+        if self.queue.items.is_empty() {
+            (self.images, self.mentions, self.next_image) = (Vec::new(), Vec::new(), 0);
+        }
+        self.content = Content::new();
+        self.prepend_draft(draft);
     }
 
     /// Puts `draft`, written elsewhere before what the editor holds, ahead of it as [`Draft::prepend`] does.
@@ -519,24 +481,9 @@ impl State {
         let images = std::mem::take(&mut self.images);
         let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
         current.prepend(draft);
-        self.show_draft(current);
-    }
-
-    /// An empty draft holding the images, mentions and image counter the queued messages need, taken from the composer; nothing when no message is queued.
-    fn queued_attachments(&mut self) -> Draft {
-        let (images, mentions) = (std::mem::take(&mut self.images), std::mem::take(&mut self.mentions));
-        let cursor = Cursor { position: Position { line: 0, column: 0 }, selection: None };
-        if self.queue.items.is_empty() {
-            return Draft { text: String::new(), cursor, images: Vec::new(), mentions: Vec::new(), next_image: 0 };
-        }
-        Draft { text: String::new(), cursor, images, mentions, next_image: self.next_image }
-    }
-
-    /// Shows `draft` as the editor's whole content.
-    fn show_draft(&mut self, draft: Draft) {
-        self.content = Content::with_text(&draft.text);
-        self.content.move_to(draft.cursor);
-        (self.images, self.mentions, self.next_image) = (draft.images, draft.mentions, draft.next_image);
+        self.content = Content::with_text(&current.text);
+        self.content.move_to(current.cursor);
+        (self.images, self.mentions, self.next_image) = (current.images, current.mentions, current.next_image);
         self.reset_editing();
     }
 
@@ -590,7 +537,6 @@ impl State {
     }
 
     pub fn text(&self) -> String { self.content.text() }
-    pub fn queue(&self) -> impl Iterator<Item = &QueuedMessage> { self.queue.items.iter() }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Intent>) {
         let focus = matches!(message, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
@@ -634,7 +580,7 @@ impl State {
                 // Unfocused, only the elapsed time moves on.
                 self.now = now;
                 if self.focused {
-                    self.shimmer = shimmer::phase_at(now);
+                    self.shimmer = working::phase_at(now);
                 }
                 None
             }
@@ -680,17 +626,20 @@ impl State {
         }
     }
 
-    fn menu(&self, picker: PickerId) -> &dyn Menu {
+    fn menu(&self, picker: PickerId) -> (Vec<Row<'_>>, Option<usize>) {
         let p = &self.pickers;
         match picker {
-            PickerId::Harness => &p.harness,
-            PickerId::Model => &p.model,
-            PickerId::Workflow => &p.workflow,
-            PickerId::Effort => &p.effort,
-            PickerId::Access => &p.access,
-            PickerId::Mode => &p.mode,
-            PickerId::Folder => &p.folder,
-            PickerId::Project => &p.project,
+            PickerId::Harness => rows(&p.harness, |s| (s.id.as_str(), Cow::Borrowed(s.label.as_str()), s.detail.as_deref().map(Cow::Borrowed), s.available)),
+            PickerId::Model => rows(&p.model, |s| {
+                let detail = s.role.as_ref().map_or(Cow::Borrowed(s.provider.as_str()), |r| Cow::Owned(format!("{} · {r}", s.provider)));
+                (s.id.as_str(), Cow::Borrowed(s.name.as_str()), Some(detail), true)
+            }),
+            PickerId::Workflow => rows(&p.workflow, |s| (s.role.as_str(), Cow::Borrowed(s.label.as_str()), None, true)),
+            PickerId::Effort => rows(&p.effort, label_row),
+            PickerId::Access => rows(&p.access, |s| (s.id.as_str(), Cow::Borrowed(s.label.as_str()), Some(Cow::Borrowed(s.detail.as_str())), true)),
+            PickerId::Mode => rows(&p.mode, label_row),
+            PickerId::Folder => rows(&p.folder, |s| (s.full.as_str(), Cow::Borrowed(s.path.as_str()), s.branch.as_deref().map(Cow::Borrowed), true)),
+            PickerId::Project => rows(&p.project, label_row),
         }
     }
 
@@ -716,11 +665,11 @@ impl State {
         let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
         let p = &self.pickers;
         let chips = [
-            (PickerId::Harness, Icon::Bot, p.harness.len() > 1, self.harness().map_or("Harness".into(), |h| h.label.clone())),
-            (PickerId::Model, Icon::Sparkles, p.model.len() + p.model_actions.len() > 0, chosen(&p.model).map_or("Model".into(), |m| short_model_name(&m.name))),
+            (PickerId::Harness, Icon::Bot, p.harness.options.len() > 1, self.harness().map_or("Harness".into(), |h| h.label.clone())),
+            (PickerId::Model, Icon::Sparkles, p.model.options.len() + p.model_actions.len() > 0, chosen(&p.model).map_or("Model".into(), |m| short_model_name(&m.name))),
             (PickerId::Workflow, Icon::GitFork, true, chosen(&p.workflow).map_or("Default".into(), |w| w.label.clone())),
-            (PickerId::Effort, Icon::Brain, p.effort.len() > 0, capitalized(chosen(&p.effort).map_or("Effort", |e| e.0.as_str()))),
-            (PickerId::Access, Icon::Shield, p.access.len() > 0, chosen(&p.access).map_or("Permissions".into(), |a| a.label.clone())),
+            (PickerId::Effort, Icon::Brain, !p.effort.options.is_empty(), capitalized(chosen(&p.effort).map_or("Effort", |e| e.0.as_str()))),
+            (PickerId::Access, Icon::Shield, !p.access.options.is_empty(), chosen(&p.access).map_or("Permissions".into(), |a| a.label.clone())),
         ];
         let controls = row![tip(mention.on_press(Message::MentionPressed), MENTION_LABEL)].spacing(sp(Sp::Xs)).align_y(Center);
         let controls = controls.extend(chips.into_iter().filter(|c| c.2).map(|(id, glyph, _, label)| self.chip(id, glyph, label, false)));
@@ -774,18 +723,18 @@ impl State {
         if picker == PickerId::Effort {
             return self.effort_card();
         }
-        let menu = self.menu(picker);
+        let (rows, current) = self.menu(picker);
+        let count = rows.len();
         let actions: Vec<&str> = match picker {
             PickerId::Model => self.pickers.model_actions.iter().map(|a| a.label.as_str()).collect(),
             PickerId::Folder => FOLDER_ACTIONS.to_vec(),
             PickerId::Workflow => vec!["Edit workflows…"],
             _ => Vec::new(),
         };
-        let options = (0..menu.len()).map(|i| {
-            let (label, detail, enabled) = menu.row(i);
-            option_row(label, detail, menu.current() == Some(i), picker == PickerId::Access, enabled.then_some(Message::Pick(picker, i)))
+        let options = rows.into_iter().enumerate().map(|(i, (_, label, detail, enabled))| {
+            option_row(label, detail, current == Some(i), picker == PickerId::Access, enabled.then_some(Message::Pick(picker, i)))
         });
-        let actions = actions.into_iter().enumerate().map(|(n, a)| option_row(a.into(), None, false, false, Some(Message::Pick(picker, menu.len() + n))));
+        let actions = actions.into_iter().enumerate().map(|(n, a)| option_row(a.into(), None, false, false, Some(Message::Pick(picker, count + n))));
         let menu_width = match picker {
             PickerId::Access | PickerId::Folder => width(LayoutRole::ListWidth),
             PickerId::Mode => width(LayoutRole::NavWidth) / 1.5,
@@ -880,15 +829,15 @@ impl State {
                 _ => None,
             }));
         }
-        subscriptions.extend(self.tick().map(|every| shimmer::ticks(every).map(Message::Shimmer)));
+        subscriptions.extend(self.tick().map(|every| working::ticks(every).map(Message::Shimmer)));
         Subscription::batch(subscriptions)
     }
 
-    /// How often the shimmer clock ticks: every step for a magic keyword's gradient, at [`working::FRAME`] for the working indicator alone, and while the window has no focus, once a second for the indicator's elapsed time only.
-    pub(crate) fn tick(&self) -> Option<std::time::Duration> {
+    /// How often the shimmer clock ticks: every step for a keyword's gradient, at [`working::FRAME`] for the working indicator alone, once a second unfocused.
+    fn tick(&self) -> Option<std::time::Duration> {
         let working = self.indicator().is_some();
         match (self.focused, self.keyword) {
-            (true, true) => Some(shimmer::EVERY_STEP),
+            (true, true) => Some(working::EVERY_STEP),
             (true, false) => working.then_some(working::FRAME),
             (false, _) => working.then_some(working::UNFOCUSED),
         }

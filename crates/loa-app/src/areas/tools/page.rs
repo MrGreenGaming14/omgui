@@ -18,7 +18,8 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{Field, Form, form_view, label, list_editor};
 use crate::panel::{action, ghost};
-use crate::view::panel::{DetailState, ToolInfo};
+use crate::view::panel::ToolInfo;
+use loa_sandbox::Availability;
 
 /// Lists longer than this show only their first `PREVIEW` rows until opened.
 const COLLAPSE_AT: usize = 8;
@@ -205,7 +206,7 @@ impl State {
             let pick = pick_list(self.projects.as_slice(), self.project.clone(), Message::Project).placeholder("Choose a project");
             pick.text_size(ts(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
         });
-        let search = text_input_filter(&self.filter);
+        let search = iced::widget::text_input("Filter tools, servers and hosts", &self.filter).on_input(Message::Filter).size(ts(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
         let header = column![tabs, row![search, projects].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::S));
         let body = match self.section {
             Section::Builtin => {
@@ -262,7 +263,7 @@ impl State {
     fn tool_row<'a>(&'a self, id: ToolId, info: &'a ToolInfo) -> Element<'a, Message> {
         let expanded = self.expanded.as_ref() == Some(&id);
         let toggle = { let id = id.clone(); move |on| Message::Toggle(vec![id.clone()], on) };
-        let dots = (!info.details.is_empty()).then(|| row(info.details.iter().map(|d| status_dot(detail_tone(d.state)))).spacing(sp(Sp::Xs)).align_y(Alignment::Center));
+        let dots = (!info.details.is_empty()).then(|| row(info.details.iter().map(|d| status_dot(detail_tone(d.availability)))).spacing(sp(Sp::Xs)).align_y(Alignment::Center));
         let line = row![
             checkbox(self.enabled(&id)).size(ts(T::Body)).style(style::check).on_toggle(toggle),
             label(info.name.as_str(), T::Label, Tone::Normal).wrapping(text::Wrapping::None),
@@ -272,8 +273,8 @@ impl State {
         ];
         let details = expanded.then(|| {
             let details = info.details.iter().map(|d| {
-                let name = label(d.label.as_str(), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
-                row![status_dot(detail_tone(d.state)), name, label(d.text.as_str(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
+                let name = label(crate::areas::sandbox::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
+                row![status_dot(detail_tone(d.availability)), name, label(d.detail.as_str(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
             });
             let content = Column::new().push(label(info.description.as_str(), T::Caption, Tone::Muted)).extend(details).spacing(sp(Sp::Xs));
             container(content).padding(Padding::ZERO.right(sp(Sp::M)).bottom(sp(Sp::M)).left(sp(Sp::Xl) + sp(Sp::S))).width(Fill)
@@ -431,10 +432,6 @@ impl std::fmt::Display for PeerChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.1) }
 }
 
-fn text_input_filter(filter: &str) -> iced::widget::TextInput<'_, Message> {
-    iced::widget::text_input("Filter tools, servers and hosts", filter).on_input(Message::Filter).size(ts(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill)
-}
-
 /// A host's audit log, newest first, in a scroll area of its own.
 fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
     let header = row![label("Audit log", T::Caption, Tone::Muted), label(rows.len().to_string(), T::Caption, Tone::Faint), space().width(Fill), ghost("Close", Some(Icon::X)).on_press(Message::CloseAudit)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
@@ -470,7 +467,7 @@ fn prompt_card(p: &PromptView) -> Element<'_, Message> {
     container(column![title, body, row(answers).spacing(sp(Sp::Xs) / 2.0)].spacing(sp(Sp::Xs))).padding(sp(Sp::M)).width(Fill).style(style::container(Surface::Attention)).into()
 }
 
-fn detail_tone(state: DetailState) -> Tone { [Tone::Ok, Tone::Muted, Tone::Danger][state as usize] }
+fn detail_tone(state: Availability) -> Tone { [Tone::Ok, Tone::Muted, Tone::Danger][state as usize] }
 
 fn row_pad() -> Padding { Padding::from([sp(Sp::S), sp(Sp::M)]) }
 

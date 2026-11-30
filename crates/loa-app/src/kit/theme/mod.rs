@@ -13,23 +13,13 @@ use loa_settings::app::Appearance;
 use loa_util::error::{Errc, Error};
 use std::sync::{Arc, LazyLock, RwLock};
 
-/// A role enum: `str_enum!` names plus the override prefix (`color`, `space`, ..).
-pub trait Role: Copy + 'static {
-    const KIND: &'static str;
-    fn parse(s: &str) -> Option<Self>;
-    fn index(self) -> usize;
-}
-
-/// Declares role enums with stable dotted names used by overrides.
+/// Declares role enums with stable dotted names used by overrides (`color.accent`, `space.m`).
 macro_rules! roles {
-    ($($kind:literal $name:ident { $($v:ident = $s:literal),+ $(,)? })+) => {$(
-        loa_util::str_enum! { pub $name { $($v => $s),+ } }
-        impl Role for $name { const KIND: &'static str = $kind; fn parse(s: &str) -> Option<Self> { Self::parse(s) } fn index(self) -> usize { self as usize } }
-    )+};
+    ($($name:ident { $($v:ident = $s:literal),+ $(,)? })+) => {$(loa_util::str_enum! { pub $name { $($v => $s),+ } })+};
 }
 
 roles! {
-    "color" ColorRole {
+    ColorRole {
         Ground = "ground", Side = "side", Card = "card", Raised = "raised", Hover = "hover", Selected = "selected",
         Line = "line", LineStrong = "line.strong", Text = "text", Text2 = "text.2", Text3 = "text.3", Accent = "accent",
         OnAccent = "on.accent", Ok = "ok", Warn = "warn", Danger = "danger", AddedBg = "diff.added", RemovedBg = "diff.removed",
@@ -38,11 +28,11 @@ roles! {
         Term6 = "term.6", Term7 = "term.7", Term8 = "term.8", Term9 = "term.9", Term10 = "term.10", Term11 = "term.11",
         Term12 = "term.12", Term13 = "term.13", Term14 = "term.14", Term15 = "term.15",
     }
-    "text" TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
-    "space" SpaceRole { Xs = "xs", S = "s", M = "m", L = "l", Xl = "xl", Gutter = "gutter" }
-    "radius" RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot" }
-    "alpha" AlphaRole { Muted = "muted", Disabled = "disabled", Tint = "tint", Hover = "hover" }
-    "layout" LayoutRole {
+    TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
+    SpaceRole { Xs = "xs", S = "s", M = "m", L = "l", Xl = "xl", Gutter = "gutter" }
+    RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot" }
+    AlphaRole { Muted = "muted", Disabled = "disabled", Tint = "tint", Hover = "hover" }
+    LayoutRole {
         ComposerWidth = "composer.width", NavWidth = "nav.width", ListWidth = "list.width",
         PopupWidth = "popup.width", ContentWidth = "content.width", LabelColumn = "label.column",
         ComposerInset = "composer.inset", MainWidth = "main.width", MainHeight = "main.height",

@@ -285,6 +285,8 @@ pub struct CommandSpec<S, Run> {
     /// The `/` name and its description in the composer's list.
     pub slash: Option<(&'static str, &'static str)>,
     pub listed: Listed<S>,
+    /// Default key bindings; [`palette::PRIMARY`] stands for Cmd on macOS and Ctrl elsewhere.
+    pub keys: &'static [palette::Key],
     pub run: Run,
 }
 
@@ -293,7 +295,7 @@ pub type AreaCommand<A> = CommandSpec<A, fn(&mut A, &str, &mut Ctx) -> Task<<A a
 
 impl<A: Area> AreaCommand<A> {
     pub const fn new(id: &'static str, title: &'static str, section: &'static str, run: fn(&mut A, &str, &mut Ctx) -> Task<A::Message>) -> Self {
-        Self { id, title, section, slash: None, listed: Listed::Always, run }
+        Self { id, title, section, slash: None, listed: Listed::Always, keys: &[], run }
     }
 }
 
@@ -302,6 +304,8 @@ impl<S, Run: Copy> CommandSpec<S, Run> {
 
     /// Also typed as `/<name>` in the composer, listed with `description`.
     pub const fn slash(self, name: &'static str, description: &'static str) -> Self { Self { slash: Some((name, description)), ..self } }
+
+    pub const fn keys(self, keys: &'static [palette::Key]) -> Self { Self { keys, ..self } }
 }
 
 impl<S, Run> CommandSpec<S, Run> {

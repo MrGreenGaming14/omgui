@@ -92,8 +92,6 @@ pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
 pub(crate) struct Workspace {
     /// Most recent first, for the folder menu.
     recent: Vec<PathBuf>,
-    /// The projects with a tab in the project strip, in order: selected this run or of a session opened.
-    pub(crate) open_projects: Vec<String>,
     /// Sessions whose project was already offered a tab, so a closed tab stays closed.
     tabbed: HashSet<String>,
 }
@@ -206,7 +204,7 @@ impl App {
 
     /// Drops every trace of the deleted `project`: its tab, its pin, and its place as the active project.
     pub(super) fn forget_project(&mut self, project: &str) -> Task<Message> {
-        self.close_project_tab(project);
+        self.ctx.shell.open_projects.retain(|open| open != project);
         let mut pins = self.ctx.shell.sidebar().pinned_projects().clone();
         if pins.remove(project) {
             self.ctx.shell.sidebar_mut().set_pinned_projects(pins.clone());
@@ -256,16 +254,9 @@ impl App {
 
     /// Gives `project` a tab in the project strip when it has none.
     fn add_project_tab(&mut self, project: &str) {
-        if !self.workspace.open_projects.iter().any(|open| open == project) {
-            self.workspace.open_projects.push(project.to_owned());
-            self.ctx.shell.set_open_projects(self.workspace.open_projects.clone());
+        if !self.ctx.shell.open_projects.iter().any(|open| open == project) {
+            self.ctx.shell.open_projects.push(project.to_owned());
         }
-    }
-
-    /// Drops the tab of `project`; it gets one again only when activated again.
-    pub(super) fn close_project_tab(&mut self, project: &str) {
-        self.workspace.open_projects.retain(|open| open != project);
-        self.ctx.shell.set_open_projects(self.workspace.open_projects.clone());
     }
 
     /// Gives a tab to the project of every session opened since the last call.
@@ -291,7 +282,7 @@ impl App {
             self.ctx.notify("Project tabs are off; turn them on from the palette");
             return Task::none();
         }
-        let tabs = &self.workspace.open_projects;
+        let tabs = &self.ctx.shell.open_projects;
         let Some(last) = tabs.len().checked_sub(1) else {
             self.ctx.notify("No project tabs are open");
             return Task::none();
@@ -315,11 +306,11 @@ mod tests {
     fn reads_the_branch_and_shortens_home() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repo.path().join(".git")).unwrap();
-        std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/tai/ui-v3\n").unwrap();
         std::fs::create_dir_all(repo.path().join("crates/app")).unwrap();
-        assert_eq!(git_branch(&repo.path().join("crates/app")).as_deref(), Some("tai/ui-v3"), "found from a subfolder");
-        std::fs::write(repo.path().join(".git/HEAD"), "0123456789abcdef\n").unwrap();
-        assert_eq!(git_branch(repo.path()).as_deref(), Some("0123456"), "detached HEAD shows a short id");
+        for (head, want) in [("ref: refs/heads/tai/ui-v3\n", "tai/ui-v3"), ("0123456789abcdef\n", "0123456")] {
+            std::fs::write(repo.path().join(".git/HEAD"), head).unwrap();
+            assert_eq!(git_branch(&repo.path().join("crates/app")).as_deref(), Some(want));
+        }
         assert_eq!(git_branch(tempfile::tempdir().unwrap().path()), None);
         if let Some(home) = loa_util::fs::home() {
             assert_eq!(chip(&home.join("Projects/omp-gui")).path, "~/Projects/omp-gui");

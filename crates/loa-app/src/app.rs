@@ -31,7 +31,7 @@ use crate::runtime::{Runtime, RuntimeParts};
 use crate::services::{Services, harness, open_library};
 use crate::session::composer::{self, Intent as ComposerIntent};
 use crate::session::transcript::{self as chat, Intent as ChatIntent};
-use crate::shell::{self, Intent as ShellIntent, SessionSummary, SidebarIntent as Nav, palette};
+use crate::shell::{self, SessionSummary, palette, sidebar};
 use crate::terminal;
 
 mod keys;
@@ -45,7 +45,7 @@ pub(crate) mod workspace;
 mod tests;
 
 use lifecycle::{After, SessionController};
-use windows::{ConfigsTab, Overlay, SettingsTab, WindowMessage, Windows};
+use windows::{Overlay, SettingsTab, WindowMessage, Windows};
 use workspace::Workspace;
 
 /// How often the sidebar's usage meter re-reads usage.
@@ -190,7 +190,7 @@ impl App {
             backends: Backends { models: Backend::new(models), summarizer, home, opener },
             shell,
             composer,
-            keymap: palette::Keymap::defaults(palette::Platform::current()),
+            keymap: keys::keymap(palette::Platform::current()),
             app_tools: Vec::new(),
             app_tools_rev: 0,
             node: loa_p2p::NodeSlot::default(),
@@ -394,7 +394,6 @@ impl App {
     /// What the composer asks of the app.
     fn composer_intent(&mut self, intent: Option<ComposerIntent>) -> Task<Message> {
         let Some(intent) = intent else { return Task::none() };
-        let area = |app: &mut Self, message: Message| app.update(message);
         match intent {
             ComposerIntent::Submit(prompt) => match self.slash(&prompt.text) {
                 Some(task) => {
@@ -406,13 +405,13 @@ impl App {
                 None => self.lifecycle(|s, ctx, areas| s.send(ctx, areas, prompt)),
             },
             ComposerIntent::Stop => self.run(Command::Interrupt),
-            ComposerIntent::HarnessChanged(id) => area(self, Message::area(areas::harness::Message::Pick(id))),
-            ComposerIntent::ModelChanged(model) => area(self, Message::area(areas::models::Message::Model(model))),
-            ComposerIntent::ModelAction(id) => area(self, Message::area(areas::models::Message::Action(id))),
-            ComposerIntent::EffortChanged(effort) => area(self, Message::area(areas::models::Message::Effort(effort))),
-            ComposerIntent::WorkflowPicked(role) => area(self, Message::area(areas::workflows::Message::Pick(role))),
-            ComposerIntent::OpenRules => area(self, Message::area(areas::workflows::Message::Open)),
-            ComposerIntent::ModeChanged(mode) => area(self, Message::area(areas::sessions::Message::Mode(mode))),
+            ComposerIntent::HarnessChanged(id) => self.update(Message::area(areas::harness::Message::Pick(id))),
+            ComposerIntent::ModelChanged(model) => self.update(Message::area(areas::models::Message::Model(model))),
+            ComposerIntent::ModelAction(id) => self.update(Message::area(areas::models::Message::Action(id))),
+            ComposerIntent::EffortChanged(effort) => self.update(Message::area(areas::models::Message::Effort(effort))),
+            ComposerIntent::WorkflowPicked(role) => self.update(Message::area(areas::workflows::Message::Pick(role))),
+            ComposerIntent::OpenRules => self.update(Message::area(areas::workflows::Message::Open)),
+            ComposerIntent::ModeChanged(mode) => self.update(Message::area(areas::sessions::Message::Mode(mode))),
             ComposerIntent::AccessChanged(id) => self.lifecycle(|s, ctx, areas| s.set_access(ctx, areas, id)),
             ComposerIntent::FilesRequested { .. } => {
                 self.files.refresh();
@@ -428,61 +427,31 @@ impl App {
         }
     }
 
-    /// What the frame asks of the app.
-    fn shell_intent(&mut self, intent: ShellIntent) -> Task<Message> {
-        let window = |app: &mut Self, message| app.window_update(message);
-        let area = |app: &mut Self, message: Message| app.update(message);
-        match intent {
-            ShellIntent::Sidebar(nav) => match nav {
-                Nav::NewSession => self.run(Command::Start { prompt: None }),
-                Nav::OpenUsage => {
-                    self.windows.overlay = Some(Overlay::Usage);
-                    self.usage.refresh().map(Message::Usage)
-                }
-                Nav::OpenConfigs => window(self, WindowMessage::OpenConfigs(ConfigsTab::Models)),
-                Nav::OpenSettings => window(self, WindowMessage::OpenSettings(SettingsTab::General)),
-                Nav::OpenPeers => window(self, WindowMessage::OpenSettings(SettingsTab::Peers)),
-                Nav::OpenTools => area(self, Message::area(areas::tools::Message::Open)),
-                Nav::OpenUpdates => area(self, Message::area(areas::updater::Message::Open)),
-                Nav::OpenSession(id) if areas::peers::is_remote(&id) => area(self, Message::area(areas::peers::Message::OpenRecent(id))),
-                Nav::OpenSession(id) => self.run(Command::Open(SessionId::from(id))),
-                Nav::DeleteSession(id) if areas::peers::is_remote(&id) => {
-                    self.ctx.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
-                    Task::none()
-                }
-                Nav::DeleteSession(id) => area(self, Message::area(areas::sessions::Message::Delete(id))),
-                Nav::OpenProject(project) => area(self, Message::area(areas::projects::Message::Open(project))),
-                Nav::NewProject => area(self, Message::area(areas::projects::Message::New)),
-                Nav::NewSessionIn(project) => area(self, Message::area(areas::projects::Message::NewChatIn(project))),
-                Nav::DeleteProject(project) => area(self, Message::area(areas::projects::Message::AskDelete(project))),
-                Nav::MoveSession { id, project } => area(self, Message::area(areas::projects::Message::Move { session: id, project })),
-                Nav::SetPinned { .. } => {
-                    let pins = self.ctx.shell.sidebar().pins().clone();
-                    self.ctx.edit_config("settings", |config| config.pinned = pins);
-                    Task::none()
-                }
-                Nav::SetProjectPinned { .. } => {
-                    let pins = self.ctx.shell.sidebar().pinned_projects().clone();
-                    self.ctx.edit_config("settings", |config| config.pinned_projects = pins);
-                    Task::none()
-                }
-            },
-            ShellIntent::DetachTab(tab) => window(self, WindowMessage::Detach(tab)),
-            ShellIntent::ShowDetached(tab) => window(self, WindowMessage::Show(tab)),
-            ShellIntent::ReattachTab(tab) => window(self, WindowMessage::ReattachTab(tab)),
-            ShellIntent::CloseProjectTab(project) => {
-                self.close_project_tab(&project);
+    /// What a sidebar click the sidebar already applied asks of the app.
+    fn sidebar_clicked(&mut self, message: sidebar::Message) -> Task<Message> {
+        match message {
+            sidebar::Message::OpenSession(id) => {
+                self.windows.overlay = None;
+                if areas::peers::is_remote(&id) { self.update(Message::area(areas::peers::Message::OpenRecent(id))) } else { self.run(Command::Open(SessionId::from(id))) }
+            }
+            sidebar::Message::OpenPeers => self.window_update(WindowMessage::OpenSettings(SettingsTab::Peers)),
+            sidebar::Message::Delete(id) if areas::peers::is_remote(&id) => {
+                self.ctx.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
                 Task::none()
             }
-            ShellIntent::SetTheme(theme) => {
-                self.theme_changed();
-                self.ctx.edit_config("settings", |config| config.appearance.theme = theme);
+            sidebar::Message::Delete(id) => self.update(Message::area(areas::sessions::Message::Delete(id))),
+            sidebar::Message::MoveTo { id, project } => self.update(Message::area(areas::projects::Message::Move { session: id, project })),
+            sidebar::Message::TogglePin(_) => {
+                let pins = self.ctx.shell.sidebar().pins().clone();
+                self.ctx.edit_config("settings", |config| config.pinned = pins);
                 Task::none()
             }
-            ShellIntent::ThemeChanged(_) => {
-                self.theme_changed();
+            sidebar::Message::ToggleProjectPin(_) => {
+                let pins = self.ctx.shell.sidebar().pinned_projects().clone();
+                self.ctx.edit_config("settings", |config| config.pinned_projects = pins);
                 Task::none()
             }
+            _ => Task::none(),
         }
     }
 
@@ -509,12 +478,20 @@ impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Shell(message) => {
-                let (task, intent) = self.ctx.shell.update(message);
-                if matches!(intent, Some(ShellIntent::Sidebar(Nav::NewSession | Nav::OpenSession(_) | Nav::OpenProject(_)))) {
-                    self.windows.overlay = None;
+                let generation = crate::kit::theme::generation();
+                let task = self.ctx.shell.update(message.clone()).map(Message::Shell);
+                if crate::kit::theme::generation() != generation {
+                    self.theme_changed();
                 }
-                let action = intent.map_or_else(Task::none, |intent| self.shell_intent(intent));
-                Task::batch([task.map(Message::Shell), action])
+                let action = match message {
+                    shell::Message::SetTheme(theme) => {
+                        self.ctx.edit_config("settings", |config| config.appearance.theme = theme);
+                        Task::none()
+                    }
+                    shell::Message::Sidebar(message) => self.sidebar_clicked(message),
+                    _ => Task::none(),
+                };
+                Task::batch([task, action])
             }
             Message::Chat(message) => {
                 if matches!(message, chat::Message::Copy(_)) && (self.palette.is_open() || self.windows.overlay.is_some()) {
@@ -554,11 +531,10 @@ impl App {
                 self.escape()
             }
             Message::Keyboard(event) => {
-                // The palette is modal: only its own bindings apply while it shows.
-                let scope = if self.palette.is_open() { palette::Scope::Palette } else { palette::Scope::Global };
-                match self.ctx.keymap.resolve(&event, scope).cloned() {
-                    Some(id) => self.command(&id),
-                    None => Task::none(),
+                // The palette is modal: only its own toggle runs while it shows.
+                match self.ctx.keymap.resolve(&event).cloned() {
+                    Some(id) if !self.palette.is_open() || id.as_str() == "palette.toggle" => self.command(&id),
+                    _ => Task::none(),
                 }
             }
             Message::Tick => Task::none(),
@@ -671,7 +647,7 @@ impl App {
             Some(notice) => column![center, container(label(notice, TextRole::Caption, Tone::Muted)).padding([sp(SpaceRole::Xs), sp(SpaceRole::Xl)])].into(),
             None => center,
         };
-        let frame = ctx.shell.view(center, |tab| self.view_tab(tab), Message::Shell);
+        let frame = ctx.shell.view(center, |tab| self.view_tab(tab));
         let frame: Element<'_, Message> = match self.windows.overlay {
             Some(overlay) => {
                 let window = match overlay {

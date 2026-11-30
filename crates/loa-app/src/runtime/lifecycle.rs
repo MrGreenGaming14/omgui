@@ -1,4 +1,4 @@
-//! The session lifecycle without a UI.
+//! The session lifecycle without a UI: commands in, harness work and events out.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use loa_core::{Dom, PatchSink, SessionMode, attr};
 use loa_util::error::{Errc, Error};
 
 use crate::runtime::Runtime;
-use crate::runtime::session::{Change, Feed, SessionEvent};
+use crate::runtime::session::{Feed, SessionEvent};
 
 /// The permission picker's choices: omp's approval modes, as id, label and detail.
 pub const ACCESS: [(&str, &str, &str); 4] = [
@@ -21,11 +21,6 @@ pub const ACCESS: [(&str, &str, &str); 4] = [
     ("yolo", "Full access", "Everything runs without asking"),
 ];
 pub const ACCESS_DEFAULT: &str = "always-ask";
-
-/// Label of approval mode `id`; empty for one [`ACCESS`] doesn't list.
-pub fn access_label(id: &str) -> &'static str {
-    ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label)
-}
 
 type Started = Result<Arc<dyn HarnessSession>, String>;
 
@@ -76,9 +71,9 @@ pub enum Command {
 
 #[derive(Clone)]
 pub enum Completion {
-    Started { operation: OperationId, id: SessionId, result: Started, prompt: Option<Prompt> },
+    /// A start (`spawned` false) or a spawn finished.
+    Started { operation: OperationId, id: SessionId, result: Started, prompt: Option<Prompt>, spawned: bool },
     Resumed { operation: OperationId, id: SessionId, result: Result<Arc<dyn HarnessSession>, Error>, prompt: Prompt },
-    Spawned { operation: OperationId, id: SessionId, result: Started, prompt: Option<Prompt> },
     /// A harness call on the active session returned (send, interrupt, restart).
     Done(Result<(), String>),
     /// The harness of a closed session stopped.
@@ -154,27 +149,22 @@ impl Runtime {
         out
     }
 
-    /// The config of a session on `harness`, resumed from `dom` when given, before the areas add theirs.
-    fn base_config(&self, session_id: &str, harness: &str, dom: Option<&Dom>) -> SessionConfig {
+    /// Records an operation for `session` on `harness` (resumed from `dom` when given) and asks the app to complete its config.
+    fn prepare(&mut self, session: SessionId, harness: String, resume: bool, dom: Option<&Dom>, launch: Launch, out: &mut Transition) {
         let attr = |name| dom.and_then(Dom::root).and_then(|root| root.str_attr(name));
-        SessionConfig {
-            session_id: session_id.to_owned(),
+        let config = SessionConfig {
+            session_id: session.to_string(),
             node: self.node.clone(),
             cwd: attr(attr::CWD).map_or_else(|| self.cwd.clone(), PathBuf::from),
             project: attr(attr::PROJECT).map(str::to_owned).or_else(|| self.project.clone()),
             mode: Some(attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)),
-            executable: self.harnesses.get(harness).and_then(|entry| entry.executable.clone()),
+            executable: self.harnesses.get(&harness).and_then(|entry| entry.executable.clone()),
             approval_mode: self.access.clone(),
             ..SessionConfig::default()
-        }
-    }
-
-    /// Records an operation for `session` and asks the app to complete its config.
-    fn prepare(&mut self, session: SessionId, harness: String, resume: bool, dom: Option<&Dom>, launch: Launch, out: &mut Transition) {
-        let config = self.base_config(session.as_str(), &harness, dom);
+        };
         let operation = self.operations.next;
         self.operations.next += 1;
-        self.sessions.set_starting(Some(session.clone()));
+        self.sessions.starting = Some(session.clone());
         self.operations.pending.insert(operation, (session, Some(launch)));
         out.events.push(RuntimeEvent::PrepareSession { operation, config: Box::new(config), harness, resume });
     }
@@ -198,7 +188,7 @@ impl Runtime {
             Box::pin(async move {
                 let sink: Arc<dyn PatchSink> = writer;
                 let result = adapter.start(config, sink).await.map(Arc::from).map_err(|e| e.msg);
-                Completion::Started { operation, id, result, prompt }
+                Completion::Started { operation, id, result, prompt, spawned: false }
             })
         });
         self.prepare(session, harness, false, None, launch, out);
@@ -219,8 +209,7 @@ impl Runtime {
         let dom = session.dom().clone();
         let sink: Arc<dyn PatchSink> = Arc::clone(session.writer()) as _;
         self.sessions.harness = Some(harness.clone());
-        let session = id.clone();
-        let base = dom.clone();
+        let (session, base) = (id.clone(), dom.clone());
         let launch: Launch = Box::new(move |operation, config| {
             Box::pin(async move {
                 let result = adapter.resume(config, &dom, sink).await.map(Arc::from);
@@ -239,7 +228,7 @@ impl Runtime {
     fn send(&mut self, prompt: Prompt, out: &mut Transition) {
         let Some(session) = self.sessions.active_mut() else { return };
         let Some(harness) = session.harness().cloned() else { return self.resume(prompt, out) };
-        session.set_busy(true);
+        session.busy = true;
         out.events.push(RuntimeEvent::TurnStarted(session.id().clone()));
         out.effects.push(Box::pin(async move { Completion::Done(harness.send(prompt).await.map_err(|e| e.msg)) }));
     }
@@ -253,7 +242,7 @@ impl Runtime {
         let launch: Launch = Box::new(move |operation, config| {
             Box::pin(async move {
                 let result = start(config).await;
-                Completion::Spawned { operation, id, result, prompt }
+                Completion::Started { operation, id, result, prompt, spawned: true }
             })
         });
         self.prepare(session, harness, false, None, launch, out);
@@ -302,37 +291,20 @@ impl Runtime {
             return None;
         }
         let mut out = Transition::default();
-        let id = batch.id.clone();
-        let change = if let Some(dom) = batch.synced.take() {
-            self.sessions.sync(id.as_str(), dom)
+        if let Some(dom) = batch.synced.take() {
+            self.sessions.sync(&batch.id, dom, &mut out.events);
         } else if let Some(event) = batch.events.next() {
-            self.sessions.apply(id.as_str(), event)
+            self.sessions.apply(&batch.id, event, &mut out.events);
         } else {
             batch.finished = true;
             let now_busy = batch.active && self.sessions.active().is_some_and(|session| session.is_busy());
             if now_busy && !batch.was_busy {
-                out.events.push(RuntimeEvent::TurnStarted(id));
+                out.events.push(RuntimeEvent::TurnStarted(batch.id.clone()));
             } else if batch.was_busy && !now_busy {
                 if self.restart_for_access {
                     self.restart(&mut out);
                 }
-                out.events.push(RuntimeEvent::TurnEnded(id));
-            }
-            return Some(out);
-        };
-        // The sidebar entry and status first, then the patch, then the event it stands for.
-        match change {
-            Change::None => {}
-            Change::Loaded => out.events.push(RuntimeEvent::Session(SessionEvent::Loaded(id))),
-            Change::Patch { patch, derived, summary_changed, turn_changed } => {
-                if summary_changed {
-                    out.events.push(RuntimeEvent::SummaryChanged(id.clone()));
-                }
-                if turn_changed {
-                    out.events.push(RuntimeEvent::StatusChanged(id.clone()));
-                }
-                out.events.push(RuntimeEvent::Session(SessionEvent::Patch(id, patch)));
-                out.events.extend(derived.map(RuntimeEvent::Session));
+                out.events.push(RuntimeEvent::TurnEnded(batch.id.clone()));
             }
         }
         Some(out)
@@ -340,13 +312,13 @@ impl Runtime {
 
     fn complete(&mut self, completion: Completion, out: &mut Transition) {
         let operation = match &completion {
-            Completion::Started { operation, .. } | Completion::Resumed { operation, .. } | Completion::Spawned { operation, .. } => *operation,
+            Completion::Started { operation, .. } | Completion::Resumed { operation, .. } => *operation,
             Completion::Done(result) => {
                 if let Err(error) = result {
                     out.events.push(RuntimeEvent::Notice(error.clone()));
                     // The failed call may have been the send of the active session's turn: it ends.
                     if let Some(session) = self.sessions.active_mut().filter(|session| session.is_busy()) {
-                        session.set_busy(false);
+                        session.busy = false;
                         out.events.push(RuntimeEvent::TurnEnded(session.id().clone()));
                     }
                 }
@@ -357,29 +329,29 @@ impl Runtime {
         if self.operations.pending.remove(&operation).is_none() {
             // Its session closed meanwhile: stop what started for it.
             let harness = match completion {
-                Completion::Started { result, .. } | Completion::Spawned { result, .. } => result.ok(),
+                Completion::Started { result, .. } => result.ok(),
                 Completion::Resumed { result, .. } => result.ok(),
                 Completion::Done(_) | Completion::ShutDown(_) => None,
             };
             return out.effects.extend(harness.map(release));
         }
-        self.sessions.set_starting(None);
+        self.sessions.starting = None;
         match completion {
-            Completion::Started { id, result: Ok(harness), prompt, .. } => self.started(id, harness, prompt, out),
-            Completion::Started { id, result: Err(error), .. } => {
+            Completion::Started { id, result: Ok(harness), prompt, spawned: false, .. } => self.started(id, harness, prompt, out),
+            Completion::Started { id, result: Err(error), spawned: false, .. } => {
                 // Nothing ran: drop the journal it was given.
                 let (_, closed) = self.sessions.close(&self.library, id.as_str(), true);
                 out.events.push(RuntimeEvent::Notice(closed.map_or_else(|| error.clone(), |closed| format!("{error}; {closed}"))));
                 out.events.push(RuntimeEvent::StartFailed(id));
             }
-            Completion::Spawned { id, result: Ok(harness), prompt, .. } => match self.sessions.load(&self.library, id.as_str()) {
+            Completion::Started { id, result: Ok(harness), prompt, .. } => match self.sessions.load(&self.library, id.as_str()) {
                 Ok(()) => self.started(id, harness, prompt, out),
                 Err(error) => {
                     out.events.push(RuntimeEvent::Notice(error));
                     out.effects.push(release(harness));
                 }
             },
-            Completion::Spawned { id, result: Err(error), .. } => {
+            Completion::Started { id, result: Err(error), .. } => {
                 // Leave no half created session behind; it may not exist.
                 let _ = self.library.delete(id.as_str());
                 out.events.push(RuntimeEvent::Notice(error));
@@ -423,7 +395,7 @@ impl Runtime {
         if id == self.access.as_deref().unwrap_or(ACCESS_DEFAULT) {
             return;
         }
-        let label = access_label(&id);
+        let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
         self.access = Some(id);
         let running = self.sessions.active().filter(|session| session.harness().is_some());
         if running.is_some_and(|session| session.is_busy()) {
@@ -451,11 +423,7 @@ fn give_back(notice: String, prompt: Option<Prompt>, out: &mut Transition) {
 }
 
 /// Stops the harness of a session that is closed or was never shown.
-fn release(harness: Arc<dyn HarnessSession>) -> Effect {
-    Box::pin(async move { Completion::ShutDown(harness.shutdown().await.map_err(|e| e.msg)) })
-}
+fn release(harness: Arc<dyn HarnessSession>) -> Effect { Box::pin(async move { Completion::ShutDown(harness.shutdown().await.map_err(|e| e.msg)) }) }
 
 /// The folder a session works in, from its DOM.
-pub fn session_cwd(dom: &Dom) -> Option<PathBuf> {
-    dom.root()?.str_attr(attr::CWD).map(PathBuf::from)
-}
+pub fn session_cwd(dom: &Dom) -> Option<PathBuf> { dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }

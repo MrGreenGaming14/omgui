@@ -1,5 +1,4 @@
-//! A peer's shared folder opened on this node: its files listed over `omp/folder/1`, folders entered, a file
-//! opened in a preview, and with a write grant edited and saved back to the peer.
+//! A peer's shared folder browsed over `omp/folder/1`: files previewed and, with a write grant, edited and saved.
 
 use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Task};
@@ -9,6 +8,7 @@ use super::{Message, State};
 use crate::area::{Ctx, perform};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::text::format_bytes;
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
 
@@ -16,13 +16,11 @@ type Answer<T> = Result<T, String>;
 
 #[derive(Clone, Debug)]
 pub enum FolderMessage {
-    /// Enter the subfolder of the current folder with this name.
     Enter(String),
     /// Go to the folder `depth` levels below the shared folder (0 is the shared folder).
     Crumb(usize),
     Refresh,
     Listed(String, Answer<Vec<FolderEntry>>),
-    /// Open the file of the current folder with this name.
     Open(String),
     Opened(String, Answer<Vec<u8>>),
     Edit(text_editor::Action),
@@ -57,20 +55,10 @@ pub struct Browser {
     entries: Vec<FolderEntry>,
     can_write: bool,
     file: Option<OpenFile>,
-    /// A listing is on its way.
     loading: bool,
 }
 
-/// `name` inside the relative folder `dir`.
 fn join(dir: &str, name: &str) -> String { if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") } }
-
-fn size_text(bytes: u64) -> String {
-    match bytes {
-        b if b < 1024 => format!("{b} B"),
-        b if b < 1024 * 1024 => format!("{:.1} KiB", b as f64 / 1024.0),
-        b => format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0)),
-    }
-}
 
 impl Browser {
     pub fn new(node: Node, peer: String, peer_name: String, folder: String, entries: Vec<FolderEntry>, can_write: bool) -> Self {
@@ -116,7 +104,7 @@ impl Browser {
             let selected = selected == Some(entry.name.as_str());
             let (glyph, detail, message) = match entry.dir {
                 true => (Icon::Folder, String::new(), FolderMessage::Enter(entry.name.clone())),
-                false => (Icon::FileText, size_text(entry.size), FolderMessage::Open(entry.name.clone())),
+                false => (Icon::FileText, format_bytes(entry.size), FolderMessage::Open(entry.name.clone())),
             };
             let content = row![tinted(glyph, TextRole::Body, Tone::Muted), label(entry.name.as_str(), TextRole::Label, Tone::Normal).width(Fill), label(detail, TextRole::Caption, Tone::Muted)];
             let content = content.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
@@ -139,7 +127,7 @@ impl Browser {
                         let editor = text_editor(content).size(ts(TextRole::Label)).font(iced::Font::MONOSPACE).height(Fill).padding(sp(SpaceRole::S));
                         if editable { editor.on_action(FolderMessage::Edit).into() } else { editor.into() }
                     }
-                    Preview::Binary(size) => container(label(format!("Binary file, {}; no text preview", size_text(*size as u64)), TextRole::Label, Tone::Muted)).center(Fill).into(),
+                    Preview::Binary(size) => container(label(format!("Binary file, {}; no text preview", format_bytes(*size as u64)), TextRole::Label, Tone::Muted)).center(Fill).into(),
                 };
                 card(column![bar.spacing(sp(SpaceRole::S)).align_y(Alignment::Center), body].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).height(Fill)
             }

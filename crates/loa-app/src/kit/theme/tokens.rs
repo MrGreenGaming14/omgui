@@ -1,7 +1,7 @@
 //! [`TokenSet`]: every visual value of one theme variant, indexed by role, plus the
 //! data-driven widget recipes, and the override parser that edits both by dotted key.
 
-use super::{AlphaRole, ColorRole, LayoutRole, RadiusRole, Role, SpaceRole, StyleState, TextRole, Variant};
+use super::{AlphaRole, ColorRole, LayoutRole, RadiusRole, SpaceRole, StyleState, TextRole, Variant};
 use loa_util::error::{Errc, Error};
 use iced::theme::Palette;
 use iced::{Border, Color, Font, Theme};
@@ -124,7 +124,6 @@ impl TokenSet {
         let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
         let (kind, name) = key.split_once('.').ok_or_else(unknown)?;
         let num = |v: &TokenValue| match v { TokenValue::Number(n) => Ok(*n), _ => Err(bad("expected a number")) };
-        fn slot<'a, R: Role>(name: &str, arr: &'a mut [f32]) -> Option<&'a mut f32> { R::parse(name).map(|r| &mut arr[r.index()]) }
         let target = match kind {
             "color" => {
                 let r = ColorRole::parse(name).ok_or_else(unknown)?;
@@ -132,10 +131,10 @@ impl TokenSet {
                 return Ok(());
             }
             "text" => TextRole::parse(name).map(|r| &mut self.text[r as usize].0),
-            "space" => slot::<SpaceRole>(name, &mut self.space),
-            "radius" => slot::<RadiusRole>(name, &mut self.radii),
-            "alpha" => slot::<AlphaRole>(name, &mut self.alphas),
-            "layout" => slot::<LayoutRole>(name, &mut self.layout),
+            "space" => SpaceRole::parse(name).map(|r| &mut self.space[r as usize]),
+            "radius" => RadiusRole::parse(name).map(|r| &mut self.radii[r as usize]),
+            "alpha" => AlphaRole::parse(name).map(|r| &mut self.alphas[r as usize]),
+            "layout" => LayoutRole::parse(name).map(|r| &mut self.layout[r as usize]),
             "style" => return self.apply_style(name, &v).ok_or_else(|| bad("unknown recipe or value")),
             _ => None,
         };

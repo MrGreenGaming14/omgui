@@ -7,7 +7,7 @@ use loa_contracts::harness::{Adapter, Availability, AvailabilityStatus, HarnessT
 
 /// One harness as the picker and the Harnesses tab list it.
 pub struct Harness {
-    /// Harness id, e.g. `omp`; its adapter's [`Adapter::harness`].
+    /// Harness id, e.g. `omp`.
     pub id: String,
     pub label: String,
     pub adapter: Arc<dyn Adapter>,
@@ -52,34 +52,17 @@ impl Harnesses {
         harness.availability = Some(availability);
     }
 
+    pub fn get(&self, id: &str) -> Option<&Harness> { self.list.iter().find(|harness| harness.id == id) }
     /// The adapter of harness `id`, runnable or not.
-    pub fn adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.get(id).map(|harness| Arc::clone(&harness.adapter))
-    }
-
+    pub fn adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> { self.get(id).map(|harness| Arc::clone(&harness.adapter)) }
     /// The adapter of harness `id` when it can start sessions here.
-    pub fn runnable(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.get(id).filter(|harness| harness.available).map(|harness| Arc::clone(&harness.adapter))
-    }
-
-    pub fn get(&self, id: &str) -> Option<&Harness> {
-        self.list.iter().find(|harness| harness.id == id)
-    }
-
+    pub fn runnable(&self, id: &str) -> Option<Arc<dyn Adapter>> { self.get(id).filter(|harness| harness.available).map(|harness| Arc::clone(&harness.adapter)) }
     /// What the app asks of harness `id`; the defaults for one it doesn't know.
-    pub fn traits(&self, id: &str) -> HarnessTraits {
-        self.get(id).map(|harness| harness.traits).unwrap_or_default()
-    }
-
+    pub fn traits(&self, id: &str) -> HarnessTraits { self.get(id).map(|harness| harness.traits).unwrap_or_default() }
     /// Label of the harness with this id, or the id itself.
-    pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
-        self.get(id).map_or(id, |harness| harness.label.as_str())
-    }
-
+    pub fn label<'a>(&'a self, id: &'a str) -> &'a str { self.get(id).map_or(id, |harness| harness.label.as_str()) }
     /// The harness with model roles (omp); empty when none is compiled in.
-    pub fn roles_id(&self) -> &str {
-        self.list.iter().find(|harness| harness.traits.has_roles).map_or("", |harness| harness.id.as_str())
-    }
+    pub fn roles_id(&self) -> &str { self.list.iter().find(|harness| harness.traits.has_roles).map_or("", |harness| harness.id.as_str()) }
 
     /// The first harness with model roles when it can run, else the first that can.
     pub fn default_id(&self) -> Option<String> {

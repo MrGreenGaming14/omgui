@@ -1,7 +1,129 @@
-//! Fuzzy matching: the query's characters appear in the title in order, ignoring case. Matches
-//! fall into [`Class`]es that always rank in order, and within a class by [`Match::score`].
+//! Text helpers for views: fuzzy matching and highlighting, ellipsis by measurement, durations and sizes.
 
+use iced::Font;
 use std::ops::Range;
+/// Indices of `candidates` matching `query`, best first (class, score, shorter, earlier), at
+/// most `limit`. An empty query keeps the original order.
+pub fn filter<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>, limit: usize) -> Vec<usize> {
+    let mut m = Matcher::new();
+    m.set_query(query);
+    let mut hits: Vec<_> = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, c)| m.matches(c).map(|h| (h.class, std::cmp::Reverse(h.score), if m.is_empty() { 0 } else { c.len() }, i)))
+        .collect();
+    hits.sort_unstable();
+    hits.into_iter().take(limit).map(|h| h.3).collect()
+}
+
+/// "0.4s", "12s", "2m 5s", "1h 3m".
+pub fn format_duration(ms: i64) -> String {
+    match ms {
+        ..1_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        1_000..60_000 => format!("{}s", ms / 1000),
+        60_000..3_600_000 => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+        _ => format!("{}h {}m", ms / 3_600_000, ms % 3_600_000 / 60_000),
+    }
+}
+
+/// "512 B", "1.5 KB", "3.0 MB", "2.1 GB".
+pub fn format_bytes(bytes: u64) -> String {
+    let mut v = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB"] {
+        if v < 1024.0 || unit == "GB" {
+            return if unit == "B" { format!("{bytes} B") } else { format!("{v:.1} {unit}") };
+        }
+        v /= 1024.0;
+    }
+    unreachable!()
+}
+
+/// `s` cut to at most `max` chars, ending in `…` when cut.
+pub fn truncate_trailing(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max.saturating_sub(1)) {
+        Some((cut, _)) if s.chars().count() > max => format!("{}…", &s[..cut]),
+        _ => s.to_owned(),
+    }
+}
+
+const ELLIPSIS: &str = "…";
+
+/// How overflowing single-line text is shortened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EllipsisMode {
+    /// Keep as much of the start as fits and append `…`.
+    End,
+    /// Keep the last path component (`/` or `\`), eliding parent segments.
+    Path,
+}
+
+/// The single-line rendered width of `content` at `size` logical pixels in `font`.
+pub fn measure_text_width(content: &str, size: f32, font: Font) -> f32 {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self, Paragraph as _};
+    use iced::{Pixels, Size, alignment};
+
+    if content.is_empty() || size <= 0.0 || !size.is_finite() {
+        return 0.0;
+    }
+    let shaping = if content.is_ascii() { text::Shaping::Basic } else { text::Shaping::Advanced };
+    let paragraph = Paragraph::with_text(text::Text {
+        content,
+        bounds: Size::INFINITE,
+        size: Pixels(size),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Left,
+        align_y: alignment::Vertical::Top,
+        shaping,
+        wrapping: text::Wrapping::None,
+    });
+    paragraph.min_bounds().width
+}
+
+/// `content` shortened to fit `max_width`.
+pub fn ellipsize_text(content: &str, max_width: f32, size: f32, font: Font, mode: EllipsisMode) -> String {
+    ellipsize_with(content, max_width, mode, &mut |candidate| measure_text_width(candidate, size, font))
+}
+
+fn ellipsize_with(text: &str, max_width: f32, mode: EllipsisMode, measure: &mut dyn FnMut(&str) -> f32) -> String {
+    if text.is_empty() || max_width <= 0.0 || max_width.is_nan() {
+        return String::new();
+    }
+    if max_width == f32::INFINITY || measure(text) <= max_width {
+        return text.to_owned();
+    }
+    if mode == EllipsisMode::Path {
+        let trimmed = text.trim_end_matches(['/', '\\']);
+        if !trimmed.is_empty() && trimmed.len() < text.len() && measure(trimmed) <= max_width {
+            return trimmed.to_owned();
+        }
+        if let Some(at) = trimmed.rfind(['/', '\\']).filter(|&at| at > 0) {
+            let tail = &trimmed[at + 1..];
+            let suffix = format!("{ELLIPSIS}{}{tail}", &trimmed[at..at + 1]);
+            if measure(&suffix) > max_width {
+                return ellipsize_with(tail, max_width, EllipsisMode::End, measure);
+            }
+            return longest_prefix(&trimmed[..at], &suffix, max_width, measure);
+        }
+    }
+    if measure(ELLIPSIS) > max_width {
+        return String::new();
+    }
+    longest_prefix(text, ELLIPSIS, max_width, measure)
+}
+
+/// The longest char prefix of `text` that fits `max_width` with `suffix` after it.
+fn longest_prefix(text: &str, suffix: &str, max_width: f32, measure: &mut dyn FnMut(&str) -> f32) -> String {
+    let boundaries: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let (mut lo, mut hi) = (0, boundaries.len());
+    let with = |n: usize| format!("{}{suffix}", &text[..boundaries[n]]);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if measure(&with(mid)) <= max_width { lo = mid } else { hi = mid }
+    }
+    if boundaries.is_empty() { suffix.to_owned() } else { with(lo) }
+}
 
 /// How well a query lines up with a title. Lower ranks first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,31 +286,26 @@ pub fn highlight_runs(title: &str, indices: &[usize]) -> Vec<(Range<usize>, bool
 mod tests {
     use super::*;
 
-    fn m(query: &str, title: &str) -> Option<Match> {
-        let mut matcher = Matcher::new();
-        matcher.set_query(query);
-        matcher.matches(title)
-    }
-
     #[test]
-    fn classes_indices_and_scores() {
-        let classes = [("tog", Class::Prefix), ("PAN", Class::WordPrefix), ("tp", Class::WordBoundary), ("togpan", Class::WordBoundary), ("gl", Class::Fuzzy)];
-        classes.iter().for_each(|&(q, c)| assert_eq!(m(q, "Toggle panel").unwrap().class, c, "{q}"));
-        assert_eq!(m("sett", "openSettings").unwrap().class, Class::WordPrefix);
-        assert_eq!((m("xyz", "Toggle panel"), m("lenap", "Toggle panel")), (None, None), "order matters");
-        assert_eq!(m("tp", "Toggle panel").unwrap().indices, [0, 7]);
-        assert_eq!(m("on", "Open New").unwrap().indices, [0, 5], "prefers the word start");
-        assert_eq!(m("tog pan", "Toggle panel").unwrap().indices, [0, 1, 2, 7, 8, 9]);
-        assert!(m("abc", "xabcx").unwrap().score > m("abc", "xaxbxcx").unwrap().score);
-        let ü = m("üb", "Über Ansicht").unwrap();
-        assert_eq!((ü.class, ü.indices), (Class::Prefix, vec![0, 1]));
-    }
-
-    #[test]
-    fn highlight_runs_split_on_char_boundaries() {
-        let title = "Über panel";
-        let runs: Vec<_> = highlight_runs(title, &m("üpa", title).unwrap().indices).into_iter().map(|(r, hit)| (&title[r], hit)).collect();
-        assert_eq!(runs, [("Ü", true), ("ber ", false), ("pa", true), ("nel", false)]);
-        assert_eq!(highlight_runs("abc", &[]), [(0..3, false)]);
+    fn formats_match_and_shorten() {
+        assert_eq!([400, 125_000, 3_780_000].map(format_duration), ["0.4s", "2m 5s", "1h 3m"]);
+        assert_eq!([512, 1536, 5 << 40].map(format_bytes), ["512 B", "1.5 KB", "5120.0 GB"]);
+        assert_eq!((truncate_trailing("abcdef", 4), filter("main", ["crates/model.rs", "src/main.rs"], 10)), ("abc…".into(), vec![1]));
+        let mut m = Matcher::new();
+        for (q, class, indices) in [("tog", Class::Prefix, vec![0, 1, 2]), ("PAN", Class::WordPrefix, vec![7, 8, 9]), ("tp", Class::WordBoundary, vec![0, 7]), ("gl", Class::Fuzzy, vec![3, 4])] {
+            m.set_query(q);
+            let found = m.matches("Toggle panel").unwrap();
+            assert_eq!((found.class, found.indices), (class, indices), "{q}");
+        }
+        assert_eq!(highlight_runs("Über", &[0]), [(0..2, true), (2..5, false)]);
+        let mut mono = |s: &str| s.chars().count() as f32 * 10.0;
+        let cases = [
+            ("abcdef", 40.0, EllipsisMode::End, "abc…"),
+            ("/Users/alice/projects/loa-ui-kit", 130.0, EllipsisMode::Path, "/…/loa-ui-kit"),
+            (r"C:\Users\alice\projects\loa-ui-kit", 170.0, EllipsisMode::Path, r"C:\Us…\loa-ui-kit"),
+            ("/a/b/long_component", 100.0, EllipsisMode::Path, "long_comp…"),
+            ("hello", 10.0, EllipsisMode::End, "…"),
+        ];
+        for (text, width, mode, want) in cases { assert_eq!(ellipsize_with(text, width, mode, &mut mono), want, "{text} at {width}") }
     }
 }

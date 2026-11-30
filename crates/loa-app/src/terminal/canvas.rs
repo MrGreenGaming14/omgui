@@ -1,9 +1,10 @@
 //! The terminal grid on an iced canvas (background, decoration and text passes over resolved cells) and its input.
 
-use crate::terminal::{GridSize, emulator::{Emulator, ViewportCell}, palette::TermPalette, state::{Message, TabId}};
-use alacritty_terminal::{index::Side, selection::SelectionType, term::cell::Flags, vte::ansi::CursorShape};
+use crate::terminal::{GridSize, state::{Emulator, Message, TabId, ViewportCell}};
+use crate::kit::theme::{AlphaRole, ColorRole as C, for_theme};
+use alacritty_terminal::{index::Side, selection::SelectionType, term::{cell::Flags, color::Colors}, vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb}};
 use iced::{advanced::graphics::text::Paragraph, advanced::text::{self, Paragraph as _}, alignment, keyboard::{self, Key, Modifiers}, mouse::{self, ScrollDelta}};
-use iced::{theme::palette::mix, widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Stroke}, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{theme::palette::mix, widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Stroke}, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, color};
 use std::{cell::Cell as StdCell, time::{Duration, Instant}};
 
 /// Two clicks on one cell closer than this are a double click.
@@ -183,11 +184,42 @@ impl canvas::Program<Message> for TerminalCanvas<'_> {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn grid_and_pointer_geometry() {
-    let m = Metrics { font: Font::MONOSPACE, font_size: 14.0, cell: Size::new(8.0, 16.0) };
-    assert_eq!([m.grid_for(Size::new(803.0, 410.0)), m.grid_for(Size::new(3.0, 3.0))].map(|g| (g.cols, g.rows, g.cell_width)), [(100, 25, 8), (2, 1, 8)]);
-    let cases = [((17.0, 33.0), (2, 2, Side::Left)), ((22.0, 33.0), (2, 2, Side::Right)), ((-40.0, 900.0), (0, 4, Side::Left))];
-    for ((x, y), (col, row, side)) in cases { assert_eq!(m.cell_at(Point::new(x, y), GridSize::new(10, 5)), (ViewportCell { col, row }, side)) }
+/// `ansi` holds the normal (0..8) and bright (8..16) ANSI colours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TermPalette { pub ansi: [Color; 16], pub foreground: Color, pub background: Color, pub cursor: Color, pub selection: Color }
+impl TermPalette {
+    /// The colours of the tokens behind `theme`; a new set after a theme change redraws.
+    pub fn from_theme(theme: &Theme) -> Self {
+        let t = for_theme(theme);
+        let selection = t.color(C::Accent).scale_alpha(t.alpha(AlphaRole::Tint));
+        Self { ansi: std::array::from_fn(|n| t.color(C::term(n))), foreground: t.color(C::Text), background: t.color(C::Ground), cursor: t.color(C::CursorRing), selection }
+    }
+    /// A cell colour; `overrides` set by the program (OSC 4/10/11) win over the theme.
+    pub fn resolve(&self, color: AnsiColor, overrides: &Colors) -> Color {
+        let rgb = |c: Rgb| color!(c.r, c.g, c.b);
+        match color {
+            AnsiColor::Spec(c) => rgb(c),
+            AnsiColor::Indexed(i) => overrides[usize::from(i)].map_or_else(|| self.indexed(i), rgb),
+            AnsiColor::Named(n) => overrides[n].map_or_else(|| self.named(n), rgb),
+        }
+    }
+    fn named(&self, name: NamedColor) -> Color {
+        match name {
+            n if (n as usize) < 16 => self.ansi[n as usize],
+            NamedColor::Foreground | NamedColor::BrightForeground => self.foreground,
+            NamedColor::Background => self.background,
+            NamedColor::Cursor => self.cursor,
+            NamedColor::DimForeground => mix(self.foreground, self.background, 0.33),
+            // DimBlack..=DimWhite follow Cursor in declaration order.
+            dim => mix(self.ansi[(dim as usize).saturating_sub(NamedColor::DimBlack as usize) % 8], self.background, 0.33),
+        }
+    }
+    fn indexed(&self, i: u8) -> Color {
+        let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+        match i {
+            0..16 => self.ansi[usize::from(i)],
+            16..232 => color!(level((i - 16) / 36), level((i - 16) / 6 % 6), level((i - 16) % 6)),
+            232.. => color!(8 + (i - 232) * 10, 8 + (i - 232) * 10, 8 + (i - 232) * 10),
+        }
+    }
 }

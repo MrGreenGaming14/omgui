@@ -1,17 +1,107 @@
-//! One decision card: its input state and view, with per-kind behaviour in [`CardKind`] strategies (approval, question, plan review, form) picked by [`kind_for`].
+//! One decision card: the `<decision>` it shows, its input state and view, with per-kind behaviour in [`CardKind`].
 
-use super::form::{FieldType, FieldValue, Form, FormError};
-use super::model::{ApprovalChoice, Choice, Decision, PlanChoice, answer_summary};
-use super::{Message, TIMEOUT_BY, node_name};
+use super::form::{FieldType, FieldValue, Form};
+use super::{Message, TIMEOUT_BY};
 use iced::alignment::Vertical;
 use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text, text_editor, text_input};
 use iced::{Element, Fill, Font};
-use loa_core::{DecisionKind, DecisionStatus, NodeId};
-use crate::kit::icons::icon;
+use loa_contracts::harness::Answer;
+use loa_core::{DecisionKind, DecisionStatus, Dom, ElementKind, Node, NodeId, answer, attr};
+use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 use crate::panel::diff::{FileDiff, Tag, parse_unified};
-use crate::kit::icons::Icon;
+
+/// One `<decision>` node as plain data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    pub id: NodeId,
+    pub kind: DecisionKind,
+    /// Waiting unless the node says otherwise.
+    pub status: DecisionStatus,
+    pub title: Option<String>,
+    /// Command or diff preview, question, plan markdown.
+    pub body: String,
+    pub options: Vec<String>,
+    pub multi: bool,
+    pub answer: Vec<String>,
+    pub by: Option<String>,
+    pub reason: Option<String>,
+    /// Form: JSON Schema of the fields.
+    pub fields: Option<String>,
+    /// Answer applied once `timeout_ms` passes unanswered.
+    pub default: Vec<String>,
+    pub timeout_ms: Option<i64>,
+    pub created: Option<i64>,
+    /// Tool of the `<call>` named by `call`, else of the enclosing `<call>`.
+    pub tool: Option<String>,
+    /// `harness` of the node or its nearest ancestor that has one.
+    pub harness: Option<String>,
+}
+
+impl Decision {
+    /// Reads `node`; `None` when it is not a `<decision>` of a known kind.
+    pub fn from_node(dom: &Dom, node: &Node) -> Option<Self> {
+        if node.kind != ElementKind::Decision {
+            return None;
+        }
+        let strings = |name: &str| -> Vec<String> { node.attr(name).map(|v| v.str_items().map(str::to_owned).collect()).unwrap_or_default() };
+        let text = |name: &str| node.str_attr(name).map(str::to_owned);
+        let named = node.int_attr(attr::CALL).and_then(|id| dom.get(NodeId(u64::try_from(id).ok()?))).filter(|n| n.kind == ElementKind::Call);
+        let call = named.or_else(|| dom.ancestors(node.id).find(|n| n.kind == ElementKind::Call));
+        Some(Self {
+            id: node.id,
+            kind: node.str_attr(attr::KIND).and_then(DecisionKind::parse)?,
+            status: node.str_attr(attr::STATUS).and_then(DecisionStatus::parse).unwrap_or(DecisionStatus::Waiting),
+            title: text(attr::TITLE),
+            body: node.text.clone(),
+            options: strings(attr::OPTIONS),
+            multi: node.bool_attr(attr::MULTI).unwrap_or(false),
+            answer: strings(attr::ANSWER),
+            by: text(attr::BY),
+            reason: text(attr::REASON),
+            fields: text(attr::FIELDS),
+            default: strings(attr::DEFAULT),
+            timeout_ms: node.int_attr(attr::TIMEOUT_MS),
+            created: node.int_attr(attr::CREATED),
+            tool: call.and_then(|c| c.str_attr(attr::TOOL)).map(str::to_owned),
+            harness: text(attr::HARNESS).or_else(|| dom.ancestors(node.id).find_map(|n| n.str_attr(attr::HARNESS)).map(str::to_owned)),
+        })
+    }
+
+    pub fn is_waiting(&self) -> bool { self.status == DecisionStatus::Waiting }
+
+    fn allows_session(&self) -> bool { self.options.iter().any(|o| o == answer::ALLOW_SESSION) }
+
+    /// Approval buttons, in shortcut order: "Allow for this session" only when the decision offers it.
+    fn approval_choices(&self) -> Vec<Choice> { APPROVALS.into_iter().filter(|c| self.allows_session() || c.answer != answer::ALLOW_SESSION).collect() }
+
+    /// The decision's own default as an answer by `by`, when it is valid for the kind.
+    pub fn default_answer(&self, by: &str) -> Option<Answer> {
+        kind_for(self.kind).default_values(self).map(|values| Answer { values, reason: None, by: by.to_owned() })
+    }
+}
+
+/// A fixed answer of a card: the wire answer, its button label and how an answered card reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    answer: &'static str,
+    label: &'static str,
+    past: &'static str,
+}
+
+const APPROVALS: [Choice; 3] = [
+    Choice { answer: answer::ALLOW_ONCE, label: "Allow once", past: "Allowed" },
+    Choice { answer: answer::ALLOW_SESSION, label: "Allow for this session", past: "Allowed for this session" },
+    Choice { answer: answer::DENY, label: "Deny", past: "Denied" },
+];
+const PLANS: [Choice; 3] = [
+    Choice { answer: answer::APPROVE, label: "Approve", past: "Approved" },
+    Choice { answer: answer::EDIT, label: "Edit", past: "Approved with edits" },
+    Choice { answer: answer::REJECT, label: "Reject", past: "Rejected" },
+];
+
+fn find(choices: &[Choice], value: &str) -> Option<Choice> { choices.iter().copied().find(|c| c.answer == value) }
 
 /// Values and reason of an answer, before the answering user is added.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,10 +110,7 @@ pub struct Reply {
     pub reason: Option<String>,
 }
 
-impl Reply {
-    fn one(value: impl Into<String>, reason: Option<String>) -> Option<Self> { Some(Self { values: vec![value.into()], reason }) }
-}
-
+fn reply(value: impl Into<String>, reason: Option<String>) -> Option<Reply> { Some(Reply { values: vec![value.into()], reason }) }
 
 /// What the user typed or picked into a form field; `Toggle(n)` flips option `n` of a multi field.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,15 +133,21 @@ pub struct Card {
     pub text: String,
     plan: Vec<markdown::Item>,
     pub editor: Option<text_editor::Content>,
-    pub form: Option<Result<Form, FormError>>,
-    /// The approval body parsed as a unified diff, with its line count; parsed when the body changes, not per frame.
+    pub form: Option<Result<Form, String>>,
+    /// The approval body as a unified diff, with its line count.
     diff: Option<(Vec<FileDiff>, usize)>,
-    /// Whether an approval diff longer than the preview is shown in full.
+    /// An approval diff longer than [`PREVIEW_LINES`] is shown in full.
     pub show_full: bool,
+    /// Unix ms the wait started: `created`, else when first seen.
+    pub since: i64,
+    /// The decision's own valid default and deadline; wins over the unattended policy.
+    pub own: Option<(i64, Answer)>,
+    /// Its unattended answer went out.
+    pub fired: bool,
 }
 
 /// Lines of a diff shown before the rest waits behind a button.
-pub const PREVIEW_LINES: usize = 300;
+const PREVIEW_LINES: usize = 300;
 
 /// How a card is drawn.
 pub struct CardCtx<'a> {
@@ -66,9 +159,13 @@ pub struct CardCtx<'a> {
 }
 
 impl Card {
-    pub fn new(decision: Decision) -> Self {
-        let (plan, form, diff) = (Vec::new(), None, None);
-        let mut card = Self { picked: Vec::new(), plan, form, diff, show_full: false, decision, pending: false, selected: None, text: String::new(), editor: None };
+    pub fn new(decision: Decision, now: i64) -> Self {
+        let since = decision.created.unwrap_or(now);
+        let own = decision.timeout_ms.zip(decision.default_answer(TIMEOUT_BY)).map(|(t, a)| (since.saturating_add(t), a));
+        let mut card = Self {
+            decision, pending: false, selected: None, picked: Vec::new(), text: String::new(), plan: Vec::new(), editor: None, form: None, diff: None,
+            show_full: false, since, own, fired: false,
+        };
         card.parse(true, true, true);
         card
     }
@@ -153,11 +250,17 @@ impl Card {
             Some(by) => format!("{prefix} by {}", node_name(by, local, name)),
             None => prefix.to_owned(),
         };
+        let summary = match (d.kind, d.answer.as_slice()) {
+            (_, []) => "Skipped".to_owned(),
+            (DecisionKind::Approval, [a]) if let Some(c) = find(&APPROVALS, a) => c.past.to_owned(),
+            (DecisionKind::Plan, [a]) if let Some(c) = find(&PLANS, a) => c.past.to_owned(),
+            (_, values) => values.join(", "),
+        };
         let (status, tone) = match d.status {
             DecisionStatus::Waiting if self.pending => ("Sending answer…".to_owned(), Tone::Muted),
             DecisionStatus::Waiting if cx.view_only => ("View only: you can't answer this prompt".to_owned(), Tone::Muted),
             DecisionStatus::Waiting => return None,
-            DecisionStatus::Answered => (by(&answer_summary(d.kind, &d.answer)), d.answer.first().map_or(Tone::Muted, |a| self.kind().outcome(a))),
+            DecisionStatus::Answered => (by(&summary), d.answer.first().map_or(Tone::Muted, |a| self.kind().outcome(a))),
             DecisionStatus::Expired => (by("Expired"), Tone::Muted),
             DecisionStatus::Cancelled => ("Cancelled".to_owned(), Tone::Muted),
         };
@@ -166,10 +269,19 @@ impl Card {
             if let (DecisionKind::Form, [json]) = (d.kind, d.answer.as_slice()) {
                 footer = footer.push(text(json).size(ts(T::Label)).font(Font::MONOSPACE));
             }
-            let edited = d.kind == DecisionKind::Plan && d.answer.first().and_then(|a| PlanChoice::from_answer(a)) == Some(PlanChoice::Edit);
+            let edited = d.kind == DecisionKind::Plan && d.answer.first().map(String::as_str) == Some(answer::EDIT);
             footer = footer.push(d.reason.as_deref().map(|r| text(r).size(ts(T::Label)).style(kit::text(Tone::Muted)).font(if edited { Font::MONOSPACE } else { Font::DEFAULT })));
         }
         Some(footer.into())
+    }
+}
+
+/// How `by` reads on a card: the local node's key as `local_name`, other node keys (long alphanumeric ids) as their first 8 characters, anything else as is.
+fn node_name<'a>(by: &'a str, local: &str, local_name: Option<&'a str>) -> &'a str {
+    match local_name.filter(|name| !name.is_empty() && by == local) {
+        Some(name) => name,
+        None if by.len() >= 32 && by.bytes().all(|b| b.is_ascii_alphanumeric()) => &by[..8],
+        None => by,
     }
 }
 
@@ -191,12 +303,9 @@ pub trait CardKind: Sync {
     fn dismiss(&self, c: &mut Card) -> Option<Reply>;
     /// Enter in the card's text field.
     fn submit_text(&self, c: &mut Card) -> Option<Reply>;
-    /// What sits between header and footer.
     fn body<'a>(&self, c: &'a Card, active: bool, cx: &CardCtx) -> Element<'a, Message>;
-    /// Whether `d.default` is a valid answer.
-    fn valid_default(&self, d: &Decision) -> bool;
-    /// The decision's own default values, normalized if valid; `None` when invalid.
-    fn default_values(&self, d: &Decision) -> Option<Vec<String>> { self.valid_default(d).then(|| d.default.clone()) }
+    /// The decision's own default values when they are a valid answer.
+    fn default_values(&self, d: &Decision) -> Option<Vec<String>>;
     /// Tone of an answered card's status line, by its first value.
     fn outcome(&self, _first: &str) -> Tone { Tone::Normal }
     /// The answer the unattended policy's `configured` value gives `d`, and whether it refuses.
@@ -205,7 +314,6 @@ pub trait CardKind: Sync {
     fn presets(&self) -> Vec<(&'static str, &'static str)>;
 }
 
-/// The strategy of `kind`.
 pub fn kind_for(kind: DecisionKind) -> &'static dyn CardKind {
     match kind {
         DecisionKind::Approval => &Approval,
@@ -221,34 +329,34 @@ fn text_field<'a>(c: &'a Card, placeholder: &'a str, active: bool) -> Element<'a
     input.on_input_maybe(active.then_some(move |t| Message::Text(id, t))).on_submit_maybe(active.then_some(Message::SubmitText(id))).into()
 }
 
-/// A labeled card button; `primary` is the answer the card leans toward, `selected` the option a number key highlighted.
-fn action<'a>(label: impl text::IntoFragment<'a>, on: Option<Message>, primary: bool, selected: bool) -> button::Button<'a, Message> {
-    let kind = if primary { ButtonKind::Accent } else if selected { ButtonKind::Tab { active: true } } else { ButtonKind::Secondary };
+/// A card button; `primary` is the answer the card leans toward.
+fn action<'a>(label: &'a str, on: Option<Message>, primary: bool) -> button::Button<'a, Message> {
+    let kind = if primary { ButtonKind::Accent } else { ButtonKind::Secondary };
     button(text(label).size(ts(T::Label))).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(on)
 }
 
-/// A numbered option button.
+/// A numbered option button; the one a number key highlighted is marked.
 fn option<'a>(c: &Card, i: usize, label: &'a str, active: bool, primary: bool) -> Element<'a, Message> {
     let content = row![text(i + 1).font(Font::MONOSPACE).size(ts(T::Caption)), text(label).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Vertical::Center);
     let kind = if primary { ButtonKind::Accent } else if c.selected == Some(i) { ButtonKind::Tab { active: true } } else { ButtonKind::Secondary };
     button(content).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(active.then_some(Message::Choose(c.decision.id, i))).into()
 }
 
-fn choices<'a, K: Choice>(c: &Card, list: &[K], active: bool, primary: impl Fn(K) -> bool) -> Element<'a, Message> {
-    row(list.iter().enumerate().map(|(i, k)| option(c, i, k.label(), active, primary(*k)))).spacing(sp(Sp::S)).into()
+fn choices<'a>(c: &Card, list: &[Choice], active: bool, primary: impl Fn(&Choice) -> bool) -> Element<'a, Message> {
+    row(list.iter().enumerate().map(|(i, k)| option(c, i, k.label, active, primary(k)))).spacing(sp(Sp::S)).into()
 }
 
 fn on(c: &Card, active: bool, message: fn(NodeId) -> Message) -> Option<Message> { active.then(|| message(c.decision.id)) }
 
 struct Approval;
 impl Approval {
-    fn reply(c: &Card, choice: ApprovalChoice) -> Option<Reply> { Reply::one(choice.answer(), if choice == ApprovalChoice::Deny { c.reason() } else { None }) }
+    fn reply(c: &Card, choice: Choice) -> Option<Reply> { reply(choice.answer, if choice.answer == answer::DENY { c.reason() } else { None }) }
+    fn deny(c: &Card) -> Option<Reply> { Self::reply(c, APPROVALS[2]) }
 
-    fn resolve(d: &Decision, value: &str) -> Option<ApprovalChoice> {
-        Some(match ApprovalChoice::from_answer(value)? {
-            ApprovalChoice::AllowSession if !d.allows_session() => ApprovalChoice::AllowOnce,
-            choice => choice,
-        })
+    /// `value` as an approval this decision offers: "allow for this session" falls back to "allow once".
+    fn resolve(d: &Decision, value: &str) -> Option<Choice> {
+        let choice = find(&APPROVALS, value)?;
+        Some(if choice.answer == answer::ALLOW_SESSION && !d.allows_session() { APPROVALS[0] } else { choice })
     }
 }
 impl CardKind for Approval {
@@ -258,10 +366,9 @@ impl CardKind for Approval {
     fn options(&self, c: &Card) -> usize { c.decision.approval_choices().len() }
     fn choose(&self, c: &mut Card, i: usize) -> Option<Reply> { Self::reply(c, *c.decision.approval_choices().get(i)?) }
     fn confirm(&self, c: &mut Card) -> Option<Reply> { Self::reply(c, *c.decision.approval_choices().get(c.selected?)?) }
-    fn dismiss(&self, c: &mut Card) -> Option<Reply> { Self::reply(c, ApprovalChoice::Deny) }
-    fn submit_text(&self, c: &mut Card) -> Option<Reply> { Self::reply(c, ApprovalChoice::Deny) }
+    fn dismiss(&self, c: &mut Card) -> Option<Reply> { Self::deny(c) }
+    fn submit_text(&self, c: &mut Card) -> Option<Reply> { Self::deny(c) }
     fn body<'a>(&self, c: &'a Card, active: bool, _: &CardCtx) -> Element<'a, Message> {
-        let body = c.decision.body.as_str();
         let preview: Element<'a, Message> = match &c.diff {
             Some((files, lines)) => {
                 let toggle = (*lines > PREVIEW_LINES).then(|| {
@@ -270,30 +377,30 @@ impl CardKind for Approval {
                 });
                 column![diff_view(files, c.show_full)].push(toggle).spacing(sp(Sp::S)).into()
             }
-            None => container(text(body).size(ts(T::Label)).font(Font::MONOSPACE)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
+            None => container(text(&c.decision.body).size(ts(T::Label)).font(Font::MONOSPACE)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
         };
-        let waiting = c.decision.is_waiting().then(|| column![choices(c, c.decision.approval_choices(), active, |k: ApprovalChoice| k != ApprovalChoice::Deny), text_field(c, "Reason for denying (optional)", active)].spacing(sp(Sp::M)));
+        let primary = |k: &Choice| k.answer != answer::DENY;
+        let waiting = c.decision.is_waiting().then(|| column![choices(c, &c.decision.approval_choices(), active, primary), text_field(c, "Reason for denying (optional)", active)].spacing(sp(Sp::M)));
         column![preview].push(waiting).spacing(sp(Sp::M)).into()
     }
-    fn valid_default(&self, d: &Decision) -> bool { matches!(d.default.as_slice(), [a] if ApprovalChoice::from_answer(a).is_some()) }
     fn default_values(&self, d: &Decision) -> Option<Vec<String>> {
         let [a] = d.default.as_slice() else { return None };
-        Some(vec![Self::resolve(d, a)?.answer().to_owned()])
+        Some(vec![Self::resolve(d, a)?.answer.to_owned()])
     }
     fn outcome(&self, first: &str) -> Tone {
-        match ApprovalChoice::from_answer(first) {
-            Some(ApprovalChoice::Deny) => Tone::Danger,
+        match find(&APPROVALS, first) {
+            Some(c) if c.answer == answer::DENY => Tone::Danger,
             Some(_) => Tone::Ok,
             None => Tone::Normal,
         }
     }
-    fn policy(&self, d: &Decision, configured: &str) -> Option<(String, bool)> { Self::resolve(d, configured).map(|c| (c.answer().to_owned(), c == ApprovalChoice::Deny)) }
-    fn presets(&self) -> Vec<(&'static str, &'static str)> { ApprovalChoice::ALL.iter().rev().map(|c| (c.answer(), c.label())).collect() }
+    fn policy(&self, d: &Decision, configured: &str) -> Option<(String, bool)> { Self::resolve(d, configured).map(|c| (c.answer.to_owned(), c.answer == answer::DENY)) }
+    fn presets(&self) -> Vec<(&'static str, &'static str)> { APPROVALS.iter().rev().map(|c| (c.answer, c.label)).collect() }
 }
 
 struct Question;
 impl Question {
-    fn typed(c: &Card) -> Option<Reply> { Reply::one(c.reason()?, None) }
+    fn typed(c: &Card) -> Option<Reply> { reply(c.reason()?, None) }
 }
 impl CardKind for Question {
     fn header(&self, _: &Decision) -> (Icon, &'static str) { (Icon::CircleDot, "asks") }
@@ -302,7 +409,7 @@ impl CardKind for Question {
     fn options(&self, c: &Card) -> usize { c.decision.options.len() }
     fn choose(&self, c: &mut Card, i: usize) -> Option<Reply> {
         if !c.decision.multi {
-            return Reply::one(c.decision.options[i].clone(), None);
+            return reply(c.decision.options[i].clone(), None);
         }
         c.picked[i] = !c.picked[i];
         c.selected = Some(i);
@@ -312,7 +419,7 @@ impl CardKind for Question {
         let d = &c.decision;
         match c.selected {
             _ if d.multi && c.picked.contains(&true) => Some(Reply { values: d.options.iter().zip(&c.picked).filter(|(_, p)| **p).map(|(o, _)| o.clone()).collect(), reason: None }),
-            Some(i) if !d.multi => Reply::one(d.options[i].clone(), None),
+            Some(i) if !d.multi => reply(d.options[i].clone(), None),
             _ => Self::typed(c),
         }
     }
@@ -326,18 +433,19 @@ impl CardKind for Question {
                 true => checkbox(c.picked[i]).label(format!("{} {o}", i + 1)).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| Message::Choose(d.id, i))).into(),
                 false => option(c, i, o, active, false),
             });
-            let answer = row![text_field(c, "Type your own answer", active), action("Send", on(c, active, Message::SubmitText), true, false)];
-            let answer = answer.push(d.multi.then(|| action("Submit", on(c, active, Message::Submit), true, false))).push(action("Skip", on(c, active, Message::Skip), false, false));
+            let answer = row![text_field(c, "Type your own answer", active), action("Send", on(c, active, Message::SubmitText), true)];
+            let answer = answer.push(d.multi.then(|| action("Submit", on(c, active, Message::Submit), true))).push(action("Skip", on(c, active, Message::Skip), false));
             body = body.push(column(options).spacing(sp(Sp::S))).push(answer.align_y(Vertical::Center).spacing(sp(Sp::S)));
         }
         body.into()
     }
-    fn valid_default(&self, d: &Decision) -> bool {
-        match d.default.as_slice() {
+    fn default_values(&self, d: &Decision) -> Option<Vec<String>> {
+        let valid = match d.default.as_slice() {
             [] => false,
             [_] => true,
             many => d.multi && many.iter().all(|a| d.options.contains(a)),
-        }
+        };
+        valid.then(|| d.default.clone())
     }
     /// An option label picks that option; anything else is the typed answer.
     fn policy(&self, d: &Decision, configured: &str) -> Option<(String, bool)> {
@@ -348,14 +456,14 @@ impl CardKind for Question {
 
 struct Plan;
 impl Plan {
-    fn reply(c: &mut Card, choice: PlanChoice) -> Option<Reply> {
-        match choice {
-            PlanChoice::Approve => Reply::one(choice.answer(), None),
-            PlanChoice::Edit => {
+    fn reply(c: &mut Card, choice: Choice) -> Option<Reply> {
+        match choice.answer {
+            answer::EDIT => {
                 (c.editor, c.selected) = (Some(text_editor::Content::with_text(&c.decision.body)), None);
                 None
             }
-            PlanChoice::Reject => Reply::one(choice.answer(), c.reason()),
+            answer::REJECT => reply(choice.answer, c.reason()),
+            _ => reply(choice.answer, None),
         }
     }
 }
@@ -363,44 +471,46 @@ impl CardKind for Plan {
     fn header(&self, _: &Decision) -> (Icon, &'static str) { (Icon::FileText, "proposes a plan") }
     fn notice(&self) -> &'static str { "has a plan to review" }
     fn settings_label(&self) -> &'static str { "Plan reviews" }
-    fn options(&self, c: &Card) -> usize { if c.editor.is_none() { PlanChoice::ALL.len() } else { 0 } }
-    fn choose(&self, c: &mut Card, i: usize) -> Option<Reply> { Self::reply(c, PlanChoice::ALL[i]) }
+    fn options(&self, c: &Card) -> usize { if c.editor.is_none() { PLANS.len() } else { 0 } }
+    fn choose(&self, c: &mut Card, i: usize) -> Option<Reply> { Self::reply(c, PLANS[i]) }
     fn confirm(&self, c: &mut Card) -> Option<Reply> {
         match &c.editor {
-            Some(editor) => Reply::one(PlanChoice::Edit.answer(), Some(editor.text())),
-            None => Self::reply(c, PlanChoice::ALL[c.selected?]),
+            Some(editor) => reply(answer::EDIT, Some(editor.text())),
+            None => Self::reply(c, PLANS[c.selected?]),
         }
     }
-    fn dismiss(&self, c: &mut Card) -> Option<Reply> { if c.editor.take().is_some() { None } else { Self::reply(c, PlanChoice::Reject) } }
-    fn submit_text(&self, c: &mut Card) -> Option<Reply> { Self::reply(c, PlanChoice::Reject) }
+    fn dismiss(&self, c: &mut Card) -> Option<Reply> { if c.editor.take().is_some() { None } else { Self::reply(c, PLANS[2]) } }
+    fn submit_text(&self, c: &mut Card) -> Option<Reply> { Self::reply(c, PLANS[2]) }
     fn body<'a>(&self, c: &'a Card, active: bool, cx: &CardCtx) -> Element<'a, Message> {
         let id = c.decision.id;
         if let Some(editor) = &c.editor {
             // Without `on_action` the editor is read only.
             let editor = text_editor(editor).height(320).size(ts(T::Label)).font(Font::MONOSPACE).style(kit::editor);
             let editor = if active { editor.on_action(move |a| Message::EditPlan(id, a)) } else { editor };
-            let buttons = row![action("Submit edited plan", on(c, active, Message::Submit), true, false), action("Cancel", on(c, active, Message::CancelEdit), false, false)];
+            let buttons = row![action("Submit edited plan", on(c, active, Message::Submit), true), action("Cancel", on(c, active, Message::CancelEdit), false)];
             return column![editor, buttons.spacing(sp(Sp::S))].spacing(sp(Sp::M)).into();
         }
-        let waiting = c.decision.is_waiting().then(|| column![choices(c, PlanChoice::ALL, active, |k: PlanChoice| k == PlanChoice::Approve), text_field(c, "Feedback for rejecting", active)].spacing(sp(Sp::M)));
+        let waiting = c.decision.is_waiting().then(|| column![choices(c, &PLANS, active, |k| k.answer == answer::APPROVE), text_field(c, "Feedback for rejecting", active)].spacing(sp(Sp::M)));
         column![markdown::view(&c.plan, cx.markdown).map(Message::Link)].push(waiting).spacing(sp(Sp::M)).into()
     }
-    fn valid_default(&self, d: &Decision) -> bool { matches!(d.default.as_slice(), [a] if PlanChoice::from_answer(a).is_some_and(|c| c != PlanChoice::Edit)) }
+    fn default_values(&self, d: &Decision) -> Option<Vec<String>> {
+        matches!(d.default.as_slice(), [a] if find(&PLANS, a).is_some_and(|c| c.answer != answer::EDIT)).then(|| d.default.clone())
+    }
     fn outcome(&self, first: &str) -> Tone {
-        match PlanChoice::from_answer(first) {
-            Some(PlanChoice::Reject) => Tone::Danger,
+        match find(&PLANS, first) {
+            Some(c) if c.answer == answer::REJECT => Tone::Danger,
             Some(_) => Tone::Ok,
             None => Tone::Normal,
         }
     }
     fn policy(&self, _: &Decision, configured: &str) -> Option<(String, bool)> {
-        PlanChoice::from_answer(configured).filter(|c| *c != PlanChoice::Edit).map(|c| (configured.to_owned(), c == PlanChoice::Reject))
+        find(&PLANS, configured).filter(|c| c.answer != answer::EDIT).map(|c| (configured.to_owned(), c.answer == answer::REJECT))
     }
-    fn presets(&self) -> Vec<(&'static str, &'static str)> { [PlanChoice::Reject, PlanChoice::Approve].map(|c| (c.answer(), c.label())).to_vec() }
+    fn presets(&self) -> Vec<(&'static str, &'static str)> { [PLANS[2], PLANS[0]].map(|c| (c.answer, c.label)).to_vec() }
 }
 
 /// Form answer that submits the defaults the form declares.
-pub(crate) const FORM_DEFAULTS: &str = "{}";
+const FORM_DEFAULTS: &str = "{}";
 
 struct FormCard;
 impl CardKind for FormCard {
@@ -411,7 +521,7 @@ impl CardKind for FormCard {
     fn choose(&self, _: &mut Card, _: usize) -> Option<Reply> { None }
     fn confirm(&self, c: &mut Card) -> Option<Reply> {
         match &mut c.form {
-            Some(Ok(form)) => Reply::one(form.submit()?, None),
+            Some(Ok(form)) => reply(form.submit()?, None),
             _ => None,
         }
     }
@@ -420,17 +530,19 @@ impl CardKind for FormCard {
     fn body<'a>(&self, c: &'a Card, active: bool, _: &CardCtx) -> Element<'a, Message> {
         let d = &c.decision;
         let mut body = column![].push((!d.body.is_empty()).then(|| text(&d.body).size(ts(T::Body)))).spacing(sp(Sp::M));
-        let skip = action("Skip", on(c, active, Message::Skip), false, false);
+        let skip = action("Skip", on(c, active, Message::Skip), false);
         let problem = match &c.form {
             _ if !d.is_waiting() => return body.into(),
-            Some(Ok(form)) => return body.push(form_view(d.id, form, active)).push(row![action("Submit", on(c, active, Message::Submit), true, false), skip].spacing(sp(Sp::S))).into(),
+            Some(Ok(form)) => return body.push(form_view(d.id, form, active)).push(row![action("Submit", on(c, active, Message::Submit), true), skip].spacing(sp(Sp::S))).into(),
             Some(Err(error)) => format!("This form can't be shown: {error}"),
             None => "This form declares no fields".to_owned(),
         };
         body = body.push(text(problem).size(ts(T::Label)).style(kit::text(Tone::Danger)));
         body.push(skip).into()
     }
-    fn valid_default(&self, d: &Decision) -> bool { matches!(d.default.as_slice(), [json] if serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v.is_object())) }
+    fn default_values(&self, d: &Decision) -> Option<Vec<String>> {
+        matches!(d.default.as_slice(), [json] if serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v.is_object())).then(|| d.default.clone())
+    }
     /// The form's declared defaults with the configured object's values over them.
     fn policy(&self, d: &Decision, configured: &str) -> Option<(String, bool)> {
         let Ok(serde_json::Value::Object(overrides)) = serde_json::from_str(configured) else { return None };
@@ -474,7 +586,7 @@ fn form_view<'a>(id: NodeId, form: &'a Form, active: bool) -> Element<'a, Messag
 /// `body` parsed as a unified diff; `None` when it is no parseable diff with lines.
 fn parse_diff(body: &str) -> Option<Vec<FileDiff>> { parse_unified(body).ok().filter(|f| !f.is_empty() && f.iter().any(|f| !f.lines().is_empty())) }
 
-/// A compact view of a parsed diff: each file's path, then its lines on a well with added and removed lines tinted.
+/// Each file's path, then its lines on a well with added and removed lines tinted.
 fn diff_view(files: &[FileDiff], full: bool) -> Element<'_, Message> {
     let limit = if full { usize::MAX } else { PREVIEW_LINES };
     let lines = files.iter().flat_map(|file| {

@@ -9,11 +9,11 @@ use loa_contracts::surface::{Encoding, StreamInfo};
 use loa_surfaces::SurfaceHub;
 use loa_surfaces::proto::video::{LiveVideo, stream_info};
 
-use super::{Message, State, launcher::section};
+use super::{Message, State, section};
 use crate::area::Ctx;
 use crate::kit::icons::Icon;
 use crate::kit::theme::{SpaceRole as Sp, sp};
-use crate::surface::decode::encoding_name;
+use crate::surface::pixel::encoding_name;
 use crate::surface::theme;
 
 /// Live video encoding for viewers across the network; tabs in this app always get the source frames.

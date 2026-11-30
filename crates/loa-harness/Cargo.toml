@@ -10,7 +10,9 @@ default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
 omp = ["dep:base64"]
 claude = ["dep:base64", "dep:uuid"]
 codex = []
-opencode = ["dep:reqwest"]
+opencode = ["http"]
+# The engine's HTTP+SSE wire.
+http = ["dep:reqwest"]
 acp = []
 omp2 = ["dep:base64"]
 # Test helpers: FakeProcess, WatchSink, round_trip and ScriptedAdapter.

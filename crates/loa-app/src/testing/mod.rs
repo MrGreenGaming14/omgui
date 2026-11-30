@@ -1,14 +1,15 @@
 //! The app driven headless for tests: [`TestApp`] runs tasks and the app's real subscriptions on a
-//! tokio runtime over [`FakeHarness`] sessions; [`TwoNodes`] are two apps whose nodes talk over loopback.
+//! tokio runtime over [`FakeHarness`] sessions.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::Task;
 use iced::futures::channel::mpsc;
 use iced::futures::{FutureExt, StreamExt};
-use iced::keyboard::{Key, Modifiers};
+use iced::keyboard::key::{NativeCode, Physical};
+use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::text_editor::{Action, Edit};
+use iced::{Element, Size, Task};
 use iced_futures::subscription::{Tracker, into_recipes};
 use iced_runtime::Action as RuntimeAction;
 use loa_contracts::harness::Adapter;
@@ -44,6 +45,19 @@ case "$2" in
 esac
 "#;
 
+/// A key press of `key` with `modifiers`.
+pub(crate) fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
+    let physical_key = Physical::Unidentified(NativeCode::Unidentified);
+    keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key, location: keyboard::Location::Standard, modifiers, repeat: false, text: None }
+}
+
+/// The messages produced by clicking the widget labelled `label` in `view`.
+pub(crate) fn click_label<'a, M>(view: impl Into<Element<'a, M>>, label: &str) -> Vec<M> {
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), view);
+    ui.click(label).unwrap_or_else(|e| panic!("no `{label}` to click: {e:?}"));
+    ui.into_messages().collect()
+}
+
 pub(crate) struct TestApp {
     pub app: App,
     pub harness: FakeHarness,
@@ -54,20 +68,16 @@ pub(crate) struct TestApp {
 }
 
 impl TestApp {
-    /// An app on harness `fake`, taking host tools and MCP servers, in a fresh home, on its own runtime.
+    /// An app on harness `fake`, taking host tools and MCP servers.
     pub fn new() -> Self {
         let capabilities = loa_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
         Self::with(FakeHarness::new("fake").capabilities(capabilities))
     }
 
+    /// An app on `harness` in a fresh home, on its own runtime.
     pub fn with(harness: FakeHarness) -> Self {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        Self::on(Arc::new(runtime), harness, "testhost", |_| {})
-    }
-
-    /// An app on `runtime` whose central config `setup` edits first.
-    pub fn on(runtime: Arc<Runtime>, harness: FakeHarness, name: &str, setup: impl FnOnce(&mut loa_settings::app::Config)) -> Self {
-        Self::open(runtime, harness, name, tempfile::tempdir().expect("a temp dir"), setup)
+        Self::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"))
     }
 
     /// The app started again over the same home, as after a restart.
@@ -80,16 +90,15 @@ impl TestApp {
             drop((app, tracker));
         }
         runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
-        Self::open(runtime, harness, &name, dir, |_| {})
+        Self::open(runtime, harness, &name, dir)
     }
 
-    fn open(runtime: Arc<Runtime>, harness: FakeHarness, name: &str, dir: TempDir, setup: impl FnOnce(&mut loa_settings::app::Config)) -> Self {
+    fn open(runtime: Arc<Runtime>, harness: FakeHarness, name: &str, dir: TempDir) -> Self {
         let dirs = Dirs::new(dir.path().join("loa"));
         let config = loa_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
         settings.network.discovery.mdns = false;
         settings.network.discovery.tailscale = false;
-        setup(&mut settings);
         config.save(&settings).expect("config saved");
         let mut harnesses = Harnesses::default();
         let id = harness.harness();
@@ -118,33 +127,23 @@ impl TestApp {
         let (app, startup) = App::build(services, parts);
         drop((startup, entered));
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        test.list_recents();
+        // Recents list the stored sessions, as the journal scan `App::build` starts does once it finishes.
+        let (summaries, problems, empty) = crate::runtime::session::recents(test.app.ctx.runtime.library());
+        test.send(Message::Recents { summaries, problems, empty });
         test
-    }
-
-    /// Lists the stored sessions in Recents, as the journal scan `App::build` starts does once it finishes.
-    pub fn list_recents(&mut self) {
-        let (summaries, problems, empty) = crate::runtime::session::recents(self.app.ctx.runtime.library());
-        self.send(Message::Recents { summaries, problems, empty });
     }
 
     pub fn area<A: Member>(&self) -> &A { self.app.areas.get::<A>() }
 
     pub fn area_mut<A: Member>(&mut self) -> &mut A { self.app.areas.get_mut::<A>() }
 
-    /// The saved resets the Usage window spent, one per line.
-    pub fn resets_spent(&self) -> String { std::fs::read_to_string(self.dir.path().join("omp-usage.spent")).unwrap_or_default() }
-
     /// Updates the app with `message` and runs the task it returns.
     pub fn send(&mut self, message: Message) {
-        let task = self.update(message);
+        let task = {
+            let _entered = self.runtime.enter();
+            self.app.update(message)
+        };
         self.run(task);
-    }
-
-    /// Updates the app with `message` and returns its task unrun, so the test acts before it completes.
-    pub fn update(&mut self, message: Message) -> Task<Message> {
-        let _entered = self.runtime.enter();
-        self.app.update(message)
     }
 
     /// Runs `task` as the iced runtime would, feeding every message it produces back through
@@ -173,13 +172,6 @@ impl TestApp {
         self.run(task);
     }
 
-    /// Types `query` in the palette and runs the first match.
-    pub fn palette(&mut self, query: &str) {
-        for message in [palette::Message::Open, palette::Message::QueryChanged(query.to_owned()), palette::Message::Submit] {
-            self.send(Message::Palette(message));
-        }
-    }
-
     /// Types `text` into the composer without sending it.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
@@ -193,21 +185,18 @@ impl TestApp {
         self.send(Message::Composer(composer::Message::Submit));
     }
 
-    pub fn key(&mut self, key: Key, modifiers: Modifiers) {
-        let iced::Event::Keyboard(event) = crate::kit::testkit::key(key, modifiers, None) else { unreachable!("a key event") };
-        self.send(Message::Keyboard(event));
-    }
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Keyboard(key_event(key, modifiers))) }
 
     /// Clicks the button labelled `label` in the app's view.
     pub fn click(&mut self, label: &str) {
-        let messages = crate::kit::testkit::click_label(self.app.view(), label);
+        let messages = click_label(self.app.view(), label);
         assert!(!messages.is_empty(), "nothing labelled {label} to click");
         messages.into_iter().for_each(|message| self.send(message));
     }
 
     /// Delivers what the app's subscriptions produced so far: new subscriptions start, dropped
     /// ones are cancelled, as in iced.
-    pub fn pump_feeds(&mut self) {
+    fn pump_feeds(&mut self) {
         let _entered = self.runtime.enter();
         let futures = self.tracker.update(into_recipes(self.app.subscription()).into_iter(), self.feed.0.clone());
         for future in futures {
@@ -243,39 +232,6 @@ impl TestApp {
     pub fn active(&self) -> Option<&str> { self.app.ctx.runtime.sessions().active_id().map(|id| id.as_str()) }
 
     pub fn notice(&self) -> &str { self.app.ctx.notice().unwrap_or_default() }
-
-    /// The titles of the palette's rows.
-    pub fn palette_titles(&mut self) -> Vec<String> {
-        self.send(Message::Palette(palette::Message::Open));
-        let titles = self.app.palette.commands().iter().map(|command| command.title.clone()).collect();
-        self.send(Message::Palette(palette::Message::Close));
-        titles
-    }
-}
-
-/// Two apps on one multi-threaded runtime whose nodes listen on loopback, so both progress while
-/// either is driven.
-pub(crate) struct TwoNodes {
-    pub owner: TestApp,
-    pub guest: TestApp,
-}
-
-impl TwoNodes {
-    pub fn new() -> Self {
-        let runtime = Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime"));
-        let open = |name: &str| {
-            let mut test = TestApp::on(Arc::clone(&runtime), FakeHarness::new("omp"), name, |_| {});
-            // `[network] port` can't be 0: the node opens again on a free port.
-            let mut network = test.app.ctx.services.storage.config.load().expect("the config").network;
-            network.port = 0;
-            let config = crate::areas::peers::node_config(&test.app.ctx, &network);
-            let (peers, start) = crate::areas::peers::State::with_config(&mut test.app.ctx, config);
-            *test.area_mut::<crate::areas::peers::State>() = peers;
-            test.run(start.map(Message::area));
-            test
-        };
-        Self { owner: open("owner"), guest: open("guest-node") }
-    }
 }
 
 /// Links clicked in tests open nothing.

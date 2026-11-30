@@ -130,12 +130,6 @@ pub enum Message { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), 
 impl State {
     pub fn agents() -> Self { Self { kind: PaneKind::Agents, ..Self::default() } }
     pub fn background_jobs() -> Self { Self { kind: PaneKind::Jobs, ..Self::default() } }
-    pub fn from_dom(dom: &Dom) -> Self { Self::from_dom_kind(dom, PaneKind::Agents) }
-    pub fn from_dom_kind(dom: &Dom, kind: PaneKind) -> Self {
-        let mut s = Self { kind, ..Self::default() };
-        s.reset(dom);
-        s
-    }
     /// Rebuilds from `dom`, keeping rows that were expanded.
     pub fn reset(&mut self, dom: &Dom) {
         let expanded: HashSet<NodeId> = self.jobs.values().filter(|j| j.expanded).map(|j| j.node).collect();
@@ -196,7 +190,6 @@ impl State {
         (Task::none(), event)
     }
     pub fn jobs(&self) -> impl Iterator<Item = &Job> { self.jobs.values() }
-    pub fn job(&self, node: NodeId) -> Option<&Job> { self.jobs.get(&node) }
     /// A `wait` call blocks on the running jobs.
     pub fn waiting(&self) -> bool { !self.waits.is_empty() }
     pub fn is_awaited(&self, node: NodeId) -> bool { self.waiting() && self.jobs.get(&node).is_some_and(Job::running) }
@@ -280,58 +273,43 @@ mod tests {
     use super::*;
     use loa_core::{Draft, Value};
 
-    fn commit(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
+    fn apply(dom: &mut Dom, panes: [&mut State; 2], draft: Draft) -> NodeId {
         let patch = dom.commit(draft, 0).unwrap();
-        state.apply(dom, &patch);
+        panes.into_iter().for_each(|pane| pane.apply(dom, &patch));
         patch.node
     }
-    #[test]
-    fn patches_track_output_waits_and_events() {
-        let (mut dom, mut state) = (Dom::new(), State::background_jobs());
-        let attrs = [(attr::ID, Value::from("s1")), (attr::HARNESS, "omp".into()), (attr::NODE, "key".into()), (attr::CREATED, 0_i64.into())];
-        let session = commit(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""));
-        let turn = commit(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, [(attr::STATUS, Value::from("running"))], ""));
-        let shell = [(attr::KIND, Value::from(JobKind::Shell)), (attr::COMMAND, "cargo build".into()), (attr::STARTED, 1_000_i64.into())];
-        let a = commit(&mut dom, &mut state, Draft::insert(turn, ElementKind::Job, shell, ""));
-        for (chunk, last) in [("ab", "ab"), ("c\nde", "de"), ("f\n", "def"), ("  \n\n", "def")] {
-            commit(&mut dom, &mut state, Draft::append(a, chunk));
-            assert_eq!(state.job(a).unwrap().last_line(), last);
-        }
-        let _ = state.update(Message::Tick(66_000));
-        let wait = commit(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, Value::from(WAIT_TOOL)), (attr::STATUS, "pending".into())], ""));
-        assert_eq!((state.job(a).unwrap().label(), state.elapsed_ms(a), state.is_awaited(a)), ("cargo build", Some(65_000), true));
-        assert_eq!(state.update(Message::Cancel(a)).1, Some(AgentsIntent::Cancel { node: a, id: None }));
-        commit(&mut dom, &mut state, Draft::set(wait, attr::STATUS, CallStatus::Done));
-        commit(&mut dom, &mut state, Draft::set(a, attr::STATUS, JobStatus::Done));
-        assert_eq!((state.waiting(), state.update(Message::Cancel(a)).1, state.update(Message::Open(a)).1), (false, None, None));
-        assert!(state.jobs().eq(State::from_dom_kind(&dom, PaneKind::Jobs).jobs()), "incremental equals a fresh scan");
-    }
 
     #[test]
-    fn agents_and_jobs_split_by_kind_and_emit_open_or_transcript() {
+    fn panes_split_jobs_by_kind_and_track_output_waits_and_events() {
         let (mut dom, mut agents, mut jobs) = (Dom::new(), State::agents(), State::background_jobs());
-        let attrs = [(attr::ID, Value::from("s1")), (attr::HARNESS, "omp".into()), (attr::NODE, "key".into()), (attr::CREATED, 0_i64.into())];
-        let session = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), 0).unwrap().node;
-        let turn = dom.commit(Draft::insert(session, ElementKind::Turn, [(attr::STATUS, Value::from("running"))], ""), 0).unwrap().node;
-        let mut apply_both = |draft: Draft| {
-            let patch = dom.commit(draft, 0).unwrap();
-            agents.apply(&dom, &patch);
-            jobs.apply(&dom, &patch);
-            patch.node
-        };
-        let shell = apply_both(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::COMMAND, "cargo test".into())], ""));
-        let alpha = apply_both(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Subagent)), (attr::ID, "a1".into()), (attr::TITLE, "Alpha".into())], ""));
-        let beta = apply_both(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Subagent)), (attr::ID, "b1".into()), (attr::TITLE, "Beta".into()), (attr::SESSION, "/tmp/b1.jsonl".into())], ""));
-
+        macro_rules! commit { ($draft:expr) => { apply(&mut dom, [&mut agents, &mut jobs], $draft) } }
+        let session = commit!(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s1")), (attr::HARNESS, "omp".into()), (attr::NODE, "key".into()), (attr::CREATED, 0_i64.into())], ""));
+        let turn = commit!(Draft::insert(session, ElementKind::Turn, [(attr::STATUS, Value::from("running"))], ""));
+        let shell = commit!(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::COMMAND, "cargo build".into()), (attr::STARTED, 1_000_i64.into())], ""));
+        let alpha = commit!(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Subagent)), (attr::ID, "a1".into()), (attr::TITLE, "Alpha".into())], ""));
+        let beta = commit!(Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Subagent)), (attr::ID, "b1".into()), (attr::TITLE, "Beta".into()), (attr::SESSION, "/tmp/b1.jsonl".into())], ""));
+        for (chunk, last) in [("ab", "ab"), ("c\nde", "de"), ("f\n", "def"), ("  \n\n", "def")] {
+            commit!(Draft::append(shell, chunk));
+            assert_eq!(jobs.jobs.get(&shell).unwrap().last_line(), last);
+        }
+        let wait = commit!(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, Value::from(WAIT_TOOL)), (attr::STATUS, "pending".into())], ""));
+        let _ = jobs.update(Message::Tick(66_000));
+        assert_eq!((jobs.elapsed_ms(shell), jobs.is_awaited(shell)), (Some(65_000), true));
         assert_eq!(agents.jobs().map(|j| j.node()).collect::<Vec<_>>(), [alpha, beta]);
-        assert_eq!(jobs.jobs().map(|j| j.node()).collect::<Vec<_>>(), [shell]);
-        assert_eq!(agents.update(Message::Open(alpha)).1, Some(AgentsIntent::OpenSubagent("a1".into())));
-        assert_eq!(agents.update(Message::Detach(alpha)).1, None);
-        assert_eq!(agents.update(Message::Detach(beta)).1, Some(AgentsIntent::DetachTranscript("/tmp/b1.jsonl".into())));
-        assert_eq!(crate::kit::testkit::click_label(agents.view(), "Alpha").len(), 1);
-        assert!(iced_test::simulator(agents.view()).find("Transcript").is_ok());
-        assert!(iced_test::simulator(agents.view()).find("cargo test").is_err());
-        assert!(iced_test::simulator(jobs.view()).find("Alpha").is_err());
-        assert!(iced_test::simulator(jobs.view()).find("cargo test").is_ok());
+        let events = [
+            (jobs.update(Message::Cancel(shell)).1, Some(AgentsIntent::Cancel { node: shell, id: None })),
+            (agents.update(Message::Open(alpha)).1, Some(AgentsIntent::OpenSubagent("a1".into()))),
+            (agents.update(Message::Detach(alpha)).1, None),
+            (agents.update(Message::Detach(beta)).1, Some(AgentsIntent::DetachTranscript("/tmp/b1.jsonl".into()))),
+        ];
+        for (got, want) in events { assert_eq!(got, want) }
+        assert_eq!(crate::testing::click_label(agents.view(), "Alpha").len(), 1);
+        assert!(iced_test::simulator(agents.view()).find("Transcript").is_ok() && iced_test::simulator(agents.view()).find("cargo build").is_err());
+        commit!(Draft::set(wait, attr::STATUS, CallStatus::Done));
+        commit!(Draft::set(shell, attr::STATUS, JobStatus::Done));
+        assert_eq!((jobs.waiting(), jobs.update(Message::Cancel(shell)).1), (false, None));
+        let mut fresh = State::background_jobs();
+        fresh.reset(&dom);
+        assert!(jobs.jobs().eq(fresh.jobs()), "incremental equals a fresh scan");
     }
 }

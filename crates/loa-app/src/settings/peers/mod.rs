@@ -11,6 +11,7 @@ use iced::{Alignment, Element, Fill};
 use loa_p2p::{Availability, DiscoverySource, Endpoint, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
 use loa_trust::{Action, GrantId, Resource, Scope};
 use loa_util::error::{Context, Errc, Error, Result, fail};
+use loa_util::time::ago;
 
 loa_util::str_enum! {
     #[derive(Default)]
@@ -64,8 +65,9 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    fn name(&self, key: NodeId) -> Option<&str> { self.peers.iter().find(|p| p.key == key).and_then(|p| p.name.as_deref()).filter(|s| !s.is_empty()) }
-    pub fn peer_name(&self, key: NodeId) -> String { self.name(key).map_or_else(|| key.fmt_short().to_string(), str::to_owned) }
+    pub fn peer_name(&self, key: NodeId) -> String {
+        self.peers.iter().find(|p| p.key == key).and_then(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| key.fmt_short().to_string())
+    }
     fn online(&self, key: NodeId) -> bool { self.peers.iter().any(|p| p.key == key && p.online) }
     fn given(&self, id: &GrantId) -> bool { self.grants.iter().any(|g| &g.id == id && g.direction == GrantDirection::Given) }
 
@@ -97,10 +99,10 @@ impl Snapshot {
             let mut end = match g.until_ms.or(g.expires_ms) {
                 None => "no end date".into(),
                 Some(at) if at <= self.now => "expired".into(),
-                Some(at) => format!("expires in {}", duration(at - self.now, true)),
+                Some(at) => format!("expires in {}", remaining(at - self.now)),
             };
             match g.renews_at_ms {
-                Some(at) if at > self.now => end.push_str(&format!("; renews in {}", duration(at - self.now, true))),
+                Some(at) if at > self.now => end.push_str(&format!("; renews in {}", remaining(at - self.now))),
                 Some(_) => end.push_str("; renewal due"),
                 None => {}
             }
@@ -334,7 +336,7 @@ impl Panel {
         let relation = match version(v).zip(local).map(|(a, b)| a.cmp(&b)) {
             Some(Ordering::Less) => "behind", Some(Ordering::Equal) => "current", Some(Ordering::Greater) => "ahead", None => "version unknown",
         };
-        let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| format!("{} ago", duration(self.data.now - at, false))) };
+        let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| ago(self.data.now, at)) };
         let (transport, protocol) = match peer { Contact::Saved(p) => (p.transport, p.shared_protocol), Contact::Nearby(_) => (None, None) };
         let transport = match transport { Some(TransportKind::Quic) => "direct", Some(TransportKind::Relay) => "relay", Some(TransportKind::Tcp) => "TCP fallback", None => "disconnected" };
         let protocol = match protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" };
@@ -443,15 +445,13 @@ impl<'a> Contact<'a> {
     }
 }
 
-fn version(v: &str) -> Option<(u64, u64, u64)> {
-    let mut n = v.trim_start_matches('v').split(['.', '-', '+']).map(str::parse);
-    Some((n.next()?.ok()?, n.next()?.ok()?, n.next()?.ok()?))
-}
+fn version(v: &str) -> Option<semver::Version> { semver::Version::parse(v.trim_start_matches('v')).ok() }
 
-fn duration(ms: i64, up: bool) -> String {
+/// `ms` rounded up in its largest unit: "45s", "3m", "5h", "2d".
+fn remaining(ms: i64) -> String {
     let n = u64::try_from(ms / 1000).unwrap_or(0);
     let (unit, name) = match n { 0..60 => (1, "s"), 60..3600 => (60, "m"), 3600..86400 => (3600, "h"), _ => (86400, "d") };
-    format!("{}{name}", if up { n.div_ceil(unit) } else { n / unit })
+    format!("{}{name}", n.div_ceil(unit))
 }
 
 fn caption<'a>(s: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> { label(s, T::Caption, Tone::Muted) }

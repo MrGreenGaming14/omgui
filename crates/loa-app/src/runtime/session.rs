@@ -12,6 +12,7 @@ use loa_core::{DecisionStatus, Dom, ElementKind, NodeId, Op, Patch, TurnStatus, 
 use loa_session::library::{Library, Live};
 
 use crate::runtime::feed::Source;
+use crate::runtime::lifecycle::RuntimeEvent;
 
 /// How long a feed gathers events: one frame, so a streamed burst reaches the app as one update.
 const FRAME: Duration = Duration::from_millis(16);
@@ -111,37 +112,35 @@ pub struct Session {
     summary: Option<SessionSummary>,
     /// The running harness; `None` until started or resumed.
     harness: Option<Arc<dyn HarnessSession>>,
-    busy: bool,
+    /// A turn runs or waits, or a prompt was sent and its turn hasn't started.
+    pub(super) busy: bool,
 }
 
 impl Session {
     fn new(id: SessionId, live: Live, dom: Dom) -> Self {
-        let busy = dom_busy(&dom);
-        let summary = SessionSummary::from_dom(&dom, false);
-        Self { id, writer: live.writer, dom, summary, harness: None, busy }
+        let mut session = Self { id, writer: live.writer, dom: Dom::new(), summary: None, harness: None, busy: false };
+        session.reload(dom);
+        session
     }
 
     pub fn id(&self) -> &SessionId { &self.id }
     /// The session as the UI last saw it.
     pub fn dom(&self) -> &Dom { &self.dom }
-    /// The session's single writer: the `PatchSink` adapters write through.
+    /// The session's single writer, which harnesses write through.
     pub fn writer(&self) -> &Arc<SessionWriter> { &self.writer }
     pub fn harness(&self) -> Option<&Arc<dyn HarnessSession>> { self.harness.as_ref() }
     /// Id of the harness the session runs on: the running one, else the `harness` attribute of its `<session>`.
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|harness| harness.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
-    /// A turn runs or waits, or a prompt was sent and its turn hasn't started.
     pub fn is_busy(&self) -> bool { self.busy }
     pub fn has_turns(&self) -> bool { dom_turns(&self.dom).next().is_some() }
     /// The sidebar entry of the session, kept in step with the DOM.
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
-    /// Replaces the copy with `dom` and reads what depends on it again.
+
     fn reload(&mut self, dom: Dom) {
         self.dom = dom;
         self.busy = dom_busy(&self.dom);
         self.summary = SessionSummary::from_dom(&self.dom, false);
     }
-
-    pub fn set_busy(&mut self, busy: bool) { self.busy = busy }
 
     /// Attaches the harness that now drives the session and catches the DOM up with what it wrote while starting.
     pub fn attach(&mut self, harness: Arc<dyn HarnessSession>) {
@@ -151,7 +150,8 @@ impl Session {
 
     /// Takes the running harness off the session; the next send resumes it on a fresh harness.
     pub fn detach(&mut self) -> Option<Arc<dyn HarnessSession>> { self.harness.take() }
-    /// Applies one feed event.
+
+    /// Applies one feed event; the patch it applied, if any.
     fn apply(&mut self, event: Event) -> loa_util::error::Result<Option<Arc<Patch>>> {
         let seq = self.dom.seq();
         match event {
@@ -166,8 +166,7 @@ impl Session {
                 self.dom.apply(&patch)?;
                 // The other merged patches carry no text of their own.
                 for seq in appends.first_seq + 1..=appends.last_seq {
-                    let empty = Patch { seq, node: patch.node, ts: patch.ts, op: Op::Append { text: String::new() } };
-                    self.dom.apply(&empty)?;
+                    self.dom.apply(&Patch { seq, node: patch.node, ts: patch.ts, op: Op::Append { text: String::new() } })?;
                 }
                 Ok(Some(Arc::new(patch)))
             }
@@ -176,26 +175,13 @@ impl Session {
     }
 }
 
-/// What [`Sessions::sync`] and [`Sessions::apply`] did.
-pub enum Change {
-    None,
-    Loaded,
-    Patch {
-        patch: Arc<Patch>,
-        derived: Option<SessionEvent>,
-        /// The session's sidebar entry changed.
-        summary_changed: bool,
-        /// The patch changed a turn's status, so the busy flag may have changed.
-        turn_changed: bool,
-    },
-}
-
 /// The open sessions, the active one and the harness new ones start on.
 #[derive(Default)]
 pub struct Sessions {
     open: HashMap<SessionId, Session>,
     active: Option<SessionId>,
-    starting: Option<SessionId>,
+    /// The session whose harness is starting or resuming.
+    pub(super) starting: Option<SessionId>,
     /// Harness new sessions start on.
     pub harness: Option<String>,
 }
@@ -205,23 +191,16 @@ impl Sessions {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Session> { self.open.get_mut(id) }
     /// The session the chat shows.
     pub fn active(&self) -> Option<&Session> { self.open.get(self.active.as_ref()?) }
-    pub fn active_mut(&mut self) -> Option<&mut Session> { self.open.get_mut(self.active.as_ref()?) }
+    pub(super) fn active_mut(&mut self) -> Option<&mut Session> { self.open.get_mut(self.active.as_ref()?) }
     pub fn active_id(&self) -> Option<&SessionId> { self.active.as_ref() }
     pub fn is_active(&self, id: &str) -> bool { self.active.as_ref().is_some_and(|active| active.as_str() == id) }
-    /// The session whose harness is starting or resuming.
     pub fn starting(&self) -> Option<&SessionId> { self.starting.as_ref() }
     /// Every open session, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = &Session> { self.open.values() }
-    pub fn set_active(&mut self, id: Option<SessionId>) {
-        self.active = id;
-    }
-
-    pub fn set_starting(&mut self, id: Option<SessionId>) {
-        self.starting = id;
-    }
+    pub(super) fn set_active(&mut self, id: Option<SessionId>) { self.active = id }
 
     /// Creates a new session's journal in `library` and its writer.
-    pub fn create(&mut self, library: &Library) -> Result<(SessionId, Arc<SessionWriter>), String> {
+    pub(super) fn create(&mut self, library: &Library) -> Result<(SessionId, Arc<SessionWriter>), String> {
         let id = new_session_id();
         let live = library.create(&id).map_err(|error| format!("Can't create session {id}: {error}"))?;
         let writer = Arc::clone(&live.writer);
@@ -231,7 +210,7 @@ impl Sessions {
     }
 
     /// Opens a session from its journal in `library` unless it is open already.
-    pub fn load(&mut self, library: &Library, id: &str) -> Result<(), String> {
+    pub(super) fn load(&mut self, library: &Library, id: &str) -> Result<(), String> {
         if self.open.contains_key(id) {
             return Ok(());
         }
@@ -243,7 +222,7 @@ impl Sessions {
     }
 
     /// Closes a session's writer and releases its journal in `library`, deleting the journal too when `delete` is set.
-    pub fn close(&mut self, library: &Library, id: &str, delete: bool) -> (Option<Session>, Option<String>) {
+    pub(super) fn close(&mut self, library: &Library, id: &str, delete: bool) -> (Option<Session>, Option<String>) {
         let session = self.open.remove(id);
         if self.is_active(id) {
             self.active = None;
@@ -255,55 +234,57 @@ impl Sessions {
         (session, closed.err().map(|error| format!("Can't close session {id}: {error}")))
     }
 
-    /// Replaces the runtime's copy with the writer's DOM when that is newer.
-    pub fn sync(&mut self, id: &str, dom: Arc<Dom>) -> Change {
-        let Some(session) = self.open.get_mut(id) else { return Change::None };
-        if dom.seq() == session.dom.seq() {
-            return Change::None;
-        }
+    /// Takes the writer's `dom` when it is newer than the runtime's copy.
+    pub(super) fn sync(&mut self, id: &SessionId, dom: Arc<Dom>, out: &mut Vec<RuntimeEvent>) {
+        let Some(session) = self.open.get_mut(id.as_str()).filter(|session| session.dom.seq() != dom.seq()) else { return };
         session.reload(Arc::unwrap_or_clone(dom));
-        Change::Loaded
+        out.push(RuntimeEvent::Session(SessionEvent::Loaded(id.clone())));
     }
 
-    /// Applies one event from a session's feed to the runtime's copy.
-    pub fn apply(&mut self, id: &str, event: Event) -> Change {
-        let Some(session) = self.open.get_mut(id) else { return Change::None };
-        match session.apply(event) {
-            Ok(None) => Change::None,
-            Ok(Some(patch)) => {
-                let turn_changed = touches_turn_status(&session.dom, &patch);
-                if turn_changed {
-                    session.busy = dom_busy(&session.dom);
-                }
-                let summary_changed = match session.summary.as_mut() {
-                    Some(summary) => summary.apply(&session.dom, &patch),
-                    None => {
-                        session.summary = SessionSummary::from_dom(&session.dom, false);
-                        session.summary.is_some()
-                    }
-                };
-                let derived = derive(&session.id, &session.dom, &patch);
-                Change::Patch { patch, derived, summary_changed, turn_changed }
-            }
+    /// Applies one feed event to the runtime's copy: the sidebar entry and status follow first, then the patch, then the event it stands for.
+    pub(super) fn apply(&mut self, id: &SessionId, event: Event, out: &mut Vec<RuntimeEvent>) {
+        let Some(session) = self.open.get_mut(id.as_str()) else { return };
+        let patch = match session.apply(event) {
+            Ok(Some(patch)) => patch,
+            Ok(None) => return,
             Err(_) => {
                 // The copy fell out of step: take the writer's DOM.
                 session.reload(session.writer.with_dom(Dom::clone));
-                Change::Loaded
+                return out.push(RuntimeEvent::Session(SessionEvent::Loaded(id.clone())));
             }
+        };
+        let dom = &session.dom;
+        let turn_changed = match &patch.op {
+            Op::Insert { kind, .. } => *kind == ElementKind::Turn,
+            Op::Set { name, .. } => name == attr::STATUS && dom.get(patch.node).is_some_and(|node| node.kind == ElementKind::Turn),
+            Op::Remove => true,
+            Op::Append { .. } => false,
+        };
+        let summary_changed = match session.summary.as_mut() {
+            Some(summary) => summary.apply(dom, &patch),
+            None => {
+                session.summary = SessionSummary::from_dom(dom, false);
+                session.summary.is_some()
+            }
+        };
+        if summary_changed {
+            out.push(RuntimeEvent::SummaryChanged(id.clone()));
         }
+        if turn_changed {
+            session.busy = dom_busy(&session.dom);
+            out.push(RuntimeEvent::StatusChanged(id.clone()));
+        }
+        let derived = derive(id, &session.dom, &patch);
+        out.push(RuntimeEvent::Session(SessionEvent::Patch(id.clone(), patch)));
+        out.extend(derived.map(RuntimeEvent::Session));
     }
 }
 
-/// The session holds turns, or continues another session.
-fn keeps_history(dom: &Dom) -> bool {
-    dom_turns(dom).next().is_some() || dom.root().is_some_and(|root| root.attr(attr::PARENT_SESSION).is_some())
-}
-
-/// Lists the library's sessions for Recents, newest first, with titles from their DOMs.
+/// Lists the library's sessions for Recents, newest first: their summaries, read problems, and the ids of empty sessions.
 pub fn recents(library: &Library) -> (Vec<SessionSummary>, Vec<String>, Vec<String>) {
-    let mut summaries = Vec::new();
-    let mut problems = Vec::new();
-    let mut empty = Vec::new();
+    let (mut summaries, mut problems, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+    // A session keeps history when it holds turns or continues another session.
+    let keeps_history = |dom: &Dom| dom_turns(dom).next().is_some() || dom.root().is_some_and(|root| root.attr(attr::PARENT_SESSION).is_some());
     let listings = match library.store().list() {
         Ok(listings) => listings,
         Err(error) => return (summaries, vec![format!("Can't list sessions: {error}")], empty),
@@ -329,24 +310,11 @@ pub fn recents(library: &Library) -> (Vec<SessionSummary>, Vec<String>, Vec<Stri
 }
 
 /// The `<turn>` children of the session root, oldest first.
-pub fn dom_turns(dom: &Dom) -> impl Iterator<Item = &loa_core::Node> {
-    dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn))
-}
+pub fn dom_turns(dom: &Dom) -> impl Iterator<Item = &loa_core::Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
 
 /// Whether a turn runs or waits.
 fn dom_busy(dom: &Dom) -> bool {
-    dom_turns(dom).any(|turn| {
-        matches!(turn.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting))
-    })
-}
-
-fn touches_turn_status(dom: &Dom, patch: &Patch) -> bool {
-    match &patch.op {
-        Op::Insert { kind, .. } => *kind == ElementKind::Turn,
-        Op::Set { name, .. } => name == attr::STATUS && dom.get(patch.node).is_some_and(|node| node.kind == ElementKind::Turn),
-        Op::Remove => true,
-        Op::Append { .. } => false,
-    }
+    dom_turns(dom).any(|turn| matches!(turn.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting)))
 }
 
 /// The event `patch` (already applied to `dom`) stands for, besides itself.
@@ -357,26 +325,16 @@ fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<SessionEvent>
     match (&patch.op, node.kind) {
         (Op::Insert { .. }, ElementKind::Turn) => Some(SessionEvent::TurnStarted { session, turn: node.id }),
         (Op::Insert { .. }, ElementKind::Compaction) => Some(SessionEvent::Compaction { session, node: node.id }),
-        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => {
-            if let Op::Set { name, .. } = &patch.op
-                && name != attr::STATUS
-            {
-                return None;
-            }
-            match status().and_then(DecisionStatus::parse)? {
-                DecisionStatus::Waiting => Some(SessionEvent::DecisionWaiting { session, decision: node.id }),
-                DecisionStatus::Answered => Some(SessionEvent::DecisionAnswered { session, decision: node.id }),
-                DecisionStatus::Expired | DecisionStatus::Cancelled => None,
-            }
-        }
-        (Op::Set { name, .. }, ElementKind::Turn) if name == attr::STATUS => {
-            match status().and_then(TurnStatus::parse)? {
-                status @ (TurnStatus::Done | TurnStatus::Error | TurnStatus::Cancelled) => {
-                    Some(SessionEvent::TurnEnded { session, turn: node.id, status })
-                }
-                TurnStatus::Running | TurnStatus::Waiting => None,
-            }
-        }
+        (Op::Set { name, .. }, ElementKind::Decision) if name != attr::STATUS => None,
+        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => match status().and_then(DecisionStatus::parse)? {
+            DecisionStatus::Waiting => Some(SessionEvent::DecisionWaiting { session, decision: node.id }),
+            DecisionStatus::Answered => Some(SessionEvent::DecisionAnswered { session, decision: node.id }),
+            DecisionStatus::Expired | DecisionStatus::Cancelled => None,
+        },
+        (Op::Set { name, .. }, ElementKind::Turn) if name == attr::STATUS => match status().and_then(TurnStatus::parse)? {
+            status @ (TurnStatus::Done | TurnStatus::Error | TurnStatus::Cancelled) => Some(SessionEvent::TurnEnded { session, turn: node.id, status }),
+            TurnStatus::Running | TurnStatus::Waiting => None,
+        },
         _ => None,
     }
 }

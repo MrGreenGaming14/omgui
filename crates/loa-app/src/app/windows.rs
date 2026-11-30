@@ -7,7 +7,7 @@ use iced::widget::{column, container, row, rule, scrollable, text};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{NavItem, card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
 use crate::kit::icons::{Icon, tinted};
 use crate::settings::models::Page;
 use loa_settings::app::ThemeRef;
@@ -26,18 +26,17 @@ pub enum ConfigsTab {
     Rules,
 }
 
-impl ConfigsTab {
-    const ALL: [ConfigsTab; 5] = [ConfigsTab::Models, ConfigsTab::Agents, ConfigsTab::Skills, ConfigsTab::Tools, ConfigsTab::Rules];
+/// Configs' sections in nav order: label, group heading and blurb.
+static CONFIGS: [(ConfigsTab, &str, Option<&str>, &str); 5] = [
+    (ConfigsTab::Models, "Model roles", Some("Models"), "Which model and effort each role runs on, and where a role falls back when its model fails."),
+    (ConfigsTab::Agents, "Agents", Some("Delegation"), "Agent definitions omp can delegate to. Each is a Markdown file with front matter."),
+    (ConfigsTab::Skills, "Skills", Some("Delegation"), "Skills load when a task matches their description."),
+    (ConfigsTab::Tools, "Tools & MCP", Some("Behavior"), "Built-in tools, MCP servers and remote hosts the harness may call."),
+    (ConfigsTab::Rules, "Rules", Some("Behavior"), "Instruction files loaded into every session, in this order."),
+];
 
-    fn blurb(self) -> &'static str {
-        match self {
-            ConfigsTab::Models => "Which model and effort each role runs on, and where a role falls back when its model fails.",
-            ConfigsTab::Tools => "Built-in tools, MCP servers and remote hosts the harness may call.",
-            ConfigsTab::Agents => "Agent definitions omp can delegate to. Each is a Markdown file with front matter.",
-            ConfigsTab::Skills => "Skills load when a task matches their description.",
-            ConfigsTab::Rules => "Instruction files loaded into every session, in this order.",
-        }
-    }
+impl ConfigsTab {
+    fn row(self) -> &'static (ConfigsTab, &'static str, Option<&'static str>, &'static str) { CONFIGS.iter().find(|row| row.0 == self).expect("every tab has a row") }
 
     /// Where omp reads this tab's files from.
     fn places(self) -> &'static str {
@@ -46,26 +45,6 @@ impl ConfigsTab {
             ConfigsTab::Skills => ".omp/skills/<name>/SKILL.md or ~/.omp/agent/skills/",
             _ => "RULES.md, AGENTS.md or ~/.omp/agent/RULES.md",
         }
-    }
-}
-
-impl NavItem for ConfigsTab {
-    fn label(self) -> &'static str {
-        match self {
-            ConfigsTab::Models => "Model roles",
-            ConfigsTab::Agents => "Agents",
-            ConfigsTab::Skills => "Skills",
-            ConfigsTab::Tools => "Tools & MCP",
-            ConfigsTab::Rules => "Rules",
-        }
-    }
-
-    fn group(self) -> Option<&'static str> {
-        Some(match self {
-            ConfigsTab::Models => "Models",
-            ConfigsTab::Agents | ConfigsTab::Skills => "Delegation",
-            ConfigsTab::Tools | ConfigsTab::Rules => "Behavior",
-        })
     }
 }
 
@@ -78,20 +57,8 @@ pub enum SettingsTab {
     Updates,
 }
 
-impl SettingsTab {
-    const ALL: [SettingsTab; 4] = [SettingsTab::General, SettingsTab::Peers, SettingsTab::Harnesses, SettingsTab::Updates];
-}
-
-impl NavItem for SettingsTab {
-    fn label(self) -> &'static str {
-        match self {
-            SettingsTab::General => "General",
-            SettingsTab::Peers => "Peers & sharing",
-            SettingsTab::Harnesses => "Harnesses",
-            SettingsTab::Updates => "Updates",
-        }
-    }
-}
+const SETTINGS: [(SettingsTab, &str, Option<&str>); 4] =
+    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None)];
 
 /// A Markdown definition file omp reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,13 +148,13 @@ pub(crate) struct Windows {
 
 #[derive(Debug, Clone)]
 pub enum WindowMessage {
+    OpenUsage,
     OpenConfigs(ConfigsTab),
     PickDoc(usize),
     ToggleDocFull,
     OpenSettings(SettingsTab),
     /// Closes Configs, Settings or Usage.
     CloseOverlay,
-    SetTheme(ThemeRef),
     /// Shows a panel tab in its own window.
     Detach(String),
     /// Brings a detached tab's window forward.
@@ -222,6 +189,10 @@ impl App {
     pub(super) fn window_update(&mut self, message: WindowMessage) -> Task<Message> {
         let windows = &mut self.windows;
         match message {
+            WindowMessage::OpenUsage => {
+                windows.overlay = Some(Overlay::Usage);
+                self.usage.refresh().map(Message::Usage)
+            }
             WindowMessage::OpenConfigs(tab) => {
                 windows.overlay = Some(Overlay::Configs(tab));
                 windows.docs = Docs { files: scan(tab, self.ctx.runtime.cwd(), loa_util::fs::home().as_deref()), selected: 0, full: false };
@@ -257,7 +228,6 @@ impl App {
                 windows.overlay = None;
                 Task::none()
             }
-            WindowMessage::SetTheme(preference) => self.update(Message::Shell(crate::shell::Message::SetTheme(preference))),
             WindowMessage::Detach(tab) => self.detach(Detached::Tab(tab)),
             WindowMessage::Show(tab) => match self.detached_window(&Detached::Tab(tab)) {
                 Some(id) => window::gain_focus(id),
@@ -377,8 +347,10 @@ impl App {
             _ => self.docs_view(tab),
         };
         let close = icon_button(Icon::X, "Close", Some(Message::Window(WindowMessage::CloseOverlay)));
-        let body = column![section_header(tab.label(), [close]), label(tab.blurb(), TextRole::Label, Tone::Muted), container(content).height(Fill)];
-        window_frame(side_nav(None, &ConfigsTab::ALL, tab, |tab| Message::Window(WindowMessage::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into()))
+        let &(_, title, _, blurb) = tab.row();
+        let body = column![section_header(title, [close]), label(blurb, TextRole::Label, Tone::Muted), container(content).height(Fill)];
+        let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
+        window_frame(side_nav(None, &nav, tab, |tab| Message::Window(WindowMessage::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into()))
     }
 
     fn docs_view(&self, tab: ConfigsTab) -> Element<'_, Message> {
@@ -412,8 +384,9 @@ impl App {
             SettingsTab::Updates => self.areas.get::<areas::updater::State>().view_screen(ctx).map_or_else(missing, |view| view.map(Message::area)),
         };
         let close = icon_button(Icon::X, "Close", Some(Message::Window(WindowMessage::CloseOverlay)));
-        let body = column![section_header(tab.label(), [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M));
-        let nav = side_nav(Some("Settings"), &SettingsTab::ALL, tab, |tab| Message::Window(WindowMessage::OpenSettings(tab)), body.into());
+        let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
+        let body = column![section_header(title, [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M));
+        let nav = side_nav(Some("Settings"), &SETTINGS, tab, |tab| Message::Window(WindowMessage::OpenSettings(tab)), body.into());
         window_frame(nav)
     }
 
@@ -421,7 +394,7 @@ impl App {
         let current = self.ctx.shell.appearance().theme.as_str();
         let choices = crate::kit::theme::THEMES.iter().map(|&(id, name, _)| {
             let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
-            text_button(name, kind, Some(Message::Window(WindowMessage::SetTheme(ThemeRef(id.to_owned())))))
+            text_button(name, kind, Some(Message::Shell(crate::shell::Message::SetTheme(ThemeRef(id.to_owned())))))
         });
         let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
         let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
@@ -435,22 +408,15 @@ mod tests {
 
     #[test]
     fn scan_lists_project_files_before_global_ones() {
-        let project = tempfile::tempdir().expect("project");
-        let home = tempfile::tempdir().expect("home");
-        std::fs::create_dir_all(project.path().join(".omp/agents")).unwrap();
-        std::fs::write(project.path().join(".omp/agents/reviewer.md"), "---\nname: reviewer\n---\n").unwrap();
-        std::fs::create_dir_all(home.path().join(".omp/agent/agents")).unwrap();
-        std::fs::write(home.path().join(".omp/agent/agents/explore.md"), "explore").unwrap();
-        std::fs::create_dir_all(home.path().join(".omp/agent/skills/git-workflow")).unwrap();
-        std::fs::write(home.path().join(".omp/agent/skills/git-workflow/SKILL.md"), "skill").unwrap();
-        std::fs::write(project.path().join("AGENTS.md"), "rules").unwrap();
-
-        let agents = scan(ConfigsTab::Agents, project.path(), Some(home.path()));
-        let names: Vec<_> = agents.iter().map(|f| (f.name.as_str(), f.scope)).collect();
-        assert_eq!(names, [("reviewer", "This project"), ("explore", "All projects")]);
-        let skills = scan(ConfigsTab::Skills, project.path(), Some(home.path()));
-        assert_eq!(skills.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["git-workflow"]);
-        let rules = scan(ConfigsTab::Rules, project.path(), Some(home.path()));
-        assert_eq!(rules.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["AGENTS.md"]);
+        let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let files = [(project.path(), ".omp/agents/reviewer.md"), (home.path(), ".omp/agent/agents/explore.md"), (home.path(), ".omp/agent/skills/git-workflow/SKILL.md"), (project.path(), "AGENTS.md")];
+        for (root, file) in files {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "text").unwrap();
+        }
+        let names = |tab| scan(tab, project.path(), Some(home.path())).into_iter().map(|f| (f.name, f.scope)).collect::<Vec<_>>();
+        assert_eq!(names(ConfigsTab::Agents), [("reviewer".to_owned(), "This project"), ("explore".to_owned(), "All projects")]);
+        assert_eq!(names(ConfigsTab::Skills), [("git-workflow".to_owned(), "All projects")]);
+        assert_eq!(names(ConfigsTab::Rules), [("AGENTS.md".to_owned(), "This project")]);
     }
 }

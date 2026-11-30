@@ -1,18 +1,13 @@
 //! Terminal tab for local shells and SSH hosts: an `alacritty_terminal` emulator on an iced canvas over a PTY channel.
 
 pub mod canvas;
-pub mod emulator;
-pub mod input;
 pub mod local;
-pub mod palette;
 pub mod state;
-
-pub use local::LocalShell;
-pub use state::{Message, State, Status, TabId, Target};
 
 use bytes::{Bytes, BytesMut};
 use loa_remote::{RemoteService, ShellRead, ShellReader, ShellWriter};
 use loa_util::error::{Errc, Error, Result};
+use state::Target;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -36,33 +31,26 @@ impl Default for GridSize {
     fn default() -> Self { Self::new(80, 24) }
 }
 
-/// Output, or the program's end; `exit_code` is `None` when it was killed or the transport didn't say.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChannelRead {
-    Data(Bytes),
-    Closed { exit_code: Option<u32> },
-}
-
 /// Local output queued by a reader thread; pending chunks are joined into a burst.
 pub struct QueueReader {
-    queue: mpsc::Receiver<Result<ChannelRead>>,
+    queue: mpsc::Receiver<Result<ShellRead>>,
     /// What ended the last burst, returned by the next read.
-    pending: Option<Result<ChannelRead>>,
+    pending: Option<Result<ShellRead>>,
 }
 
 impl QueueReader {
-    fn new(queue: mpsc::Receiver<Result<ChannelRead>>) -> Self { Self { queue, pending: None } }
+    fn new(queue: mpsc::Receiver<Result<ShellRead>>) -> Self { Self { queue, pending: None } }
 
-    pub async fn read(&mut self) -> Result<ChannelRead> {
+    pub async fn read(&mut self) -> Result<ShellRead> {
         let next = match self.pending.take() {
             Some(next) => next,
             None => self.queue.recv().await.unwrap_or_else(|| Err(Error::new(Errc::Closed, "terminal channel is closed"))),
         };
-        let Ok(ChannelRead::Data(first)) = next else { return next };
+        let Ok(ShellRead::Data(first)) = next else { return next };
         let (mut rest, mut len) = (Vec::new(), first.len());
         while len < BURST_LIMIT {
             match self.queue.try_recv() {
-                Ok(Ok(ChannelRead::Data(bytes))) => {
+                Ok(Ok(ShellRead::Data(bytes))) => {
                     len += bytes.len();
                     rest.push(bytes);
                 }
@@ -74,12 +62,12 @@ impl QueueReader {
             }
         }
         if rest.is_empty() {
-            return Ok(ChannelRead::Data(first));
+            return Ok(ShellRead::Data(first));
         }
         let mut burst = BytesMut::with_capacity(len);
         burst.extend_from_slice(&first);
         rest.iter().for_each(|chunk| burst.extend_from_slice(chunk));
-        Ok(ChannelRead::Data(burst.freeze()))
+        Ok(ShellRead::Data(burst.freeze()))
     }
 }
 
@@ -89,13 +77,10 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub async fn read(&mut self) -> Result<ChannelRead> {
+    pub async fn read(&mut self) -> Result<ShellRead> {
         match self {
             Self::Local(reader) => reader.read().await,
-            Self::Remote(reader) => Ok(match reader.read().await {
-                ShellRead::Data(data) => ChannelRead::Data(data),
-                ShellRead::Closed { exit_status } => ChannelRead::Closed { exit_code: exit_status },
-            }),
+            Self::Remote(reader) => Ok(reader.read().await),
         }
     }
 }

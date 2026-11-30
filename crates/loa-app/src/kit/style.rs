@@ -81,10 +81,9 @@ pub fn button(k: ButtonKind) -> impl Fn(&Theme, w::button::Status) -> w::button:
     }
 }
 
-pub fn container(s: Surface) -> impl Fn(&Theme) -> w::container::Style { move |theme| container_in(&for_theme(theme), s) }
+pub fn container(s: Surface) -> impl Fn(&Theme) -> w::container::Style { move |theme| surface(&for_theme(theme), s) }
 
-/// [`container`] against a given token set.
-pub fn container_in(t: &TokenSet, s: Surface) -> w::container::Style {
+fn surface(t: &TokenSet, s: Surface) -> w::container::Style {
     let look = t.look(StyleKey { component: "container", part: s.as_str() }, StyleState::Base);
     let shadow = match s {
         Surface::Popup => Shadow { color: t.color(C::Shadow), offset: Vector::new(0.0, 16.0), blur_radius: 40.0 },

@@ -1,5 +1,4 @@
-//! This node on the peer network: its key and endpoint, discovery, the Peers panel tab, peers' sessions in
-//! Recents, a peer's session opened in the center (watch, prompt, answer, fork) and a peer's shared folder browsed.
+//! This node on the peer network: the Peers tab, peers' sessions in Recents and opened, and peers' shared folders.
 
 mod folder;
 mod remote;
@@ -11,7 +10,7 @@ use iced::{Element, Subscription, Task};
 use loa_contracts::harness::{Answer, Prompt};
 use loa_contracts::session::SessionSummary;
 use loa_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RelayConfig, RemoteView};
-use loa_settings::app::{NetworkSettings, Relay};
+use loa_settings::app::Relay;
 use loa_trust::{GrantId, Resource};
 use loa_util::error::{Errc, Error, Result};
 
@@ -23,7 +22,6 @@ use crate::watch::watch;
 pub use folder::FolderMessage;
 pub use remote::RemoteMessage;
 
-/// Id of the Peers panel tab.
 const TAB: &str = "peers";
 /// Recents ids of peers' sessions: `peer:<node key>:<session id>`.
 const RECENT_PREFIX: &str = "peer:";
@@ -37,7 +35,6 @@ pub enum Message {
     Started(std::result::Result<(), String>),
     Node(NodeEvent),
     Done(std::result::Result<Outcome, String>),
-    /// SSH hosts and surfaces grants can name.
     Resources(Vec<(Resource, String)>),
     /// The old endpoint stopped; open the node again with the saved settings.
     Stopped,
@@ -52,7 +49,6 @@ pub enum Message {
     SaveRename,
     SubmitGrant,
     RenewGrant(String),
-    /// Probe every peer and refresh what they share.
     Check,
     ScanTailnet,
     OpenRemote { peer: String, session: String },
@@ -86,8 +82,9 @@ pub struct State {
 /// Whether a Recents id names a peer's session.
 pub fn is_remote(id: &str) -> bool { id.starts_with(RECENT_PREFIX) }
 
-/// The node's settings from `[network]`: the port for UDP and TCP, the relay, and which discovery runs.
-pub(crate) fn node_config(ctx: &Ctx, network: &NetworkSettings) -> NodeConfig {
+/// The node's settings from the saved `[network]`: the port for UDP and TCP, the relay, and which discovery runs.
+fn node_config(ctx: &mut Ctx) -> NodeConfig {
+    let network = ctx.read_config("network settings, using the defaults").unwrap_or_default().network;
     let services = &ctx.services;
     let mut config = NodeConfig::new(loa_p2p::data_dir(&services.storage.dirs.data), services.node.label.clone(), env!("CARGO_PKG_VERSION"));
     config.bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
@@ -104,21 +101,11 @@ pub(crate) fn node_config(ctx: &Ctx, network: &NetworkSettings) -> NodeConfig {
     config
 }
 
-fn saved_config(ctx: &mut Ctx) -> NodeConfig {
-    let network = ctx.read_config("network settings, using the defaults").unwrap_or_default().network;
-    node_config(ctx, &network)
-}
-
 impl State {
-    /// Opens the node over the app's library and grant store with `config`; the task starts its endpoint.
-    pub(crate) fn with_config(ctx: &mut Ctx, config: NodeConfig) -> (Self, Task<Message>) {
-        let mut state = Self { panel: Panel::default(), node: None, generation: 0, remote: None, folder: None, listed: Vec::new() };
-        let task = state.open(ctx, config);
-        (state, task)
-    }
-
-    fn open(&mut self, ctx: &mut Ctx, config: NodeConfig) -> Task<Message> {
+    /// Opens the node with the saved `[network]` settings over the app's library and grant store; the task starts its endpoint.
+    fn open(&mut self, ctx: &mut Ctx) -> Task<Message> {
         self.generation += 1;
+        let config = node_config(ctx);
         let services = &ctx.services;
         match Node::open(config, &services.node.identity, services.node.key_source.clone(), Arc::clone(ctx.runtime.library()), Arc::clone(&services.node.grants)) {
             Ok(node) => {
@@ -271,8 +258,9 @@ impl Area for State {
     type Message = Message;
 
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
-        let config = saved_config(ctx);
-        Self::with_config(ctx, config)
+        let mut state = Self { panel: Panel::default(), node: None, generation: 0, remote: None, folder: None, listed: Vec::new() };
+        let task = state.open(ctx);
+        (state, task)
     }
 
     fn update(&mut self, message: Message, ctx: &mut Ctx) -> Task<Message> {
@@ -301,7 +289,7 @@ impl Area for State {
                 self.refresh(ctx);
                 Task::none()
             }
-            M::Stopped => { let config = saved_config(ctx); self.open(ctx, config) }
+            M::Stopped => self.open(ctx),
             M::OpenRecent(id) => {
                 let Some((peer, session)) = id.strip_prefix(RECENT_PREFIX).and_then(|rest| rest.split_once(':')) else { return Task::none() };
                 if self.remote.as_ref().is_some_and(|r| r.is(peer, session) && r.ended.is_none()) {

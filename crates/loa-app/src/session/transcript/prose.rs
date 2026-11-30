@@ -1,6 +1,6 @@
 //! Assistant Markdown: parsed incrementally while it streams, and drawn in the transcript's look.
 
-use super::copy_button::copy_button_with;
+use super::rows::copy_button;
 use super::selection::Group;
 use super::Message;
 use iced::alignment::Vertical;
@@ -184,7 +184,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         self.code_index.set(index + 1);
         let source = self.source;
         // Display-only hard breaks and Iced's streaming tail handling must not alter clipboard code.
-        let copy = copy_button_with("Copy code block", move || {
+        let copy = copy_button("Copy code block", move || {
             let mut index = index;
             take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))
         });

@@ -6,7 +6,7 @@ use iced::keyboard::{Modifiers, key::Named};
 use iced::widget::operation;
 use loa_core::SessionMode;
 use crate::session::composer as composer;
-use crate::shell::palette::{self, Chord, CommandId, ids};
+use crate::shell::palette::{self, Chord, ChordKey, CommandId, Keymap, PRIMARY, Platform};
 use crate::shell as shell;
 
 use super::{App, Message};
@@ -17,24 +17,36 @@ use crate::areas;
 const KEYS_SECTION: &str = "Keyboard shortcuts";
 /// Prefix of the `Open X tab` commands; the rest is the tab id.
 pub(super) const TAB_COMMAND: &str = "tab.";
+/// Prefixes of `session.goto.<n>` (the n-th session in the sidebar) and `panel.tab.<n>`, 1 based.
+const SESSION_GOTO: &str = "session.goto.";
+const PANEL_TAB: &str = "panel.tab.";
+
+use ChordKey::{Char as C, Named as N};
+const NONE: Modifiers = Modifiers::empty();
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const CTRL: Modifiers = Modifiers::CTRL;
+const CTRL_SHIFT: Modifiers = CTRL.union(SHIFT);
+const PRIMARY_SHIFT: Modifiers = PRIMARY.union(SHIFT);
 
 /// A command of the app itself.
 pub(crate) type AppCommand = CommandSpec<App, fn(&mut App, &str) -> Task<Message>>;
 
 const fn command(id: &'static str, title: &'static str, section: &'static str, run: fn(&mut App, &str) -> Task<Message>) -> AppCommand {
-    CommandSpec { id, title, section, slash: None, listed: Listed::Always, run }
+    CommandSpec { id, title, section, slash: None, listed: Listed::Always, keys: &[], run }
 }
 
 /// Every app command, in palette order. Area commands follow them.
 pub(crate) const APP_COMMANDS: &[AppCommand] = &[
     command("session.new", "New session", "Commands", |app, _| app.run(crate::runtime::lifecycle::Command::Start { prompt: None }))
-        .slash("new", "Start a new session"),
+        .slash("new", "Start a new session")
+        .keys(&[(C('n'), PRIMARY)]),
     command("panel.toggle", "Toggle right panel", "Commands", |app, _| {
         app.ctx.shell.set_panel_open(!app.ctx.shell.panel_open());
         Task::none()
-    }),
-    command("panel.agents", "Open Agents tab", "Commands", |app, _| app.open_tab("agents")),
-    command("session.interrupt", "Interrupt session", "Commands", |app, _| app.update(Message::Composer(composer::Message::Interrupt))),
+    })
+    .keys(&[(C('b'), PRIMARY)]),
+    command("panel.agents", "Open Agents tab", "Commands", |app, _| app.open_tab("agents")).keys(&[(C('a'), Modifiers::ALT)]),
+    command("session.interrupt", "Interrupt session", "Commands", |app, _| app.update(Message::Composer(composer::Message::Interrupt))).keys(&[(N(Named::Escape), NONE)]),
     command("project.tabs.toggle", "", "Commands", |app, _| {
         let enabled = !app.ctx.shell.project_tabs();
         app.ctx.shell.set_project_tabs(enabled);
@@ -42,7 +54,7 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
         Task::none()
     })
     .listed(Listed::When(|app, _| Some(if app.ctx.shell.project_tabs() { "Hide project tabs" } else { "Show project tabs" }))),
-    command("palette.toggle", "Command palette", "Commands", |app, _| app.update(Message::Palette(palette::Message::Toggle))),
+    command("palette.toggle", "Command palette", "Commands", |app, _| app.update(Message::Palette(palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     command(TAB_COMMAND, "", "Commands", |app, tab| app.open_tab(tab))
         .listed(Listed::Each(|app, _| app.tabs().into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id, format!("Open {} tab", tab.title))).collect())),
     command("theme.", "", "Theme", |app, theme| {
@@ -52,19 +64,19 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
         app.update(Message::Shell(shell::Message::SetTheme(loa_settings::app::ThemeRef(theme.to_owned()))))
     })
     .listed(Listed::Each(|_, _| crate::kit::theme::THEMES.iter().map(|(key, label, _)| ((*key).to_owned(), format!("Theme: {label}"))).collect())),
-    command("session.next", "Next session", "Commands", |app, _| app.step_session(true)),
-    command("session.previous", "Previous session", "Commands", |app, _| app.step_session(false)),
-    command("project.tab.next", "Next project tab", "Commands", |app, _| app.step_project_tab(true)),
-    command("project.tab.previous", "Previous project tab", "Commands", |app, _| app.step_project_tab(false)),
-    command("composer.focus", "Focus the composer", "Commands", |app, _| app.focus_composer()),
-    command("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)),
-    command("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()),
-    command("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()),
-    command("keymap.show", "Keyboard shortcuts", "Commands", |app, _| app.update(Message::Palette(palette::Message::OpenShortcuts))),
+    command("session.next", "Next session", "Commands", |app, _| app.step_session(true)).keys(&[(N(Named::Tab), CTRL)]),
+    command("session.previous", "Previous session", "Commands", |app, _| app.step_session(false)).keys(&[(N(Named::Tab), CTRL_SHIFT)]),
+    command("project.tab.next", "Next project tab", "Commands", |app, _| app.step_project_tab(true)).keys(&[(N(Named::PageDown), PRIMARY)]),
+    command("project.tab.previous", "Previous project tab", "Commands", |app, _| app.step_project_tab(false)).keys(&[(N(Named::PageUp), PRIMARY)]),
+    command("composer.focus", "Focus the composer", "Commands", |app, _| app.focus_composer()).keys(&[(C('l'), PRIMARY)]),
+    command("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY_SHIFT)]),
+    command("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()).keys(&[(N(Named::Tab), NONE)]),
+    command("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
+    command("keymap.show", "Keyboard shortcuts", "Commands", |app, _| app.update(Message::Palette(palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
     // The sidebar's Tools button and Peers rows.
     command("sidebar.tools", "Show tools", "Commands", |app, _| app.update(Message::area(areas::tools::Message::Open))),
     command("sidebar.peers", "Show peers", "Commands", |app, _| app.update(Message::area(areas::peers::Message::Open))),
-    command(ids::SESSION_GOTO, "", "Sessions", |app, n| match n.parse::<usize>() {
+    command(SESSION_GOTO, "", "Sessions", |app, n| match n.parse::<usize>() {
         Ok(n) => match app.session_order().get(n.wrapping_sub(1)).cloned() {
             Some(session) => app.show_session(session),
             None => {
@@ -72,7 +84,7 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
                 Task::none()
             }
         },
-        Err(_) => app.unknown(ids::SESSION_GOTO, n),
+        Err(_) => app.unknown(SESSION_GOTO, n),
     })
     .listed(Listed::Each(|app, _| {
         let sidebar = app.ctx.shell.sidebar();
@@ -113,7 +125,7 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
         None => Vec::new(),
     })),
     // Ctrl/Cmd+Alt+1…9: the n-th tab in the panel.
-    command(ids::PANEL_TAB, "", "Commands", |app, n| match n.parse::<usize>() {
+    command(PANEL_TAB, "", "Commands", |app, n| match n.parse::<usize>() {
         Ok(n) => match app.ctx.shell.tabs().get(n.wrapping_sub(1)).map(|tab| tab.id.clone()) {
             Some(tab) => app.open_tab(&tab),
             None => {
@@ -121,10 +133,20 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
                 Task::none()
             }
         },
-        Err(_) => app.unknown(ids::PANEL_TAB, n),
+        Err(_) => app.unknown(PANEL_TAB, n),
     })
     .listed(Listed::Never),
 ];
+
+/// The keymap of [`APP_COMMANDS`] on `platform`, with Ctrl/Cmd+1…9 for `session.goto.<n>` and Ctrl/Cmd+Alt+1…9 for `panel.tab.<n>`.
+pub(crate) fn keymap(platform: Platform) -> Keymap {
+    let rows = APP_COMMANDS.iter().flat_map(|spec| spec.keys.iter().map(|key| (CommandId::from_static(spec.id), *key)));
+    let digits = (1..=9u8).flat_map(|n| {
+        let digit = C(char::from(b'0' + n));
+        [(CommandId::new(format!("{SESSION_GOTO}{n}")), (digit, PRIMARY)), (CommandId::new(format!("{PANEL_TAB}{n}")), (digit, PRIMARY | Modifiers::ALT))]
+    });
+    Keymap::new(platform, rows.chain(digits))
+}
 
 impl App {
     /// Keys that aren't palette commands, listed for reference.
@@ -134,7 +156,6 @@ impl App {
         let primary = platform.primary();
         let none = Modifiers::empty();
         let label = |key: Named, modifiers| Chord::named(key, modifiers).label(platform);
-        let hint = |id: &CommandId, fallback: String| keymap.chord_for(id).map_or(fallback, |chord| chord.label(platform));
         let (escape, enter, tab) = (label(Named::Escape, none), label(Named::Enter, none), label(Named::Tab, none));
         let (up, down) = (label(Named::ArrowUp, none), label(Named::ArrowDown, none));
         let range = |modifiers| format!("{}–9", Chord::char('1', modifiers).label(platform));
@@ -142,8 +163,8 @@ impl App {
             ("close", "Close the palette or a screen, dismiss the focused prompt", escape.clone()),
             ("prompt.pick", "Prompt card: pick option 1 to 9", "1–9".to_owned()),
             ("prompt.confirm", "Prompt card: confirm the pick", enter.clone()),
-            ("composer.send", "Composer: send", hint(&ids::COMPOSER_SUBMIT, enter.clone())),
-            ("composer.newline", "Composer: new line", hint(&ids::COMPOSER_NEWLINE, label(Named::Enter, Modifiers::SHIFT))),
+            ("composer.send", "Composer: send", enter.clone()),
+            ("composer.newline", "Composer: new line", label(Named::Enter, Modifiers::SHIFT)),
             (
                 "composer.undo",
                 "Composer: undo, redo",
@@ -168,7 +189,7 @@ impl App {
         let tabs = self.ctx.shell.tabs();
         for command in commands.iter_mut().filter(|command| command.shortcut.is_none() && command.keys.is_none()) {
             let bound = match command.id.as_str().strip_prefix(TAB_COMMAND) {
-                Some(tab) => tabs.iter().position(|shown| shown.id == tab).map(|index| ids::panel_tab(index + 1)),
+                Some(tab) => tabs.iter().position(|shown| shown.id == tab).map(|index| CommandId::new(format!("{PANEL_TAB}{}", index + 1))),
                 None => Some(command.id.clone()),
             };
             command.shortcut = bound.and_then(|id| keymap.chord_for(&id));

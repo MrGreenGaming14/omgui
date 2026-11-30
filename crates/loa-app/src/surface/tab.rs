@@ -5,12 +5,8 @@
 use crate::kit::Tone;
 use crate::kit::style::{self, ButtonKind, Surface as Look};
 use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size};
-use crate::surface::decode::{self, Decoder, Framebuffer, encoding_name, is_video};
-use crate::surface::geometry::{Placement, fit};
-use crate::surface::keys::KeyInput;
-use crate::surface::latency::LatencyMeter;
+use crate::surface::pixel::{ACCEPTED, Decoder, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit, is_video};
 use crate::surface::theme;
-use crate::surface::viewer::Viewer;
 use futures::Stream;
 use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
@@ -133,7 +129,7 @@ impl State {
                 let mut work = vec![Task::stream(deliver_input(surface.clone(), inputs))];
                 match surface.frames() {
                     // A late viewer gets the current picture now instead of waiting for the next change.
-                    Ok(frames) => work.extend([Task::stream(frame_stream(frames)), keyframe(&surface), negotiate(&surface, decode::ACCEPTED)]),
+                    Ok(frames) => work.extend([Task::stream(frame_stream(frames)), keyframe(&surface), negotiate(&surface, ACCEPTED)]),
                     Err(e) => notice = Some(e.msg),
                 }
                 let mode = PixelMode {
@@ -237,20 +233,12 @@ impl State {
     }
 
     /// What the surface streams: what it says, or else the encoding of the last frame shown.
-    pub fn stream(&self) -> Option<StreamInfo> {
+    fn stream(&self) -> Option<StreamInfo> {
         let last = match &self.mode {
             Mode::Pixel(pixel) => pixel.last_encoding,
             Mode::Document(_) => None,
         };
         self.surface.stream().or_else(|| Some(StreamInfo { encoding: last?, encoder: String::new(), hardware: false }))
-    }
-
-    #[cfg(test)]
-    pub fn document(&self) -> Option<&DocumentMode> {
-        match &self.mode {
-            Mode::Document(doc) => Some(doc),
-            Mode::Pixel(_) => None,
-        }
     }
 }
 
@@ -322,7 +310,7 @@ impl PixelMode {
             return (Task::none(), None);
         }
         let video = is_video(frame.encoding);
-        if !decode::ACCEPTED.contains(&frame.encoding) {
+        if !ACCEPTED.contains(&frame.encoding) {
             *notice = Some(format!("{} video can't be shown here, asked for PNG, JPEG or RGBA", encoding_name(frame.encoding)));
             if self.asked_for_still.replace(frame.encoding) == Some(frame.encoding) {
                 return (Task::none(), None);
@@ -383,7 +371,7 @@ impl PixelMode {
 }
 
 /// What the header says a pixel surface streams: codec and encoder for video, the encoding alone otherwise.
-pub fn stream_label(stream: &StreamInfo) -> String {
+fn stream_label(stream: &StreamInfo) -> String {
     let encoding = encoding_name(stream.encoding);
     if !is_video(stream.encoding) || stream.encoder.is_empty() {
         return encoding.to_owned();
@@ -392,19 +380,6 @@ pub fn stream_label(stream: &StreamInfo) -> String {
 }
 
 impl DocumentMode {
-    /// Pages in the loaded document, 1 for an image; `None` while loading or when it couldn't be opened.
-    #[cfg(test)]
-    pub fn page_count(&self) -> Option<usize> {
-        match &self.doc {
-            Doc::Image { .. } => Some(1),
-            Doc::Pages { sizes, .. } => Some(sizes.len()),
-            Doc::Loading | Doc::Failed(_) => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn zoom(&self) -> f32 { self.zoom }
-
     /// Renders the pages in view at the zoom (plus a page ahead each way) and drops pages far from view.
     fn refresh(&mut self) -> Result<(), String> {
         let Doc::Pages { paged, sizes, rendered } = &mut self.doc else { return Ok(()) };

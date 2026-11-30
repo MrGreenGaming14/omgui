@@ -16,7 +16,7 @@ use crate::area::Ctx;
 use crate::runtime::session::{Session, dom_turns};
 
 /// Prefix of the `request_id` of the cards this module raises.
-pub(super) const REQUEST_PREFIX: &str = "remote:";
+const REQUEST_PREFIX: &str = "remote:";
 /// Options of a host key card.
 pub(super) const TRUST: &str = "Trust";
 pub(super) const REJECT: &str = "Reject";
@@ -87,14 +87,13 @@ impl Remote {
     /// records the answer. `false` when it is no longer waiting.
     pub(crate) fn answer(&mut self, id: u64, value: &str, ctx: &Ctx) -> bool {
         let answer = Answer { values: vec![value.to_owned()], reason: None, by: ctx.services.node.key.clone() };
-        let taken = self.take(id, &answer);
-        if let Some(card) = self.cards.remove(&id) {
-            finish(ctx, &card, if taken { DecisionStatus::Answered } else { DecisionStatus::Cancelled }, taken.then_some(&answer));
+        match self.cards.get(&id).cloned() {
+            Some((session, decision)) => self.answer_card(&session, decision, &answer, ctx).is_ok(),
+            None => self.take(id, &answer),
         }
-        taken
     }
 
-    /// Answers the question behind card `decision` of `session`.
+    /// Answers the question behind card `decision` of `session`; the card records the answer, or is cancelled.
     pub(crate) fn answer_card(&mut self, session: &SessionId, decision: NodeId, answer: &Answer, ctx: &Ctx) -> Result<(), String> {
         let card = (session.clone(), decision);
         let id = self.cards.iter().find(|(_, c)| **c == card).map(|(id, _)| *id);
@@ -102,12 +101,8 @@ impl Remote {
             self.cards.remove(&id);
             self.take(id, answer)
         });
-        if !taken {
-            finish(ctx, &card, DecisionStatus::Cancelled, None);
-            return Err("This remote host question is no longer waiting".to_owned());
-        }
-        finish(ctx, &card, DecisionStatus::Answered, Some(answer));
-        Ok(())
+        finish(ctx, &card, if taken { DecisionStatus::Answered } else { DecisionStatus::Cancelled }, taken.then_some(answer));
+        taken.then_some(()).ok_or_else(|| "This remote host question is no longer waiting".to_owned())
     }
 
     /// Hands `answer` to question `id` as its kind takes it.
@@ -128,7 +123,7 @@ impl Remote {
         let Some(open) = ctx.runtime.sessions().get(session.as_str()) else { return };
         let stale: Vec<NodeId> = open.writer().with_dom(|dom| {
             dom.iter()
-                .filter(|node| node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX)))
+                .filter(|node| is_card(node))
                 .filter(|node| node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()))
                 .map(|node| node.id)
                 .filter(|id| !self.cards.values().any(|card| &card.0 == session && card.1 == *id))
@@ -147,6 +142,11 @@ impl Remote {
             rows.map_err(|e| e.to_string())
         }
     }
+}
+
+/// Whether `node` is a card this module raised (its `request_id` starts with `remote:`).
+pub(super) fn is_card(node: &loa_core::Node) -> bool {
+    node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX))
 }
 
 /// Writes a waiting card for `prompt` into its session (an approval's own; for a host key, the active session's,
@@ -234,17 +234,8 @@ pub(super) fn body(prompt: &Prompt) -> String {
     }
 }
 
-/// `YYYY-MM-DD HH:MM:SS` in UTC.
+/// `YYYY-MM-DD HH:MM:SS UTC`.
 pub(super) fn utc(at: SystemTime) -> String {
-    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days as i64 + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", rest / 3_600, rest / 60 % 60, rest % 60)
+    let iso = loa_util::time::format_iso_ms(at.duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)));
+    format!("{} UTC", iso.get(..19).unwrap_or_default().replace('T', " "))
 }

@@ -1,27 +1,24 @@
-//! Row rendering through a [`RowRenderer`] registry keyed by [`ItemKind`], and the summaries shown on collapsed rows ("Read 3 files 12s ›").
+//! Row views and height estimates by [`ItemKind`], and the summaries shown on collapsed rows ("Read 3 files 12s ›").
 
-use super::copy_button::copy_button;
-use super::items::{Item, ItemKind};
 use super::prose::{self, LINE_HEIGHT, Look, Streamed};
 use super::selection::selectable;
-use super::{LINE, Message, PADDING, ROW};
+use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
 use iced::alignment::Vertical;
 use iced::widget::{Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
 use loa_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, TodoState, attr};
-use crate::kit::icons;
+use crate::kit::icons::{self, Icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use crate::kit::icons::Icon;
 
 /// Lines and bytes of a call input, result or job output shown when expanded.
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
 const CHARS_PER_LINE: usize = 90;
 
-/// What a renderer sees of its row.
-pub struct RowCtx<'a> {
+/// What a row's view sees of it.
+pub(crate) struct RowCtx<'a> {
     pub dom: &'a Dom,
     pub node: &'a Node,
     pub expanded: bool,
@@ -30,20 +27,70 @@ pub struct RowCtx<'a> {
     pub read_only: bool,
 }
 
-/// Draws and sizes one kind of row.
-pub trait RowRenderer: Sync {
-    fn view<'a>(&self, item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message>;
-    /// A constant-time height guess before layout, without padding.
-    fn estimate(&self, item: &Item, cx: &RowCtx<'_>) -> f32 { if cx.expanded { ROW + item.calls.len().max(1) as f32 * 12.0 * LINE } else { ROW } }
+/// The row of `item`; a decision is a slot the app fills with its card, so it is never drawn here.
+pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let node = cx.node;
+    match item.kind {
+        ItemKind::User => user(cx),
+        ItemKind::Assistant => assistant(cx),
+        ItemKind::System => muted(node.text.as_str()).size(ts(T::Label)).into(),
+        ItemKind::Thinking => {
+            let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
+            note(cx, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true)
+        }
+        ItemKind::Compaction => {
+            let label = match node.attr(attr::COVERS).and_then(|v| v.as_list()).map_or(0, <[_]>::len) {
+                0 => "Conversation compacted".into(),
+                1 => "Compacted 1 turn".into(),
+                n => format!("Compacted {n} turns"),
+            };
+            note(cx, label, false)
+        }
+        ItemKind::Calls => calls(item, cx),
+        ItemKind::Job => job(cx),
+        ItemKind::Todo => {
+            let (mark, done) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
+                TodoState::Pending => ("☐", false),
+                TodoState::InProgress => ("◐", false),
+                TodoState::Done => ("☑", true),
+                TodoState::Cancelled => ("☒", true),
+            };
+            let tone = if done { Tone::Muted } else { Tone::Normal };
+            inline([text(mark).size(ts(T::Body)).style(kit::text(tone)).into(), text(node.text.as_str()).size(ts(T::Body)).style(kit::text(tone)).into()])
+        }
+        ItemKind::Surface => {
+            let name = node.str_attr(attr::NAME).or_else(|| node.str_attr(attr::URI)).unwrap_or_default();
+            inline([muted("Surface").into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(node.str_attr(attr::MODE).unwrap_or_default()).into()])
+        }
+        ItemKind::Ext => {
+            let parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into(), muted(node.str_attr(attr::TYPE).unwrap_or("event")).into()];
+            let raw = if node.text.is_empty() { node.str_attr(attr::RAW).unwrap_or_default() } else { node.text.as_str() };
+            foldable(parts, node.id, cx.expanded.then(|| {
+                let (shown, left_out) = leading(raw);
+                block(shown, left_out, false)
+            }))
+        }
+        ItemKind::Decision => Space::new().into(),
+    }
 }
 
-/// The renderer of `kind`.
-pub fn renderer(kind: ItemKind) -> &'static dyn RowRenderer {
-    static ROWS: [&dyn RowRenderer; 11] = [&User, &Assistant, &THINKING, &System, &Calls, &Slot, &Job, &Todo, &SurfaceRow, &COMPACTION, &Ext];
-    ROWS[kind as usize]
+/// A constant-time height guess for `item`'s row before layout, without padding.
+pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
+    let lines = (cx.node.text.len() / CHARS_PER_LINE + 1) as f32;
+    match item.kind {
+        ItemKind::User | ItemKind::System => LINE * lines + PADDING,
+        // Constant time for a drawn reply, so streaming can refresh it on every append.
+        ItemKind::Assistant => match cx.streamed {
+            Some(s) => LINE * (s.lines + s.fed / CHARS_PER_LINE + 1) as f32,
+            None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / CHARS_PER_LINE + 1) as f32,
+        },
+        ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
+        ItemKind::Todo | ItemKind::Surface => LINE,
+        ItemKind::Decision => 6.0 * LINE,
+        _ if cx.expanded => ROW + item.calls.len().max(1) as f32 * 12.0 * LINE,
+        _ => ROW,
+    }
 }
-
-fn text_lines(node: &Node) -> f32 { (node.text.len() / CHARS_PER_LINE + 1) as f32 }
 
 /// Past-tense verb and nouns per tool, Claude Code style: "Read 3 files".
 const VERBS: &[(&[&str], &str, &str, &str)] = &[
@@ -64,26 +111,18 @@ fn tool_words(tool: &str) -> (&str, &'static str, &'static str) {
 
 /// How a call group or job is doing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Status { Running, Done, Error, Cancelled }
+enum Status { Running, Done, Error, Cancelled }
 
 impl Status {
     fn word(self) -> &'static str { ["running…", "done", "failed", "cancelled"][self as usize] }
-}
-
-/// What a collapsed call row shows; the duration runs from the first start to the last end.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CallSummary {
-    pub label: String,
-    pub status: Status,
-    pub duration_ms: Option<i64>,
-    pub failed: usize,
 }
 
 fn is_failed(dom: &Dom, call: &Node) -> bool {
     call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) || dom.children_of_kind(call.id, ElementKind::Result).any(|r| r.bool_attr(attr::IS_ERROR) == Some(true))
 }
 
-pub(crate) fn summarize(dom: &Dom, calls: &[NodeId]) -> CallSummary {
+/// A collapsed call group: its label, status, duration from the first start to the last end, and how many failed.
+fn summarize(dom: &Dom, calls: &[NodeId]) -> (String, Status, Option<i64>, usize) {
     let nodes: Vec<&Node> = calls.iter().filter_map(|id| dom.get(*id)).collect();
     let tool = nodes.first().and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
     let (verb, one, many) = tool_words(tool);
@@ -112,11 +151,11 @@ pub(crate) fn summarize(dom: &Dom, calls: &[NodeId]) -> CallSummary {
         _ => Status::Done,
     };
     let duration_ms = (timed && !running && !nodes.is_empty()).then(|| (span.1 - span.0).max(0));
-    CallSummary { label, status, duration_ms, failed }
+    (label, status, duration_ms, failed)
 }
 
 /// The start of `text`, at most [`MAX_LINES`] lines and [`MAX_BYTES`] bytes, and the bytes left out.
-pub(crate) fn leading(text: &str) -> (&str, usize) {
+fn leading(text: &str) -> (&str, usize) {
     let mut end = text.floor_char_boundary(MAX_BYTES);
     if let Some((i, _)) = text[..end].match_indices('\n').nth(MAX_LINES - 1) {
         end = i;
@@ -125,7 +164,7 @@ pub(crate) fn leading(text: &str) -> (&str, usize) {
 }
 
 /// The end of `text`, bounded like [`leading`], and the bytes left out.
-pub(crate) fn trailing(text: &str) -> (&str, usize) {
+fn trailing(text: &str) -> (&str, usize) {
     let mut start = text.ceil_char_boundary(text.len().saturating_sub(MAX_BYTES));
     if let Some((i, _)) = text[start..].trim_end_matches('\n').rmatch_indices('\n').nth(MAX_LINES - 1) {
         start += i + 1;
@@ -133,9 +172,15 @@ pub(crate) fn trailing(text: &str) -> (&str, usize) {
     (&text[start..], start)
 }
 
+/// A small button copying what `value` returns.
+pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
+    button(text(label).size(ts(T::Caption))).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
+}
+
 fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { text(content).size(ts(T::Body)).style(kit::text(Tone::Muted)) }
 fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { text(content).size(ts(T::Body)).style(text::danger).into() }
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
+fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> { row(parts).spacing(sp(Sp::S)).padding(pad_x(Sp::M)).align_y(Vertical::Center).into() }
 
 /// A header that toggles the row: `parts` in a line, then a chevron.
 fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
@@ -157,97 +202,53 @@ fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
     container(col).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::container(Surface::Well)).into()
 }
 
-fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> { row(parts).spacing(sp(Sp::S)).padding(pad_x(Sp::M)).align_y(Vertical::Center).into() }
-
-struct User;
-impl RowRenderer for User {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let value = cx.node.text.as_str();
-        let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT);
-        let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
-        let actions = row![
-            (!cx.read_only).then(|| button(text("Rewind").size(ts(T::Caption))).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
-            copy_button("Copy message", value),
-        ].spacing(sp(Sp::Xs));
-        let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
-        container(container(message).max_width(ts(T::Body) * 40.0)).align_right(Fill).into()
-    }
-    fn estimate(&self, _: &Item, cx: &RowCtx<'_>) -> f32 { LINE * text_lines(cx.node) + PADDING }
+fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let value = cx.node.text.as_str();
+    let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT);
+    let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
+    let actions = row![
+        (!cx.read_only).then(|| button(text("Rewind").size(ts(T::Caption))).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
+        copy_button("Copy message", move || value.to_owned()),
+    ].spacing(sp(Sp::Xs));
+    let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
+    container(container(message).max_width(ts(T::Body) * 40.0)).align_right(Fill).into()
 }
 
-struct System;
-impl RowRenderer for System {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> { muted(cx.node.text.as_str()).size(ts(T::Label)).into() }
-    fn estimate(&self, _: &Item, cx: &RowCtx<'_>) -> f32 { LINE * text_lines(cx.node) + PADDING }
-}
-
-struct Assistant;
-impl RowRenderer for Assistant {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
-        let marker = (status == Some(MessageStatus::Cancelled)).then_some("[interrupted]");
-        let body = match cx.streamed {
-            Some(streamed) => prose::view(streamed.items(), &cx.node.text, cx.look),
-            None => selectable(vec![span(cx.node.text.as_str())], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT),
-        };
-        let col = column![body].spacing(sp(Sp::Xs)).push(marker.map(muted));
-        let col = if cx.node.text.is_empty() { col } else { col.push(copy_button("Copy message", &cx.node.text)) };
-        col.push((status == Some(MessageStatus::Error)).then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
-    }
-    fn estimate(&self, _: &Item, cx: &RowCtx<'_>) -> f32 {
-        // Constant time for a drawn reply, so streaming can refresh it on every append.
-        let unparsed = || LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / CHARS_PER_LINE + 1) as f32;
-        cx.streamed.map_or_else(unparsed, |s| LINE * (s.lines + s.fed / CHARS_PER_LINE + 1) as f32)
-    }
+fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let value = cx.node.text.as_str();
+    let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
+    let body = match cx.streamed {
+        Some(streamed) => prose::view(streamed.items(), value, cx.look),
+        None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT),
+    };
+    let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
+    let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
+    col.push((status == Some(MessageStatus::Error)).then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
 }
 
 /// A collapsed note whose text shows when expanded: thinking and compactions.
-struct Note {
-    label: fn(&Node) -> String,
-    italic: bool,
+fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
+    let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..Font::DEFAULT };
+    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
+    foldable(vec![muted(label).font(font).into()], cx.node.id, body)
 }
 
-const THINKING: Note = Note {
-    label: |n| (if n.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming) { "Thinking…" } else { "Thought" }).into(),
-    italic: true,
-};
-const COMPACTION: Note = Note {
-    label: |n| match n.attr(attr::COVERS).and_then(|v| v.as_list()).map_or(0, <[_]>::len) {
-        0 => "Conversation compacted".into(),
-        1 => "Compacted 1 turn".into(),
-        n => format!("Compacted {n} turns"),
-    },
-    italic: false,
-};
-
-impl RowRenderer for Note {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let font = Font { style: if self.italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..Font::DEFAULT };
-        let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
-        foldable(vec![muted((self.label)(cx.node)).font(font).into()], cx.node.id, body)
+fn calls<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let (label, status, duration_ms, failed) = summarize(cx.dom, &item.calls);
+    let mut parts = vec![glyph(Icon::FileText, status == Status::Error), muted(label).into()];
+    match (status, duration_ms) {
+        (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
+        (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),
+        _ => {}
     }
-    fn estimate(&self, _: &Item, cx: &RowCtx<'_>) -> f32 { if cx.expanded { ROW + LINE * text_lines(cx.node) } else { ROW } }
-}
-
-struct Calls;
-impl RowRenderer for Calls {
-    fn view<'a>(&self, item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let s = summarize(cx.dom, &item.calls);
-        let mut parts = vec![glyph(Icon::FileText, s.status == Status::Error), muted(s.label).into()];
-        match (s.status, s.duration_ms) {
-            (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
-            (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),
-            _ => {}
-        }
-        if s.failed > 0 {
-            parts.push(danger(format!("{} failed", s.failed)));
-        }
-        if s.status == Status::Cancelled {
-            parts.push(muted("cancelled").into());
-        }
-        let body = cx.expanded.then(|| column(item.calls.iter().filter_map(|id| cx.dom.get(*id)).map(|c| call_details(cx.dom, c))).spacing(sp(Sp::S)).into());
-        foldable(parts, item.key, body)
+    if failed > 0 {
+        parts.push(danger(format!("{failed} failed")));
     }
+    if status == Status::Cancelled {
+        parts.push(muted("cancelled").into());
+    }
+    let body = cx.expanded.then(|| column(item.calls.iter().filter_map(|id| cx.dom.get(*id)).map(|c| call_details(cx.dom, c))).spacing(sp(Sp::S)).into());
+    foldable(parts, item.key, body)
 }
 
 fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
@@ -268,75 +269,28 @@ fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
     col.push(silent.then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
 }
 
-struct Job;
-impl RowRenderer for Job {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let node = cx.node;
-        let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
-            Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
-            _ => ("Shell", Icon::Terminal),
-        };
-        let name = [attr::TITLE, attr::COMMAND, attr::AGENT].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_default();
-        let status = match node.str_attr(attr::STATUS).and_then(JobStatus::parse) {
-            Some(JobStatus::Running) | None => Status::Running,
-            Some(JobStatus::Done) => Status::Done,
-            Some(JobStatus::Error) => Status::Error,
-            Some(JobStatus::Cancelled) => Status::Cancelled,
-        };
-        let failed = status == Status::Error;
-        let mut parts = vec![glyph(icon, failed), muted(noun).into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(status.word()).into()];
-        if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
-            parts.push(danger(format!("exit {code}")));
-        }
-        let body = (cx.expanded && !node.text.is_empty()).then(|| {
-            let (shown, left_out) = trailing(&node.text);
-            let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
-            column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
-        });
-        foldable(parts, node.id, body)
+fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let node = cx.node;
+    let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
+        Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
+        _ => ("Shell", Icon::Terminal),
+    };
+    let name = [attr::TITLE, attr::COMMAND, attr::AGENT].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_default();
+    let status = match node.str_attr(attr::STATUS).and_then(JobStatus::parse) {
+        Some(JobStatus::Running) | None => Status::Running,
+        Some(JobStatus::Done) => Status::Done,
+        Some(JobStatus::Error) => Status::Error,
+        Some(JobStatus::Cancelled) => Status::Cancelled,
+    };
+    let failed = status == Status::Error;
+    let mut parts = vec![glyph(icon, failed), muted(noun).into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(status.word()).into()];
+    if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
+        parts.push(danger(format!("exit {code}")));
     }
-}
-
-struct Todo;
-impl RowRenderer for Todo {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let (mark, done) = match cx.node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
-            TodoState::Pending => ("☐", false),
-            TodoState::InProgress => ("◐", false),
-            TodoState::Done => ("☑", true),
-            TodoState::Cancelled => ("☒", true),
-        };
-        let tone = kit::text(if done { Tone::Muted } else { Tone::Normal });
-        inline([text(mark).size(ts(T::Body)).style(tone).into(), text(cx.node.text.as_str()).size(ts(T::Body)).style(kit::text(if done { Tone::Muted } else { Tone::Normal })).into()])
-    }
-    fn estimate(&self, _: &Item, _: &RowCtx<'_>) -> f32 { LINE }
-}
-
-struct SurfaceRow;
-impl RowRenderer for SurfaceRow {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let name = cx.node.str_attr(attr::NAME).or_else(|| cx.node.str_attr(attr::URI)).unwrap_or_default();
-        inline([muted("Surface").into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(cx.node.str_attr(attr::MODE).unwrap_or_default()).into()])
-    }
-    fn estimate(&self, _: &Item, _: &RowCtx<'_>) -> f32 { LINE }
-}
-
-struct Ext;
-impl RowRenderer for Ext {
-    fn view<'a>(&self, _: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-        let node = cx.node;
-        let parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into(), muted(node.str_attr(attr::TYPE).unwrap_or("event")).into()];
-        let raw = if node.text.is_empty() { node.str_attr(attr::RAW).unwrap_or_default() } else { node.text.as_str() };
-        foldable(parts, node.id, cx.expanded.then(|| {
-            let (shown, left_out) = leading(raw);
-            block(shown, left_out, false)
-        }))
-    }
-}
-
-/// A decision: the app fills the slot with its card, so this is never drawn.
-struct Slot;
-impl RowRenderer for Slot {
-    fn view<'a>(&self, _: &'a Item, _: &RowCtx<'a>) -> Element<'a, Message> { Space::new().into() }
-    fn estimate(&self, _: &Item, _: &RowCtx<'_>) -> f32 { 6.0 * LINE }
+    let body = (cx.expanded && !node.text.is_empty()).then(|| {
+        let (shown, left_out) = trailing(&node.text);
+        let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
+        column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
+    });
+    foldable(parts, node.id, body)
 }

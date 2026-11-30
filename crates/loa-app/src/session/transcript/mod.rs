@@ -1,23 +1,18 @@
-//! Chat transcript rendered from the session DOM.
+//! Chat transcript rendered from the session DOM: one virtual-list row per item.
 
-mod copy_button;
-mod items;
 mod prose;
 mod rows;
 mod selection;
 mod virtual_list;
 
-pub use items::{COMMANDS_EXT, Item, ItemKind};
-pub use rows::{RowCtx, RowRenderer, renderer};
-
 use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack, text};
 use iced::{Element, Fill, Task, Theme};
-use items::Emitter;
-use loa_core::{Dom, ElementKind, NodeId, Op, Patch, attr, schema::TEXT};
+use loa_core::{Dom, ElementKind, MessageKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, for_theme, generation, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::Heights;
 use prose::Streamed;
+use rows::RowCtx;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -28,14 +23,17 @@ const OVERSCAN: f32 = 600.0;
 /// Viewport height assumed until the scrollable reports one.
 const DEFAULT_VIEWPORT: f32 = 1000.0;
 /// Upper bound on rows built per frame, whatever their heights.
-pub(crate) const MAX_WINDOW: usize = 200;
+const MAX_WINDOW: usize = 200;
 /// Distance from the end that still counts as "at the bottom".
 const BOTTOM_SLACK: f32 = 8.0;
 /// Measurement changes smaller than this are ignored.
 const HEIGHT_EPSILON: f32 = 0.5;
-pub(crate) const LINE: f32 = 22.0;
-pub(crate) const ROW: f32 = 30.0;
-pub(crate) const PADDING: f32 = 12.0;
+const LINE: f32 = 22.0;
+const ROW: f32 = 30.0;
+const PADDING: f32 = 12.0;
+
+/// `type` of the `<ext>` where adapters record the harness's slash commands: composer data, not a transcript row.
+pub const COMMANDS_EXT: &str = "available_commands_update";
 
 /// What the transcript asks the app to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +46,6 @@ pub enum Intent {
 /// Where a decision card goes: the app renders the card for `node` in its place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Slot {
-    pub kind: ItemKind,
     pub node: NodeId,
 }
 
@@ -56,13 +53,9 @@ pub struct Slot {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
     /// Distance from the top of the content to the top of the viewport.
-    pub offset: f32,
-    pub viewport: f32,
-    pub content: f32,
-}
-
-impl From<scrollable::Viewport> for ScrollMetrics {
-    fn from(v: scrollable::Viewport) -> Self { Self { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height } }
+    offset: f32,
+    viewport: f32,
+    content: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,20 +65,23 @@ pub enum Message {
     Measured { key: NodeId, height: f32 },
     /// Expand or collapse the row starting at this node.
     Toggle(NodeId),
-    /// The rewind action on a user message was clicked.
     Rewind(NodeId),
     Link(markdown::Uri),
     Copy(String),
     JumpToLatest,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Scroll {
-    pub metrics: ScrollMetrics,
-    /// The scrollable has reported a viewport at least once.
-    known: bool,
-    /// Keep the newest content in view.
-    follow: bool,
+/// What one row shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ItemKind { User, Assistant, Thinking, System, Calls, Decision, Job, Todo, Surface, Compaction, Ext }
+
+/// One row: `key` is the node it starts at (a call group's first call), `top` the child of `<session>` it belongs to, `calls` every call of a call group.
+#[derive(Clone, Debug, PartialEq)]
+struct Item {
+    key: NodeId,
+    top: NodeId,
+    kind: ItemKind,
+    calls: Vec<NodeId>,
 }
 
 /// The rows of one child of `<session>`, which are always contiguous.
@@ -98,25 +94,29 @@ struct Span {
 /// The transcript component.
 pub struct State {
     session: Option<NodeId>,
-    pub(crate) items: Vec<Item>,
-    pub(crate) heights: Heights,
+    items: Vec<Item>,
+    heights: Heights,
     /// Row index by row key.
-    pub(crate) pos: HashMap<NodeId, usize>,
+    pos: HashMap<NodeId, usize>,
     /// Row key of every node a row shows.
     owner: HashMap<NodeId, NodeId>,
     spans: HashMap<NodeId, Span>,
     measured: HashMap<NodeId, f32>,
     /// Parsed markdown of assistant rows, made the first time a row is drawn.
-    pub(crate) streamed: HashMap<NodeId, OnceCell<Streamed>>,
+    streamed: HashMap<NodeId, OnceCell<Streamed>>,
     expanded: HashSet<NodeId>,
-    pub(crate) scroll: Scroll,
+    metrics: ScrollMetrics,
+    /// The scrollable has reported a viewport at least once.
+    known: bool,
+    /// Keep the newest content in view.
+    follow: bool,
     /// `id` of the session the rows show; loading another one starts it following at the bottom.
     shown: Option<String>,
     look: std::cell::Cell<prose::Look>,
     scroll_id: widget::Id,
     /// Room under the last row for what floats over the bottom edge (the composer).
     bottom_inset: f32,
-    /// Suppresses interactive actions like Rewind when rendering read-only transcripts.
+    /// Hides interactive actions like Rewind.
     read_only: bool,
 }
 
@@ -132,7 +132,9 @@ impl State {
             measured: HashMap::new(),
             streamed: HashMap::new(),
             expanded: HashSet::new(),
-            scroll: Scroll { metrics: ScrollMetrics::default(), known: false, follow: true },
+            metrics: ScrollMetrics::default(),
+            known: false,
+            follow: true,
             shown: None,
             look: prose::Look::new(&for_theme(theme)).into(),
             scroll_id: widget::Id::unique(),
@@ -152,17 +154,13 @@ impl State {
     pub fn set_theme(&mut self, theme: &Theme) { self.look.set(prose::Look::new(&for_theme(theme))) }
 
     /// The look of the active token generation, rebuilt after a theme change.
-    pub(crate) fn look(&self) -> prose::Look {
+    fn look(&self) -> prose::Look {
         let look = self.look.get();
         if look.generation == generation() { return look }
         let look = prose::Look::new(&tokens());
         self.look.set(look);
         look
     }
-
-    pub fn scroll_id(&self) -> &widget::Id { &self.scroll_id }
-    /// True while the view follows new content.
-    pub fn is_following(&self) -> bool { self.scroll.follow }
 
     /// Rebuilds every row from `dom`.
     pub fn load(&mut self, dom: &Dom) {
@@ -180,7 +178,7 @@ impl State {
         if shown != self.shown.as_deref() {
             self.shown = shown.map(str::to_owned);
             // The old offset belongs to the other session: forget it, so the shorter content it reports next doesn't read as a scroll up.
-            (self.scroll.follow, self.scroll.known) = (true, false);
+            (self.follow, self.known) = (true, false);
         }
         let Some(session) = self.session else { return };
         let tops: Vec<NodeId> = dom.children(session).map(|n| n.id).collect();
@@ -227,7 +225,7 @@ impl State {
             Message::Link(uri) => (Task::none(), Some(Intent::OpenLink(uri))),
             Message::Copy(text) => (iced::clipboard::write(text), None),
             Message::JumpToLatest => {
-                self.scroll.follow = true;
+                self.follow = true;
                 (widget::operation::snap_to_end(self.scroll_id.clone()), None)
             }
         }
@@ -241,7 +239,7 @@ impl State {
         Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), read_only: self.read_only })
     }
 
-    /// The transcript: rows built only around the viewport.
+    /// The transcript: rows built only around the viewport; `slot` draws the card of a decision row.
     pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(Slot) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
@@ -249,8 +247,8 @@ impl State {
         let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision) {
-                    _ if item.kind == ItemKind::Decision => slot(Slot { kind: item.kind, node: key }),
-                    Some(cx) => renderer(item.kind).view(item, &cx).map(map.clone()),
+                    _ if item.kind == ItemKind::Decision => slot(Slot { node: key }),
+                    Some(cx) => rows::view(item, &cx).map(map.clone()),
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
@@ -263,11 +261,12 @@ impl State {
         let list = VirtualList { top: above, bottom: below + self.bottom_inset, keys, children };
         let on_scroll = map.clone();
         let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
-        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill)
-            .on_scroll(move |viewport| on_scroll(Message::Scrolled(viewport.into())));
+        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).on_scroll(move |v| {
+            on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
+        });
         // The root stays a stack whether or not the button shows, so the scrollable keeps its state (and its offset) when following stops.
         let root = stack![transcript];
-        if self.scroll.follow {
+        if self.follow {
             return root.into();
         }
         let jump = button(text("Jump to latest ↓").size(ts(T::Label))).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
@@ -276,26 +275,26 @@ impl State {
     }
 
     /// Rows intersecting the viewport plus [`OVERSCAN`] on each side, at most [`MAX_WINDOW`].
-    pub(crate) fn window(&self) -> Range<usize> {
+    fn window(&self) -> Range<usize> {
         let n = self.items.len();
-        let viewport = Some(self.scroll.metrics.viewport).filter(|v| self.scroll.known && *v > 0.0).unwrap_or(DEFAULT_VIEWPORT) as f64;
+        let viewport = Some(self.metrics.viewport).filter(|v| self.known && *v > 0.0).unwrap_or(DEFAULT_VIEWPORT) as f64;
         let bottom = (self.heights.total() - viewport).max(0.0);
-        let top = if self.scroll.follow { bottom } else { f64::from(self.scroll.metrics.offset).clamp(0.0, bottom) };
+        let top = if self.follow { bottom } else { f64::from(self.metrics.offset).clamp(0.0, bottom) };
         let overscan = f64::from(OVERSCAN);
         let (Some(first), Some(last)) = (self.heights.find((top - overscan).max(0.0)), self.heights.find(top + viewport + overscan)) else { return 0..0 };
-        if self.scroll.follow && last + 1 == n { n - (n - first).min(MAX_WINDOW)..n } else { first..(last + 1).min(first + MAX_WINDOW) }
+        if self.follow && last + 1 == n { n - (n - first).min(MAX_WINDOW)..n } else { first..(last + 1).min(first + MAX_WINDOW) }
     }
 
     fn scrolled(&mut self, metrics: ScrollMetrics) -> Task<Message> {
         let at_bottom = metrics.offset + metrics.viewport >= metrics.content - BOTTOM_SLACK;
         if at_bottom {
-            self.scroll.follow = true;
-        } else if self.scroll.known && metrics.offset + HEIGHT_EPSILON < self.scroll.metrics.offset {
+            self.follow = true;
+        } else if self.known && metrics.offset + HEIGHT_EPSILON < self.metrics.offset {
             // The user scrolled up; content growing under a still viewport keeps following.
-            self.scroll.follow = false;
+            self.follow = false;
         }
-        (self.scroll.metrics, self.scroll.known) = (metrics, true);
-        if self.scroll.follow && !at_bottom { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
+        (self.metrics, self.known) = (metrics, true);
+        if self.follow && !at_bottom { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
@@ -305,19 +304,19 @@ impl State {
         if delta.abs() < HEIGHT_EPSILON {
             return Task::none();
         }
-        let above_viewport = self.heights.prefix(index + 1) <= f64::from(self.scroll.metrics.offset);
+        let above_viewport = self.heights.prefix(index + 1) <= f64::from(self.metrics.offset);
         self.heights.set(index, height);
-        if self.scroll.follow || !above_viewport {
+        if self.follow || !above_viewport {
             return Task::none();
         }
         // A row above the viewport changed size: shift the offset so the reading position stays.
-        self.scroll.metrics.offset += delta;
-        self.scroll.metrics.content += delta;
+        self.metrics.offset += delta;
+        self.metrics.content += delta;
         widget::operation::scroll_by(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: 0.0, y: delta })
     }
 
     fn inserted(&mut self, dom: &Dom, id: NodeId) {
-        let Some(top) = items::top_of(dom, id) else { return };
+        let Some(top) = top_of(dom, id) else { return };
         if self.appends_at_end(dom, id, top) { self.append_rows(dom, id, top) } else { self.restructure(dom, top) }
     }
 
@@ -342,10 +341,49 @@ impl State {
         }
     }
 
+    /// Appends the rows of the subtree at `node` under `top` to `out`, grouping consecutive calls of one tool, and records every visited node's row key.
     fn emit(&mut self, dom: &Dom, top: NodeId, node: NodeId, out: &mut Vec<Item>) {
-        let owner = &mut self.owner;
-        if let Some(node) = dom.get(node) {
-            Emitter { dom, top, own: |node, key| { owner.insert(node, key); } }.emit(out, node);
+        let Some(node) = dom.get(node) else { return };
+        let kind = match node.kind {
+            ElementKind::Turn => return dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out)),
+            ElementKind::Call => return self.emit_call(dom, top, node, out),
+            ElementKind::Message => match node.str_attr(attr::ROLE).and_then(Role::parse) {
+                Some(Role::User) => ItemKind::User,
+                Some(Role::System) => ItemKind::System,
+                _ if node.str_attr(attr::KIND).and_then(MessageKind::parse) == Some(MessageKind::Thinking) => ItemKind::Thinking,
+                _ => ItemKind::Assistant,
+            },
+            ElementKind::Decision => ItemKind::Decision,
+            ElementKind::Job => ItemKind::Job,
+            ElementKind::Todo => ItemKind::Todo,
+            ElementKind::Surface => ItemKind::Surface,
+            ElementKind::Compaction => ItemKind::Compaction,
+            ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
+            _ => return,
+        };
+        out.push(Item { key: node.id, top, kind, calls: Vec::new() });
+        self.owner.insert(node.id, node.id);
+        dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
+    }
+
+    fn emit_call(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
+        let tool = node.str_attr(attr::TOOL);
+        let key = match out.last_mut() {
+            Some(last) if last.kind == ItemKind::Calls && last.top == top && dom.get(last.calls[0]).and_then(|f| f.str_attr(attr::TOOL)) == tool => {
+                last.calls.push(node.id);
+                last.key
+            }
+            _ => {
+                out.push(Item { key: node.id, top, kind: ItemKind::Calls, calls: vec![node.id] });
+                node.id
+            }
+        };
+        self.owner.insert(node.id, key);
+        for child in dom.children(node.id) {
+            match child.kind {
+                ElementKind::Input | ElementKind::Result | ElementKind::Usage => dom.descendants(child.id).for_each(|part| drop(self.owner.insert(part.id, key))),
+                _ => self.emit(dom, top, child.id, out),
+            }
         }
     }
 
@@ -427,7 +465,7 @@ impl State {
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
         if matches!((node.kind, name), (ElementKind::Call, attr::TOOL) | (ElementKind::Message, attr::ROLE | attr::KIND)) {
-            if let Some(top) = items::top_of(dom, id) {
+            if let Some(top) = top_of(dom, id) {
                 self.restructure(dom, top);
             }
         } else if name == TEXT {
@@ -448,5 +486,23 @@ impl State {
     }
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
-    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false).map_or(ROW, |cx| renderer(row.kind).estimate(row, &cx)) + PADDING }
+    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
+}
+
+/// The harness's command list, and omp's subagent progress: data, not rows.
+fn is_suppressed_ext(node: &Node) -> bool {
+    let kind = node.str_attr(attr::TYPE);
+    kind == Some(COMMANDS_EXT) || (node.str_attr(attr::HARNESS) == Some("omp") && kind == Some("subagent_progress"))
+}
+
+/// The child of `<session>` holding `id`; `None` for the session itself or a missing node.
+fn top_of(dom: &Dom, id: NodeId) -> Option<NodeId> {
+    let mut top = dom.get(id).filter(|n| n.kind != ElementKind::Session)?;
+    for ancestor in dom.ancestors(id) {
+        if ancestor.kind == ElementKind::Session {
+            return Some(top.id);
+        }
+        top = ancestor;
+    }
+    None
 }

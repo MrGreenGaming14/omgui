@@ -30,7 +30,6 @@ pub enum RemoteMessage {
     Chat(chat::Message),
     Card(cards::Message),
     Input(String),
-    /// Send the typed prompt to the owner's harness.
     Send,
     Sent(Result<(), String>),
     Answered(NodeId, Result<(), String>),
@@ -42,12 +41,10 @@ pub enum RemoteMessage {
 pub struct Remote {
     view: Arc<RemoteView>,
     peer_name: String,
-    /// The UI's copy of the mirror.
     dom: Dom,
     chat: chat::State,
     cards: cards::State,
     input: String,
-    /// A prompt is on its way to the owner.
     sending: bool,
     /// Why the view stopped following the owner.
     pub(crate) ended: Option<String>,
@@ -64,7 +61,6 @@ impl Remote {
         Self { view, peer_name, dom, chat, cards, input: String::new(), sending: false, ended: None }
     }
 
-    /// Whether this shows `session` of `peer`.
     pub fn is(&self, peer: &str, session: &str) -> bool { self.view.peer().to_string() == peer && self.view.session() == session }
 
     /// The title Recents shows: the `title` attribute, else the first prompt.
@@ -105,8 +101,7 @@ impl Remote {
 
     fn can_drive(&self) -> bool { self.ended.is_none() && self.view.can(Action::Drive) }
 
-    /// The mirror's DOM, then each patch; resubscribes after falling behind
-    /// and reports the end when the view stops following the owner.
+    /// The mirror's DOM, then each patch; resubscribes after falling behind and reports the end.
     pub fn subscription(&self) -> Subscription<RemoteMessage> {
         let writer = Arc::clone(self.view.writer());
         watch(PtrKey(self.view.writer()), move || WriterFeed::new(writer, Policy::every_patch(FEED_CAPACITY)), |feed| Some(RemoteMessage::Feed(feed)))

@@ -1,7 +1,8 @@
 //! Local programs on a PTY: a thread reads output chunks, a second reaps the child, and the exit status follows the output.
 
-use crate::terminal::{ChannelRead, GridSize, PtyChannel, QueueReader, Reader, Writer};
+use crate::terminal::{GridSize, PtyChannel, QueueReader, Reader, Writer};
 use bytes::Bytes;
+use loa_remote::ShellRead;
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -56,20 +57,20 @@ pub(super) fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> 
     let read = move || {
         read_loop(reader, &tx);
         let exit_code = exit_rx.recv().ok().flatten();
-        let _ = tx.blocking_send(Ok(ChannelRead::Closed { exit_code }));
+        let _ = tx.blocking_send(Ok(ShellRead::Closed { exit_status: exit_code }));
     };
     std::thread::Builder::new().name("loa-pty".into()).spawn(read).inspect_err(|_| drop(killer.kill()))?;
     let writer = LocalWriter { writer: Arc::new(Mutex::new(writer)), master, killer: Some(killer) };
     Ok(PtyChannel { reader: Reader::Local(QueueReader::new(rx)), writer: Writer::Local(writer) })
 }
 
-fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ChannelRead>>) {
+fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ShellRead>>) {
     // Every read lands in one scratch buffer; each chunk is copied out at its real length.
     let mut scratch = vec![0u8; READ_CHUNK];
     loop {
         let chunk = match reader.read(&mut scratch) {
             Ok(0) => return,
-            Ok(n) => Ok(ChannelRead::Data(Bytes::copy_from_slice(&scratch[..n]))),
+            Ok(n) => Ok(ShellRead::Data(Bytes::copy_from_slice(&scratch[..n]))),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) if e.raw_os_error() == Some(EIO) => return,
             Err(e) => Err(e.into()),

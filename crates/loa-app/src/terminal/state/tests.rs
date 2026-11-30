@@ -1,5 +1,4 @@
 use super::*;
-use crate::terminal::emulator::ViewportCell;
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use futures::StreamExt;
 use iced::keyboard::{Key, Modifiers};
@@ -9,7 +8,7 @@ use std::time::Duration;
 const ID: TabId = TabId(1);
 fn state() -> State { State::new(Metrics { font: iced::Font::MONOSPACE, font_size: 14.0, cell: iced::Size::new(8.0, 16.0) }, LocalShell::login_shell(std::env::temp_dir())) }
 fn remote(host: &str) -> Target { Target::Remote { host: host.into() } }
-fn data(id: TabId, b: &'static [u8]) -> Message { Message::Output(id, Ok(ChannelRead::Data(Bytes::from_static(b)))) }
+fn data(id: TabId, b: &'static [u8]) -> Message { Message::Output(id, Ok(ShellRead::Data(Bytes::from_static(b)))) }
 fn key(k: &str, modifiers: Modifiers) -> Message { Message::Canvas(ID, CanvasEvent::Key { key: Key::Character(k.into()), modifiers, text: Some(k.into()) }) }
 
 /// Input and clipboard writes per message sequence, on a tab whose channel never opens so its input stays queued.
@@ -47,7 +46,7 @@ fn messages_queue_input_and_write_the_clipboard() {
     }
     let tab = s.tab(b).unwrap();
     assert_eq!((s.tabs().collect::<Vec<_>>(), s.active, tab.title.as_str(), &tab.status), (vec![b], Some(b), "vim", &Status::Failed("broken pipe".into())));
-    let _ = s.update(Message::Output(b, Ok(ChannelRead::Closed { exit_code: Some(0) })));
+    let _ = s.update(Message::Output(b, Ok(ShellRead::Closed { exit_status: Some(0) })));
     assert!(s.is_empty() && s.active.is_none());
 }
 
@@ -73,14 +72,14 @@ async fn a_local_shell_runs_in_its_cwd_resizes_and_reports_its_exit_status() {
     let drain = async {
         loop {
             match ch.reader.read().await.expect("read") {
-                ChannelRead::Data(b) => {
+                ShellRead::Data(b) => {
                     // ConPTY asks for the cursor position at startup and waits for the answer.
                     if b.windows(4).any(|window| window == b"\x1b[6n") {
                         ch.writer.write(Bytes::from_static(b"\x1b[1;1R")).await.unwrap();
                     }
                     out.push_str(&String::from_utf8_lossy(&b));
                 }
-                ChannelRead::Closed { exit_code } => return exit_code,
+                ShellRead::Closed { exit_status } => return exit_status,
             }
         }
     };

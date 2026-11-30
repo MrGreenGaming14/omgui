@@ -1,7 +1,6 @@
-//! The project screen (instructions, ideas notes, pinned files, digest model, sessions, OMP terminal history)
-//! and the New project form, drawn for the projects area.
+//! The project page (instructions, ideas, pins, digest model, sessions, terminal history) and the New project form.
 
-use crate::areas::projects::{History, Message};
+use crate::areas::projects::{History, Listing, Message, SavedIdeas};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
@@ -9,7 +8,7 @@ use crate::kit::widgets::{label, list_editor};
 use crate::settings::{action, check, field, scroll, section};
 use iced::widget::{Column, Space, button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill};
-use loa_settings::projects::{DigestState, Ideas, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
+use loa_settings::projects::{DigestState, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
 use loa_util::fs::Snapshot;
 use loa_util::time::ago;
 use std::path::PathBuf;
@@ -38,7 +37,7 @@ pub enum Edit {
 }
 
 /// The project screen of `project`: its overview and the settings draft.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Page {
     pub project: String,
     pub overview: Option<ProjectOverview>,
@@ -62,10 +61,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(project: String) -> Self {
-        let (instructions, ideas, pinned, digest_model, new_pin) = Default::default();
-        Self { project, overview: None, now: 0, instructions, ideas, original_ideas: None, ideas_in_context: false, ideas_changed: false, ideas_reloading: false, pinned, digest_model, new_pin, saving: false, error: None, confirm_delete: false, confirm_delete_history: None }
-    }
+    pub fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
     /// Refreshes the overview without overwriting unsaved edits.
     pub fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
@@ -86,25 +82,18 @@ impl Page {
 
     pub fn set_error(&mut self, error: String) { (self.saving, self.ideas_reloading, self.error) = (false, false, Some(error)); }
 
-    /// A save finished: on success the settings, and the notes when sent, become the stored ones.
-    pub fn saved(&mut self, result: Result<(ProjectSettings, Option<Ideas>), String>) {
+    /// A save finished: the settings, and the notes when stored, become the stored ones; changed notes keep their edit.
+    pub fn saved(&mut self, result: Result<(ProjectSettings, SavedIdeas), String>) {
         self.saving = false;
-        match result {
-            Ok((settings, ideas)) => {
-                self.error = None;
-                if let Some(o) = &mut self.overview {
-                    o.settings = settings;
-                    if let Some(ideas) = ideas { o.ideas = Ok(ideas); self.original_ideas = None; }
-                }
-            }
-            Err(error) => self.error = Some(error),
+        let (settings, ideas) = match result {
+            Ok(saved) => saved,
+            Err(error) => return self.error = Some(error),
+        };
+        (self.error, self.ideas_changed) = (None, matches!(ideas, SavedIdeas::ChangedOnDisk));
+        if let Some(o) = &mut self.overview {
+            o.settings = settings;
+            if let SavedIdeas::Stored(Some(ideas)) = ideas { o.ideas = Ok(ideas); self.original_ideas = None; }
         }
-    }
-
-    /// The settings were stored but the notes changed outside: their edit stays, with a Reload.
-    pub fn ideas_changed_outside(&mut self, settings: ProjectSettings) {
-        self.saved(Ok((settings, None)));
-        self.ideas_changed = true;
     }
 
     /// The settings as edited; the folder is kept as stored.
@@ -214,11 +203,11 @@ impl Page {
             None => label("Loading project…", TextRole::Label, Tone::Muted).into(),
             Some(o) => column![self.settings_view(), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into(),
         };
-        let history = history.listing.as_ref().map(|listing| self.history_view(listing, history.busy.is_some()));
+        let history = history.listing.as_ref().map(|listing| self.history_view(listing, history.busy.contains(&self.project)));
         scroll(container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
     }
 
-    fn history_view<'a>(&'a self, listing: &'a crate::areas::projects::Listing, busy: bool) -> Element<'a, Message> {
+    fn history_view<'a>(&'a self, listing: &'a Listing, busy: bool) -> Element<'a, Message> {
         let hint = label("Open a terminal conversation to import it into this project.", TextRole::Label, Tone::Muted);
         let content: Element<'a, Message> = match listing {
             Ok(None) => label("Loading terminal history…", TextRole::Label, Tone::Muted).into(),
@@ -276,13 +265,13 @@ impl Page {
         });
         let title = row![tinted(Icon::Folder, TextRole::Title, Tone::Normal), label(&self.project, TextRole::Title, Tone::Normal)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         let new_chat = button(row![tinted(Icon::Plus, TextRole::Body, Tone::Normal), label("New chat", TextRole::Body, Tone::Normal)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
-        let new_chat = new_chat.padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::button(ButtonKind::Secondary)).on_press(Message::NewChat);
+        let new_chat = new_chat.padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::button(ButtonKind::Secondary)).on_press(Message::NewChatIn(self.project.clone()));
         row![column![title, details].spacing(sp(SpaceRole::Xs)), Space::new().width(Fill), new_chat].align_y(Alignment::Center).into()
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
         let hint = |s| label(s, TextRole::Label, Tone::Muted);
-        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(Edit::Instructions))];
+        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(|a| Message::Edit(Edit::Instructions(a))))];
         let share = check(self.ideas_in_context, "Use ideas as agent context", |on| Message::Edit(Edit::ShareIdeas(on)));
         let unreadable = self.overview.as_ref().and_then(|o| o.ideas.as_ref().err()).map(|error| label(error.as_str(), TextRole::Caption, Tone::Danger));
         let changed = self.ideas_changed.then(|| {
@@ -290,7 +279,7 @@ impl Page {
             row![label("Changed outside Loa — reload before saving", TextRole::Caption, Tone::Danger), Space::new().width(Fill), reload].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
         });
         let reloading = self.ideas_reloading.then(|| label("Reloading the notes…", TextRole::Caption, Tone::Muted));
-        let notes = editor(&self.ideas, "Features to try, open questions, plans…", self.ideas_editable().then_some(Edit::Ideas as fn(_) -> _));
+        let notes = editor(&self.ideas, "Features to try, open questions, plans…", self.ideas_editable().then_some(|a| Message::Edit(Edit::Ideas(a))));
         let ideas = column![hint("Your own notes and ideas for this project. Chats see them only while shared."), unreadable, changed, reloading, notes, share];
         let pin_label = |p: &PinnedFile| p.note.as_ref().map_or_else(|| p.path.clone(), |n| format!("{}  ·  {n}", p.path));
         let pins = list_editor(&self.pinned, pin_label, |i| Message::Edit(Edit::RemovePin(i)), None, &self.new_pin.0, |p| Message::Edit(Edit::PinPath(p)), Message::Edit(Edit::AddPin));
@@ -311,10 +300,10 @@ impl Page {
 }
 
 /// A multi-line editor of `content`, a few paragraphs high; disabled without `on_action`.
-fn editor<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: Option<fn(text_editor::Action) -> Edit>) -> Element<'a, Message> {
+fn editor<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: Option<impl Fn(text_editor::Action) -> Message + 'a>) -> Element<'a, Message> {
     let editor = text_editor(content).placeholder(placeholder);
     let editor = match on_action {
-        Some(on_action) => editor.on_action(move |a| Message::Edit(on_action(a))),
+        Some(on_action) => editor.on_action(on_action),
         None => editor,
     };
     editor.size(text_size(TextRole::Body)).padding(sp(SpaceRole::S)).height(sp(SpaceRole::Xl) * 6.0).style(style::editor).into()
@@ -398,8 +387,7 @@ impl NewProject {
         let name = field("Launch plan", &self.name, |n| Message::Form(FormEdit::Name(n))).id(NAME_ID).on_submit_maybe(create.clone());
         let folder = row![field("/path/to/folder", &self.folder, |f| Message::Form(FormEdit::Folder(f))), action("Choose…", ButtonKind::Secondary, Some(Message::ChooseFormFolder))];
         let folder = column![hint("New chats in this project start here. Its .omgui folder links to every folder the project's chats run in."), folder.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)];
-        let editor = text_editor(&self.instructions).placeholder("Conventions, constraints, where things live…").on_action(|a| Message::Form(FormEdit::Instructions(a)));
-        let editor = editor.size(text_size(TextRole::Body)).padding(sp(SpaceRole::S)).height(sp(SpaceRole::Xl) * 6.0).style(style::editor);
+        let editor = editor(&self.instructions, "Conventions, constraints, where things live…", Some(|a| Message::Form(FormEdit::Instructions(a))));
         let instructions = column![hint("Optional. Given to every chat in this project, like a CLAUDE.md for the whole project."), editor];
         let error = self.error.as_deref().map(|e| label(e, TextRole::Caption, Tone::Danger));
         let actions = row![error, Space::new().width(Fill), action("Cancel", ButtonKind::Ghost, Some(Message::CancelForm)), action(if self.creating { "Creating…" } else { "Create project" }, ButtonKind::Primary, create)];
@@ -407,4 +395,35 @@ impl NewProject {
         let content = column![title, section("Name", name), section("Folder", folder.spacing(gap)), section("Shared instructions", instructions.spacing(gap)), actions.spacing(gap).align_y(Alignment::Center)];
         scroll(container(content.spacing(sp(SpaceRole::L)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn project_page_saves_ideas_separately_and_leaves_external_edits_alone() {
+    use iced::widget::text_editor::{Action, Edit as TextEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("project.ideas.md");
+    let load = || {
+        let file = Snapshot::load(&file).unwrap();
+        let text = String::from_utf8(file.contents().unwrap().to_vec()).unwrap();
+        ProjectOverview { name: "project".into(), cwd: None, settings: ProjectSettings::default(), ideas: Ok(loa_settings::projects::Ideas { text, file }), sessions: vec![] }
+    };
+    std::fs::write(&file, "terminal\r\n").unwrap();
+    let mut page = Page::new("project".into());
+    page.set_overview(load(), 0);
+    assert!(!page.is_dirty());
+    page.edit(Edit::ShareIdeas(true));
+    let (settings, notes) = page.save().unwrap();
+    assert!(settings.ideas_in_context && notes.is_none());
+    page.saved(Ok((settings, SavedIdeas::Stored(None))));
+    page.edit(Edit::Ideas(Action::Edit(TextEdit::Paste(std::sync::Arc::new("local ".into())))));
+    let (settings, notes) = page.save().unwrap();
+    let (text, mut seen) = notes.unwrap();
+    std::fs::write(&file, "changed outside").unwrap();
+    assert!(!seen.save(text.as_bytes()).unwrap());
+    page.saved(Ok((settings, SavedIdeas::ChangedOnDisk)));
+    assert!(page.is_dirty());
+    assert!(page.reload_ideas() && page.save().is_none());
+    page.set_overview(load(), 0);
+    assert!(!page.is_dirty());
 }

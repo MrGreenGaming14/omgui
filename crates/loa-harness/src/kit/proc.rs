@@ -7,7 +7,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 
 /// Lines of stderr kept for error reports.
-pub const STDERR_LINES: usize = 64;
+const STDERR_LINES: usize = 64;
 
 /// A spawned child with its pipes taken.
 pub struct Piped {
@@ -31,7 +31,7 @@ pub fn spawn_piped(cmd: &mut Command) -> Result<Piped, RpcError> {
 }
 
 /// A missing executable is [`RpcError::NotFound`]; anything else is i/o.
-pub fn spawn_error(err: std::io::Error, cmd: &Command) -> RpcError {
+fn spawn_error(err: std::io::Error, cmd: &Command) -> RpcError {
     match err.kind() {
         std::io::ErrorKind::NotFound => RpcError::NotFound(cmd.as_std().get_program().to_string_lossy().into_owned()),
         _ => RpcError::Io(err),

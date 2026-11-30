@@ -108,10 +108,7 @@ pub static HARNESSES: &[Harness] = &[
         icon: "harness.omp",
         program: "omp (from PATH)",
         traits: PLAIN,
-        build: |_, exe| {
-            let executable = exe.unwrap_or_else(|| crate::omp2::EXECUTABLE.into());
-            Arc::new(crate::kit::EngineAdapter { dialect: &crate::omp2::DIALECT, executable })
-        },
+        build: |_, exe| Arc::new(crate::kit::EngineAdapter::new(&crate::omp2::DIALECT, exe.unwrap_or_else(|| crate::omp2::EXECUTABLE.into()))),
         account: |_| None,
     },
 ];
@@ -138,15 +135,21 @@ const ACP_AGENTS: [(&str, &[&str]); 2] = [("opencode", &["acp"]), ("gemini", &["
 /// `PATH`, else the first known one, which then reports what to install.
 #[cfg(feature = "acp")]
 fn acp(_: &HarnessEnv, exe: Option<PathBuf>) -> Arc<dyn Adapter> {
-    use crate::acp::AcpAdapter;
-    use std::path::Path;
-    if let Some(program) = exe {
-        let name = program.file_stem().and_then(|name| name.to_str()).map(str::to_owned);
-        let args = ACP_AGENTS.iter().find(|(agent, _)| Some(*agent) == name.as_deref()).map_or(&[][..], |(_, args)| *args);
-        return Arc::new(AcpAdapter::new(program, args.iter().copied()));
-    }
-    let installed = ACP_AGENTS.iter().find_map(|(name, args)| loa_util::exec::which(Path::new(name)).map(|path| (path, *args)));
-    let (program, args) = installed.unwrap_or_else(|| (PathBuf::from(ACP_AGENTS[0].0), ACP_AGENTS[0].1));
     let names: Vec<_> = ACP_AGENTS.iter().map(|(name, _)| *name).collect();
-    Arc::new(AcpAdapter::new(program, args.iter().copied()).with_missing_hint(format!("no ACP agent on PATH (looked for {})", names.join(", "))))
+    let (program, args, missing) = match exe {
+        Some(program) => {
+            let name = program.file_stem().and_then(|name| name.to_str()).map(str::to_owned);
+            let args = ACP_AGENTS.iter().find(|(agent, _)| Some(*agent) == name.as_deref()).map_or(&[][..], |(_, args)| *args);
+            (program, args, None)
+        }
+        None => {
+            let installed = ACP_AGENTS.iter().find_map(|(name, args)| loa_util::exec::which(std::path::Path::new(name)).map(|path| (path, *args)));
+            let (program, args) = installed.unwrap_or_else(|| (PathBuf::from(ACP_AGENTS[0].0), ACP_AGENTS[0].1));
+            (program, args, Some(format!("no ACP agent on PATH (looked for {})", names.join(", "))))
+        }
+    };
+    let mut adapter = crate::kit::EngineAdapter::new(&crate::acp::DIALECT, program);
+    adapter.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    adapter.missing = missing;
+    Arc::new(adapter)
 }

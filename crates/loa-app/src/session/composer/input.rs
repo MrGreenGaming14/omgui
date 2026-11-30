@@ -139,37 +139,24 @@ impl Popup {
 /// The text inserted for a mention of `path`, quoted when it holds whitespace.
 pub(crate) fn token(path: &str) -> String { if path.contains(char::is_whitespace) { format!("@\"{path}\"") } else { format!("@{path}") } }
 
-/// Paths written as `@path` or `@"path"` at word starts in `text`.
-pub(crate) fn mentioned(text: &str) -> Vec<&str> {
-    let (mut found, mut rest, mut at_word_start) = (Vec::new(), text, true);
-    while let Some(c) = rest.chars().next() {
-        if c != '@' || !at_word_start {
-            at_word_start = c.is_whitespace();
-            rest = &rest[c.len_utf8()..];
-            continue;
-        }
-        let after = &rest[1..];
-        at_word_start = false;
-        if let Some((quoted, tail)) = after.strip_prefix('"').and_then(|q| q.split_once('"')) {
-            found.push(quoted);
-            rest = tail;
-            continue;
-        }
-        let end = after.find(char::is_whitespace).unwrap_or(after.len());
-        let word = &after[..end];
-        let trimmed = word.trim_end_matches([',', '.', ';', ':', '!', '?', ')', ']', '"', '\'']);
-        found.extend([word, trimmed].into_iter().filter(|w| !w.is_empty()).take(if trimmed.len() == word.len() { 1 } else { 2 }));
-        rest = &after[end..];
-    }
-    found
-}
-
-/// Attachments for the mentions in `text` that `is_known` accepts, once each, in order.
+/// Attachments for the `@path` and `@"path"` mentions in `text` that `is_known` accepts, once each, in order; a bare word counts also without its trailing punctuation.
 pub(crate) fn resolve(text: &str, is_known: impl Fn(&str) -> bool) -> Vec<Attachment> {
     let mut out: Vec<Attachment> = Vec::new();
-    for path in mentioned(text) {
-        if is_known(path) && !out.iter().any(|a| a.path.as_os_str() == path) {
-            out.push(Attachment { path: PathBuf::from(path), mime: loa_util::text::mime_of(Path::new(path)).map(str::to_owned) });
+    for line in text.lines() {
+        for range in super::highlight::mentions(line) {
+            let token = &line[range.start + 1..range.end];
+            let rest = &line[range.start + 1..];
+            let word = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+            let paths = match token.strip_prefix('"') {
+                Some(quoted) => vec![&quoted[..quoted.len() - 1]],
+                None if word.len() == token.len() => vec![token],
+                None => vec![word, token],
+            };
+            for path in paths {
+                if is_known(path) && !out.iter().any(|a| a.path.as_os_str() == path) {
+                    out.push(Attachment { path: PathBuf::from(path), mime: loa_util::text::mime_of(Path::new(path)).map(str::to_owned) });
+                }
+            }
         }
     }
     out

@@ -1,4 +1,4 @@
-//! Decision cards of every open session, drawn inline in the transcript and answered through the session's harness (or the sessions area, for plan reviews the app raised itself), with waiting badges, background notifications and unattended timeouts.
+//! Decision cards of every open session, drawn inline in the transcript and answered through the session's harness, with background notifications and unattended timeouts.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, label, section_header, text_button};
 use crate::runtime::session::SessionEvent;
-use crate::session::decisions::{self as cards, Expired, Intent, Shortcut, TIMEOUT_BY, Tracker, Unattended, Viewer, shortcut, unattended};
+use crate::session::decisions::{self as cards, Intent, Shortcut, TIMEOUT_BY, Unattended, Viewer, shortcut, unattended};
 
 /// How often pending unattended timeouts are checked.
 const TICK: Duration = Duration::from_millis(500);
@@ -48,7 +48,9 @@ pub struct State {
     theme: Theme,
     sessions: HashMap<String, cards::State>,
     active: Option<String>,
-    tracker: Tracker,
+    policy: Unattended,
+    /// The window is in the background: new waiting cards raise a system notification.
+    background: bool,
     notifier: DesktopNotifier,
     /// A failed system notification was reported; later ones stay quiet.
     notify_failed: bool,
@@ -67,14 +69,10 @@ impl State {
     }
 
     /// The card of the active session that takes keyboard shortcuts, if any.
-    pub fn focused(&self) -> Option<NodeId> {
-        self.sessions.get(self.active.as_deref()?)?.focused()
-    }
+    pub fn focused(&self) -> Option<NodeId> { self.sessions.get(self.active.as_deref()?)?.focused() }
 
     /// The message that dismisses the focused card (Esc).
-    pub fn dismiss() -> Message {
-        Message::Shortcut(Shortcut::Dismiss)
-    }
+    pub fn dismiss() -> Message { Message::Shortcut(Shortcut::Dismiss) }
 
     fn state(&mut self, session: &str) -> &mut cards::State {
         let (local, theme, name) = (&self.local, &self.theme, &self.local_name);
@@ -85,16 +83,16 @@ impl State {
         })
     }
 
-    /// Brings the cards, badges and timeouts of `session` in line with its DOM; notifies of new waiting cards while the window is in the background.
+    /// Brings the cards of `session` in line with its DOM; notifies of new waiting cards while the window is in the background.
     fn sync(&mut self, session: &SessionId, ctx: &Ctx) -> Task<Message> {
         let Some(open) = ctx.runtime.sessions().get(session.as_str()) else { return Task::none() };
         let theme = ctx.shell.theme();
         if theme != self.theme {
             self.set_theme(&theme);
         }
-        self.state(session.as_str()).sync(open.dom());
-        let notices = self.tracker.observe(open.dom(), loa_util::time::now_ms());
-        Task::batch(notices.iter().map(|n| Task::perform(self.notifier.notify(n), |result| Message::Notified(result.map_err(|e| e.msg)))))
+        let notices = self.state(session.as_str()).sync(open.dom());
+        let notices = notices.iter().filter(|_| self.background);
+        Task::batch(notices.map(|n| Task::perform(self.notifier.notify(n), |result| Message::Notified(result.map_err(|e| e.msg)))))
     }
 
     fn answer_failed(&mut self, session: &str, decision: NodeId) {
@@ -144,9 +142,7 @@ impl State {
         }
     }
 
-    fn set_unattended(&mut self, enabled: bool, ctx: &mut Ctx) -> Task<Message> {
-        self.update(Message::Settings(unattended::Message::Enabled(enabled)), ctx)
-    }
+    fn set_unattended(&mut self, enabled: bool, ctx: &mut Ctx) -> Task<Message> { self.update(Message::Settings(unattended::Message::Enabled(enabled)), ctx) }
 }
 
 impl Area for State {
@@ -157,23 +153,22 @@ impl Area for State {
             Task::none()
         }),
         AreaCommand::<Self>::new("decisions.unattended.on", "", "Settings", |state, _, ctx| state.set_unattended(true, ctx))
-            .listed(Listed::When(|state, _| (!state.tracker.policy.enabled()).then_some("Unattended prompts: deny approvals and reject plans after 5 min"))),
+            .listed(Listed::When(|state, _| (!state.policy.enabled()).then_some("Unattended prompts: deny approvals and reject plans after 5 min"))),
         AreaCommand::<Self>::new("decisions.unattended.off", "", "Settings", |state, _, ctx| state.set_unattended(false, ctx))
-            .listed(Listed::When(|state, _| state.tracker.policy.enabled().then_some("Unattended prompts: wait for someone"))),
+            .listed(Listed::When(|state, _| state.policy.enabled().then_some("Unattended prompts: wait for someone"))),
     ];
 
     type Message = Message;
 
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
-        let mut tracker = Tracker::default();
-        tracker.policy = Unattended(ctx.read_config("unattended prompt settings").unwrap_or_default().unattended);
         let state = Self {
             local: ctx.services.node.key.clone(),
             local_name: Some(ctx.services.node.label.clone()),
             theme: ctx.shell.theme(),
             sessions: HashMap::new(),
             active: None,
-            tracker,
+            policy: Unattended(ctx.read_config("unattended prompt settings").unwrap_or_default().unattended),
+            background: false,
             notifier: DesktopNotifier::new("loa"),
             notify_failed: false,
         };
@@ -195,18 +190,13 @@ impl Area for State {
             },
             Message::Card(session, message) => self.card_message(session, message, ctx),
             Message::Focused(focused) => {
-                self.tracker.background = !focused;
+                self.background = !focused;
                 Task::none()
             }
             Message::Tick(now) => {
-                let expired = self.tracker.tick(now);
-                let tasks: Vec<_> = expired.into_iter().map(|Expired { session, decision, answer }| {
-                        if let Some(state) = self.sessions.get_mut(&session) {
-                            state.answering(decision);
-                        }
-                        self.answer(session, decision, answer, ctx)
-                    }).collect();
-                Task::batch(tasks)
+                let policy = &self.policy;
+                let due: Vec<_> = self.sessions.iter_mut().flat_map(|(session, state)| state.expire(now, policy).into_iter().map(move |due| (session.clone(), due))).collect();
+                Task::batch(due.into_iter().map(|(session, (decision, answer))| self.answer(session, decision, answer, ctx)).collect::<Vec<_>>())
             }
             Message::Notified(result) => {
                 if let Err(error) = result
@@ -218,10 +208,10 @@ impl Area for State {
                 Task::none()
             }
             Message::Settings(edit) => {
-                let mut policy = self.tracker.policy.clone();
+                let mut policy = self.policy.clone();
                 policy.update(edit);
-                if policy != self.tracker.policy {
-                    self.tracker.policy = policy.clone();
+                if policy != self.policy {
+                    self.policy = policy.clone();
                     ctx.edit_config("unattended prompt settings", |config| config.unattended = policy.0);
                 }
                 Task::none()
@@ -247,14 +237,13 @@ impl Area for State {
     }
 
     fn view_screen<'a>(&'a self, _ctx: &'a Ctx) -> Option<Element<'a, Message>> {
-        let waiting = match self.tracker.total() {
+        let waiting = match self.sessions.values().map(cards::State::waiting).sum::<usize>() {
             0 => "No prompt is waiting.".to_owned(),
             1 => "1 prompt is waiting.".to_owned(),
             n => format!("{n} prompts are waiting."),
         };
         let header = section_header("Unattended prompts", [text_button("Done", ButtonKind::Secondary, Some(Message::CloseSettings))]);
-        let settings = cards::settings::view(&self.tracker.policy).map(Message::Settings);
-        let body = column![header, card(settings).width(Fill), label(waiting, TextRole::Caption, Tone::Muted)];
+        let body = column![header, card(self.policy.view().map(Message::Settings)).width(Fill), label(waiting, TextRole::Caption, Tone::Muted)];
         let body = body.spacing(sp(SpaceRole::L)).max_width(width(LayoutRole::ContentWidth));
         Some(scrollable(container(body).center_x(Fill).padding(sp(SpaceRole::Xl))).height(Fill).into())
     }
@@ -277,7 +266,6 @@ impl Area for State {
             }
             SessionEvent::Closed(id) => {
                 self.sessions.remove(id.as_str());
-                self.tracker.forget(id.as_str());
                 if self.active.as_deref() == Some(id.as_str()) {
                     self.active = None;
                 }
@@ -298,7 +286,7 @@ impl Area for State {
             Some(_) => keyboard::listen().filter_map(|e| shortcut(&e).filter(|k| *k != Shortcut::Dismiss).map(Message::Shortcut)),
             None => Subscription::none(),
         };
-        let clock = match self.tracker.next_deadline() {
+        let clock = match self.sessions.values().find_map(|s| s.next_deadline(&self.policy)) {
             Some(_) => time::every(TICK).map(|_| Message::Tick(loa_util::time::now_ms())),
             None => Subscription::none(),
         };

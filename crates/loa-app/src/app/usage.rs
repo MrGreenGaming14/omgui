@@ -293,37 +293,18 @@ impl State {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = r#"{
-      "generatedAt": 1000,
-      "reports": [
-        {"provider": "anthropic", "metadata": {"orgName": "Personal", "credentialId": "c1"},
-         "limits": [
-           {"label": "Claude 5 Hour", "window": {"id": "5h", "resetsAt": 5000}, "amount": {"usedFraction": 0.03}},
-           {"label": "Claude 7 Day", "window": {"id": "7d", "resetsAt": 9000}, "amount": {"usedFraction": 0.51}}
-         ],
-         "resetCredits": {"availableCount": 3, "redeemableCount": 1}},
-        {"provider": "anthropic", "metadata": {"email": "work@example.com"},
-         "limits": [{"label": "Claude 7 Day (Fable)", "window": {"id": "7d"}, "amount": {}}],
-         "resetCredits": {"availableCount": 0, "redeemableCount": 0}},
-        {"provider": "openai-codex", "metadata": {"email": "me@example.com"},
-         "limits": [{"label": "7 days", "window": {"id": "7d"}, "amount": {"usedFraction": 0.05}}]}
-      ],
-      "capacity": {"anthropic": [{"window": "7d", "accounts": 2, "usedAccounts": 0.7}]}
-    }"#;
-
     #[test]
     fn groups_accounts_by_provider_and_reads_limits() {
-        let usage = parse(SAMPLE).expect("parse");
-        let names: Vec<_> = usage.providers.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["Anthropic", "OpenAI Codex"]);
+        let usage = parse(r#"{"generatedAt": 1000, "reports": [
+            {"provider": "anthropic", "metadata": {"orgName": "Personal", "credentialId": "c1"}, "resetCredits": {"availableCount": 3, "redeemableCount": 1},
+             "limits": [{"label": "5 Hour", "window": {"id": "5h"}, "amount": {"usedFraction": 0.03}}, {"label": "7 Day", "window": {"id": "7d"}, "amount": {"usedFraction": 0.51}}]},
+            {"provider": "anthropic", "metadata": {"email": "work@example.com"}, "limits": [{"label": "7 Day", "window": {"id": "7d"}, "amount": {}}]},
+            {"provider": "openai-codex", "metadata": {}, "limits": []}],
+          "capacity": {"anthropic": [{"window": "7d", "accounts": 2, "usedAccounts": 0.7}]}}"#).expect("parse");
         let anthropic = &usage.providers[0];
-        assert_eq!(anthropic.accounts.len(), 2);
-        assert_eq!(anthropic.accounts[0].label, "Personal");
-        assert_eq!(anthropic.accounts[0].reset_target.as_deref(), Some("anthropic/c1"));
-        assert_eq!(anthropic.accounts[0].resets, (3, 1));
-        assert_eq!(anthropic.accounts[1].limits[0].fraction, None, "unreported limits stay unknown");
-        assert_eq!(anthropic.capacity.as_deref(), Some("7d 0.70 of 2 used"));
-        assert_eq!(anthropic.peak(), Some(0.51));
+        let accounts: Vec<_> = anthropic.accounts.iter().map(|a| (a.label.as_str(), a.reset_target.as_deref(), a.resets, a.limits.last().unwrap().fraction)).collect();
+        assert_eq!(accounts, [("Personal", Some("anthropic/c1"), (3, 1), Some(0.51)), ("work@example.com", None, (0, 0), None)]);
+        assert_eq!((usage.providers[1].name.as_str(), anthropic.capacity.as_deref(), anthropic.peak()), ("OpenAI Codex", Some("7d 0.70 of 2 used"), Some(0.51)));
         assert_eq!(usage.meter(), Some(UsageMeter { fraction: 0.51, label: "7d".into() }), "the meter takes the tightest limit");
     }
 }

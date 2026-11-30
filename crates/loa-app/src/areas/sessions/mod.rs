@@ -1,4 +1,4 @@
-//! Session features around the chat: the Agents, Background jobs and Session tree tabs, subagent tabs, branching, plan mode, rules and the advisor, model roles, import and export.
+//! Session features around the chat: Agents, Background jobs and Session tree tabs, subagent tabs, branching, plan mode, rules and the advisor, model roles, import and export.
 
 mod branch;
 mod hooks;
@@ -147,8 +147,7 @@ impl State {
     /// A job pane's message; a cancel interrupts the turn that runs the job.
     fn pane(&mut self, jobs: bool, message: agents::Message, ctx: &mut Ctx) -> Task<Message> {
         let (task, event) = if jobs { self.jobs.update(message) } else { self.agents.update(message) };
-        let wrap: fn(agents::Message) -> Message = if jobs { Message::Jobs } else { Message::Agents };
-        let task = task.map(wrap);
+        let task = task.map(if jobs { Message::Jobs } else { Message::Agents });
         let follow = match event {
             Some(AgentsIntent::OpenSubagent(child)) => self.open_child(ctx, child),
             Some(AgentsIntent::DetachTranscript(path)) => {
@@ -313,23 +312,15 @@ fn composer_commands(app: &[Command], dom: Option<&Dom>) -> Vec<Command> {
 }
 
 /// The session's mode, `normal` unless the DOM says otherwise.
-fn mode(dom: &Dom) -> SessionMode {
-    dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)
-}
+fn mode(dom: &Dom) -> SessionMode { dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal) }
 
 /// The session's title as the sidebar shows it.
-fn title_of(dom: &Dom) -> String {
-    SessionSummary::from_dom(dom, false).map_or_else(|| "session".to_owned(), |summary| summary.title)
-}
+fn title_of(dom: &Dom) -> String { SessionSummary::from_dom(dom, false).map_or_else(|| "session".to_owned(), |summary| summary.title) }
 
-fn capabilities(ctx: &Ctx, harness: &str) -> Capabilities {
-    ctx.runtime.harnesses().adapter(harness).map(|adapter| adapter.capabilities()).unwrap_or_default()
-}
+fn capabilities(ctx: &Ctx, harness: &str) -> Capabilities { ctx.runtime.harnesses().adapter(harness).map(|adapter| adapter.capabilities()).unwrap_or_default() }
 
 /// Whether `harness` runs on an approval mode that asks before tools that write or execute.
-fn asks_first(ctx: &Ctx, harness: &str) -> bool {
-    !ctx.runtime.harnesses().traits(harness).approval_modes.is_empty()
-}
+fn asks_first(ctx: &Ctx, harness: &str) -> bool { !ctx.runtime.harnesses().traits(harness).approval_modes.is_empty() }
 
 /// The small model: `omp -p` on the given model, `@smol` by default.
 pub fn small_model(oneshot: loa_harness::omp::OneShot) -> loa_projects::Summarizers {
@@ -526,9 +517,7 @@ impl Area for State {
         }
     }
 
-    fn panel_tabs(&self) -> Vec<PanelTab> {
-        vec![self.agents.tab(false), self.jobs.tab(false), self.tree.view.tab(false)]
-    }
+    fn panel_tabs(&self) -> Vec<PanelTab> { vec![self.agents.tab(false), self.jobs.tab(false), self.tree.view.tab(false)] }
 
     fn view_tab<'a>(&'a self, id: &str, _: &'a Ctx) -> Option<Element<'a, Message>> {
         match id {

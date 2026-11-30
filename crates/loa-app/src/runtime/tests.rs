@@ -52,7 +52,7 @@ async fn a_prompted_start_streams_its_turn_closes_and_reopens_from_the_journal()
     let fake = FakeProcess::install(dir.path(), SCRIPT).unwrap();
     let store = Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap();
     let library = Arc::new(Library::new(store, Arc::new(Bus::new()), NodeKey([1; 32]), Arc::new(LocalOnly)));
-    let adapter = Arc::new(EngineAdapter { dialect: &loa_harness::omp2::DIALECT, executable: fake.executable().to_owned() });
+    let adapter = Arc::new(EngineAdapter::new(&loa_harness::omp2::DIALECT, fake.executable()));
     let mut harnesses = Harnesses::default();
     harnesses.add(Harness {
         id: loa_harness::omp2::HARNESS.into(), label: "omp2".into(), adapter, available: true, detail: None, executable: Some(fake.executable().to_owned()),

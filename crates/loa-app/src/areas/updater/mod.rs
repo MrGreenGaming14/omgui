@@ -1,13 +1,10 @@
-//! Updates of the app, omp and the harnesses: the Updates screen, feed checks at startup and every
-//! `[updater].check_interval_secs`, staging, gate checks, hold choices, swaps between turns, rollback and the peers
-//! that are behind.
+//! Updates of the app, omp and the harnesses: feed checks, staging, gate checks, holds, swaps between turns, rollback.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::widget::container;
-use iced::{Element, Fill, Subscription, Task};
+use iced::{Element, Subscription, Task};
 use loa_bus::SessionId;
 use loa_contracts::harness::{Prompt, SessionConfig};
 use loa_settings::updates::{HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind};
@@ -16,11 +13,8 @@ use loa_util::error::Result;
 use semver::Version;
 
 use crate::area::{Area, AreaCommand, Ctx, Target};
-use crate::kit::style::Tone;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::label;
 use crate::runtime::session::SessionEvent;
-use crate::settings::updates::{Screen, Step};
+use crate::settings::updates::Step;
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -37,44 +31,47 @@ pub enum Message {
 }
 
 pub struct State {
-    updater: std::result::Result<Updater, String>,
+    pub(crate) updater: std::result::Result<Updater, String>,
     /// Running turns, for swaps between turns only.
     turns: Arc<TurnGate>,
-    running: usize,
-    screen: Screen,
+    pub(crate) running: usize,
     version: Version,
     interval: Duration,
+    pub(crate) overview: Option<Overview>,
+    pub(crate) peers: Vec<PeerStanding>,
+    /// The product whose details are open.
+    pub(crate) selected: Option<String>,
+    pub(crate) busy: BTreeMap<String, Step>,
 }
 
 impl State {
-    /// Re-reads the updater's overview into the screen, the sidebar row and the executables new sessions start.
+    /// Re-reads the updater's overview, the sidebar row and the peers' standings.
     fn refresh(&mut self, ctx: &mut Ctx) {
         let Ok(updater) = &self.updater else { return };
         let overview = updater.overview();
-        ctx.shell.sidebar_mut().set_updates(waiting(&overview));
-        let known = ctx.node.get().map(|node| node.peers()).unwrap_or_default();
-        self.screen.peers = standings(&self.version, &known);
-        (self.screen.turn_running, self.screen.now_unix) = (self.running > 0, loa_util::time::now_secs());
-        self.screen.selected = self.screen.selected.take().filter(|id| overview.products.iter().any(|p| p.id == *id));
-        self.screen.overview = Some(overview);
+        let waiting = |p: &&loa_settings::updates::ProductStatus| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required;
+        ctx.shell.sidebar_mut().set_updates(overview.products.iter().filter(|p| p.current.is_some()).filter(waiting).count());
+        // Without a hello there is nothing to compare.
+        let known: Vec<PeerInfo> = ctx.node.get().map(|node| node.peers()).unwrap_or_default().into_iter().filter(|p| !p.protocols.is_empty())
+            .map(|p| PeerInfo { node: p.key.to_string(), app_version: p.app_version.as_deref().and_then(|v| Version::parse(v.trim_start_matches('v')).ok()), name: p.name, alpns: p.protocols })
+            .collect();
+        self.peers = peers::classify(&self.version, &loa_p2p::local_protocols(), &known);
+        self.selected = self.selected.take().filter(|id| overview.products.iter().any(|p| p.id == *id));
+        self.overview = Some(overview);
     }
 
-    fn updater(&mut self, ctx: &mut Ctx) -> Option<Updater> {
-        match &self.updater {
-            Ok(updater) => Some(updater.clone()),
-            Err(error) => {
-                ctx.notify(error.clone());
-                self.screen.busy.clear();
-                None
-            }
-        }
+    /// The products without a running step.
+    pub(crate) fn idle(&self) -> impl Iterator<Item = &str> {
+        self.overview.iter().flat_map(|o| &o.products).filter(|p| !self.busy.contains_key(&p.id)).map(|p| p.id.as_str())
     }
 
-    /// Runs `work` on the updater as step `step` of product `id`.
-    fn step(&mut self, id: String, step: Step, ctx: &mut Ctx) -> Task<Message> {
-        if !self.screen.idle().any(|idle| idle == id) { return Task::none(); }
-        let Some(updater) = self.updater(ctx) else { return Task::none() };
-        self.screen.busy.insert(id.clone(), step);
+    /// The updater, when product `id` is listed and idle.
+    fn idle_updater(&self, id: &str) -> Option<Updater> { self.idle().any(|idle| idle == id).then(|| self.updater.clone().ok()).flatten() }
+
+    /// Runs step `step` of product `id` on the updater.
+    fn step(&mut self, id: String, step: Step) -> Task<Message> {
+        let Some(updater) = self.idle_updater(&id) else { return Task::none() };
+        self.busy.insert(id.clone(), step);
         let turns = Arc::clone(&self.turns);
         let done = id.clone();
         Task::perform(async move {
@@ -95,11 +92,10 @@ impl State {
     }
 
     /// Checks every feed of the products without a running step.
-    fn check_all(&mut self, ctx: &mut Ctx) -> Task<Message> {
-        let idle: Vec<_> = self.screen.idle().map(|id| (id.to_owned(), Step::Check)).collect();
-        if idle.is_empty() { return Task::none(); }
-        self.screen.busy.extend(idle);
-        let Some(updater) = self.updater(ctx) else { return Task::none() };
+    fn check_all(&mut self) -> Task<Message> {
+        let idle: Vec<_> = self.idle().map(|id| (id.to_owned(), Step::Check)).collect();
+        let Some(updater) = self.updater.clone().ok().filter(|_| !idle.is_empty()) else { return Task::none() };
+        self.busy.extend(idle);
         Task::perform(
             async move {
                 updater.detect().await;
@@ -113,11 +109,10 @@ impl State {
         )
     }
 
-    /// An instant change of a listed, idle product.
-    fn instant(&mut self, id: String, ctx: &mut Ctx, change: impl FnOnce(&Updater) -> Option<String>) -> Task<Message> {
-        if !self.screen.idle().any(|idle| idle == id) { return Task::none(); }
-        let Some(updater) = self.updater(ctx) else { return Task::none() };
-        let note = change(&updater);
+    /// An instant change of a listed, idle product; the pins it leaves are saved.
+    fn instant(&mut self, id: String, ctx: &mut Ctx, change: impl FnOnce(&Updater, &str) -> Option<String>) -> Task<Message> {
+        let Some(updater) = self.idle_updater(&id) else { return Task::none() };
+        let note = change(&updater, &id);
         let pins: BTreeMap<String, String> = updater.overview().products.into_iter().filter_map(|p| p.pin.map(|pin| (p.id, pin.to_string()))).collect();
         ctx.edit_config("pins", |config| config.updater.pins = pins);
         Task::done(Message::Done(Some(id), note))
@@ -142,29 +137,13 @@ impl State {
     }
 }
 
-/// The peers whose hello this node has seen, against an app at `version`.
-fn standings(version: &Version, known: &[loa_p2p::PeerInfo]) -> Vec<PeerStanding> {
-    let known: Vec<PeerInfo> = known
-        .iter()
-        // Without a hello there is nothing to compare.
-        .filter(|peer| !peer.protocols.is_empty())
-        .map(|peer| PeerInfo {
-            node: peer.key.to_string(),
-            name: peer.name.clone(),
-            app_version: peer.app_version.as_deref().and_then(|v| Version::parse(v.trim_start_matches('v')).ok()),
-            alpns: peer.protocols.clone(),
-        })
-        .collect();
-    peers::classify(version, &loa_p2p::local_protocols(), &known)
-}
-
 impl Area for State {
     const ID: &'static str = "updater";
     const COMMANDS: &'static [AreaCommand<Self>] = &[
         AreaCommand::<Self>::new("updater.open", "Updates", "Commands", |state, _, ctx| state.update(Message::Open, ctx)),
         AreaCommand::<Self>::new("updater.check", "Check for updates", "Commands", |state, _, ctx| {
             let open = state.update(Message::Open, ctx);
-            Task::batch([open, state.check_all(ctx)])
+            Task::batch([open, state.check_all()])
         }),
     ];
 
@@ -192,9 +171,7 @@ impl Area for State {
             let mut pins = BTreeMap::new();
             for (id, pin) in &settings.pins {
                 match Version::parse(pin.trim_start_matches('v')) {
-                    Ok(version) => {
-                        pins.insert(id.clone(), version);
-                    }
+                    Ok(version) => { pins.insert(id.clone(), version); }
                     Err(error) => problems.push(format!("updater.pins.{id}: {error}")),
                 }
             }
@@ -205,9 +182,10 @@ impl Area for State {
         if !problems.is_empty() {
             ctx.notify(problems.join("; "));
         }
-        let mut state = Self { updater, turns: Arc::default(), running: 0, screen: Screen::default(), version, interval: settings.check_interval() };
+        let (turns, interval) = (Arc::default(), settings.check_interval());
+        let mut state = Self { updater, turns, running: 0, version, interval, overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new() };
         state.refresh(ctx);
-        let task = state.check_all(ctx);
+        let task = state.check_all();
         (state, task)
     }
 
@@ -216,57 +194,38 @@ impl Area for State {
             Message::Open => {
                 ctx.show_screen(Self::ID);
                 self.refresh(ctx);
-                Task::none()
             }
-            Message::Toggle(id) => {
-                self.screen.selected = if self.screen.selected.as_ref() == Some(&id) { None } else { Some(id) };
-                Task::none()
-            }
-            Message::CheckAll => self.check_all(ctx),
-            Message::Run(id, step) => self.step(id, step, ctx),
+            Message::Toggle(id) => self.selected = if self.selected.as_ref() == Some(&id) { None } else { Some(id) },
+            Message::CheckAll => return self.check_all(),
+            Message::Run(id, step) => return self.step(id, step),
             Message::Choose(id, choice) => {
                 let turns = Arc::clone(&self.turns);
-                let product = id.clone();
-                self.instant(id, ctx, move |u| match u.choose(&product, choice) {
-                    Ok(Some(_)) => swap_note(u, &product, &u.swap(&product, &turns)),
+                return self.instant(id, ctx, move |u, id| match u.choose(id, choice) {
+                    Ok(Some(_)) => swap_note(u, id, &u.swap(id, &turns)),
                     Ok(None) | Err(_) => None,
-                })
+                });
             }
-            Message::Unpin(id) => {
-                let product = id.clone();
-                self.instant(id, ctx, move |u| {
-                    let _ = u.unpin(&product);
-                    None
-                })
-            }
+            Message::Unpin(id) => return self.instant(id, ctx, |u, id| { let _ = u.unpin(id); None }),
             Message::Done(id, note) => {
                 match id {
-                    Some(id) => {
-                        self.screen.busy.remove(&id);
-                    }
-                    None => self.screen.busy.clear(),
+                    Some(id) => { self.busy.remove(&id); }
+                    None => self.busy.clear(),
                 }
                 self.refresh(ctx);
                 if let Some(note) = note {
                     ctx.notify(note);
                 }
-                Task::none()
             }
         }
+        Task::none()
     }
 
-    fn view_screen<'a>(&'a self, _: &'a Ctx) -> Option<Element<'a, Message>> {
-        let body: Element<'a, Message> = match &self.updater {
-            Ok(_) => self.screen.view(),
-            Err(error) => label(error.as_str(), TextRole::Body, Tone::Normal).into(),
-        };
-        Some(container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into())
-    }
+    fn view_screen<'a>(&'a self, _: &'a Ctx) -> Option<Element<'a, Message>> { Some(self.view()) }
 
     fn contribute(&self, config: &mut SessionConfig, target: &Target<'_>, _: &Ctx) {
         // The updater names Claude Code's product `claude`.
         let product = if target.harness == loa_harness::claude::HARNESS { "claude" } else { target.harness };
-        if let Some(p) = self.screen.overview.as_ref().and_then(|o| o.products.iter().find(|p| p.id == product))
+        if let Some(p) = self.overview.as_ref().and_then(|o| o.products.iter().find(|p| p.id == product))
             && let InstalledStatus::Managed(path) = &p.installed
         { config.executable = Some(path.clone()); }
     }
@@ -286,12 +245,6 @@ impl Area for State {
     }
 
     fn subscription(&self) -> Subscription<Message> { iced::time::every(self.interval).map(|_| Message::CheckAll) }
-}
-
-/// Installed products with something for the user: an offer, a held or pending update, or a restart.
-fn waiting(overview: &Overview) -> usize {
-    let waits = |p: &&loa_settings::updates::ProductStatus| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required;
-    overview.products.iter().filter(|p| p.current.is_some()).filter(waits).count()
 }
 
 fn label_of(updater: &Updater, id: &str) -> String { updater.config().products.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.label.clone()) }

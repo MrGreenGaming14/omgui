@@ -24,7 +24,7 @@ use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size, w
 use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
 use crate::panel::diff;
 use crate::runtime::session::SessionEvent;
-use crate::view::panel::{DetailState, ToolDetail, ToolInfo};
+use crate::view::panel::ToolInfo;
 use crate::watch::{PtrKey, watch};
 
 #[cfg(test)]
@@ -104,7 +104,7 @@ const PROVIDERS: [(SandboxKind, &str); 6] = [
     (SandboxKind::Peer, "Peer"),
 ];
 
-fn kind_label(kind: SandboxKind) -> &'static str {
+pub(crate) fn kind_label(kind: SandboxKind) -> &'static str {
     PROVIDERS.iter().find(|(k, _)| *k == kind).map_or("", |(_, name)| name)
 }
 
@@ -210,16 +210,7 @@ impl State {
             "Runs a task as a worker agent inside a sandbox; its model calls stay on this machine. With isolation it works on a {} checkout and returns a patch.",
             backend_name()
         );
-        let details = self.statuses.iter().flatten().map(|status| ToolDetail {
-            label: kind_label(status.kind).to_owned(),
-            state: match status.availability {
-                Availability::Ready => DetailState::Ready,
-                Availability::NotConfigured => DetailState::NotConfigured,
-                Availability::Unavailable => DetailState::Unavailable,
-            },
-            text: status.detail.clone(),
-        });
-        ctx.set_app_tool(ToolInfo { details: details.collect(), ..ToolInfo::new(loa_sandbox::TOOL, description) });
+        ctx.set_app_tool(ToolInfo { details: self.statuses.clone().unwrap_or_default(), ..ToolInfo::new(loa_sandbox::TOOL, description) });
     }
 
     fn event(&mut self, event: SandboxEvent, ctx: &mut Ctx) -> Task<Message> {

@@ -31,7 +31,7 @@ const TURN: &str = r#"< get_available_models m
 
 fn adapter(dir: &std::path::Path, script: &str) -> (FakeProcess, EngineAdapter<loa_harness::omp2::Omp2Mapper>) {
     let fake = FakeProcess::install(dir, script).unwrap();
-    let adapter = EngineAdapter { dialect: &DIALECT, executable: fake.executable().to_owned() };
+    let adapter = EngineAdapter::new(&DIALECT, fake.executable());
     (fake, adapter)
 }
 

@@ -52,13 +52,11 @@ impl Runtime {
     pub fn harnesses_mut(&mut self) -> &mut Harnesses { &mut self.harnesses }
     pub fn sessions(&self) -> &Sessions { &self.sessions }
     pub fn sessions_mut(&mut self) -> &mut Sessions { &mut self.sessions }
-    /// Directory new sessions run in.
     pub fn cwd(&self) -> &Path { &self.cwd }
     pub fn set_cwd(&mut self, cwd: PathBuf) { self.cwd = cwd }
     /// The active project new sessions join; projects group sessions, they are not folders.
     pub fn project(&self) -> Option<&str> { self.project.as_deref() }
     pub fn clear_project(&mut self) { self.project = None }
-    /// Approval mode new sessions run in; `None` for the harness default.
     pub fn access(&self) -> Option<&str> { self.access.as_deref() }
 
     /// Makes `project` the active one, and `cwd`, when given, the folder new sessions run in.

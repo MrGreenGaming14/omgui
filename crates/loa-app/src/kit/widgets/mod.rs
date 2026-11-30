@@ -1,11 +1,11 @@
 //! Shared widgets, all styled through [`crate::kit::style`] recipes and sized by token roles.
 
 mod form;
-pub mod popover;
-pub mod virtual_list;
+mod popover;
+mod virtual_list;
 
-pub use form::{Field, Form, FormSpec, FormState, Picker, PickerItem, PickerMsg, form_view, list_editor, reorder};
-pub use popover::{Popover, popover};
+pub use form::{Field, Form, Picker, form_view, list_editor, reorder};
+pub use popover::popover;
 pub use virtual_list::{Heights, scroll_target};
 
 use crate::kit::icons::tinted;
@@ -111,22 +111,16 @@ pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) 
     row(pills).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
 
-/// An entry of a [`side_nav`]: its label and the group heading it sits under.
-pub trait NavItem: Copy + PartialEq {
-    fn label(self) -> &'static str;
-    fn group(self) -> Option<&'static str> { None }
-}
-
-/// A settings-style window body: a nav column of `items` (under `title`, grouped) beside `body`.
-pub fn side_nav<'a, T: NavItem, M: Clone + 'a>(title: Option<&'a str>, items: &[T], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
+/// A settings-style window body: a nav column of `items` (`(item, label, group heading)`, under `title`) beside `body`.
+pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
     let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
     let mut group = None;
-    for &item in items {
-        if item.group().is_some() && item.group() != group {
-            group = item.group();
-            nav = nav.push(container(label(group.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
+    for &(item, name, heading) in items {
+        if heading.is_some() && heading != group {
+            group = heading;
+            nav = nav.push(container(label(heading.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
         }
-        nav = nav.push(menu_row(None, item.label(), item == selected, on(item)));
+        nav = nav.push(menu_row(None, name, item == selected, on(item)));
     }
     let nav = container(nav).width(tokens().layout(LayoutRole::NavWidth) * 0.75).height(Fill).padding(sp(SpaceRole::S));
     row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()

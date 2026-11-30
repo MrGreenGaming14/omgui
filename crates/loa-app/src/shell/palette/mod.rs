@@ -2,7 +2,7 @@
 
 mod keymap;
 
-pub use keymap::{Chord, ChordKey, Keymap, Platform, Scope};
+pub use keymap::{Chord, ChordKey, Key, Keymap, PRIMARY, Platform};
 
 use iced::keyboard::{self, key::Named};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, scrollable, space, span, text, text_input};
@@ -10,7 +10,7 @@ use iced::{Element, Fill, Font, Padding, Subscription, Task, font};
 use crate::kit::icons::tinted;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::fuzzy::{Matcher, highlight_runs};
+use crate::kit::text::{Matcher, highlight_runs};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};
 use crate::kit::widgets::{label, scroll_target};
 use std::{borrow::Cow, cmp::Reverse, ops::Range};
@@ -29,22 +29,6 @@ impl CommandId {
     pub const fn from_static(id: &'static str) -> Self { Self(Cow::Borrowed(id)) }
     pub fn new(id: impl Into<String>) -> Self { Self(Cow::Owned(id.into())) }
     pub fn as_str(&self) -> &str { &self.0 }
-}
-
-pub mod ids {
-    use super::CommandId;
-    macro_rules! ids { ($($name:ident = $id:literal),* $(,)?) => { $(pub const $name: CommandId = CommandId::from_static($id);)* } }
-    ids! {
-        PALETTE_TOGGLE = "palette.toggle", PANEL_TOGGLE = "panel.toggle", PANEL_AGENTS = "panel.agents", SESSION_INTERRUPT = "session.interrupt", COMPOSER_SUBMIT = "composer.submit",
-        COMPOSER_NEWLINE = "composer.newline", SESSION_NEW = "session.new", SESSION_NEXT = "session.next", SESSION_PREVIOUS = "session.previous",
-        PROJECT_TAB_NEXT = "project.tab.next", PROJECT_TAB_PREVIOUS = "project.tab.previous", COMPOSER_FOCUS = "composer.focus",
-        SEARCH_FOCUS = "sidebar.search", KEYMAP_SHOW = "keymap.show", FOCUS_NEXT = "focus.next", FOCUS_PREVIOUS = "focus.previous",
-    }
-    /// Prefixes of `session.goto.<n>` (the n-th session in the sidebar) and `panel.tab.<n>`, 1 based.
-    pub const SESSION_GOTO: &str = "session.goto.";
-    pub const PANEL_TAB: &str = "panel.tab.";
-    pub fn session_goto(n: usize) -> CommandId { CommandId::new(format!("{SESSION_GOTO}{n}")) }
-    pub fn panel_tab(n: usize) -> CommandId { CommandId::new(format!("{PANEL_TAB}{n}")) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +94,7 @@ impl State {
         self.refilter();
     }
     pub fn commands(&self) -> &[Command] { &self.commands }
-    /// While open, the app resolves keys in [`Scope::Palette`].
+    /// While open, only the palette's own toggle key runs.
     pub fn is_open(&self) -> bool { self.open }
     pub fn shortcuts_only(&self) -> bool { self.shortcuts_only }
     pub fn entries(&self) -> impl Iterator<Item = &Command> { self.rows.iter().map(|r| &self.commands[r.command]) }
@@ -300,7 +284,8 @@ mod tests {
 
     #[test]
     fn shortcuts_mode_lists_keyed_commands_and_clicks_run_rows() {
-        let panel = Command::new(ids::PANEL_TOGGLE, "Toggle panel", "View").shortcut(Keymap::defaults(Platform::Other).chord_for(&ids::PANEL_TOGGLE));
+        let toggle = CommandId::from_static("panel.toggle");
+        let panel = Command::new(toggle.clone(), "Toggle panel", "View").shortcut(Some(Chord::char('b', iced::keyboard::Modifiers::CTRL)));
         let keys = Command::new(CommandId::from_static("keys"), "Sessions", "Keys").keys("1–9").enabled(false);
         let mut state = palette(vec![Command::new(CommandId::from_static("a"), "Alpha", "S"), panel, keys]);
         listed(&mut state, vec![Message::OpenShortcuts]);
@@ -308,7 +293,7 @@ mod tests {
         let mut ui = iced_test::simulator(state.view());
         ui.click("Ctrl+B").unwrap();
         ui.click("1–9").unwrap();
-        assert_eq!(ui.into_messages().filter_map(|m| state.update(m).1).collect::<Vec<_>>(), [Event::Run(ids::PANEL_TOGGLE)]);
+        assert_eq!(ui.into_messages().filter_map(|m| state.update(m).1).collect::<Vec<_>>(), [Event::Run(toggle)]);
         listed(&mut state, vec![Message::Open]);
         assert!(!state.shortcuts_only() && state.entries().count() == 3);
     }

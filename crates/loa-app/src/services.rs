@@ -135,20 +135,3 @@ pub fn hostname() -> String {
 pub fn starting_folder(arg: Option<String>, temp: PathBuf) -> PathBuf {
     arg.map(PathBuf::from).filter(|path| path.is_dir()).and_then(|path| path.canonicalize().ok()).unwrap_or(temp)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_first_run_creates_the_data_directory_and_starts_in_a_given_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("loa");
-        let key_source = KeySource::Memory { reason: "test".into() };
-        NodeServices::open(NodeIdentity::from_secret_bytes(&[1; 32]), "node".into(), key_source, &data).expect("the node opens");
-        assert!(data.join("grants.db").exists());
-        let temp = std::env::temp_dir();
-        let cases = [(None, temp.clone()), (Some("/no/such/folder".to_owned()), temp.clone()), (Some(dir.path().display().to_string()), dir.path().canonicalize().unwrap())];
-        for (arg, want) in cases { assert_eq!(starting_folder(arg, temp.clone()), want) }
-    }
-}

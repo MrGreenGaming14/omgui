@@ -49,7 +49,6 @@ impl State {
         s.rebuild_rows();
         s
     }
-    pub fn root(&self) -> &Path { &self.root }
     /// Re-roots the tree, forgetting nodes and selection.
     pub fn set_root(&mut self, root: PathBuf) { *self = Self::new(root) }
     /// Root-relative paths of the visible rows, top to bottom.

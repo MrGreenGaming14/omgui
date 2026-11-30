@@ -3,7 +3,7 @@
 
 mod scripted;
 
-pub use scripted::{FORM, ScriptedAdapter, Seen};
+pub use scripted::{ScriptedAdapter, Seen};
 
 use crate::kit::NativeCodec;
 use loa_core::{Dom, Draft, MemorySink, Patch, PatchSink};
@@ -78,7 +78,7 @@ while IFS= read -r step <&3 || [[ -n "$step" ]]; do
       if [[ "$spec" == *' '* ]]; then name="${spec#* }"; fi
       if ! IFS= read -r line; then exit 0; fi
       printf '%s\n' "$line" >> "$dir/stdin.log"
-      if [[ "$line" != *"\"type\":\"$want\""* && "$line" != *"\"method\":\"$want\""* ]]; then
+      if [[ "$line" != *"\"type\":\"$want\""* && "$line" != *"\"method\":\"$want\""* && "$line" != *"\"id\":\"$want\""* ]]; then
         echo "fake harness: expected $want, got $line" >&2; exit 3
       fi
       if [[ -n "$name" && "$line" =~ \"id\":\"?([^\",}]*) ]]; then ids[$name]="${BASH_REMATCH[1]}"; fi ;;
@@ -92,7 +92,8 @@ exit 0
 
 /// A scripted stand-in for a harness executable speaking line-delimited JSON on stdio. Script lines:
 /// - `> {json}`: write the frame to stdout; `{{name}}` is replaced by an id captured earlier.
-/// - `< kind [name]`: read one stdin frame, exit 3 unless its `type` or `method` is `kind`; capture its `id` as `name`.
+/// - `< kind [name]`: read one stdin frame, exit 3 unless its `type`, `method` or string `id` is `kind`; capture its
+///   `id` as `name`.
 /// - `stderr text`, `exit code`; `# …` and blank lines are ignored.
 ///
 /// After the last line it reads stdin until EOF and exits 0, recording its arguments and every stdin frame.
@@ -115,11 +116,6 @@ impl FakeProcess {
         Ok(Self { dir: dir.to_path_buf(), executable })
     }
 
-    /// Sets what `--version` prints.
-    pub fn set_version(&self, version: &str) -> io::Result<()> {
-        std::fs::write(self.dir.join("version"), format!("{version}\n"))
-    }
-
     pub fn executable(&self) -> &Path {
         &self.executable
     }
@@ -136,14 +132,12 @@ impl FakeProcess {
     }
 }
 
-/// The ready frame of omp 19 (protocol v1 and v2).
-#[cfg(feature = "omp")]
-pub const READY_V2: &str = r#"{"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864,"supportsBashExcludeFromContext":true}"#;
-
-/// Script lines for omp's startup with v2 negotiation, as the client performs it.
+/// Script lines for omp 19's startup (protocol v1 and v2) with v2 negotiation, as the client performs it.
 #[cfg(feature = "omp")]
 pub fn handshake_v2() -> String {
-    format!(
-        "> {READY_V2}\n< negotiate_protocol neg\n> {{\"type\":\"response\",\"id\":\"{{{{neg}}}}\",\"command\":\"negotiate_protocol\",\"success\":true,\"data\":{{\"protocolVersion\":2}}}}\n"
-    )
+    r#"> {"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864,"supportsBashExcludeFromContext":true}
+< negotiate_protocol neg
+> {"type":"response","id":"{{neg}}","command":"negotiate_protocol","success":true,"data":{"protocolVersion":2}}
+"#
+    .to_owned()
 }

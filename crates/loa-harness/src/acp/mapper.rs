@@ -2,8 +2,9 @@
 //! requests approval `<decision>`s; anything else is kept as `<ext harness="acp">`.
 
 use super::HARNESS;
+use super::host::Host;
 use crate::kit::TurnLedger;
-use loa_contracts::harness::{Answer, HarnessModel, Prompt, SessionState};
+use loa_contracts::harness::{Answer, Prompt};
 use loa_core::schema::TEXT;
 use loa_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
@@ -13,6 +14,7 @@ use loa_util::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 const X_MODE: &str = "x-acp-mode";
 /// Session attribute naming the agent program (`agentInfo`).
@@ -137,30 +139,32 @@ fn cancelled(id: Json) -> Json {
 
 /// The DOM side of one ACP session; methods return the frames to send to the agent.
 pub struct AcpMapper {
-    ledger: TurnLedger<String>,
+    pub(super) ledger: TurnLedger<String>,
     turn: Turn,
     /// Assistant messages are attributed to it.
-    model: Option<String>,
+    pub(super) model: Option<String>,
     /// The agent's session id; updates for other sessions are ignored.
-    native: Option<String>,
+    pub(super) native: Option<String>,
     mode_id: Option<String>,
     /// Mode ids the agent offers, and the one it started in.
-    pub(crate) modes: Vec<String>,
-    pub(crate) initial_mode: Option<String>,
-    /// The models the agent offers; `None` when it can't switch.
-    pub(crate) models: Option<Vec<HarnessModel>>,
+    pub(super) modes: Vec<String>,
+    pub(super) initial_mode: Option<String>,
+    /// The `models` the agent offered (`availableModels`); `None` when it can't switch.
+    pub(super) models: Option<Json>,
     todos: Vec<Todo>,
     /// Waiting decisions: the request id and the offered options.
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
-    /// A running `session/load`, whose replayed history is skipped.
-    replay: Option<String>,
+    /// A running `session/load`, whose replayed history is skipped until its response.
+    replay: bool,
+    /// Serves the agent's `fs/*` and `terminal/*` requests.
+    pub(super) host: Arc<Host>,
 }
 
 impl AcpMapper {
     /// Writes under the `<session>` `root`; assistant messages carry `model`.
-    pub fn new(root: NodeId, model: Option<String>) -> Self {
-        let (ledger, turn, decisions) = (TurnLedger::new(root), Turn::default(), HashMap::new());
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, todos: Vec::new(), decisions, replay: None }
+    pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
+        let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, todos: Vec::new(), decisions, replay: false, host }
     }
 
     /// Takes over the todos and mode a resumed session already has.
@@ -182,24 +186,14 @@ impl AcpMapper {
         self.ledger.session
     }
 
-    pub(crate) fn state(&self) -> SessionState {
-        self.ledger.state()
-    }
-
     pub(crate) fn native(&self) -> &str {
         self.native.as_deref().unwrap_or_default()
     }
 
-    /// The agent's session id is `id`.
-    pub(crate) fn set_native(&mut self, w: &DomWriter, id: &str) -> Result<()> {
-        self.native = Some(id.to_owned());
-        w.set(self.root(), attr::NATIVE_ID, id)
-    }
-
-    /// `session/load` request `request` of session `native` replays history the DOM already has.
-    pub(crate) fn load(&mut self, request: String, native: &str) {
+    /// `session/load` of session `native` replays history the DOM already has.
+    pub(crate) fn load(&mut self, native: &str) {
         self.native = Some(native.to_owned());
-        self.replay = Some(request);
+        self.replay = true;
     }
 
     /// The agent switched to `model`: later assistant messages carry it.
@@ -244,11 +238,9 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// The agent's response to request `id`; `Err` holds the failure.
-    pub(crate) fn response(&mut self, w: &DomWriter, id: &str, result: std::result::Result<Json, String>) -> Result<Vec<Json>> {
-        if self.replay.as_deref() == Some(id) {
-            self.replay = None;
-        }
+    /// The agent's response to request `id`; `Err` holds the failure. The first one ends a `session/load` replay.
+    pub(crate) fn response(&mut self, w: &DomWriter, id: &str, result: std::result::Result<&Json, String>) -> Result<Vec<Json>> {
+        self.replay = false;
         if self.turn.prompt.as_deref() != Some(id) || self.ledger.turn().is_none() {
             return Ok(Vec::new());
         }
@@ -279,13 +271,13 @@ impl AcpMapper {
     }
 
     /// The params of a `session/update`.
-    pub(crate) fn session_update(&mut self, w: &DomWriter, mut params: Json) -> Result<()> {
+    pub(crate) fn session_update(&mut self, w: &DomWriter, params: &Json) -> Result<()> {
         let ours = match (&self.native, params["sessionId"].as_str()) {
             (Some(ours), Some(theirs)) => ours == theirs,
             _ => true,
         };
-        match params.get_mut("update") {
-            Some(update) if ours && self.replay.is_none() => self.update(w, update.take()),
+        match params.get("update") {
+            Some(update) if ours && !self.replay => self.update(w, update.clone()),
             _ => Ok(()),
         }
     }
@@ -496,8 +488,8 @@ impl AcpMapper {
     }
 
     /// Inserts the approval `<decision>` of `session/request_permission` request `rpc_id`.
-    pub fn permission(&mut self, w: &DomWriter, rpc_id: Json, params: Json) -> Result<Vec<Json>> {
-        let request: PermissionRequest = match serde_json::from_value(params) {
+    pub fn permission(&mut self, w: &DomWriter, rpc_id: Json, params: &Json) -> Result<Vec<Json>> {
+        let request = match PermissionRequest::deserialize(params) {
             Ok(request) => request,
             Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": -32602, "message": e.to_string() } })]),
         };

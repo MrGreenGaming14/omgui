@@ -1,24 +1,20 @@
-//! Decision cards of one session: approval, question, plan review and form.
+//! Decision cards of one session: approval, question, plan review and form, with their unattended timeouts.
 
 mod card;
-pub mod desk;
-pub mod form;
-mod model;
-pub mod settings;
+mod form;
 pub mod unattended;
 
 pub use card::FieldInput;
-pub use desk::{Expired, Tracker};
 pub use unattended::Unattended;
 
-use card::{Card, CardCtx, Reply};
-use model::Decision;
+use card::{Card, CardCtx, Decision, Reply, kind_for};
 use iced::keyboard::{self, key};
 use iced::widget::{markdown, text_editor};
-use iced::{Element, Subscription, Task, Theme};
-use loa_core::{Dom, NodeId};
-use crate::kit::theme::{TextRole, TokenSet, for_theme, generation, tokens};
+use iced::{Element, Task, Theme};
 use loa_contracts::harness::Answer;
+use loa_core::{DecisionKind, Dom, NodeId, attr};
+use crate::adapters::notifier::Notice;
+use crate::kit::theme::{TextRole, TokenSet, for_theme, generation, tokens};
 use std::collections::BTreeMap;
 
 /// What the cards of one session ask the app to do.
@@ -31,15 +27,6 @@ pub enum Intent {
 
 /// `by` of an answer applied because an unattended timeout passed.
 pub const TIMEOUT_BY: &str = "timeout";
-
-/// How `by` reads on a card: the local node's key as `local_name`, other node keys (long alphanumeric ids) as their first 8 characters, anything else as is.
-pub fn node_name<'a>(by: &'a str, local: &str, local_name: Option<&'a str>) -> &'a str {
-    match local_name.filter(|name| !name.is_empty() && by == local) {
-        Some(name) => name,
-        None if by.len() >= 32 && by.bytes().all(|b| b.is_ascii_alphanumeric()) => &by[..8],
-        None => by,
-    }
-}
 
 /// Who looks at the cards: `by` is recorded on answers; view-only peers can't answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,27 +105,57 @@ impl State {
         CardCtx { focused: self.focused() == Some(decision), view_only: self.viewer.view_only, markdown: settings, names: (&self.viewer.by, self.local_name.as_deref()) }
     }
 
-    /// Brings the cards in line with the DOM, keeping what was typed into waiting cards.
-    pub fn sync(&mut self, dom: &Dom) {
+    /// Brings the cards in line with the DOM, keeping what was typed into waiting cards; a notice per decision seen waiting for the first time.
+    pub fn sync(&mut self, dom: &Dom) -> Vec<Notice> {
+        let (now, root) = (loa_util::time::now_ms(), dom.root());
+        let mut notices = Vec::new();
         let mut seen = Vec::new();
-        for decision in Decision::all(dom) {
+        for decision in dom.iter().filter_map(|node| Decision::from_node(dom, node)) {
             seen.push(decision.id);
             match self.cards.get_mut(&decision.id) {
                 Some(card) => card.refresh(decision),
-                None => drop(self.cards.insert(decision.id, Card::new(decision))),
+                None => {
+                    if let Some((root, session)) = root.and_then(|r| Some((r, r.str_attr(attr::ID)?))).filter(|_| decision.is_waiting()) {
+                        let title = root.str_attr(attr::TITLE).map(str::to_owned);
+                        let heading = format!("{} {}", title.as_deref().unwrap_or("A session"), kind_for(decision.kind).notice());
+                        notices.push(Notice { session: session.to_owned(), session_title: title, decision: decision.id, kind: decision.kind, heading, summary: summary(&decision) });
+                    }
+                    self.cards.insert(decision.id, Card::new(decision, now));
+                }
             }
         }
         self.cards.retain(|id, _| seen.contains(id));
+        notices
     }
 
     /// Reopens a card whose answer the harness refused.
     pub fn answer_failed(&mut self, decision: NodeId) { self.cards.get_mut(&decision).into_iter().for_each(|c| c.pending = false) }
-    /// Locks a card answered from elsewhere (an unattended timeout) until the DOM records it.
-    pub fn answering(&mut self, decision: NodeId) { self.cards.get_mut(&decision).filter(|c| c.open()).into_iter().for_each(|c| c.pending = true) }
 
     /// The card that takes shortcuts: the oldest one waiting for the local user.
     pub fn focused(&self) -> Option<NodeId> {
         if self.viewer.view_only { None } else { self.cards.values().find(|c| c.open()).map(|c| c.decision.id) }
+    }
+
+    pub fn waiting(&self) -> usize { self.cards.values().filter(|c| c.decision.is_waiting()).count() }
+
+    /// The earliest unattended timeout still to fire under `policy`.
+    pub fn next_deadline(&self, policy: &Unattended) -> Option<i64> { self.cards.values().filter_map(|c| deadline(c, policy)).min() }
+
+    /// Default answers whose timeout passed at `now`, each decision once; their cards lock until the DOM records them.
+    pub fn expire(&mut self, now: i64, policy: &Unattended) -> Vec<(NodeId, Answer)> {
+        let mut due = Vec::new();
+        for card in self.cards.values_mut() {
+            if deadline(card, policy).is_none_or(|d| d > now) {
+                continue;
+            }
+            card.fired = true;
+            // A hand-edited default that doesn't fit leaves it waiting for someone.
+            if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy.answer(&card.decision, TIMEOUT_BY)) {
+                card.pending |= card.open();
+                due.push((card.decision.id, answer));
+            }
+        }
+        due
     }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Intent>) {
@@ -193,9 +210,26 @@ impl State {
 
     /// The card of one decision, for the transcript to place inline.
     pub fn view_card(&self, decision: NodeId) -> Option<Element<'_, Message>> { Some(self.cards.get(&decision)?.view(&self.cx(decision))) }
+}
 
-    /// Number keys, Enter and Esc for the focused card; keys a text field took never arrive.
-    pub fn subscription(&self) -> Subscription<Message> {
-        if self.focused().is_none() { Subscription::none() } else { keyboard::listen().filter_map(|event| shortcut(&event).map(Message::Shortcut)) }
+/// When the unattended answer of a waiting `card` is due: its own deadline, else the policy's timeout after it began waiting.
+fn deadline(card: &Card, policy: &Unattended) -> Option<i64> {
+    if !card.decision.is_waiting() || card.fired {
+        return None;
+    }
+    card.own.as_ref().map(|(d, _)| *d).or_else(|| policy.timeout_ms(card.decision.kind).map(|t| card.since.saturating_add(t)))
+}
+
+/// One line about what `d` asks: tool or title, then the first line of its body.
+fn summary(d: &Decision) -> String {
+    let first = d.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let lead = match (d.kind, &d.tool) {
+        (DecisionKind::Approval, Some(tool)) => Some(tool),
+        _ => d.title.as_ref(),
+    };
+    match lead {
+        Some(lead) if first.is_empty() => lead.clone(),
+        Some(lead) => format!("{lead}: {first}"),
+        None => first.to_owned(),
     }
 }

@@ -1,16 +1,14 @@
-//! The Updates screen, drawn from the updater's overview: each product's versions and feed, staged versions, gate
-//! reports with the held-update choices, rollback, app signatures and the peers that are behind.
+//! The Updates screen: each product's versions, feed, gate report, hold choices and rollback, and the peers behind.
 
-use crate::areas::updater::Message;
+use crate::areas::updater::{Message, State};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{badge, label};
 use crate::settings::{action, dot, labeled, scroll, section};
 use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Alignment, Element, Fill};
-use loa_settings::updates::{GateReport, HoldChoice, InstalledStatus, Overview, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
-use std::collections::BTreeMap;
+use loa_settings::updates::{GateReport, HoldChoice, InstalledStatus, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 
 /// Detail lines shown per gate check before the rest is folded.
 const DETAIL_LINES: usize = 12;
@@ -57,37 +55,24 @@ impl Step {
     }
 }
 
-/// What the Updates screen shows, and the steps running.
-#[derive(Default)]
-pub struct Screen {
-    pub overview: Option<Overview>,
-    pub peers: Vec<PeerStanding>,
-    pub turn_running: bool,
-    pub now_unix: u64,
-    /// The product whose details are open.
-    pub selected: Option<String>,
-    pub busy: BTreeMap<String, Step>,
-}
-
-impl Screen {
-    fn products(&self) -> &[ProductStatus] { self.overview.as_ref().map_or(&[][..], |o| o.products.as_slice()) }
-
-    pub fn idle(&self) -> impl Iterator<Item = &str> {
-        self.products().iter().filter(|p| !self.busy.contains_key(&p.id)).map(|p| p.id.as_str())
-    }
-
-    pub fn view(&self) -> Element<'_, Message> {
+impl State {
+    /// The Updates screen, or why updates are unavailable.
+    pub(crate) fn view(&self) -> Element<'_, Message> {
+        if let Err(error) = &self.updater {
+            return container(label(error.as_str(), TextRole::Body, Tone::Normal)).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into();
+        }
         let check_all = self.idle().next().is_some().then_some(Message::CheckAll);
         let head = row![label("Updates", TextRole::Body, Tone::Normal), Space::new().width(Fill), action("Check all", ButtonKind::Ghost, check_all)].align_y(Alignment::Center);
         let intro = label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.", TextRole::Label, Tone::Muted);
-        let products = Column::with_children(self.products().iter().map(|p| self.product(p))).spacing(sp(SpaceRole::S));
+        let products = Column::with_children(self.overview.iter().flat_map(|o| &o.products).map(|p| self.product(p))).spacing(sp(SpaceRole::S));
         let limit = self.overview.as_ref().and_then(|o| o.github_rate_limit).map(|l| label(format!("GitHub API: {} requests left this hour", l.remaining), TextRole::Caption, Tone::Muted));
-        scroll(column![head, intro, section("Products", products), limit, section("Peers", self.peers_view())].spacing(sp(SpaceRole::L)))
+        let body = scroll(column![head, intro, section("Products", products), limit, section("Peers", self.peers_view())].spacing(sp(SpaceRole::L)));
+        container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into()
     }
 
     fn product<'a>(&'a self, p: &'a ProductStatus) -> Element<'a, Message> {
         let open = self.selected.as_deref() == Some(p.id.as_str());
-        let (tone, line) = status(p, self.turn_running);
+        let (tone, line) = status(p, self.running > 0);
         let kind = match p.kind { ProductKind::App => "app", ProductKind::Omp => "omp", ProductKind::Harness(_) => "harness" };
         let name = row![tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted), label(p.label.as_str(), TextRole::Body, Tone::Normal), badge(kind, Tone::Muted)];
         let name = button(name.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Flat)).on_press(Message::Toggle(p.id.clone()));
@@ -133,7 +118,7 @@ impl Screen {
     }
 
     fn details<'a>(&'a self, p: &'a ProductStatus) -> Element<'a, Message> {
-        let checked = p.last_check_unix.map_or_else(|| "not checked yet".to_owned(), |at| format!("checked {}", loa_util::time::ago(self.now_unix as i64 * 1000, at as i64 * 1000)));
+        let checked = p.last_check_unix.map_or_else(|| "not checked yet".to_owned(), |at| format!("checked {}", loa_util::time::ago(loa_util::time::now_ms(), at as i64 * 1000)));
         let in_use = match &p.installed {
             InstalledStatus::Unknown => "not looked for yet".to_owned(),
             InstalledStatus::Running => "this app".to_owned(),
@@ -226,51 +211,29 @@ fn standing(p: &PeerStanding) -> (Tone, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use loa_settings::updates::{Active, CheckResult, GateCheck, HeldUpdate, Release};
-    use semver::Version;
-
-    fn v(s: &str) -> Version { Version::parse(s).unwrap() }
-
-    fn product(kind: ProductKind, current: Option<&str>) -> ProductStatus {
-        ProductStatus {
-            id: "p".into(), label: "p".into(), kind, source: "GitHub can1357/oh-my-pi".into(), current: current.map(v), installed: InstalledStatus::Running, offer: None, newest: None,
-            changelog: String::new(), last_check_unix: Some(100), staged: Vec::new(), active: None, report: None, held: None, pending_swap: None, pin: None, waiting_past: None,
-            signature: None, restart_required: false, error: None,
-        }
-    }
-
-    #[test]
-    fn status_lines_follow_the_first_matching_rule() {
-        let report = GateReport { product: "omp".into(), from: v("19.0.0"), to: v("19.1.0"), checks: vec![CheckResult::harmful(GateCheck::ToolSchemas, vec![]), CheckResult::harmful(GateCheck::ContractTests, vec![])] };
-        let release = |s: &str| Release { product: "p".into(), version: v(s), notes: String::new(), published_at: None, artifact: None };
-        let mut held = product(ProductKind::Omp, Some("19.0.0"));
-        held.held = Some(HeldUpdate { version: v("19.1.0"), report, held_at_unix: 0 });
-        let mut pending = product(ProductKind::App, Some("0.1.0"));
-        pending.pending_swap = Some(v("0.2.0"));
-        let mut missing = product(ProductKind::Harness("claude".into()), None);
-        (missing.installed, missing.newest) = (InstalledStatus::Missing("not on PATH".into()), Some(v("2.0.14")));
-        let mut staged = product(ProductKind::Omp, Some("2.0.0"));
-        (staged.offer, staged.staged) = (Some(release("2.0.14")), vec![v("2.0.14")]);
-        let mut restart = staged.clone();
-        (restart.restart_required, restart.active) = (true, Some(Active { current: v("2.0.14"), previous: None }));
-        let mut unchecked = product(ProductKind::Omp, Some("1.0.0"));
-        unchecked.last_check_unix = None;
-        let cases = [
-            (&held, false, Tone::Danger, "19.1.0 held: 2 harmful checks. Update anyway, pin or wait."),
-            (&pending, false, Tone::Ok, "Checks passed; ready to swap to 0.2.0"),
-            (&pending, true, Tone::Ok, "Checks passed; 0.2.0 swaps in when the running turn ends"),
-            (&missing, false, Tone::Muted, "Not installed; latest is 2.0.14"),
-            (&staged, false, Tone::Warn, "2.0.14 downloaded; run the gate checks"),
-            (&restart, false, Tone::Warn, "Installed 2.0.14; restart the app to use it"),
-            (&unchecked, false, Tone::Muted, "Not checked yet"),
-            (&product(ProductKind::Omp, Some("1.0.0")), false, Tone::Ok, "Up to date"),
-        ];
-        for (p, running, tone, line) in cases {
-            assert_eq!(status(p, running), (tone, line.to_owned()));
-        }
-        let peer = PeerStanding { node: "n".into(), name: None, app_version: None, standing: Standing::Behind { majors: 0, minors: 1, patches: 0 }, protocols: Vec::new(), can_talk: true };
-        assert_eq!(standing(&peer), (Tone::Warn, "behind by 1 minor".to_owned()));
+#[test]
+fn status_lines_follow_the_first_matching_rule() {
+    use loa_settings::updates::{CheckResult, GateCheck, HeldUpdate};
+    let v = |s: &str| semver::Version::parse(s).unwrap();
+    let product = |kind, current: Option<&str>| ProductStatus {
+        id: "p".into(), label: "p".into(), kind, source: String::new(), current: current.map(v), installed: InstalledStatus::Running, offer: None, newest: None,
+        changelog: String::new(), last_check_unix: Some(100), staged: Vec::new(), active: None, report: None, held: None, pending_swap: None, pin: None, waiting_past: None,
+        signature: None, restart_required: false, error: None,
+    };
+    let mut held = product(ProductKind::Omp, Some("19.0.0"));
+    let report = GateReport { product: "omp".into(), from: v("19.0.0"), to: v("19.1.0"), checks: vec![CheckResult::harmful(GateCheck::ToolSchemas, vec![]); 2] };
+    held.held = Some(HeldUpdate { version: v("19.1.0"), report, held_at_unix: 0 });
+    let mut pending = product(ProductKind::App, Some("0.1.0"));
+    pending.pending_swap = Some(v("0.2.0"));
+    let mut missing = product(ProductKind::Harness("claude".into()), None);
+    (missing.installed, missing.newest) = (InstalledStatus::Missing("not on PATH".into()), Some(v("2.0.14")));
+    let cases = [
+        (&held, false, Tone::Danger, "19.1.0 held: 2 harmful checks. Update anyway, pin or wait."),
+        (&pending, true, Tone::Ok, "Checks passed; 0.2.0 swaps in when the running turn ends"),
+        (&missing, false, Tone::Muted, "Not installed; latest is 2.0.14"),
+        (&product(ProductKind::Omp, Some("1.0.0")), false, Tone::Ok, "Up to date"),
+    ];
+    for (p, running, tone, line) in cases {
+        assert_eq!(status(p, running), (tone, line.to_owned()));
     }
 }

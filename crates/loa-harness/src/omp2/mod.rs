@@ -8,7 +8,7 @@ pub mod wire;
 pub use mapper::Omp2Mapper;
 
 use crate::kit::rpc::id_key;
-use crate::kit::{Cmd, Dialect, Engine, Framing, Fut, Incoming, RpcError};
+use crate::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start, Wire};
 use base64::Engine as _;
 use loa_contracts::harness::{Capabilities, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
 use loa_core::{DecisionKind, SCHEMA_VERSION, SessionMode, TurnStatus};
@@ -61,32 +61,38 @@ impl Framing for Frames {
 /// omp2 on the engine.
 pub static DIALECT: Dialect<Omp2Mapper> = Dialect {
     harness: HARNESS,
-    framing: &Frames,
+    wire: Wire::Stdio(&Frames),
     caps,
     launch,
     setup,
-    decode: |m, w, _, frame| m.input(w, Input::deserialize(frame)?).map(|()| Vec::new()),
+    decode: |m, w, frame| match frame {
+        Frame::Note(_, frame) => m.input(w, Input::deserialize(frame)?).map(|()| Vec::new()),
+        Frame::Request(..) | Frame::Response(..) | Frame::Closed(_) => Ok(Vec::new()),
+    },
     command,
     models,
     ledger: |m| &mut m.ledger,
     // `quit` lets omp2 flush its journal; closing stdin ends it either way.
     quit: Some(|| json!({ "type": "quit", "id": "loa-quit" })),
-    new_mapper: Omp2Mapper::new,
-    resume_mapper: Omp2Mapper::from_dom,
+    new_mapper: |root, _| Ok(Omp2Mapper::new(root)),
+    resume_mapper: |dom, _| Ok(Omp2Mapper::from_dom(dom)),
     import: None,
     export: None,
     // Ready only when the executable accepts the DOM subscription; an `omp` that isn't omp2 is incompatible.
-    probe: true,
+    probe: Probe::Session,
 };
 
-fn caps() -> Capabilities {
+fn caps(_: Option<&Omp2Mapper>) -> Capabilities {
     let features = [Feature::Compaction, Feature::Subagents, Feature::OmpTools, Feature::AdvisorRules];
     let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerTurn);
     builder.decisions(&[DecisionKind::Approval, DecisionKind::Question]).effort().build()
 }
 
-fn launch(command: &mut Command, config: &SessionConfig, resume: Option<&str>) -> Result<()> {
+fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<()> {
     let refuse = |what| Err(unsupported(HARNESS, what));
+    if matches!(start, Start::Fork(_)) {
+        return refuse("fork");
+    }
     if !config.mcp_servers.is_empty() || !config.host_tools.is_empty() || !config.disabled_tools.is_empty() {
         return refuse("configuring tools over omp2 RPC");
     }
@@ -100,14 +106,14 @@ fn launch(command: &mut Command, config: &SessionConfig, resume: Option<&str>) -
         return refuse("model roles or mode over omp2 RPC");
     }
     command.args(["--mode", "rpc"]);
-    for (flag, value) in [("--resume", resume), ("--model", config.model.as_deref()), ("--thinking", config.effort.as_deref())] {
+    for (flag, value) in [("--resume", start.native()), ("--model", config.model.as_deref()), ("--thinking", config.effort.as_deref())] {
         command.args(value.map(|value| [flag, value]).into_iter().flatten());
     }
     Ok(())
 }
 
 /// Subscribes to omp2's DOM (an `omp` without it refuses) and reads omp2's own session id.
-fn setup(e: Engine<Omp2Mapper>) -> Fut<Option<String>> {
+fn setup<'a>(e: Engine<Omp2Mapper>, _: &'a SessionConfig, _: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
         e.request("set_dom_subscription", json!({ "enabled": true })).await.map_err(|error| match error.code {
             Errc::Rejected => Error::new(Errc::Unsupported, format!("doesn't stream omp2's DOM: {}", error.msg)),
@@ -117,7 +123,7 @@ fn setup(e: Engine<Omp2Mapper>) -> Fut<Option<String>> {
     })
 }
 
-fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<Json> {
+fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
             Cmd::Prompt(prompt) => {
@@ -150,6 +156,7 @@ fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<Json> {
             Cmd::SetEffort(level) => e.request("set_thinking_level", json!({ "level": level })).await,
             Cmd::Compact(instructions) => e.request("compact", instructions.map_or_else(|| json!({}), |text| json!({ "customInstructions": text }))).await,
             Cmd::Models => e.request("get_available_models", json!({})).await,
+            Cmd::SetMode(_) => Err(unsupported(HARNESS, "set_mode")),
         }
     })
 }

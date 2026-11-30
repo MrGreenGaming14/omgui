@@ -4,19 +4,20 @@
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 
-use super::keys::APP_COMMANDS;
+use super::keys::{APP_COMMANDS, keymap};
 use super::lifecycle::turn_status;
+use super::windows::ConfigsTab;
 use super::*;
 use crate::area::{find_command, find_slash};
 use crate::areas::sessions;
-use crate::shell::palette::{Platform, Scope};
-use crate::testing::TestApp;
+use crate::shell::palette::Platform;
+use crate::testing::{TestApp, key_event};
 
 #[test]
 fn keymap_chords_run_app_commands() {
-    let keymap = palette::Keymap::defaults(Platform::Other);
-    let char = |c: &str, m| crate::kit::testkit::key(Key::Character(c.into()), m, None);
-    let named = |n, m| crate::kit::testkit::named(n, m);
+    let keymap = keymap(Platform::Other);
+    let char = |c: &str, m| key_event(Key::Character(c.into()), m);
+    let named = |n, m| key_event(Key::Named(n), m);
     let table = [
         (char("k", Modifiers::CTRL), "palette.toggle"),
         (char("b", Modifiers::CTRL), "panel.toggle"),
@@ -32,8 +33,7 @@ fn keymap_chords_run_app_commands() {
         (named(Named::Escape, Modifiers::empty()), "session.interrupt"),
     ];
     for (event, id) in table {
-        let iced::Event::Keyboard(event) = event else { unreachable!("a key event") };
-        assert_eq!(keymap.resolve(&event, Scope::Global).map(palette::CommandId::as_str), Some(id));
+        assert_eq!(keymap.resolve(&event).map(palette::CommandId::as_str), Some(id));
         assert!(find_command(APP_COMMANDS, id).is_some(), "{id} has no command");
     }
 }
@@ -59,18 +59,22 @@ fn commands_and_slash_names_route_to_their_owner() {
 #[test]
 fn shell_events_open_windows_and_usage_spends_a_reset() {
     let mut test = TestApp::new();
-    let nav = |event| Message::Shell(shell::Message::Sidebar(shell::sidebar::Message::Emit(event)));
-    let cases = [(Nav::OpenSettings, Some(Overlay::Settings(SettingsTab::General))), (Nav::OpenConfigs, Some(Overlay::Configs(ConfigsTab::Models))), (Nav::OpenUsage, Some(Overlay::Usage))];
-    for (event, overlay) in cases {
-        test.send(nav(event));
+    let cases = [
+        (Message::Window(WindowMessage::OpenSettings(SettingsTab::General)), Some(Overlay::Settings(SettingsTab::General))),
+        (Message::Window(WindowMessage::OpenConfigs(ConfigsTab::Models)), Some(Overlay::Configs(ConfigsTab::Models))),
+        (Message::Shell(shell::Message::Sidebar(sidebar::Message::OpenPeers)), Some(Overlay::Settings(SettingsTab::Peers))),
+        (Message::Window(WindowMessage::OpenUsage), Some(Overlay::Usage)),
+    ];
+    for (message, overlay) in cases {
+        test.send(message);
         assert_eq!(test.app.windows.overlay, overlay);
     }
-    test.send(nav(Nav::DeleteSession("peer:node/session".into())));
+    test.send(Message::Shell(shell::Message::Sidebar(sidebar::Message::Delete("peer:node/session".into()))));
     assert!(test.notice().starts_with("A peer's session is deleted on its own node"));
     if cfg!(unix) {
         test.send(Message::Usage(usage::Message::Toggle("anthropic".into())));
         test.click("Use a reset");
-        assert_eq!(test.resets_spent(), "anthropic/c1\n");
+        assert_eq!(std::fs::read_to_string(test.dir.path().join("omp-usage.spent")).unwrap_or_default(), "anthropic/c1\n");
     }
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.app.windows.overlay, None, "Esc closes the window");

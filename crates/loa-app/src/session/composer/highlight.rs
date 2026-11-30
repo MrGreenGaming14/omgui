@@ -6,7 +6,7 @@ use iced::advanced::text::highlighter::{self, Format};
 use iced::{Color, Font, Theme, font};
 use crate::kit::theme::{ColorRole, for_theme};
 
-use super::shimmer;
+use super::working;
 
 /// Colors in one keyword gradient, as in omp.
 const STOPS: usize = 14;
@@ -52,7 +52,7 @@ pub(crate) fn image_token(n: u32) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Settings {
-    /// Shimmer step, `0..shimmer::PHASES`.
+    /// Shimmer step, `0..working::PHASES`.
     pub phase: u8,
 }
 
@@ -147,7 +147,7 @@ fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
 }
 
 /// `@path` and `@"path"` mentions at the start of a word, trailing punctuation left out.
-fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(super) fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut previous: Option<char> = None;
     line.char_indices().filter_map(move |(at, c)| {
         let starts = c == '@' && previous.is_none_or(char::is_whitespace);
@@ -196,7 +196,7 @@ fn keyword_ranges<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = Rang
 
 /// The color of character `index` of `chars` in `keyword` at shimmer `phase`.
 fn gradient(keyword: &Keyword, index: usize, chars: usize, phase: u8) -> Color {
-    let shift = shimmer::progress(phase);
+    let shift = working::progress(phase);
     let at = (index as f32 / chars as f32 + shift).fract();
     let stop = ((at * STOPS as f32) as usize % STOPS) as f32 / STOPS as f32;
     let hue = (keyword.hue.0 + stop * (keyword.hue.1 - keyword.hue.0)).rem_euclid(360.0);

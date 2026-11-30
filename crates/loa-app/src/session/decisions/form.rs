@@ -2,23 +2,6 @@
 
 use serde_json::{Map, Number, Value as Json};
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum FormError {
-    Json(String),
-    NotObject,
-    Unsupported { field: String, ty: String },
-}
-
-impl std::fmt::Display for FormError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Json(e) => write!(f, "the field schema is not valid JSON: {e}"),
-            Self::NotObject => write!(f, "the field schema is not an object schema with `properties`"),
-            Self::Unsupported { field, ty } => write!(f, "field `{field}` has unsupported type `{ty}`"),
-        }
-    }
-}
-
 /// A field's type, which picks its input widget.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldType {
@@ -71,9 +54,9 @@ pub struct Form {
 
 impl Form {
     /// Parses `properties`, `required` and per property `type`, `enum`, `default`, `title`, `description`, filling in the defaults.
-    pub fn parse(schema: &str) -> Result<Self, FormError> {
-        let schema: Json = serde_json::from_str(schema).map_err(|e| FormError::Json(e.to_string()))?;
-        let properties = schema.get("properties").and_then(Json::as_object).ok_or(FormError::NotObject)?;
+    pub fn parse(schema: &str) -> Result<Self, String> {
+        let schema: Json = serde_json::from_str(schema).map_err(|e| format!("the field schema is not valid JSON: {e}"))?;
+        let properties = schema.get("properties").and_then(Json::as_object).ok_or("the field schema is not an object schema with `properties`")?;
         let required: Vec<&str> = schema.get("required").and_then(Json::as_array).map(|r| r.iter().filter_map(Json::as_str).collect()).unwrap_or_default();
         let mut form = Self { fields: Vec::new(), values: Vec::new(), errors: vec![None; properties.len()] };
         for (name, prop) in properties {
@@ -119,9 +102,9 @@ impl Form {
     }
 }
 
-fn unsupported(field: &str, ty: impl ToString) -> FormError { FormError::Unsupported { field: field.to_owned(), ty: ty.to_string() } }
+fn unsupported(field: &str, ty: impl std::fmt::Display) -> String { format!("field `{field}` has unsupported type `{ty}`") }
 
-fn field_type(name: &str, prop: &Json) -> Result<FieldType, FormError> {
+fn field_type(name: &str, prop: &Json) -> Result<FieldType, String> {
     let enumeration = |p: &Json| p.get("enum").and_then(Json::as_array).map(|values| (values.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect(), values.clone()));
     if let Some((labels, values)) = enumeration(prop) {
         return Ok(FieldType::Enum { labels, values });

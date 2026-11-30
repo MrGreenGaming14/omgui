@@ -1,6 +1,5 @@
-//! The app side of the session lifecycle: hands lifecycle commands to the runtime, runs its
-//! harness calls as tasks, adds every area's part to new session configs and shows the active
-//! session in the chat.
+//! The app side of the session lifecycle: runtime commands, harness calls as tasks, every area's
+//! part of new session configs, and the active session in the chat and composer.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,9 +101,7 @@ impl SessionController {
         Task::batch(tasks)
     }
 
-    /// Sends `prompt` to the active session; every area may rewrite it first when a harness
-    /// runs the session. Without one the runtime resumes it, and the prompt comes back as
-    /// [`RuntimeEvent::SendRequested`].
+    /// Sends `prompt` to the active session, which every area may rewrite first; a session no harness runs resumes first.
     pub fn send(&mut self, ctx: &mut Ctx, areas: &mut Areas, mut prompt: Prompt) -> Task<AppMessage> {
         let running = ctx.runtime.sessions().active().filter(|session| session.harness().is_some()).map(|session| session.id().clone());
         if let Some(id) = running {
@@ -208,10 +205,7 @@ impl SessionController {
         }
     }
 
-    /// Loads the active session's DOM into the chat and the frame; the composer follows
-    /// whether it runs a turn, what its agent is doing and shows the session's own draft. A
-    /// session no harness runs is idle, even with a turn its DOM still calls running (one a
-    /// crash left open).
+    /// Shows the active session in the chat, frame and composer; one no harness runs is idle whatever its DOM says.
     fn present(&mut self, ctx: &mut Ctx) {
         let active = ctx.runtime.sessions().active();
         let starting = ctx.runtime.sessions().starting().is_some();
@@ -238,14 +232,8 @@ impl SessionController {
         self.after.push(After::Present(cwd));
     }
 
-    /// Has the composer follow `shown`, the session now shown (`None`: none), busy when it runs
-    /// a turn. When that is another session than before, the composer first leaves the old one
-    /// as an idle session, which puts the messages queued for a running turn back into its
-    /// editor (a send still starting keeps its queue), and the editor is kept as the old one's
-    /// draft; `shown`'s own draft, or an empty editor, takes its place. A send from the center
-    /// starting its session is the exception: the editor, with what was typed or queued while it
-    /// started, goes on to that session as it is. `starting` tells that a start is still pending,
-    /// so `shown` is another session opened meanwhile, not the one that started.
+    /// Has the composer follow `shown` (busy when it runs a turn): the old session keeps the editor as its draft and
+    /// `shown`'s draft takes its place, except for a send from the center whose session is `starting`.
     fn follow(&mut self, composer: &mut composer::State, shown: Option<SessionId>, busy: bool, starting: bool) {
         if shown != self.shown {
             let left = std::mem::replace(&mut self.shown, shown);
@@ -263,8 +251,7 @@ impl SessionController {
         composer.follow_session(busy);
     }
 
-    /// Gives `to` (`None`: the center without a session) the draft of the session it replaces,
-    /// ahead of what `to` already holds: in the editor when it shows `to`, else in `to`'s draft.
+    /// Puts `draft` ahead of what `to` (`None`: the center) holds, in the editor when it shows `to`.
     fn hand_over(&mut self, composer: &mut composer::State, to: Option<SessionId>, draft: composer::Draft) {
         if self.shown == to {
             return composer.prepend_draft(draft);
@@ -279,8 +266,7 @@ impl SessionController {
         self.drafts.insert(to, merged);
     }
 
-    /// The app's own reaction to a session event, then every area's. A streamed append only
-    /// reaches the transcripts and the sessions area's Agents tab.
+    /// The app's own reaction to a session event, then every area's; appends reach only the transcripts and Agents tab.
     pub fn dispatch(&mut self, ctx: &mut Ctx, areas: &mut Areas, event: SessionEvent) -> Task<AppMessage> {
         match &event {
             SessionEvent::Activated(_) => self.present(ctx),
@@ -328,9 +314,7 @@ impl SessionController {
         }
     }
 
-    /// The sessions read from disk at startup. Empty sessions that are not open are deleted;
-    /// open sessions show their live summary. Rows other areas listed meanwhile (peers'
-    /// sessions) stay.
+    /// The sessions read from disk at startup: empty ones not open are deleted, open ones show their live summary.
     pub fn recents_loaded(&mut self, ctx: &mut Ctx, mut summaries: Vec<SessionSummary>, mut problems: Vec<String>, empty: Vec<String>) {
         problems.extend(ctx.runtime.delete_empty(empty));
         let live: Vec<SessionId> = ctx.runtime.sessions().iter().map(|session| session.id().clone()).collect();
@@ -392,8 +376,7 @@ fn activity(session: &Session) -> composer::Activity {
     composer::Activity::of(session.dom())
 }
 
-/// Whether session `id` is actively running a turn: busy, and driven by a live or starting
-/// harness. Disk recents, peer sessions and reopened crash DOMs without a harness are not.
+/// Whether session `id` runs a turn: busy, and driven by a live or starting harness.
 pub(crate) fn session_running(sessions: &Sessions, id: &SessionId) -> bool {
     sessions.get(id.as_str()).is_some_and(|session| {
         session.is_busy() && (session.harness().is_some() || sessions.starting() == Some(id))
@@ -403,7 +386,7 @@ pub(crate) fn session_running(sessions: &Sessions, id: &SessionId) -> bool {
 /// Brings the sidebar's running flag for session `id` in line with the runtime.
 fn sync_running(ctx: &mut Ctx, id: &SessionId) {
     let running = session_running(ctx.runtime.sessions(), id);
-    ctx.shell.set_session_running(id.as_str(), running);
+    ctx.shell.sidebar_mut().set_running(id.as_str(), running);
 }
 
 /// The top bar status of the session: its latest turn's state unless it finished normally.

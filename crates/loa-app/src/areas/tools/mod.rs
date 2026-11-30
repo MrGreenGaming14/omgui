@@ -15,7 +15,7 @@ use iced::{Element, Font, Subscription, Task};
 use loa_bus::SessionId;
 use loa_contracts::harness::{Answer, McpServerSpec, McpTransport, SessionConfig};
 use loa_contracts::tools::ToolSpec;
-use loa_core::{Dom, ElementKind, NodeId, attr};
+use loa_core::{Dom, NodeId};
 use loa_mcp::bridge::{self, OmpBridgeConfig};
 use loa_mcp::import::{self, Found, ImportReport, Outcome};
 use loa_mcp::{Registry, Status};
@@ -28,9 +28,10 @@ use self::remote::Remote;
 use crate::area::{Area, AreaCommand, Ctx, Listed, PanelTab, Request, Target, perform};
 use crate::kit::icons::Icon;
 use crate::runtime::session::SessionEvent;
-use crate::terminal;
+use crate::terminal::{self, local::LocalShell};
 use crate::view::panel::ToolInfo;
 use crate::watch::{PtrKey, watch};
+use loa_util::text::first_line;
 
 /// Ids of the Tools panel tab and of the Remote shell tab (terminals on Remote hosts).
 const TAB: &str = "tools";
@@ -39,13 +40,11 @@ const SHELL_TAB: &str = "remote-shell";
 const OMP: &str = "omp";
 /// Prefix of the tools surface servers expose.
 const SURFACE_TOOL: &str = "surface_";
+/// Characters of a tool description a list row shows.
+const ROW_CHARS: usize = 160;
 
 /// Whether `decision` is a card the `remote` server raised, answered by this area rather than the harness.
-pub fn is_remote_decision(dom: &Dom, decision: NodeId) -> bool {
-    dom.get(decision).is_some_and(|node| {
-        node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(remote::REQUEST_PREFIX))
-    })
-}
+pub fn is_remote_decision(dom: &Dom, decision: NodeId) -> bool { dom.get(decision).is_some_and(remote::is_card) }
 
 /// A value moved through a message by reference.
 pub struct Shared<T>(pub Arc<T>);
@@ -170,7 +169,7 @@ pub enum Message {
     Audit { host: String, result: Result<Vec<AuditRecord>, String> },
     /// A server action finished: a notice, or the error.
     Done(Result<Option<String>, String>),
-    Terminal(terminal::Message),
+    Terminal(terminal::state::Message),
 }
 
 pub struct State {
@@ -202,7 +201,7 @@ pub struct State {
     peer_filter: Option<String>,
     open_blocks: HashMap<String, bool>,
     expanded: Option<ToolId>,
-    terminal: terminal::State,
+    terminal: terminal::state::State,
 }
 
 impl State {
@@ -226,7 +225,7 @@ impl State {
         let mut config = OmpBridgeConfig::new(ctx.runtime.cwd(), ctx.services.storage.dirs.data.join("omp-bridge").join("tools"));
         config.program = program;
         perform(
-            async move { bridge::list_omp_tools(&config).await.map(|tools| tools.into_iter().map(|(name, about)| ToolInfo::new(name, short(&about))).collect()) },
+            async move { bridge::list_omp_tools(&config).await.map(|tools| tools.into_iter().map(|(name, about)| ToolInfo::new(name, first_line(&about, ROW_CHARS))).collect()) },
             Message::HarnessTools,
         )
     }
@@ -238,7 +237,7 @@ impl State {
             Some(Err(error)) => (Status::Error(error.clone()), String::new()),
             None => (Status::Starting, String::new()),
         };
-        let tools = self.remote.tools.iter().map(|spec| ToolInfo::new(spec.name.clone(), short(&spec.description))).collect();
+        let tools = self.remote.tools.iter().map(|spec| ToolInfo::new(spec.name.clone(), first_line(&spec.description, ROW_CHARS))).collect();
         let remote = Server { name: loa_remote::SERVER_NAME.to_owned(), transport: McpTransport::Http { url, headers: Default::default() }, status, hosted: true, surface: false, tools };
         let described = self.omp_tools.as_ref().and_then(|tools| tools.as_ref().ok());
         let about = |name: &str| described.and_then(|tools| tools.iter().find(|tool| tool.name == name)).map_or_else(|| format!("omp's `{name}` tool"), |tool| tool.description.clone());
@@ -254,7 +253,7 @@ impl State {
         self.servers = vec![remote, omp];
         self.servers.extend(self.mcp.view(&loa_mcp::allow_all).into_iter().map(|view| Server {
             surface: view.tools.iter().any(|tool| tool.tool.name.starts_with(SURFACE_TOOL)),
-            tools: view.tools.iter().map(|tool| ToolInfo::new(tool.tool.name.to_string(), short(tool.tool.description.as_deref().unwrap_or_default()))).collect(),
+            tools: view.tools.iter().map(|tool| ToolInfo::new(tool.tool.name.to_string(), first_line(tool.tool.description.as_deref().unwrap_or_default(), ROW_CHARS))).collect(),
             name: view.spec.name.clone(),
             transport: loa_mcp::transport(&view.spec),
             status: view.status,
@@ -349,7 +348,7 @@ impl State {
     /// Opens a shell on Remote host `host` in the Remote shell tab.
     fn open_shell(&mut self, host: String, ctx: &mut Ctx) -> Task<Message> {
         ctx.open_tab(SHELL_TAB);
-        self.terminal.open(terminal::Target::Remote { host }).1.map(Message::Terminal)
+        self.terminal.open(terminal::state::Target::Remote { host }).1.map(Message::Terminal)
     }
 
     fn scan(&mut self, ctx: &Ctx) -> Task<Message> {
@@ -369,7 +368,7 @@ impl State {
         )
     }
 
-    fn import_ssh_hosts(&mut self, ctx: &mut Ctx) -> Task<Message> {
+    fn import_ssh_hosts(&mut self, ctx: &mut Ctx) {
         let ssh = Arc::clone(&self.ssh);
         self.edit_hosts(ctx, |entries| {
             Some(match loa_remote::import_aliases(entries, &ssh).len() {
@@ -377,7 +376,6 @@ impl State {
                 n => format!("Imported {n} hosts from ~/.ssh/config, read only until you open their limits"),
             })
         });
-        Task::none()
     }
 
     /// The `omp` bridge for a session of another harness: omp's tools minus the ones the project switched off,
@@ -394,15 +392,6 @@ impl State {
     fn session_settings(config: &SessionConfig, ctx: &Ctx) -> ProjectSettings {
         let project = config.project.as_deref().or_else(|| ctx.runtime.project()).unwrap_or_default();
         ctx.services.storage.config.load().unwrap_or_default().project(project)
-    }
-}
-
-/// The first line of a tool's description, shortened for a list row.
-fn short(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    match line.char_indices().nth(160) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.to_owned(),
     }
 }
 
@@ -457,8 +446,8 @@ impl Area for State {
         }),
         AreaCommand::<Self>::new("tools.hosts", "Remote hosts", "Tools", |state, _, ctx| state.show(Section::Hosts, ctx)),
         AreaCommand::<Self>::new("tools.import-hosts", "Import Remote hosts from ~/.ssh/config", "Tools", |state, _, ctx| {
-            let task = state.show(Section::Hosts, ctx);
-            Task::batch([task, state.import_ssh_hosts(ctx)])
+            state.import_ssh_hosts(ctx);
+            state.show(Section::Hosts, ctx)
         }),
         AreaCommand::<Self>::new("tools.shell.", "", "Tools", |state, host, ctx| state.open_shell(host.to_owned(), ctx)).listed(Listed::Each(|_, ctx| {
             let hosts: Vec<String> = ctx.services.storage.config.load().map(|config| config.remote_hosts.into_keys().collect()).unwrap_or_default();
@@ -475,7 +464,7 @@ impl Area for State {
             ctx.notify(warning);
         }
         let metrics = terminal::canvas::Metrics::measure(Font::MONOSPACE, crate::kit::theme::text_size(crate::kit::theme::TextRole::Mono));
-        let terminal = terminal::State::new(metrics, terminal::LocalShell::login_shell(ctx.runtime.cwd())).with_remote(Arc::clone(&remote.service));
+        let terminal = terminal::state::State::new(metrics, LocalShell::login_shell(ctx.runtime.cwd())).with_remote(Arc::clone(&remote.service));
         let mut state = Self {
             section: Section::Builtin,
             query: String::new(),
@@ -596,7 +585,7 @@ impl Area for State {
                 return perform(async move { registry.import_found(picked).await }, Message::Imported);
             }
             Message::ImportClose => (self.imports, self.scanning) = (None, false),
-            Message::ImportSshHosts => return self.import_ssh_hosts(ctx),
+            Message::ImportSshHosts => self.import_ssh_hosts(ctx),
             Message::RemoveHost(alias) => {
                 self.limits = self.limits.take().filter(|limits| limits.alias != alias);
                 self.edit_hosts(ctx, |entries| {
@@ -789,7 +778,7 @@ impl Area for State {
     }
 
     fn project_activated(&mut self, project: &str, cwd: &Path, ctx: &mut Ctx) -> Task<Message> {
-        self.terminal.set_new_tab(terminal::LocalShell::login_shell(cwd));
+        self.terminal.set_new_tab(LocalShell::login_shell(cwd));
         self.project = Some(project.to_owned());
         self.refresh_projects(ctx);
         Task::none()

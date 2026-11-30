@@ -2,8 +2,6 @@
 
 pub mod icons;
 pub mod style;
-#[cfg(test)]
-pub mod testkit;
 pub mod text;
 pub mod theme;
 pub mod widgets;
