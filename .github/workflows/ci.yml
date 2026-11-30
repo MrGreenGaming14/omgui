@@ -47,7 +47,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
+          shared-key: ci-windows-workspace-v1
+          cache-workspace-crates: true
           cache-on-failure: true
       - name: Add Git for Windows Bash for test fixtures
         shell: pwsh
