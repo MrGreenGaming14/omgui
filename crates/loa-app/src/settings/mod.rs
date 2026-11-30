@@ -1,16 +1,22 @@
-//! Settings-style screens: sign in, models, projects, peers, updates, workflows and agents, with shared form helpers.
+//! Settings features: harnesses, models, agents, workflows, projects, peers, updates; and the form helpers their screens share.
 
+pub mod agents;
+pub mod harness;
 pub mod models;
 pub mod peers;
 pub mod projects;
 pub mod updates;
+pub mod workflows;
 
-use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Fill};
+use iced::widget::{Space, button, center, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input};
+use iced::{Alignment, Element, Fill, Length};
+
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
 use crate::kit::widgets::{label, section_header};
-use std::borrow::Borrow;
+
+/// A centered muted line standing in for a page that is loading or could not be read.
+pub(crate) fn status<'a, M: 'a>(message: &'a str) -> Element<'a, M> { center(label(message, TextRole::Label, Tone::Muted)).into() }
 
 /// A text button in `kind`, disabled without `on`.
 pub(crate) fn action<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> button::Button<'a, M> {
@@ -28,7 +34,7 @@ pub(crate) fn field<'a, M: Clone + 'a>(placeholder: &str, value: &str, on_input:
     text_input(placeholder, value).on_input(on_input).size(text_size(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input)
 }
 
-/// `content` after a muted label in the label column, as kit forms lay out fields.
+/// `content` after a muted label in the label column.
 pub(crate) fn labeled<'a, M: 'a>(name: impl text::IntoFragment<'a>, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     let name = container(label(name, TextRole::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
     row![name, content.into()].spacing(sp(SpaceRole::M)).align_y(Alignment::Center).into()
@@ -38,9 +44,11 @@ pub(crate) fn labeled<'a, M: 'a>(name: impl text::IntoFragment<'a>, content: imp
 pub(crate) fn pick<'a, T, L, M>(options: L, selected: Option<T>, placeholder: &str, on: impl Fn(T) -> M + 'a) -> Element<'a, M>
 where
     T: ToString + PartialEq + Clone + 'a,
-    L: Borrow<[T]> + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
     M: Clone + 'a,
-{ pick_list(options, selected, on).placeholder(placeholder).text_size(text_size(TextRole::Label)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::pick).into() }
+{
+    pick_list(options, selected, on).placeholder(placeholder).text_size(text_size(TextRole::Label)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::pick).into()
+}
 
 pub(crate) fn check<'a, M: Clone + 'a>(on: bool, s: impl text::IntoFragment<'a>, toggle: impl Fn(bool) -> M + 'a) -> Element<'a, M> {
     checkbox(on).label(s).size(text_size(TextRole::Body)).text_size(text_size(TextRole::Label)).style(style::check).on_toggle(toggle).into()
@@ -60,4 +68,14 @@ pub(crate) fn errors<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Elem
 /// A screen body in a scroller.
 pub(crate) fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar(false)).height(Fill).into()
+}
+
+/// A text editor in the kit look, a list's height tall; read only without `on`.
+pub(crate) fn editor<'a, M: Clone + 'a>(content: &'a text_editor::Content, placeholder: &'a str, on: Option<impl Fn(text_editor::Action) -> M + 'a>) -> Element<'a, M> {
+    let editor = text_editor(content).placeholder(placeholder).size(text_size(TextRole::Body)).padding(sp(SpaceRole::S));
+    let editor = match on {
+        Some(on) => editor.on_action(on),
+        None => editor,
+    };
+    editor.height(Length::Fixed(width(LayoutRole::ListWidth))).style(style::editor).into()
 }

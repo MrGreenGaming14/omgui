@@ -55,3 +55,10 @@ iced_test = "0.14"
 iced_futures = "0.14"
 # JPEG on top of the app's PNG, for the surface fixtures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "loa-app"
+path = "src/main.rs"

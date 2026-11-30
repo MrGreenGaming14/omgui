@@ -2,6 +2,7 @@
 
 mod feeds;
 pub mod gates;
+pub mod omp;
 pub mod peers;
 mod service;
 mod stage;

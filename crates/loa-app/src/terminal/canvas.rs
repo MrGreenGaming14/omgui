@@ -1,17 +1,18 @@
 //! The terminal grid on an iced canvas (background, decoration and text passes over resolved cells) and its input.
 
-use crate::terminal::{GridSize, state::{Emulator, Message, TabId, ViewportCell}};
-use crate::kit::theme::{AlphaRole, ColorRole as C, for_theme};
+use std::time::{Duration, Instant};
+
 use alacritty_terminal::{index::Side, selection::SelectionType, term::{cell::Flags, color::Colors}, vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb}};
 use iced::{advanced::graphics::text::Paragraph, advanced::text::{self, Paragraph as _}, alignment, keyboard::{self, Key, Modifiers}, mouse::{self, ScrollDelta}};
-use iced::{theme::palette::mix, widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Stroke}, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, color};
-use std::{cell::Cell as StdCell, time::{Duration, Instant}};
+use iced::{theme::palette::mix, widget::canvas::{self, Action, Event, Frame, Geometry, Stroke}, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, color};
+
+use super::{GridSize, Msg, Tab, ViewportCell};
+use crate::app::Message;
+use crate::kit::theme::{AlphaRole, ColorRole as C, for_theme};
 
 /// Two clicks on one cell closer than this are a double click.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 const LINE_HEIGHT: f32 = 1.25;
-
-/// Font (monospaced) and cell geometry of the grid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics { pub font: Font, pub font_size: f32, pub cell: Size }
 impl Metrics {
@@ -21,13 +22,12 @@ impl Metrics {
         let p = Paragraph::with_text(text::Text { content: SAMPLE, bounds: Size::INFINITE, size: Pixels(font_size), line_height, font, align_x, align_y, shaping: text::Shaping::Basic, wrapping: text::Wrapping::None });
         Self { font, font_size, cell: Size::new(p.min_bounds().width / SAMPLE.len() as f32, p.min_bounds().height) }
     }
-    /// The grid that fits in `area`, at least 2 by 1.
-    pub fn grid_for(&self, area: Size) -> GridSize {
+    fn grid_for(&self, area: Size) -> GridSize {
         let fit = |space: f32, cell: f32| if cell <= 0.0 { 0 } else { (space / cell).floor().clamp(0.0, f32::from(u16::MAX)) as u16 };
         GridSize { cols: fit(area.width, self.cell.width).max(2), rows: fit(area.height, self.cell.height).max(1), cell_width: self.cell.width.round() as u16, cell_height: self.cell.height.round() as u16 }
     }
     /// The cell under a canvas position and which half of it; outside positions clamp.
-    pub fn cell_at(&self, p: Point, grid: GridSize) -> (ViewportCell, Side) {
+    fn cell_at(&self, p: Point, grid: GridSize) -> (ViewportCell, Side) {
         let (x, y) = ((p.x / self.cell.width).max(0.0), (p.y / self.cell.height).max(0.0));
         let cell = ViewportCell { col: (x as usize).min(usize::from(grid.cols.saturating_sub(1))), row: (y as usize).min(usize::from(grid.rows.saturating_sub(1))) };
         (cell, if x.fract() > 0.5 { Side::Right } else { Side::Left })
@@ -36,7 +36,7 @@ impl Metrics {
     fn span(&self, cells: usize, height: f32) -> Size { Size::new(cells as f32 * self.cell.width, height) }
 }
 
-/// Canvas input for the state: `Scroll` lines are positive up; `SelectStart` is simple, semantic (2 clicks) or lines (3).
+/// Canvas input: `Scroll` lines are positive up; `SelectStart` is simple, semantic (2 clicks) or lines (3).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasEvent {
     Resized(GridSize),
@@ -49,18 +49,16 @@ pub enum CanvasEvent {
 
 #[derive(Debug, Default)]
 pub struct CanvasState { focused: bool, selecting: bool, grid: Option<GridSize>, last_click: Option<(Instant, ViewportCell, u8)>, scroll_remainder: f32 }
-/// One terminal, drawn and turned into [`Message`]s.
-pub struct TerminalCanvas<'a> { pub(crate) tab: TabId, pub(crate) emulator: &'a Emulator, pub(crate) cache: &'a Cache, pub(crate) drawn_with: &'a StdCell<Option<TermPalette>>, pub(crate) metrics: Metrics }
-
+pub struct TerminalCanvas<'a> { pub tab: &'a Tab, pub metrics: Metrics }
 /// A visible cell, colours resolved (inverse, selection, dim), `c` blank for spaces/tabs/hidden text; `run` is the text colour
 /// and bold/italic, blanks continue the run before them and wide cells (`None`) stand alone.
 struct Painted<'a> { row: usize, col: usize, width: usize, fg: Color, bg: Color, flags: Flags, c: char, zerowidth: Option<&'a [char]>, run: Option<(Color, Flags)> }
 fn adjacent(a: &Painted, b: &Painted) -> bool { a.row == b.row && a.col + a.width == b.col }
 
 impl<'a> TerminalCanvas<'a> {
-    fn publish(&self, e: CanvasEvent) -> Action<Message> { Action::publish(Message::Canvas(self.tab, e)) }
+    fn publish(&self, e: CanvasEvent) -> Action<Message> { Action::publish(Message::Terminal(Msg::Canvas(self.tab.id, e))) }
     fn cells(&self, palette: &TermPalette) -> Vec<Painted<'a>> {
-        let content = self.emulator.term.renderable_content();
+        let content = self.tab.term.renderable_content();
         let (offset, colors, selection) = (content.display_offset as i32, content.colors, content.selection);
         let mut run = None;
         content.display_iter.filter(|i| !i.cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)).map(|i| {
@@ -81,7 +79,6 @@ impl<'a> TerminalCanvas<'a> {
             frame.fill_rectangle(self.metrics.origin(first.row, first.col), self.metrics.span(last.col + last.width - first.col, self.metrics.cell.height), first.bg);
         }
     }
-    /// Underlines and strikeouts.
     fn decorations(&self, frame: &mut Frame, cells: &[Painted]) {
         let (thickness, ch) = ((self.metrics.font_size / 14.0).max(1.0), self.metrics.cell.height);
         for c in cells {
@@ -107,10 +104,11 @@ impl<'a> TerminalCanvas<'a> {
         canvas::Text { content, position: self.metrics.origin(row, col), color, size: Pixels(self.metrics.font_size), line_height, font, shaping, ..canvas::Text::default() }
     }
     fn draw_cursor(&self, frame: &mut Frame, palette: &TermPalette, focused: bool) {
-        let (term, metrics, content) = (&self.emulator.term, self.metrics, self.emulator.term.renderable_content());
+        let (term, metrics) = (&self.tab.term, self.metrics);
+        let content = term.renderable_content();
         let (shape, point) = (content.cursor.shape, content.cursor.point);
         let row = point.line.0 + content.display_offset as i32;
-        if shape == CursorShape::Hidden || !(0..i32::from(self.emulator.size().rows.max(1))).contains(&row) { return }
+        if shape == CursorShape::Hidden || !(0..i32::from(self.tab.size.rows.max(1))).contains(&row) { return }
         let (cell, ch, thickness) = (&term.grid()[point], metrics.cell.height, (metrics.font_size / 8.0).max(1.0));
         let (origin, size) = (metrics.origin(row as usize, point.column.0), metrics.span(1 + usize::from(cell.flags.contains(Flags::WIDE_CHAR)), ch));
         match shape {
@@ -123,7 +121,7 @@ impl<'a> TerminalCanvas<'a> {
             _ => frame.stroke_rectangle(origin, size, Stroke::default().with_color(palette.cursor).with_width(thickness / 2.0)),
         }
     }
-    /// A mouse or key event the terminal handles, as a captured message.
+    /// A mouse or key event the terminal handles, as a captured message; keys only while focused.
     fn input(&self, state: &mut CanvasState, event: &Event, bounds: Rectangle, cursor: mouse::Cursor, grid: GridSize) -> Option<Action<Message>> {
         let event = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -167,8 +165,8 @@ impl canvas::Program<Message> for TerminalCanvas<'_> {
     }
     fn draw(&self, state: &CanvasState, renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let palette = TermPalette::from_theme(theme);
-        if self.drawn_with.replace(Some(palette)) != Some(palette) { self.cache.clear() }
-        let content = self.cache.draw(renderer, bounds.size(), |frame| {
+        if self.tab.drawn_with.replace(Some(palette)) != Some(palette) { self.tab.cache.clear() }
+        let content = self.tab.cache.draw(renderer, bounds.size(), |frame| {
             frame.fill_rectangle(Point::ORIGIN, frame.size(), palette.background);
             let cells = self.cells(&palette);
             self.backgrounds(frame, &cells, &palette);
@@ -186,16 +184,16 @@ impl canvas::Program<Message> for TerminalCanvas<'_> {
 
 /// `ansi` holds the normal (0..8) and bright (8..16) ANSI colours.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TermPalette { pub ansi: [Color; 16], pub foreground: Color, pub background: Color, pub cursor: Color, pub selection: Color }
+pub struct TermPalette { ansi: [Color; 16], foreground: Color, background: Color, cursor: Color, selection: Color }
 impl TermPalette {
     /// The colours of the tokens behind `theme`; a new set after a theme change redraws.
-    pub fn from_theme(theme: &Theme) -> Self {
+    fn from_theme(theme: &Theme) -> Self {
         let t = for_theme(theme);
         let selection = t.color(C::Accent).scale_alpha(t.alpha(AlphaRole::Tint));
         Self { ansi: std::array::from_fn(|n| t.color(C::term(n))), foreground: t.color(C::Text), background: t.color(C::Ground), cursor: t.color(C::CursorRing), selection }
     }
     /// A cell colour; `overrides` set by the program (OSC 4/10/11) win over the theme.
-    pub fn resolve(&self, color: AnsiColor, overrides: &Colors) -> Color {
+    fn resolve(&self, color: AnsiColor, overrides: &Colors) -> Color {
         let rgb = |c: Rgb| color!(c.r, c.g, c.b);
         match color {
             AnsiColor::Spec(c) => rgb(c),

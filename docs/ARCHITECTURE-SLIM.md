@@ -67,8 +67,8 @@ loa-trust → loa-p2p ; loa-projects ; loa-updater ; loa-sandbox (+ loa-sandbox-
 loa-app (iced GUI) → every lib
 ```
 
-- **GUI = one crate `loa-app`**, rewritten (as `loa-gui` until cutover) with the same end-to-end interactions as
-  commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`.
+- **GUI = one crate `loa-app`**, rewritten with the same end-to-end interactions as commit `2cbc690e`;
+  `docs/gui-parity.md` lists every interaction as a row `P<n>`.
 - No library crate depends on `iced`.
 
 ### 4.1 GUI design (`loa-app`)
@@ -113,7 +113,7 @@ loa-app (iced GUI) → every lib
 | `settings/` (models, agents, workflows, projects, peers, updates, harness) | 2,400 |
 | `tools/`, `sandbox.rs`, `surfaces/`, `terminal/` | 1,400 |
 | `panels/` (files, diff), `usage.rs` | 300 |
-| **Total** | **12,000** |
+| **Total** | **12,000** (target; the rewrite keeps every interaction at ~21,900, so `budgets.txt` holds 22,000) |
 
 ## 5. Per-crate direction (budgets in `scripts/budgets.txt`)
 

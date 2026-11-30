@@ -9,6 +9,7 @@ publish.workspace = true
 loa-contracts.workspace = true
 loa-util.workspace = true
 loa-settings = { path = "../loa-settings" }
+loa-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true

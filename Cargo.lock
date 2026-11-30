@@ -4708,48 +4708,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "loa-gui"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "arboard",
- "async-trait",
- "bytes",
- "futures",
- "iced",
- "iced_futures",
- "iced_runtime",
- "iced_test",
- "ignore",
- "image",
- "loa-bus",
- "loa-contracts",
- "loa-core",
- "loa-harness",
- "loa-mcp",
- "loa-models",
- "loa-p2p",
- "loa-projects",
- "loa-remote",
- "loa-sandbox",
- "loa-session",
- "loa-settings",
- "loa-surfaces",
- "loa-trust",
- "loa-updater",
- "loa-util",
- "notify-rust",
- "portable-pty",
- "semver",
- "serde_json",
- "similar",
- "tempfile",
- "tokio",
- "toml",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "loa-harness"
 version = "0.1.0"
 dependencies = [
@@ -5030,6 +4988,7 @@ dependencies = [
  "futures",
  "hex",
  "loa-contracts",
+ "loa-harness",
  "loa-settings",
  "loa-util",
  "reqwest",

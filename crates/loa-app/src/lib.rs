@@ -1,21 +1,17 @@
-//! The desktop app: one struct per feature owning its state, over the libraries; the session DOM,
-//! persisted in its journal, stays the source of truth.
+//! The desktop app: one state tree ([`app::App`]), one message enum, features as free functions over it.
 
-pub mod adapters;
 pub mod app;
-pub mod area;
-pub mod areas;
+pub mod commands;
+pub mod decisions;
 pub mod kit;
-pub mod panel;
-pub mod runtime;
+pub mod live;
+pub mod panels;
+pub mod sandbox;
 pub mod services;
-pub mod session;
+pub mod sessions;
 pub mod settings;
 pub mod shell;
-pub mod surface;
+pub mod surfaces;
 pub mod terminal;
-pub mod view;
-pub mod watch;
-
-#[cfg(test)]
-mod testing;
+pub mod tools;
+pub mod usage;

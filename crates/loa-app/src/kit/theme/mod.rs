@@ -117,3 +117,18 @@ pub fn for_theme(theme: &Theme) -> Arc<TokenSet> {
     if active.palette() == theme.palette() { return active }
     builtin::tokens(if theme.extended_palette().is_dark { Variant::Dark } else { Variant::Light })
 }
+
+/// Card and token colors of pasted images in the composer, by image number.
+pub const IMAGE_COLORS: [iced::Color; 5] = [
+    iced::Color::from_rgb8(0xff, 0xa6, 0x57),
+    iced::Color::from_rgb8(0x79, 0xc0, 0xff),
+    iced::Color::from_rgb8(0xc6, 0x9c, 0xff),
+    iced::Color::from_rgb8(0x7e, 0xe7, 0x87),
+    iced::Color::from_rgb8(0xff, 0x7b, 0xb0),
+];
+
+/// The composer's `@` mention color.
+pub const MENTION: iced::Color = iced::Color::from_rgb8(0x79, 0xc0, 0xff);
+
+/// A color from computed components (the composer's keyword gradients).
+pub fn rgb(r: f32, g: f32, b: f32) -> iced::Color { iced::Color::from_rgb(r, g, b) }
