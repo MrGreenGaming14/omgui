@@ -1,82 +1,83 @@
-//! omp2 transcript replays. Fixture lines are omp2 stdout lines, or
-//! `{"$":"send","text"}` (the user's prompt) and `{"$":"answer","values"}`
-//! (answers the newest waiting decision).
+//! omp2 on the engine against a scripted omp2: availability, handshake, models, effort, a streamed turn with an
+//! approval, a frame kept as `<ext>`, and shutdown.
 
-use loa_contracts::harness::{Answer, Prompt};
-use loa_core::{DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
-use loa_harness::kit::EventMapper;
-use loa_harness::omp2::Omp2Mapper;
-use loa_harness::testing::{golden, render};
-use serde_json::Value as Json;
-use std::path::Path;
+use loa_contracts::harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
+use loa_core::{ElementKind as K, answer, attr};
+use loa_harness::kit::EngineAdapter;
+use loa_harness::omp2::DIALECT;
+use loa_harness::testing::{FakeProcess, WatchSink};
+use serde_json::json;
+use std::sync::Arc;
 
-#[test]
-fn transcripts_replay_to_their_goldens() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/omp2");
-    let mut fixtures: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
-    fixtures.sort();
-    assert!(!fixtures.is_empty());
-    for fixture in fixtures {
-        let sink = MemorySink::new();
-        let attrs = [(attr::ID, "s".into()), (attr::HARNESS, "omp2".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into())];
-        let root = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
-        let mut mapper = Omp2Mapper::new(root);
-        let w = DomWriter::new(&sink).at(0);
-        let mut out = Vec::new();
-        let text = std::fs::read_to_string(&fixture).unwrap();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let raw: Json = serde_json::from_str(line).unwrap();
-            let text = |key: &str| raw[key].as_str().unwrap_or_default().to_owned();
-            match raw["$"].as_str() {
-                Some("send") => drop(mapper.begin(&w, &Prompt { text: text("text"), by: "owner".into(), ..Prompt::default() }).unwrap()),
-                Some("answer") => {
-                    let waiting = |n: &&loa_core::Node| n.kind == ElementKind::Decision && n.str_attr(attr::STATUS) == Some("waiting");
-                    let decision = sink.with_dom(|dom| dom.iter().filter(waiting).map(|n| n.id).max()).unwrap();
-                    let values = raw["values"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
-                    out.extend(mapper.answer(decision, &Answer { values, reason: None, by: "owner".into() }, &w).unwrap());
-                }
-                _ => out.extend(mapper.apply(serde_json::from_value(raw).unwrap_or_else(|e| panic!("{line}: {e}")), &w).unwrap_or_else(|e| panic!("{line}: {e}"))),
-            }
-        }
-        let replies: String = out.iter().map(|reply| format!("{}\n", serde_json::to_string(reply).unwrap())).collect();
-        golden(&fixture.with_extension("golden"), &format!("{}\n--- replies\n{replies}", render(&sink.dom())));
+const HANDSHAKE: &str = r#"< set_dom_subscription sub
+> {"type":"response","id":{{sub}},"success":true}
+< get_state st
+> {"type":"response","id":{{st}},"success":true,"data":{"sessionId":"native-7"}}
+"#;
+
+const TURN: &str = r#"< get_available_models m
+> {"type":"response","id":{{m}},"success":true,"data":{"models":[{"id":"big","name":"Big","provider":"p","reasoning":true},{"id":"small","provider":"p"}]}}
+< set_thinking_level t
+> {"type":"response","id":{{t}},"success":true}
+< prompt p
+> {"type":"response","id":{{p}},"success":true}
+> {"kind":"patch@1","data":{"ops":[["ins",3,null,{"tag":"turn","props":[["id","t1"]]}],["ins",5,null,{"tag":"user","props":[["text","hi"]]}],["ins",5,6,{"tag":"assistant"}],["ins",7,null,{"tag":"assistant-content","props":[["kind","text"],["text","Hello"]]}]]}}
+> {"kind":"bogus@9"}
+> {"type":"tool_approval_request","promptId":"p1","title":"Run ls?","scopes":["once"]}
+< approve a
+> {"type":"response","id":{{a}},"success":true}
+> {"type":"agent_end"}
+"#;
+
+fn adapter(dir: &std::path::Path, script: &str) -> (FakeProcess, EngineAdapter<loa_harness::omp2::Omp2Mapper>) {
+    let fake = FakeProcess::install(dir, script).unwrap();
+    let adapter = EngineAdapter { dialect: &DIALECT, executable: fake.executable().to_owned() };
+    (fake, adapter)
+}
+
+#[tokio::test]
+async fn availability_needs_the_dom_subscription() {
+    let refused = r#"< set_dom_subscription s
+> {"type":"response","id":{{s}},"success":false,"error":"unknown command"}
+"#;
+    for (script, status) in [(HANDSHAKE, AvailabilityStatus::Ready), (refused, AvailabilityStatus::Incompatible)] {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(adapter(dir.path(), script).1.availability().await.status, status, "{script}");
     }
 }
 
-#[test]
-fn tool_approval_options_reflect_advertised_scopes() {
-    use loa_core::answer;
-    use loa_harness::omp2::wire::{Input, Reply};
-    use serde_json::json;
+#[tokio::test]
+async fn a_turn_streams_waits_on_an_approval_and_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, adapter) = adapter(dir.path(), &format!("{HANDSHAKE}{TURN}"));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "s".into(), node: "owner".into(), cwd: dir.path().into(), ..SessionConfig::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    let models: Vec<_> = session.models().await.unwrap().into_iter().map(|m| (m.id, m.efforts.len())).collect();
+    assert_eq!(models, [("p/big".to_owned(), 6), ("p/small".to_owned(), 0)]);
+    session.set_effort("high".into()).await.unwrap();
+    session.send(Prompt { text: "hi".into(), by: "owner".into(), ..Prompt::default() }).await.unwrap();
+    let waiting = |dom: &loa_core::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
+    sink.until("the approval", |dom| waiting(dom).is_some()).await;
+    let decision = sink.inner.with_dom(waiting).unwrap();
+    session.answer(decision, Answer { values: vec![answer::ALLOW_SESSION.into()], reason: None, by: "owner".into() }).await.unwrap();
+    sink.until("the turn's end", |dom| dom.iter().any(|n| n.kind == K::Turn && n.str_attr(attr::STATUS) == Some("done"))).await;
+    session.shutdown().await.unwrap();
 
-    let sink = MemorySink::new();
-    let attrs = [(attr::ID, "s".into()), (attr::HARNESS, "omp2".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into())];
-    let root = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
-    let mut mapper = Omp2Mapper::new(root);
-    let w = DomWriter::new(&sink).at(0);
-    mapper.begin(&w, &Prompt { text: "run".into(), by: "owner".into(), ..Default::default() }).unwrap();
-
-    for frame in [
-        json!({"type": "tool_approval_request", "promptId": "p1", "title": "Run bash?", "scopes": ["once", "session"]}),
-        json!({"type": "tool_approval_request", "promptId": "p2", "title": "Run rm?", "scopes": ["once"]}),
-        json!({"type": "tool_approval_request", "promptId": "p3", "title": "Run grep?"}),
-    ] {
-        mapper.apply(serde_json::from_value::<Input>(frame).unwrap(), &w).unwrap();
-    }
-
-    let decisions: Vec<(NodeId, Vec<String>)> = sink.with_dom(|dom| {
-        dom.iter()
-            .filter(|n| n.kind == ElementKind::Decision)
-            .map(|n| (n.id, n.attr(attr::OPTIONS).unwrap().str_items().map(str::to_owned).collect()))
-            .collect()
-    });
-    assert_eq!(decisions[0].1, [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY]);
-    assert_eq!(decisions[1].1, [answer::ALLOW_ONCE, answer::DENY]);
-    assert_eq!(decisions[2].1, [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY]);
-
-    let session_reply = mapper.answer(decisions[0].0, &Answer { values: vec![answer::ALLOW_SESSION.into()], reason: None, by: "owner".into() }, &w).unwrap();
-    assert_eq!(session_reply, Some(Reply::Approve { prompt_id: "p1".into(), approved: true, scope: "session", reason: None }));
-
-    let fallback_reply = mapper.answer(decisions[1].0, &Answer { values: vec![answer::ALLOW_SESSION.into()], reason: None, by: "owner".into() }, &w).unwrap();
-    assert_eq!(fallback_reply, Some(Reply::Approve { prompt_id: "p2".into(), approved: true, scope: "once", reason: None }));
+    let dom = sink.inner.dom();
+    let root = dom.root().unwrap();
+    assert_eq!((root.str_attr(attr::NATIVE_ID), root.str_attr(attr::EFFORT)), (Some("native-7"), Some("high")));
+    let turns: Vec<_> = dom.iter().filter(|n| n.kind == K::Turn).collect();
+    assert_eq!(turns.len(), 1, "omp2's turn binds to the one the prompt opened");
+    let messages: Vec<_> = dom.iter().filter(|n| n.kind == K::Message).map(|n| (n.text.as_str(), n.str_attr(attr::STATUS))).collect();
+    assert_eq!(messages, [("hi", Some("done")), ("Hello", Some("done"))]);
+    assert!(dom.iter().any(|n| n.kind == K::Ext && n.str_attr(attr::TYPE) == Some("unparsed")));
+    assert_eq!(fake.args(), ["--mode", "rpc"]);
+    let sent = fake.received();
+    let of = |kind: &str| sent.iter().find(|f| f["type"] == kind).unwrap_or_else(|| panic!("no {kind} in {sent:?}"));
+    assert_eq!(of("prompt")["message"], "hi");
+    assert_eq!(of("set_thinking_level")["level"], "high");
+    // Only `once` was offered, so a session-wide answer narrows to it.
+    assert_eq!((&of("approve")["promptId"], &of("approve")["approved"], &of("approve")["scope"]), (&json!("p1"), &json!(true), &json!("once")));
+    assert_eq!(of("quit")["id"], "loa-quit");
 }

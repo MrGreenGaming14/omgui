@@ -20,15 +20,15 @@ use loa_contracts::harness::{HostToolSpec, HostTools, SessionConfig};
 use loa_projects::{Error, FileSettingsStore, LiveSessions, LocalOnly, ProjectService, ProjectSummary, RebuildOutcome, ServiceConfig, Summarizers};
 use loa_settings::projects::{Ideas, ProjectOverview, ProjectSettings};
 use loa_util::fs::Snapshot;
-use loa_ui_kit::widgets::Screen;
-use loa_ui_settings::projects::{self as screen, create};
-use loa_view::settings::projects::{CreateIntent, Intent};
+use crate::kit::widgets::Screen;
+use crate::settings::projects::{self as screen, create};
+use crate::view::settings::projects::{CreateIntent, Intent};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::area::{perform, Area, AreaCommand, AreaMessage, Ctx, HostToolSet, Listed, Request, Target};
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 use crate::watch::{PtrKey, watch};
-use crate::view::settings::projects::{overview_to_view, settings_from_view, settings_to_view};
+use crate::projection::settings::projects::{overview_to_view, settings_from_view, settings_to_view};
 
 mod history;
 
@@ -157,7 +157,7 @@ impl State {
         let (service, outcomes) = ProjectService::start(sessions.clone(), settings, Arc::new(LocalOnly), summarizer, config);
         let tools = service.host_tools();
         for spec in &tools.0 {
-            ctx.set_app_tool(loa_view::panel::ToolInfo::from(spec));
+            ctx.set_app_tool(crate::view::panel::ToolInfo::from(spec));
         }
         let state = Self {
             service,
@@ -403,8 +403,8 @@ impl Area for State {
     const ID: &'static str = "projects";
     const COMMANDS: &'static [AreaCommand<Self>] = &[AreaCommand::<Self>::new("projects.", "", "Projects", |state, arg, ctx| {
         if let Some(project) = arg.strip_prefix(PIN_COMMAND) {
-            let toggle = loa_ui_shell::sidebar::Message::ToggleProjectPin(project.to_owned());
-            ctx.request(Request::Forward(Box::new(crate::app::Message::Shell(loa_ui_shell::Message::Sidebar(toggle)))));
+            let toggle = crate::shell::sidebar::Message::ToggleProjectPin(project.to_owned());
+            ctx.request(Request::Forward(Box::new(crate::app::Message::Shell(crate::shell::Message::Sidebar(toggle)))));
             return Task::none();
         }
         match arg.strip_prefix(OPEN_COMMAND) {

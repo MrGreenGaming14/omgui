@@ -1,22 +1,23 @@
 //! The `browser` surface server: launches Chrome and keeps its tabs.
 
-use loa_util::LockExt;
-use crate::browser::chrome::{BrowserConfig, CaptureConfig, VirtualDisplayConfig};
-use crate::feed::{FrameFeed, InputLog};
-use crate::browser::screencast::{self, Screencast};
-use crate::browser::tab::{Tab, TabParts, set_viewport};
+use crate::OrErr;
+use crate::browser::chrome::{BrowserConfig, JPEG_QUALITY, TAB_SIZE};
+use crate::browser::tab::{Capture, Tab, set_viewport};
 #[cfg(target_os = "linux")]
-use crate::browser::x11::{CaptureTarget, X11Capture, X11Display, spawn_capture};
+use crate::browser::x11::{CaptureTarget, X11Capture, spawn_capture};
 #[cfg(target_os = "linux")]
 use crate::browser::xvfb::VirtualDisplay;
-use crate::browser::{BrowserError, Result, SERVER_NAME};
-use async_trait::async_trait;
+use crate::browser::{FRAME_BACKLOG, SERVER_NAME, cdp, screencast};
+use crate::feed::{FrameFeed, InputLog};
+use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig as CdpConfig};
 use chromiumoxide::cdp::browser_protocol::page::EventScreencastFrame;
-use chromiumoxide::Page;
 use futures::StreamExt;
-use loa_contracts::surface::{Surface, SurfaceInfo, SurfaceServer, SurfaceUri};
+use loa_contracts::surface::SurfaceUri;
+use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result, fail};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,6 +41,9 @@ impl VirtualDisplay {
 
 /// How long Chrome gets to exit after `Browser.close` before it is killed.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound on virtual display captures per second.
+#[cfg(target_os = "linux")]
+const DISPLAY_FPS: u32 = 60;
 
 /// One running Chrome process and its DevTools connection.
 pub(crate) struct Instance {
@@ -50,65 +54,42 @@ pub(crate) struct Instance {
     _profile: TempDir,
 }
 
-/// chromiumoxide's default flags without `enable-automation`, plus the switches that keep
-/// infobars off a headed window: they would sit on top of the captured page, shifting it
-/// away from where input lands.
+/// chromiumoxide's default flags without `enable-automation`, plus switches that keep infobars off a headed window:
+/// they would sit on top of the captured page, shifting it away from where input lands.
 const HEADED_ARGS: [&str; 26] = [
-    "disable-background-networking",
-    "enable-features=NetworkService,NetworkServiceInProcess",
-    "disable-background-timer-throttling",
-    "disable-backgrounding-occluded-windows",
-    "disable-breakpad",
-    "disable-client-side-phishing-detection",
-    "disable-component-extensions-with-background-pages",
-    "disable-default-apps",
-    "disable-dev-shm-usage",
-    "disable-features=TranslateUI",
-    "disable-hang-monitor",
-    "disable-ipc-flooding-protection",
-    "disable-popup-blocking",
-    "disable-prompt-on-repost",
-    "disable-renderer-backgrounding",
-    "disable-sync",
-    "force-color-profile=srgb",
-    "metrics-recording-only",
-    "no-first-run",
-    "password-store=basic",
-    "use-mock-keychain",
-    "enable-blink-features=IdleDetection",
-    "lang=en_US",
-    "disable-infobars",
+    "disable-background-networking", "enable-features=NetworkService,NetworkServiceInProcess",
+    "disable-background-timer-throttling", "disable-backgrounding-occluded-windows", "disable-breakpad",
+    "disable-client-side-phishing-detection", "disable-component-extensions-with-background-pages", "disable-default-apps",
+    "disable-dev-shm-usage", "disable-features=TranslateUI", "disable-hang-monitor", "disable-ipc-flooding-protection",
+    "disable-popup-blocking", "disable-prompt-on-repost", "disable-renderer-backgrounding", "disable-sync",
+    "force-color-profile=srgb", "metrics-recording-only", "no-first-run", "password-store=basic", "use-mock-keychain",
+    "enable-blink-features=IdleDetection", "lang=en_US", "disable-infobars",
     // Hides the "unsupported command-line flag" bar `--no-sandbox` brings.
-    "test-type",
-    "noerrdialogs",
+    "test-type", "noerrdialogs",
 ];
 
 impl Instance {
     async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>) -> Result<Arc<Self>> {
+        let mut profile = tempfile::Builder::new();
+        profile.prefix("loa-chrome-");
         let profile = match &config.profile_root {
-            Some(root) => tempfile::Builder::new().prefix("loa-chrome-").tempdir_in(root)?,
-            None => tempfile::Builder::new().prefix("loa-chrome-").tempdir()?,
+            Some(root) => profile.tempdir_in(root)?,
+            None => profile.tempdir()?,
         };
         let mut builder = CdpConfig::builder()
             .chrome_executable(&config.executable)
             .user_data_dir(profile.path())
             .viewport(None)
-            .window_size(config.width, config.height)
-            .args(config.extra_args.iter().map(|a| a.trim_start_matches("--").to_owned()));
+            .window_size(TAB_SIZE.0, TAB_SIZE.1);
         if !config.sandbox {
             builder = builder.no_sandbox();
         }
-        builder = match &display {
-            // The builder defaults to headless.
-            None => builder,
-            Some(display) => builder
-                .with_head()
-                .disable_default_args()
-                .env("DISPLAY", display.display())
-                .args(HEADED_ARGS)
-                .args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]),
-        };
-        let (browser, mut handler) = Browser::launch(builder.build().map_err(BrowserError::Config)?).await?;
+        // The builder defaults to headless.
+        if let Some(display) = &display {
+            builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
+            builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
+        }
+        let (browser, mut handler) = Browser::launch(builder.build().or_err(Errc::InvalidArgument)?).await.map_err(cdp)?;
         let handler = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(error) = event {
@@ -116,20 +97,11 @@ impl Instance {
                 }
             }
         });
-        Ok(Arc::new(Self {
-            browser: tokio::sync::Mutex::new(browser),
-            handler,
-            display: Mutex::new(display),
-            _profile: profile,
-        }))
+        Ok(Arc::new(Self { browser: tokio::sync::Mutex::new(browser), handler, display: Mutex::new(display), _profile: profile }))
     }
 
     async fn new_page(&self) -> Result<Page> {
-        Ok(self.browser.lock().await.new_page("about:blank").await?)
-    }
-
-    async fn pid(&self) -> Option<u32> {
-        self.browser.lock().await.get_mut_child().and_then(|c| c.as_mut_inner().id())
+        self.browser.lock().await.new_page("about:blank").await.map_err(cdp)
     }
 
     /// Closes Chrome (killing it if it does not exit in time), then the display.
@@ -160,6 +132,10 @@ impl Drop for Instance {
     }
 }
 
+fn closed() -> Error {
+    Error::new(Errc::Closed, "the browser is shut down")
+}
+
 /// The `browser` surface server. Tabs are `surface://browser/tab<n>`.
 pub struct BrowserServer {
     config: BrowserConfig,
@@ -171,13 +147,11 @@ pub struct BrowserServer {
 }
 
 impl BrowserServer {
-    /// Starts the server. In screencast mode this launches headless Chrome
-    /// now; in display mode each tab gets its own display and browser when
-    /// it opens.
+    /// Starts the server: headless Chrome now in screencast mode, else a display and browser per tab when it opens.
     pub async fn launch(config: BrowserConfig) -> Result<Self> {
-        let shared = match config.capture {
-            CaptureConfig::Screencast => Some(Instance::launch(&config, None).await?),
-            CaptureConfig::VirtualDisplay(_) => None,
+        let shared = match config.xvfb {
+            None => Some(Instance::launch(&config, None).await?),
+            Some(_) => None,
         };
         Ok(Self { config, shared, tabs: Mutex::default(), next: AtomicU64::new(0), closed: AtomicBool::new(false) })
     }
@@ -189,13 +163,13 @@ impl BrowserServer {
     /// Opens a tab at the configured size and loads `url` in it.
     pub async fn open_tab(&self, url: &str) -> Result<Arc<Tab>> {
         if self.closed.load(Ordering::Acquire) {
-            return Err(BrowserError::Closed);
+            return Err(closed());
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let uri = SurfaceUri::new(SERVER_NAME, &format!("tab{id}")).map_err(|e| BrowserError::Config(e.to_string()))?;
-        let tab = Arc::new(match &self.config.capture {
-            CaptureConfig::Screencast => self.open_screencast_tab(uri).await?,
-            CaptureConfig::VirtualDisplay(display) => self.open_display_tab(uri, display).await?,
+        let uri = SurfaceUri::new(SERVER_NAME, &format!("tab{id}"))?;
+        let tab = Arc::new(match &self.config.xvfb {
+            None => self.open_screencast_tab(uri).await?,
+            Some(xvfb) => self.open_display_tab(uri, xvfb).await?,
         });
         if let Err(error) = tab.navigate(url).await {
             self.close(&tab).await;
@@ -205,15 +179,20 @@ impl BrowserServer {
         Ok(tab)
     }
 
+    fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
+        let label = Mutex::new(uri.name().to_owned());
+        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), label, capture }
+    }
+
     async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {
-        let instance = self.shared.clone().ok_or(BrowserError::Closed)?;
-        let (width, height) = (self.config.width, self.config.height);
+        let instance = self.shared.clone().ok_or_else(closed)?;
+        let ((width, height), quality) = (TAB_SIZE, JPEG_QUALITY);
         let page = instance.new_page().await?;
         let started = async {
             set_viewport(&page, width, height).await?;
-            let events = page.event_listener::<EventScreencastFrame>().await?;
-            screencast::start(&page, width, height, self.config.jpeg_quality).await?;
-            Ok::<_, BrowserError>(events)
+            let events = page.event_listener::<EventScreencastFrame>().await.map_err(cdp)?;
+            screencast::start(&page, width, height, quality).await?;
+            Ok::<_, Error>(events)
         };
         let events = match started.await {
             Ok(events) => events,
@@ -222,33 +201,24 @@ impl BrowserServer {
                 return Err(error);
             }
         };
-        let hub = Arc::new(FrameFeed::new(crate::browser::FRAME_BACKLOG));
+        let feed = Arc::new(FrameFeed::new(FRAME_BACKLOG));
         let log = Arc::new(Mutex::new(InputLog::default()));
-        let pump = tokio::spawn(screencast::pump(page.clone(), events, hub.clone(), log.clone()));
-        Ok(Tab::new(TabParts {
-            uri,
-            page,
-            instance,
-            hub,
-            log,
-            size: Arc::new(Mutex::new((width, height))),
-            capture: Box::new(Screencast { pump, quality: self.config.jpeg_quality }),
-        }))
+        let pump = tokio::spawn(screencast::pump(page.clone(), events, feed.clone(), log.clone()));
+        let size = Arc::new(Mutex::new((width, height)));
+        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Screencast { pump, quality }))
     }
 
     #[cfg(target_os = "linux")]
-    async fn open_display_tab(&self, uri: SurfaceUri, config: &VirtualDisplayConfig) -> Result<Tab> {
-        let (width, height) = (self.config.width, self.config.height);
-        let display = VirtualDisplay::start(&config.xvfb, &config.socket_dir, width, height).await?;
+    async fn open_display_tab(&self, uri: SurfaceUri, xvfb: &Path) -> Result<Tab> {
+        let (width, height) = TAB_SIZE;
+        let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
         let instance = Instance::launch(&self.config, Some(display)).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;
-            let capture = tokio::task::spawn_blocking(move || X11Capture::connect(&socket))
-                .await
-                .map_err(|e| BrowserError::X11(e.to_string()))??;
-            Ok::<_, BrowserError>((page, capture))
+            let capture = tokio::task::spawn_blocking(move || X11Capture::connect(&socket)).await??;
+            Ok::<_, Error>((page, capture))
         };
         let (page, capture) = match opened.await {
             Ok(opened) => opened,
@@ -257,33 +227,32 @@ impl BrowserServer {
                 return Err(error);
             }
         };
-        let hub = Arc::new(FrameFeed::new(crate::browser::FRAME_BACKLOG));
+        let feed = Arc::new(FrameFeed::new(FRAME_BACKLOG));
         let log = Arc::new(Mutex::new(InputLog::default()));
         let size = Arc::new(Mutex::new((width, height)));
         let screen = capture.screen_size();
         let target = Arc::new(CaptureTarget {
-            hub: hub.clone(),
+            feed: feed.clone(),
             log: log.clone(),
             size: size.clone(),
             stop: AtomicBool::new(false),
             keyframe: AtomicBool::new(true),
-            interval: Duration::from_secs(1) / config.fps.max(1),
+            interval: Duration::from_secs(1) / DISPLAY_FPS,
         });
         // The thread ends when the tab sets `stop` or the display goes away.
         drop(spawn_capture(capture, target.clone()));
-        let capture = Box::new(X11Display { target, screen });
-        Ok(Tab::new(TabParts { uri, page, instance, hub, log, size, capture }))
+        Ok(Self::tab_of(uri, page, instance, feed, log, size, Capture::Display { target, screen }))
     }
 
     #[cfg(not(target_os = "linux"))]
-    async fn open_display_tab(&self, _uri: SurfaceUri, _config: &VirtualDisplayConfig) -> Result<Tab> {
-        Err(BrowserError::Display(crate::browser::chrome::VIRTUAL_DISPLAY_UNAVAILABLE.into()))
+    async fn open_display_tab(&self, _uri: SurfaceUri, _xvfb: &Path) -> Result<Tab> {
+        fail(Errc::Unsupported, format!("virtual display: {}", crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE))
     }
 
     /// The open tab behind `uri`.
     pub fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
-        let tabs = self.tabs.locked();
-        tabs.values().find(|t| t.uri() == uri).cloned().ok_or_else(|| BrowserError::NotFound(uri.clone()))
+        let tab = self.tabs.locked().values().find(|t| t.uri() == uri).cloned();
+        tab.ok_or_else(|| Error::new(Errc::NotFound, format!("no tab {uri}")))
     }
 
     /// Open tabs in the order they were opened.
@@ -296,73 +265,39 @@ impl BrowserServer {
         let tab = {
             let mut tabs = self.tabs.locked();
             let id = tabs.iter().find(|(_, t)| t.uri() == uri).map(|(id, _)| *id);
-            id.and_then(|id| tabs.remove(&id)).ok_or_else(|| BrowserError::NotFound(uri.clone()))?
+            id.and_then(|id| tabs.remove(&id))
         };
+        let Some(tab) = tab else { return fail(Errc::NotFound, format!("no tab {uri}")) };
         self.close(&tab).await;
         Ok(())
     }
 
     /// Whether `tab` runs on the headless browser all tabs share, not one of its own.
     fn shares(&self, tab: &Tab) -> bool {
-        self.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, tab.instance()))
+        self.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, &tab.instance))
     }
 
     async fn close(&self, tab: &Tab) {
         tab.stop_feed();
-        let result = if self.shares(tab) {
-            tab.page().clone().close().await.map_err(BrowserError::from)
-        } else {
-            tab.instance().shutdown().await
-        };
+        let result = if self.shares(tab) { tab.page.clone().close().await.map_err(cdp) } else { tab.instance.shutdown().await };
         if let Err(error) = result {
             tracing::warn!(%error, uri = %tab.uri(), "closing tab");
         }
     }
 
-    /// Process ids of the running browsers.
-    pub async fn process_ids(&self) -> Vec<u32> {
-        let mut ids = Vec::new();
-        if let Some(shared) = &self.shared {
-            ids.extend(shared.pid().await);
-        }
-        for tab in self.tabs().iter().filter(|tab| !self.shares(tab)) {
-            ids.extend(tab.instance().pid().await);
-        }
-        ids
-    }
-
-    /// Closes every tab and stops every browser and display. Later calls to
-    /// [`open_tab`](Self::open_tab) fail with [`BrowserError::Closed`].
+    /// Closes every tab and stops every browser and display; later [`open_tab`](Self::open_tab) calls fail.
     pub async fn shutdown(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         let tabs = std::mem::take(&mut *self.tabs.locked());
         for tab in tabs.values() {
             tab.stop_feed();
             if !self.shares(tab) {
-                tab.instance().shutdown().await?;
+                tab.instance.shutdown().await?;
             }
         }
         if let Some(shared) = &self.shared {
             shared.shutdown().await?;
         }
         Ok(())
-    }
-}
-
-#[async_trait]
-impl SurfaceServer for BrowserServer {
-    fn name(&self) -> &str {
-        SERVER_NAME
-    }
-
-    async fn list(&self) -> loa_contracts::surface::Result<Vec<SurfaceInfo>> {
-        Ok(self.tabs().iter().map(|t| t.info()).collect())
-    }
-
-    async fn open(&self, uri: &SurfaceUri) -> loa_contracts::surface::Result<Arc<dyn Surface>> {
-        if uri.server() != SERVER_NAME {
-            return Err(loa_contracts::surface::SurfaceError::NotFound(uri.clone()));
-        }
-        Ok(self.tab(uri)?)
     }
 }

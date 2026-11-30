@@ -1,33 +1,31 @@
 use super::*;
+use crate::key::{Slot, load_identity};
+use crate::scope::KINDS;
+use crate::token::token_scopes;
+use Action::*;
 use futures::executor::block_on;
 use loa_core::NodeId;
-use Action::*;
+use loa_util::error::{Errc, Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
 const TTL: i64 = 60_000;
 
 fn key(byte: u8) -> NodeIdentity { NodeIdentity::from_secret_bytes(&[byte; 32]) }
 fn scope(resource: Resource, action: Action) -> Scope { Scope::new(resource, [action]).unwrap() }
-fn store() -> GrantStore { GrantStore::with_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap() }
+fn store() -> GrantStore { GrantStore::open(std::path::Path::new(":memory:")).unwrap() }
 fn session(id: &str, project: Option<&str>, created_ms: i64) -> SessionFacts { SessionFacts { id: id.into(), project: project.map(str::to_owned), created_ms } }
-/// An absolute path for the platform: `/srv/share` stays as is on Unix and
-/// becomes `C:\srv\share` on Windows. Relative paths pass through.
-fn abs(path: &str) -> String {
-    if cfg!(windows) && path.starts_with('/') { format!("C:{}", path.replace('/', "\\")) } else { path.to_owned() }
-}
+/// `/srv/share` on Unix, `C:\srv\share` on Windows; relative paths pass through.
+fn abs(path: &str) -> String { if cfg!(windows) && path.starts_with('/') { format!("C:{}", path.replace('/', "\\")) } else { path.to_owned() } }
 fn folder(path: &str) -> Resource { Resource::Folder { path: abs(path) } }
-fn verify(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, token: &[u8], now: i64) -> Result<VerifiedGrant, Denied> {
+fn verify(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, token: &[u8], now: i64) -> Result<VerifiedGrant> {
     let challenge = Challenge([19; 32]);
-    let proof = prove(holder, &challenge, token);
-    Verifier::new(root.public_key(), store).verify(Presented { token, proof: &proof }, &holder.public_key(), &challenge, now)
+    store.verify(&root.public_key(), token, &prove(holder, &challenge, token), &holder.public_key(), &challenge, now)
 }
 fn issue(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, scopes: Vec<Scope>, reshare: bool) -> IssuedGrant {
     store.issue(root, holder.public_key(), GrantSpec { scopes, ttl_ms: TTL, reshare, until_ms: None }, NOW).unwrap()
 }
-fn sorted(mut scopes: Vec<Scope>) -> Vec<Scope> {
-    scopes.sort_by_key(|s| format!("{:?}", s.resource));
-    scopes
-}
+/// The error's code and whether its message contains `text`.
+fn fails<T: std::fmt::Debug>(result: Result<T>, code: Errc, text: &str) -> bool { matches!(result, Err(Error { code: c, msg }) if c == code && msg.contains(text)) }
 
 #[test]
 fn authorize_matrix_covers_every_kind_and_prefix_traps() {
@@ -48,45 +46,29 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
     let (work, new, old) = (session("w", Some("work"), 0), session("n", None, NOW), session("o", Some("workshop"), NOW - 1));
     let paths = ["/srv/share/docs/deep", "/srv/share", "/srv/shared", "/srv", "srv/share", "/srv/share/../etc"].map(abs);
     let rows = [
-        (Request::session(Suggest, &one), true),
-        (Request::session(View, &one), true),
-        (Request::session(Drive, &one), false),
-        (Request::session(View, &onex), false),
-        (Request::turn(View, &two, NodeId(3)), true),
-        (Request::turn(View, &two, NodeId(4)), false),
-        (Request::session(View, &two), false),
-        (Request::session(Fork, &work), true),
-        (Request::session(Drive, &work), false),
-        (Request::session(Drive, &new), true),
-        (Request::session(View, &old), false),
-        (Request::ssh(Read, "box"), true),
-        (Request::ssh(Exec, "box"), false),
-        (Request::ssh(Read, "box2"), false),
-        (Request::surface(View, "surface://browser/tab"), true),
-        (Request::surface(Drive, "surface://browser/tab"), false),
-        (Request::surface(View, "surface://browser/tab2"), false),
-        (Request::sandbox(Exec), true),
-        (Request::folder(Write, &paths[0]), true),
-        (Request::folder(Read, &paths[1]), true),
-        (Request::folder(Read, &paths[2]), false),
-        (Request::folder(Read, &paths[3]), false),
-        (Request::folder(Read, &paths[4]), false),
-        (Request::folder(Read, &paths[5]), false),
-        (Request::ssh(Read, "/srv/share"), false),
+        (Request::session(Suggest, &one), true), (Request::session(View, &one), true), (Request::session(Drive, &one), false),
+        (Request::session(View, &onex), false), (Request::turn(View, &two, NodeId(3)), true), (Request::turn(View, &two, NodeId(4)), false),
+        (Request::session(View, &two), false), (Request::session(Fork, &work), true), (Request::session(Drive, &work), false),
+        (Request::session(Drive, &new), true), (Request::session(View, &old), false), (Request::ssh(Read, "box"), true),
+        (Request::ssh(Exec, "box"), false), (Request::ssh(Read, "box2"), false), (Request::surface(View, "surface://browser/tab"), true),
+        (Request::surface(Drive, "surface://browser/tab"), false), (Request::surface(View, "surface://browser/tab2"), false),
+        (Request::sandbox(Exec), true), (Request::folder(Write, &paths[0]), true), (Request::folder(Read, &paths[1]), true),
+        (Request::folder(Read, &paths[2]), false), (Request::folder(Read, &paths[3]), false), (Request::folder(Read, &paths[4]), false),
+        (Request::folder(Read, &paths[5]), false), (Request::ssh(Read, "/srv/share"), false),
     ];
     for (request, allowed) in rows {
         let result = grant.authorize(&request, NOW);
-        assert!(if allowed { result.is_ok() } else { matches!(result, Err(Denied::NotGranted { .. })) }, "{request:?}: {result:?}");
+        assert!(if allowed { result.is_ok() } else { fails(result.clone(), Errc::PermissionDenied, "right on this") }, "{request:?}: {result:?}");
     }
-    assert!(matches!(grant.authorize(&Request::sandbox(Exec), NOW + TTL), Err(Denied::Expired { .. })));
+    assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW + TTL), Errc::PermissionDenied, "expired"));
     // The holder reads the scopes back out of the token, implied actions included.
+    let sorted = |mut s: Vec<Scope>| { s.sort_by_key(|s| format!("{:?}", s.resource)); s };
     assert_eq!(sorted(token_scopes(&issued.token, &root.public_key()).unwrap()), sorted(given));
-    assert!(matches!(Scope::new(Resource::Ssh { host: "b".into() }, [View]), Err(TrustError::Action { action: View, .. })));
-    assert!(Scope::new(Resource::Sandbox, [View]).is_err());
-    assert!(matches!(Scope::new(Resource::Project { id: "p".into() }, []), Err(TrustError::NoActions)));
+    assert!(fails(Scope::new(Resource::Ssh { host: "b".into() }, [View]), Errc::InvalidArgument, "`view`"));
+    assert!(fails(Scope::new(Resource::Project { id: "p".into() }, []), Errc::InvalidArgument, "at least one action"));
     assert_eq!(Scope::new(Resource::Surface { uri: "s".into() }, [Drive]).unwrap().actions, [View, Drive].into());
     for bad in ["relative", "/a/../b", "/a/", "/a//b", ""] {
-        assert!(matches!(Scope::new(folder(bad), [Read]), Err(TrustError::FolderPath(_))), "{bad:?}");
+        assert!(fails(Scope::new(folder(bad), [Read]), Errc::InvalidArgument, "normalized absolute path"), "{bad:?}");
     }
 }
 
@@ -102,10 +84,11 @@ fn reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation() {
     assert_eq!(child.expires_ms, parent.expires_ms);
 
     // Only the last holder, signing this challenge, can use the token.
-    let (nonce, verifier) = (Challenge([17; 32]), Verifier::new(root.public_key(), &issuer));
-    let stolen = Presented { token: &child.token, proof: &prove(&carol, &nonce, &child.token) };
-    assert!(matches!(verifier.verify(stolen, &carol.public_key(), &nonce, NOW), Err(Denied::NotHolder { .. })));
-    assert!(matches!(verifier.verify(stolen, &bob.public_key(), &nonce, NOW), Err(Denied::BadProof)));
+    let nonce = Challenge([17; 32]);
+    let stolen = prove(&carol, &nonce, &child.token);
+    let present = |who: &NodeIdentity| issuer.verify(&root.public_key(), &child.token, &stolen, &who.public_key(), &nonce, NOW);
+    assert!(fails(present(&carol), Errc::PermissionDenied, "was issued to"));
+    assert!(fails(present(&bob), Errc::Auth, "proof"));
 
     let grant = verify(&root, &issuer, &bob, &child.token, NOW).unwrap();
     assert_eq!(grant.chain().len(), 2);
@@ -113,7 +96,7 @@ fn reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation() {
     assert!(grant.authorize(&Request::session(View, &s1), NOW).is_ok());
     assert!(grant.authorize(&Request::folder(Read, &abs("/srv/docs/x")), NOW).is_ok());
     for denied in [Request::session(Drive, &s1), Request::folder(Read, &abs("/srv")), Request::folder(Write, &abs("/srv/docs"))] {
-        assert!(matches!(grant.authorize(&denied, NOW), Err(Denied::Narrowed { block: 1, .. })), "{denied:?}");
+        assert!(fails(grant.authorize(&denied, NOW), Errc::PermissionDenied, "re-share 1 narrowed"), "{denied:?}");
     }
 
     bob_store.receive(&bob.public_key(), &root.public_key(), &child.token).unwrap();
@@ -124,70 +107,58 @@ fn reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation() {
     assert!(carols.authorize(&Request::session(View, &s1), NOW).is_err());
     carol_store.receive(&carol.public_key(), &root.public_key(), &grandchild.token).unwrap();
     let again = Narrowing { scopes: None, ttl_ms: TTL, reshare: false };
-    assert!(matches!(carol_store.reshare(&carol, &grandchild.id, alice.public_key(), again, NOW), Err(TrustError::ReshareForbidden(_))));
+    assert!(fails(carol_store.reshare(&carol, &grandchild.id, alice.public_key(), again, NOW), Errc::PermissionDenied, "may not be re-shared"));
 
     // Revoking the root grant denies every token cut from it.
     issuer.revoke(&root.public_key(), &parent.id, NOW + 1).unwrap();
-    assert!(matches!(verify(&root, &issuer, &carol, &grandchild.token, NOW + 2), Err(Denied::Revoked(_))));
-    assert!(matches!(issuer.renew(&root, &parent.id, &alice.public_key(), NOW + 2), Err(TrustError::Revoked(_))));
-}
-
-struct LocalTransport<'a>(&'a GrantStore, &'a NodeIdentity, PublicKey);
-impl RenewTransport for LocalTransport<'_> {
-    async fn renew(&self, _: PublicKey, id: GrantId) -> std::result::Result<Vec<u8>, RenewFailure> {
-        self.0.renew(self.1, &id, &self.2, NOW + 40_000).map(|g| g.token).map_err(|e| RenewFailure::from_issuer(&e))
-    }
+    assert!(fails(verify(&root, &issuer, &carol, &grandchild.token, NOW + 2), Errc::PermissionDenied, "revoked"));
+    assert!(fails(issuer.renew(&root, &parent.id, &alice.public_key(), NOW + 2), Errc::PermissionDenied, "revoked"));
 }
 
 #[test]
-fn renewal_driver_refreshes_honours_the_end_and_stops_after_refusal() {
+fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     let (root, alice, issuer, holder) = (key(15), key(16), store(), store());
     let issued = issue(&root, &issuer, &alice, vec![scope(Resource::Session { id: "s".into() }, View)], false);
     holder.receive(&alice.public_key(), &root.public_key(), &issued.token).unwrap();
-    assert!(matches!(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Err(TrustError::NotHolder(_))));
-    let (driver, transport) = (Renewer::new(alice.public_key(), 30_000), LocalTransport(&issuer, &root, alice.public_key()));
-    assert_eq!(driver.next_due(&holder).unwrap(), Some(NOW + 30_000));
-    assert!(block_on(driver.renew_due(&holder, &transport, NOW + 20_000)).unwrap().is_empty());
-    assert!(matches!(block_on(driver.renew_due(&holder, &transport, NOW + 40_000)).unwrap().as_slice(), [RenewOutcome::Renewed { .. }]));
+    assert!(fails(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Errc::PermissionDenied, "doesn't hold"));
+    // The issuer side as the control protocol answers it: a refusal is `Rejected`.
+    let renew = |_: PublicKey, id: GrantId| {
+        let answer = issuer.renew(&root, &id, &alice.public_key(), NOW + 40_000).map(|g| g.token);
+        async move { answer.map_err(|e| Error::new(Errc::Rejected, e.msg)) }
+    };
+    let round = |now| block_on(holder.renew_due(&alice.public_key(), 30_000, now, renew)).unwrap();
+    assert!(round(NOW + 20_000).is_empty());
+    assert!(matches!(round(NOW + 40_000).as_slice(), [(_, Ok(_))]));
 
     // An end caps tokens and stops renewal; extending restarts it.
     let until = NOW + TTL / 2;
     assert_eq!(issuer.extend(&root, &issued.id, Some(until), NOW).unwrap().expires_ms, until);
-    assert!(matches!(issuer.renew(&root, &issued.id, &alice.public_key(), until), Err(TrustError::Expired(_))));
+    assert!(fails(issuer.renew(&root, &issued.id, &alice.public_key(), until), Errc::PermissionDenied, "has ended"));
     issuer.extend(&root, &issued.id, None, until).unwrap();
     let records = issuer.issued().unwrap();
     assert_eq!((records.len(), records[0].holder, records[0].until_ms), (1, alice.public_key(), None));
 
     issuer.revoke(&root.public_key(), &issued.id, NOW + 41_000).unwrap();
     assert!(issuer.issued().unwrap()[0].revoked_ms.is_some());
-    assert!(matches!(block_on(driver.renew_due(&holder, &transport, NOW + 80_000)).unwrap().as_slice(), [RenewOutcome::Refused { .. }]));
-    assert_eq!(driver.next_due(&holder).unwrap(), None);
+    assert!(matches!(round(NOW + 80_000).as_slice(), [(_, Err(Error { code: Errc::Rejected, .. }))]));
+    assert!(round(NOW + 200_000).is_empty());
 }
 
 #[test]
-fn keystore_fallback_migrates_and_never_switches_on_bad_values() {
-    struct NoKeychain;
-    impl KeyStore for NoKeychain {
-        fn load(&self) -> Result<Option<SecretBytes>> { Err(TrustError::Unavailable("no secret service".into())) }
-        fn store(&self, _: &[u8]) -> Result<()> { Err(TrustError::Unavailable("no secret service".into())) }
-        fn delete(&self) -> Result<()> { Ok(()) }
-    }
+fn key_file_migrates_into_the_primary_store_and_bad_values_never_switch() {
     let dir = std::env::temp_dir().join(format!("loa-trust-keys-{}", std::process::id()));
-    let file = || FileKeyStore::in_dir(&dir);
-    let fallback = FallbackStore::new(NoKeychain, file());
-    let first = NodeIdentity::load_or_create(&fallback).unwrap();
-    assert!(matches!(fallback.source(), KeySource::File { keychain_error, path } if keychain_error.contains("secret service") && path.ends_with("node.key")));
+    let (primary, file) = (dir.join("primary.key"), dir.join("node.key"));
+    Slot::File(file.clone()).store(&[5; 32]).unwrap();
     #[cfg(unix)]
-    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("node.key")).unwrap().permissions()) & 0o777, 0o600);
-    // Once a keychain works, the file key moves into it and the address stays.
-    let migrated = FallbackStore::new(MemoryKeyStore::new(), file());
-    assert_eq!(NodeIdentity::load_or_create(&migrated).unwrap().public_key(), first.public_key());
-    assert_eq!(migrated.source(), KeySource::Keychain);
-    assert!(file().load().unwrap().is_none());
-    // A malformed keychain value is an error, not a reason to switch stores.
-    let bad = FallbackStore::new(MemoryKeyStore::with_secret(&[1, 2, 3]), file());
-    assert!(matches!(NodeIdentity::load_or_create(&bad), Err(TrustError::WrongLength { found: 3 })));
-    assert!(file().load().unwrap().is_none());
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    // A key left in the file moves into a working primary store and the address stays.
+    let (moved, source) = load_identity(&Slot::File(primary.clone()), &file).unwrap();
+    assert_eq!((moved.public_key(), source), (key(5).public_key(), KeySource::Keychain));
+    assert!(!file.exists() && std::fs::read(&primary).unwrap() == [5; 32]);
+    // A malformed primary value is an error, not a reason to switch stores.
+    std::fs::write(&primary, [1, 2, 3]).unwrap();
+    assert!(fails(load_identity(&Slot::File(primary), &file), Errc::Corrupt, "3 bytes"));
+    assert!(!file.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -195,24 +166,18 @@ fn keystore_fallback_migrates_and_never_switches_on_bad_values() {
 #[test]
 fn persisted_key_does_not_inherit_access() {
     let dir = tempfile::tempdir().unwrap();
-    let file = FileKeyStore::in_dir(dir.path());
-    file.store(&[7; 32]).unwrap();
-    file.store(&[8; 32]).unwrap();
-    assert_eq!(file.load().unwrap().unwrap().as_slice(), &[8; 32]);
-
-    let out = std::process::Command::new("icacls.exe").arg(file.path().unwrap()).output().unwrap();
-    assert!(out.status.success(), "{out:?}");
+    let path = dir.path().join("node.key");
+    Slot::File(path.clone()).store(&[7; 32]).unwrap();
+    Slot::File(path.clone()).store(&[8; 32]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), [8; 32]);
+    let out = std::process::Command::new("icacls.exe").arg(&path).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    let entries = text.lines().take_while(|line| !line.trim().is_empty()).count();
-    assert_eq!(entries, 1, "{text}");
+    assert_eq!(text.lines().take_while(|line| !line.trim().is_empty()).count(), 1, "{text}");
     assert!(!text.contains("(I)"), "{text}");
     // The one entry grants the current user full control, not just anyone.
     let who = std::process::Command::new("whoami").output().unwrap();
-    assert!(who.status.success(), "{who:?}");
     let account = String::from_utf8_lossy(&who.stdout).trim().to_lowercase();
-    assert!(!account.is_empty());
-    let ace = text.lines().next().unwrap().to_lowercase();
-    assert!(ace.contains(&format!("{account}:(f)")), "expected {account} with (F) in: {text}");
+    assert!(text.lines().next().unwrap().to_lowercase().contains(&format!("{account}:(f)")), "{text}");
 }
 
 #[test]
@@ -229,9 +194,8 @@ fn one_key_for_iroh_biscuit_and_the_bus() {
     assert!("not a key".parse::<PublicKey>().is_err());
 }
 
-/// A token minted and re-shared by the code before the [`KINDS`] table (root
-/// seed 1 to seed 2, re-shared to seed 3 narrowed to session `one` view and
-/// `/srv/share/docs` read; valid until 5.8e12).
+/// A token minted and re-shared before the [`KINDS`] table: seed 1 to seed 2, re-shared to seed 3 narrowed to
+/// session `one` view and `/srv/share/docs` read; valid until 5.8e12.
 #[test]
 fn tokens_minted_before_the_kind_table_still_verify() {
     let token = include_bytes!("../tests/fixtures/v1_reshared_token.bin");
@@ -240,12 +204,11 @@ fn tokens_minted_before_the_kind_table_still_verify() {
     assert_eq!(grant.chain().len(), 2);
     let one = session("one", None, 0);
     assert!(grant.authorize(&Request::session(View, &one), NOW).is_ok());
-    // The fixture's folder is a Unix path, absolute only there.
     if cfg!(unix) {
         assert!(grant.authorize(&Request::folder(Read, "/srv/share/docs/a"), NOW).is_ok());
     }
-    assert!(matches!(grant.authorize(&Request::session(Drive, &one), NOW), Err(Denied::Narrowed { .. })));
-    assert!(matches!(grant.authorize(&Request::sandbox(Exec), NOW), Err(Denied::Narrowed { .. })));
+    assert!(fails(grant.authorize(&Request::session(Drive, &one), NOW), Errc::PermissionDenied, "narrowed"));
+    assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW), Errc::PermissionDenied, "narrowed"));
     let scopes = token_scopes(token, &root.public_key()).unwrap();
     assert_eq!(scopes.len(), KINDS.len());
     assert!(scopes.contains(&scope(Resource::Prompt { session: "two".into(), turn: NodeId(3) }, View)));

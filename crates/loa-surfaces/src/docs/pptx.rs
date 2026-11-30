@@ -684,7 +684,7 @@ impl ShapeParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::docs::DocsError;
+    use loa_util::error::Errc;
     use std::io::{Cursor, Write};
 
     const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(page.pixel(50, 200), Some([255, 255, 255, 255]));
         let dark = |y0: u32, y1| (y0..y1).any(|y| (0..480).any(|x| page.pixel(x, y).is_some_and(|p| p[0] < 128)));
         assert!(dark(10, 56) && dark(72, 160) && !dark(57, 70));
-        assert!(matches!(doc.render_page(2, 1.0, &Fonts::none()), Err(DocsError::PageRange { index: 2, count: 2 })));
-        assert!(matches!(PptxDoc::parse(&zip_parts(&[])), Err(DocsError::Invalid { format: Format::Pptx, .. })));
+        assert_eq!(doc.render_page(2, 1.0, &Fonts::none()).unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(PptxDoc::parse(&zip_parts(&[])).err().map(|e| e.code), Some(Errc::Parse));
     }
 }

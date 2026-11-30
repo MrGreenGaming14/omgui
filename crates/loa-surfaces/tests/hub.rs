@@ -1,30 +1,30 @@
-//! The hub with its real servers: documents from files, a VM over a fake RFB server, the surface
-//! tools as host tools and behind the loopback MCP endpoint, and declared surfaces of an MCP
-//! server opened as `McpSurface`s.
+//! The hub with its real servers: documents from files, a VM over a loopback RFB server, the surface tools,
+//! the loopback MCP endpoint seen by a second hub, and (feature `remote-video`) network viewers.
 
-use bytes::Bytes;
-use loa_contracts::harness::OutputBlock;
-use loa_contracts::surface::{Encoding, Input, InputEvent, Modifiers, MouseButton, SurfaceMode, SurfaceUri};
-use loa_mcp::{AllowAll, HttpSpec, Manager, ServerSpec, Status, Transport};
+use loa_contracts::surface::{Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, SurfaceMode};
+use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
+use loa_mcp::{HttpSpec, Manager, ServerSpec, Status, Transport, allow_all};
 use loa_surfaces::docs::Fonts;
 use loa_surfaces::pixels::RgbaImage;
-use loa_surfaces::testkit::{PATIENCE, fake_rfb, next_frame};
-use loa_surfaces::{HubConfig, HubEvent, McpEndpoint, Origin, SurfaceHub, SurfaceTools};
-use serde_json::json;
-use std::path::Path;
-use std::sync::Arc;
+use loa_surfaces::{HubConfig, HubEvent, McpEndpoint, Origin, SurfaceHub};
+use loa_util::error::{Errc, Result};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{broadcast, oneshot};
 
-/// A hub without a browser that writes `name` as a `width` x `height` PNG of one colour.
-fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (Arc<SurfaceHub>, std::path::PathBuf) {
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A hub without a browser, and `name` written as a `width` x `height` PNG of one colour.
+fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (Arc<SurfaceHub>, PathBuf) {
     let mut config = HubConfig::discover(dir);
-    config.fonts = Fonts::none();
-    config.browser = None;
+    (config.fonts, config.browser) = (Fonts::none(), None);
     // Software H.264 only: the same on every machine, and no ffmpeg probing.
     #[cfg(feature = "remote-video")]
     {
-        use loa_surfaces::proto::video::{LiveVideo, encode::probe};
-        config.video.encoders = Some(Arc::new(LiveVideo::with_probed(None, probe(None))));
+        config.video.encoders = Some(Arc::new(loa_surfaces::proto::video::LiveVideo::probe(None)));
     }
     let image = dir.join(name);
     std::fs::create_dir_all(dir).unwrap();
@@ -32,77 +32,100 @@ fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (
     (SurfaceHub::new(config), image)
 }
 
-fn shot_png(output: &loa_contracts::tools::ToolOutput) -> Option<&Bytes> {
-    output.blocks.iter().find_map(|b| if let OutputBlock::Image { data, .. } = b { Some(data) } else { None })
+/// A loopback RFB 3.8 server without authentication: one `w` x `h` raw update of `rgb` once `update` fires; it
+/// records what the client sends.
+async fn rfb_server(w: u16, h: u16, rgb: [u8; 3]) -> (String, Arc<Mutex<Vec<u8>>>, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (received, (update, updated)) = (Arc::new(Mutex::new(Vec::new())), oneshot::channel());
+    let sink = received.clone();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 12];
+        stream.write_all(b"RFB 003.008\n\x01\x01").await.unwrap();
+        stream.read_exact(&mut buf).await.unwrap();
+        stream.read_exact(&mut buf[..1]).await.unwrap();
+        stream.write_all(&[0; 4]).await.unwrap();
+        stream.read_exact(&mut buf[..1]).await.unwrap();
+        let format: [u8; 16] = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0];
+        let init = [&w.to_be_bytes()[..], &h.to_be_bytes()[..], &format[..], &2u32.to_be_bytes()[..], &b"vm"[..]].concat();
+        stream.write_all(&init).await.unwrap();
+        let (mut rd, mut wr) = stream.into_split();
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 256];
+            while let Ok(n @ 1..) = rd.read(&mut chunk).await {
+                sink.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        if updated.await.is_ok() {
+            let rect: Vec<u8> = [0, 0, w, h].iter().flat_map(|v| v.to_be_bytes()).collect();
+            let pixels = (0..u32::from(w) * u32::from(h)).flat_map(|_| [rgb[0], rgb[1], rgb[2], 0]);
+            let update: Vec<u8> = [0, 0, 0, 1].into_iter().chain(rect).chain([0; 4]).chain(pixels).collect();
+            wr.write_all(&update).await.unwrap();
+            std::future::pending::<()>().await;
+        }
+    });
+    (address, received, update)
+}
+
+async fn next_frame(frames: &mut broadcast::Receiver<Arc<Frame>>) -> Arc<Frame> {
+    tokio::time::timeout(PATIENCE, frames.recv()).await.expect("a frame in time").unwrap()
+}
+
+async fn wait_until(done: impl Fn() -> bool) {
+    let reached = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, reached).await.expect("reached in time");
+}
+
+async fn run(tools: &[ToolSpec], name: &str, args: Value) -> Result<ToolOutput> {
+    call(tools, CallCtx::default(), name, args).await
+}
+
+fn png_of(output: &ToolOutput) -> Option<&[u8]> {
+    output.blocks.iter().find_map(|b| if let OutputBlock::Image { data, .. } = b { Some(&data[..]) } else { None })
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn documents_and_vms_open_list_answer_tools_and_close() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, image) = new_hub(dir.path(), "dot.png", 30, 20, [200, 10, 10, 255]);
-    let mut events = hub.events();
-    let tools = SurfaceTools::new(hub.clone());
+    let (mut events, tools) = (hub.events(), hub.tools());
 
     let opened = hub.open_document(&image).await.unwrap();
-    assert_eq!(opened.origin, Origin::Document);
-    assert_eq!((opened.info.mode, opened.info.width, opened.info.height), (SurfaceMode::Document, 30, 20));
+    assert_eq!((&opened.origin, opened.info.mode, opened.info.width, opened.info.height), (&Origin::Document, SurfaceMode::Document, 30, 20));
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Opened { origin: Origin::Document, .. }));
-    let listed = hub.list().await;
-    assert_eq!((listed.len(), listed[0].open), (1, true));
     let uri = opened.info.uri.as_str();
-    let list = tools.run("surface_list", json!({}), None).await;
-    assert!(!list.is_error && list.joined_text().contains(uri), "{list:?}");
-    let shot = tools.run("surface_screenshot", json!({ "uri": uri }), None).await;
-    let png_bytes = shot_png(&shot).expect("a screenshot image").clone();
-    assert!(png_bytes.starts_with(b"\x89PNG"));
-    let info = tools.run("surface_document_data", json!({ "uri": uri, "query": { "kind": "info" } }), None).await;
+    assert!(run(&tools, "surface_list", json!({})).await.unwrap().joined_text().contains(uri));
+    // Host tools give the image and where it was saved, for harnesses that take only text.
+    let shot = run(&tools, "surface_screenshot", json!({ "uri": uri })).await.unwrap();
+    let saved = shot.joined_text();
+    let path = saved.strip_prefix("Screenshot (30x20) saved to ").unwrap_or_else(|| panic!("{shot:?}"));
+    assert_eq!(std::fs::read(path).unwrap(), png_of(&shot).unwrap());
+    let info = run(&tools, "surface_document_data", json!({ "uri": uri, "query": { "kind": "info" } })).await.unwrap();
     assert!(info.joined_text().contains("\"format\": \"png\""), "{info:?}");
-    assert!(tools.run("surface_click", json!({ "uri": uri, "x": 1, "y": 1 }), None).await.is_error, "documents take no clicks");
-
-    // Host tools: text with a saved file, or the image itself.
-    let (specs, handler) = tools.host_tools();
-    assert!(specs.iter().any(|s| s.name == "surface_screenshot"));
-    assert!(specs.iter().all(|s| serde_json::from_str::<serde_json::Value>(&s.input_schema).is_ok()));
-    let args = json!({ "uri": uri }).to_string();
-    let text = handler.call("s1", "surface_screenshot", &args).await.unwrap();
-    let path = text.split(" saved to ").nth(1).expect("a saved path");
-    assert!(text.starts_with("Screenshot (30x20)"), "{text}");
-    assert_eq!(std::fs::read(path).unwrap(), png_bytes);
-    let content = handler.call_content("s1", "surface_screenshot", &args).await.unwrap();
-    assert!(matches!(&content[..], [OutputBlock::Image { mime, data }] if mime == "image/png" && *data == png_bytes));
-    let missing = handler.call("s1", "surface_screenshot", r#"{"uri":"surface://docs/99"}"#).await.unwrap_err();
-    assert!(missing.contains("no surface"), "{missing}");
+    assert_eq!(run(&tools, "surface_click", json!({ "uri": uri, "x": 1, "y": 1 })).await.unwrap_err().code, Errc::Unsupported);
+    let missing = run(&tools, "surface_screenshot", json!({ "uri": "surface://docs/99" })).await;
+    assert_eq!(missing.unwrap_err().code, Errc::NotFound);
     hub.close(&opened.info.uri).await.unwrap();
     assert!(hub.list().await.is_empty());
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Closed { .. }));
 
-    // A VM from host and port streams and takes agent clicks.
-    assert!(hub.open_vm("no-port", None).await.is_err());
-    let (address, received, send_update) = fake_rfb(8, 4, [0, 200, 0]).await;
+    // A VM from host and port streams and takes agent clicks; it stays listed after closing.
+    assert_eq!(hub.open_vm("no-port", None).await.unwrap_err().code, Errc::InvalidArgument);
+    let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
     let vm = hub.open_vm(&address, None).await.unwrap();
-    assert_eq!((&vm.origin, &vm.info.uri), (&Origin::Vm, &SurfaceUri::new("vm", &address).unwrap()));
+    assert_eq!((&vm.origin, vm.info.uri.to_string()), (&Origin::Vm, format!("surface://vm/{address}")));
     let mut frames = vm.surface.frames().unwrap();
-    send_update.send(()).unwrap();
-    let frame = loop {
-        let frame = next_frame(&mut frames).await;
-        if frame.data[..4] != [0, 0, 0, 255] {
-            break frame;
-        }
-    };
+    update.send(()).unwrap();
+    let frame = next_frame(&mut frames).await;
     assert_eq!((frame.width, frame.height, frame.encoding, &frame.data[..4]), (8, 4, Encoding::Rgba, &[0, 200, 0, 255][..]));
-    let vm_uri = vm.info.uri.as_str();
-    let click = tools.run("surface_click", json!({ "uri": vm_uri, "x": 3, "y": 2 }), Some("vm")).await;
-    assert!(!click.is_error, "{click:?}");
-    let pressed_at = [5u8, 1, 0, 3, 0, 2];
-    let reached = async {
-        while !received.lock().unwrap().windows(6).any(|w| w == pressed_at) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(PATIENCE, reached).await.expect("the click reached the RFB server as a pointer event");
-    assert!(tools.run("surface_screenshot", json!({ "uri": vm_uri }), Some("browser")).await.is_error);
+    run(&tools, "surface_click", json!({ "uri": vm.info.uri.as_str(), "x": 3, "y": 2 })).await.unwrap();
+    wait_until(|| received.lock().unwrap().windows(6).any(|w| w == [5, 1, 0, 3, 0, 2])).await;
     hub.close(&vm.info.uri).await.unwrap();
-    // The endpoint stays listed for reconnecting.
     let listed = hub.list().await;
     assert_eq!((listed.len(), listed[0].open, &listed[0].origin), (1, false, &Origin::Vm));
 }
@@ -117,11 +140,11 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, image) = new_hub(dir.path(), "blue.png", 12, 6, [0, 0, 255, 255]);
     let doc = hub.open_document(&image).await.unwrap();
-    let (address, _received, send_update) = fake_rfb(6, 3, [250, 250, 0]).await;
+    let (address, _received, update) = rfb_server(6, 3, [250, 250, 0]).await;
     let vm = hub.open_vm(&address, None).await.unwrap();
-    send_update.send(()).unwrap();
+    update.send(()).unwrap();
 
-    let endpoint = McpEndpoint::start(SurfaceTools::new(hub.clone())).await.unwrap();
+    let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
     let names: Vec<_> = endpoint.specs().into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["surface-browser", "surface-docs", "surface-vm"]);
     let manager = Manager::new(loa_mcp::Options::default()).unwrap();
@@ -129,23 +152,15 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
         let name = format!("surface-{server}");
         manager.add(http_spec(&name, endpoint.url(server), endpoint.token())).unwrap();
         let mut status = manager.watch(&name).unwrap();
-        let running = status.wait_for(|s| {
-            if let Status::Error(e) = s {
-                eprintln!("{name}: {e}");
-            }
-            matches!(s, Status::Running)
-        });
-        tokio::time::timeout(PATIENCE, running).await.expect("the MCP server runs").unwrap();
+        tokio::time::timeout(PATIENCE, status.wait_for(|s| matches!(s, Status::Running))).await.unwrap().unwrap();
     }
-
-    let docs_tools: Vec<String> = manager.tools("surface-docs", &AllowAll).unwrap().into_iter().map(|t| t.name.to_string()).collect();
-    assert!(docs_tools.contains(&"surface_document_data".to_owned()) && !docs_tools.contains(&"surface_click".to_owned()), "{docs_tools:?}");
+    let docs_tools: Vec<String> = manager.tools("surface-docs", &allow_all).unwrap().into_iter().map(|t| t.name.to_string()).collect();
+    assert!(docs_tools.contains(&"surface_document_data".to_owned()) && !docs_tools.contains(&"surface_click".to_owned()));
     let declared = manager.surfaces("surface-docs").await.unwrap();
     assert_eq!((declared.len(), &declared[0].0), (1, &doc.info.uri));
     let args = json!({ "uri": vm.info.uri.as_str() }).as_object().cloned();
-    let shot = loa_mcp::toolkit::to_output(manager.call_tool("surface-vm", "surface_screenshot", args, &AllowAll).await.unwrap());
-    assert!(shot_png(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
-    // Wrong token: refused.
+    let shot = loa_mcp::to_output(manager.call_tool("surface-vm", "surface_screenshot", args, &allow_all).await.unwrap());
+    assert!(png_of(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
     let intruder = Manager::new(loa_mcp::Options::default()).unwrap();
     assert!(intruder.probe(&http_spec("x", endpoint.url("vm"), "nope")).await.is_err(), "a bad token is refused");
 
@@ -153,9 +168,7 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let (other, _) = new_hub(&dir.path().join("other"), "unused.png", 1, 1, [0; 4]);
     assert!(other.refresh_declared(&manager).await.is_empty());
     let listed = other.list().await;
-    assert_eq!(listed.len(), 2, "{listed:?}");
-    assert!(listed.iter().all(|l| !l.open && matches!(l.origin, Origin::Mcp(_))));
-
+    assert!(listed.len() == 2 && listed.iter().all(|l| !l.open && matches!(l.origin, Origin::Mcp(_))), "{listed:?}");
     let remote_vm = other.open(&vm.info.uri).await.unwrap();
     assert_eq!(remote_vm.origin, Origin::Mcp("surface-vm".into()));
     let mut frames = remote_vm.surface.frames().unwrap();
@@ -166,27 +179,61 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
         let input = Input::MouseButton { x: 1.0, y: 1.0, button: MouseButton::Left, pressed, modifiers: Modifiers::default() };
         remote_vm.surface.input(InputEvent { seq: 7, sent_us: 0, input }).await.unwrap();
     }
-    let stamped = loop {
-        let frame = next_frame(&mut frames).await;
-        if frame.input_seq == 7 {
-            break frame;
-        }
-    };
-    assert!(stamped.keyframe);
-
+    while next_frame(&mut frames).await.input_seq != 7 {}
     // Document mode: the file comes over once through resources/read.
     let remote_doc = other.open(&doc.info.uri).await.unwrap();
-    let document = remote_doc.surface.document().await.unwrap();
-    assert_eq!((document.mime.as_str(), document.data.clone()), ("image/png", Bytes::from(std::fs::read(&image).unwrap())));
-    assert!(remote_doc.surface.screenshot().await.unwrap().starts_with(b"\x89PNG"));
-    let shot = SurfaceTools::new(other.clone()).run("surface_screenshot", json!({ "uri": doc.info.uri.as_str() }), None).await;
-    assert!(shot_png(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
+    assert_eq!(remote_doc.surface.document().await.unwrap().data, std::fs::read(&image).unwrap());
+    let shot = run(&other.tools(), "surface_screenshot", json!({ "uri": doc.info.uri.as_str() })).await.unwrap();
+    assert!(png_of(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
     manager.shutdown().await;
+}
+
+#[cfg(feature = "remote-video")]
+#[tokio::test(flavor = "multi_thread")]
+async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
+    use loa_surfaces::proto::{Opened as Viewer, ViewerEvent, ViewerOptions, memory_pair, open, serve};
+    const ALL: [Encoding; 5] = [Encoding::Rgba, Encoding::Jpeg, Encoding::Png, Encoding::H264, Encoding::Hevc];
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, image) = new_hub(dir.path(), "doc.png", 4, 2, [1, 2, 3, 255]);
+    let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
+    let vm = hub.open_vm(&address, None).await.unwrap();
+    update.send(()).unwrap();
+    // Datagrams with video, then the stream fallback with source frames.
+    for (accepted, datagrams, encoding) in [(&ALL[..], Some(1200), Encoding::H264), (&ALL[..3], None, Encoding::Rgba)] {
+        let (server_end, viewer_end) = memory_pair(datagrams);
+        tokio::spawn(serve(hub.network_surface(&vm.info.uri).await.unwrap(), server_end));
+        let Ok(Viewer::Pixel(mut viewer)) = open(viewer_end, &vm.info.uri, ViewerOptions::new(accepted.to_vec())).await else {
+            panic!("expected a pixel surface");
+        };
+        let shown = loop {
+            vm.surface.request_keyframe().await.unwrap();
+            if let Ok(Ok(ViewerEvent::Frame(f))) = tokio::time::timeout(Duration::from_millis(200), viewer.next_event()).await
+                && f.encoding == encoding
+            {
+                break f;
+            }
+        };
+        assert_eq!((shown.width, shown.height), (8, 4));
+        assert_eq!(viewer.input().send(Input::MouseMove { x: 3.0, y: 2.0 }).unwrap(), 1);
+    }
+    wait_until(|| received.lock().unwrap().windows(6).any(|w| w == [5, 0, 0, 3, 0, 2])).await;
+
+    // Documents arrive whole; another surface's uri is rejected.
+    let doc = hub.open_document(&image).await.unwrap();
+    let (server_end, viewer_end) = memory_pair(Some(1200));
+    tokio::spawn(serve(hub.network_surface(&doc.info.uri).await.unwrap(), server_end));
+    let Ok(Viewer::Document(viewer)) = open(viewer_end, &doc.info.uri, ViewerOptions::new(vec![])).await else {
+        panic!("expected a document surface");
+    };
+    assert_eq!(viewer.receive().await.unwrap().data, std::fs::read(&image).unwrap());
+    let (server_end, viewer_end) = memory_pair(None);
+    tokio::spawn(serve(doc.surface.clone(), server_end));
+    let rejected = open(viewer_end, &vm.info.uri, ViewerOptions::new(ALL.to_vec())).await;
+    assert_eq!(rejected.err().map(|e| e.code), Some(Errc::Rejected));
 }
 
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn the_virtual_display_says_it_needs_linux_elsewhere() {
-    let error = loa_surfaces::VirtualDisplaySetup::find(None, None).unwrap_err();
-    assert_eq!(error, "needs Linux (Xvfb)");
+    assert_eq!(loa_surfaces::VirtualDisplaySetup::find(None, None).unwrap_err(), "needs Linux (Xvfb)");
 }

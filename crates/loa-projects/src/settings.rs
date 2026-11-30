@@ -1,28 +1,10 @@
-//! Project settings, each project's ideas notes and the per session exclude toggle.
+//! Project settings and each project's ideas notes.
 
-use crate::{Error, Result};
-use async_trait::async_trait;
-use loa_core::{Dom, Draft, attr};
 use loa_settings::projects::{Ideas, ProjectSettings};
+use loa_util::error::{Context, Errc, Error, Result};
 use loa_util::fs::Snapshot;
 use std::io;
 use std::path::{Path, PathBuf};
-
-/// Stores project settings and ideas notes; a project without any gets defaults and empty notes.
-#[async_trait]
-pub trait SettingsStore: Send + Sync {
-    async fn load(&self, project: &str) -> Result<ProjectSettings>;
-    async fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()>;
-    /// The projects that have settings, sorted by name.
-    async fn names(&self) -> Result<Vec<String>>;
-    /// Forgets the project's settings and ideas notes; nothing happens when it has none.
-    async fn remove(&self, project: &str) -> Result<()>;
-    /// The project's ideas notes as the user wrote them, empty when it has none, with the file as seen.
-    async fn load_ideas(&self, project: &str) -> Result<Ideas>;
-    /// Replaces the project's ideas notes with `text`, byte for byte, unless the file changed since `seen` was
-    /// loaded: then [`Error::ChangedOnDisk`] and nothing is written. Returns the file as written.
-    async fn save_ideas(&self, project: &str, seen: Snapshot, text: &str) -> Result<Snapshot>;
-}
 
 /// One JSON file per project in `dir`, written atomically, named by the project percent encoded. The project's
 /// ideas notes are the Markdown file of the same name ending in `.ideas.md`, which the user may also edit outside.
@@ -31,17 +13,24 @@ pub struct FileSettingsStore {
     dir: PathBuf,
 }
 
+const SETTINGS: &str = ".json";
+const IDEAS: &str = ".ideas.md";
+
+fn at(path: &Path, code: Errc, e: impl std::fmt::Display) -> Error {
+    Error::new(code, format!("{}: {e}", path.display()))
+}
+
+/// Deletes `path`; a missing file is fine.
+fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).with_context(|| path.display()),
+        _ => Ok(()),
+    }
+}
+
 impl FileSettingsStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
-    }
-
-    fn path(&self, project: &str) -> PathBuf {
-        self.file(project, ".json")
-    }
-
-    fn ideas_path(&self, project: &str) -> PathBuf {
-        self.file(project, ".ideas.md")
     }
 
     /// The project's file in `dir`: its name percent encoded (`.` too, so no name ends like another's file), then `suffix`.
@@ -50,59 +39,36 @@ impl FileSettingsStore {
         let name: String = project.bytes().map(|b| if keep(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
         self.dir.join(name + suffix)
     }
-}
 
-/// `e` naming the file it happened to.
-fn at(path: &Path, e: impl std::fmt::Display) -> Error {
-    Error::Port(format!("{}: {e}", path.display()))
-}
-
-/// Runs `f` off the async runtime.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| Error::Port(e.to_string()))
-}
-
-/// Writes `bytes` to `path` with [`loa_util::fs::write_atomic`].
-async fn write(path: PathBuf, bytes: Vec<u8>) -> Result<()> {
-    blocking(move || loa_util::fs::write_atomic(&path, &bytes, None).map_err(|e| at(&path, e))).await?
-}
-
-/// Deletes `path`; a missing file is fine.
-async fn remove_file(path: &Path) -> Result<()> {
-    match tokio::fs::remove_file(path).await {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(path, e)),
-        _ => Ok(()),
-    }
-}
-
-#[async_trait]
-impl SettingsStore for FileSettingsStore {
-    async fn load(&self, project: &str) -> Result<ProjectSettings> {
-        let path = self.path(project);
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Error::Port(format!("{}: {e}", path.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ProjectSettings::default()),
-            Err(e) => Err(e.into()),
+    /// Defaults for a project without settings.
+    pub(crate) fn load(&self, project: &str) -> Result<ProjectSettings> {
+        let path = self.file(project, SETTINGS);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| path.display()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ProjectSettings::default()),
+            Err(e) => Err(e).with_context(|| path.display()),
         }
     }
 
-    async fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()> {
-        let json = serde_json::to_vec_pretty(settings).map_err(|e| Error::Port(e.to_string()))?;
-        write(self.path(project), json).await
+    pub(crate) fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()> {
+        let path = self.file(project, SETTINGS);
+        loa_util::fs::write_atomic(&path, &serde_json::to_vec_pretty(settings)?, None).with_context(|| path.display())
     }
 
-    async fn names(&self) -> Result<Vec<String>> {
-        let mut entries = match tokio::fs::read_dir(&self.dir).await {
+    /// The projects that have settings, sorted by name.
+    pub(crate) fn names(&self) -> Result<Vec<String>> {
+        let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| self.dir.display()),
         };
         let mut names = Vec::new();
-        while let Some(entry) = entries.next_entry().await? {
+        for entry in entries {
+            let entry = entry?;
             let file = entry.file_name();
-            let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".json")).and_then(decode_name) else { continue };
-            // Only the file `path` writes for a name counts, so strays are skipped.
-            if self.path(&name).file_name() == Some(file.as_os_str()) && entry.file_type().await?.is_file() {
+            let Some(name) = file.to_str().and_then(|f| f.strip_suffix(SETTINGS)).and_then(decode_name) else { continue };
+            // Only the file `file` writes for a name counts, so strays are skipped.
+            if self.file(&name, SETTINGS).file_name() == Some(file.as_os_str()) && entry.file_type()?.is_file() {
                 names.push(name);
             }
         }
@@ -110,32 +76,33 @@ impl SettingsStore for FileSettingsStore {
         Ok(names)
     }
 
-    /// The notes go first: should that fail (open elsewhere on Windows), the project is left whole.
-    async fn remove(&self, project: &str) -> Result<()> {
-        remove_file(&self.ideas_path(project)).await?;
-        remove_file(&self.path(project)).await
+    /// Forgets the settings and ideas notes. The notes go first: should that fail (open elsewhere on Windows), the
+    /// project is left whole.
+    pub(crate) fn remove(&self, project: &str) -> Result<()> {
+        remove_file(&self.file(project, IDEAS))?;
+        remove_file(&self.file(project, SETTINGS))
     }
 
-    async fn load_ideas(&self, project: &str) -> Result<Ideas> {
-        let path = self.ideas_path(project);
-        blocking(move || {
-            let file = Snapshot::load(&path).map_err(|e| at(&path, e))?;
-            let text = std::str::from_utf8(file.contents().unwrap_or_default()).map_err(|e| at(&path, e))?.to_owned();
-            Ok(Ideas { text, file })
-        }).await?
+    /// The ideas notes as the user wrote them, empty when there are none, with the file as seen.
+    pub(crate) fn load_ideas(&self, project: &str) -> Result<Ideas> {
+        let path = self.file(project, IDEAS);
+        let file = Snapshot::load(&path).with_context(|| path.display())?;
+        let text = std::str::from_utf8(file.contents().unwrap_or_default()).map_err(|e| at(&path, Errc::Parse, e))?.to_owned();
+        Ok(Ideas { text, file })
     }
 
-    async fn save_ideas(&self, project: &str, mut seen: Snapshot, text: &str) -> Result<Snapshot> {
-        let path = self.ideas_path(project);
+    /// Replaces the ideas notes with `text`, byte for byte, unless the file changed since `seen` was loaded: then
+    /// [`Errc::Conflict`] and nothing is written. Returns the file as written.
+    pub(crate) fn save_ideas(&self, project: &str, mut seen: Snapshot, text: &str) -> Result<Snapshot> {
+        let path = self.file(project, IDEAS);
         if seen.path() != path {
-            return Err(Error::Port(format!("{} isn't the ideas notes file of {project}", seen.path().display())));
+            return Err(at(seen.path(), Errc::InvalidArgument, format_args!("not the ideas notes file of {project}")));
         }
-        let bytes = text.as_bytes().to_vec();
-        blocking(move || match seen.save(&bytes) {
+        match seen.save(text.as_bytes()) {
             Ok(true) => Ok(seen),
-            Ok(false) => Err(Error::ChangedOnDisk { path }),
-            Err(e) => Err(at(&path, e)),
-        }).await?
+            Ok(false) => Err(at(&path, Errc::Conflict, "changed outside Loa since it was loaded")),
+            Err(e) => Err(e).with_context(|| path.display()),
+        }
     }
 }
 
@@ -152,14 +119,4 @@ fn decode_name(stem: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
-}
-
-pub fn is_excluded(dom: &Dom) -> bool {
-    dom.root().and_then(|r| r.bool_attr(attr::EXCLUDED)) == Some(true)
-}
-
-/// The draft that sets the exclude toggle, `None` when it already has that value.
-pub fn exclude_draft(dom: &Dom, excluded: bool) -> Option<Draft> {
-    let root = dom.root()?;
-    (is_excluded(dom) != excluded).then(|| if excluded { Draft::set(root.id, attr::EXCLUDED, true) } else { Draft::clear(root.id, attr::EXCLUDED) })
 }

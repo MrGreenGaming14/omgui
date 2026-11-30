@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Length};
 use loa_harness::native::{self, NativeSession};
-use loa_ui_kit::style::{self, ButtonKind, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use loa_ui_kit::widgets::{badge, card, label, section_header, text_button};
+use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{badge, card, label, section_header, text_button};
 
 use super::State as Sessions;
 use crate::area::{Area, Ctx, Request};
-use loa_runtime::session::new_session_id;
+use crate::runtime::session::new_session_id;
 
 /// Discovered sessions listed at once; older ones are picked by path.
 const LISTED: usize = 200;

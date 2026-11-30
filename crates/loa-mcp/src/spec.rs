@@ -1,11 +1,19 @@
-//! Plain data describing a registered MCP server.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use loa_util::error::{Errc, Error, Result, fail};
+
+const EMPTY: &str = "the command line is empty";
+
+fn invalid(msg: String) -> Error {
+    Error::new(Errc::InvalidArgument, msg)
+}
+
+fn bad_header(header: &str) -> Error {
+    invalid(format!("`{header}` isn't a valid HTTP header"))
+}
 
 /// Headers the streamable HTTP client sets itself.
 const RESERVED_HEADERS: &[&str] = &["accept", "mcp-session-id", "last-event-id", "mcp-protocol-version"];
@@ -61,12 +69,11 @@ impl ServerSpec {
         Ok(spec)
     }
 
-    /// Checks the name, and the url and headers of an HTTP server. Specs that
-    /// come from a store or an import go through this before they are used.
+    /// Checks the name, and the url and headers of an HTTP server.
     pub fn validate(&self) -> Result<()> {
         validate_name(&self.name)?;
         match &self.transport {
-            Transport::Stdio(stdio) if stdio.command.trim().is_empty() => Err(Error::EmptyCommand),
+            Transport::Stdio(stdio) if stdio.command.trim().is_empty() => fail(Errc::InvalidArgument, EMPTY),
             Transport::Stdio(_) => Ok(()),
             Transport::Http(http) => http.validate(),
         }
@@ -89,31 +96,27 @@ fn same_url(a: &str, b: &str) -> bool {
     }
 }
 
-/// Server names key the config and prefix tool names in harnesses, so they
-/// are limited to letters, digits, `-`, `_` and `.`.
+/// Server names key the config and prefix tool names in harnesses: letters, digits, `-`, `_` and `.` only.
 pub fn validate_name(name: &str) -> Result<()> {
     let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if ok { Ok(()) } else { Err(Error::InvalidName(name.to_owned())) }
+    if ok { Ok(()) } else { fail(Errc::InvalidArgument, format!("`{name}` isn't a valid server name: use letters, digits, `-`, `_` or `.`")) }
 }
 
 impl StdioSpec {
-    /// Parses a shell style command line such as
-    /// `GITHUB_TOKEN=abc npx -y "@scope/server" --flag`. Leading
-    /// `NAME=value` words become environment variables.
+    /// Parses a shell style command line; leading `NAME=value` words become environment variables.
     pub fn parse(line: &str) -> Result<Self> {
-        let words = shlex::split(line).ok_or(Error::UnclosedQuote)?;
+        let words = shlex::split(line).ok_or_else(|| invalid("the command line has an unclosed quote".into()))?;
         let mut words = words.into_iter().peekable();
         let mut env = BTreeMap::new();
         while let Some((name, value)) = words.peek().and_then(|word| env_assignment(word)) {
             env.insert(name.to_owned(), value.to_owned());
             words.next();
         }
-        let command = words.next().ok_or(Error::EmptyCommand)?;
+        let command = words.next().ok_or_else(|| invalid(EMPTY.into()))?;
         Ok(Self { command, args: words.collect(), env, cwd: None })
     }
 
-    /// The command line [`StdioSpec::parse`] reads back into this spec, for
-    /// the edit form. `None` when a word holds a NUL byte.
+    /// The command line [`StdioSpec::parse`] reads back into this spec; `None` when a word holds a NUL byte.
     pub fn command_line(&self) -> Option<String> {
         let mut line = String::new();
         for (name, value) in &self.env {
@@ -146,7 +149,7 @@ impl HttpSpec {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let bad = |reason: &str| Error::Url { url: self.url.clone(), reason: reason.to_owned() };
+        let bad = |reason: &str| invalid(format!("`{}` isn't a usable MCP url: {reason}", self.url));
         let url = url::Url::parse(&self.url).map_err(|e| bad(&e.to_string()))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(bad("the scheme must be http or https"));
@@ -155,11 +158,11 @@ impl HttpSpec {
             return Err(bad("there is no host"));
         }
         for (name, value) in &self.headers {
-            let header = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Header(name.clone()))?;
+            let header = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad_header(name))?;
             if RESERVED_HEADERS.contains(&header.as_str()) {
-                return Err(Error::ReservedHeader(name.clone()));
+                return fail(Errc::InvalidArgument, format!("the `{name}` header is set by the MCP client and can't be overridden"));
             }
-            http::HeaderValue::from_str(value).map_err(|_| Error::Header(format!("{name}: {value}")))?;
+            http::HeaderValue::from_str(value).map_err(|_| bad_header(&format!("{name}: {value}")))?;
         }
         Ok(())
     }
@@ -167,10 +170,10 @@ impl HttpSpec {
 
 /// Parses one `Name: value` header line from the add server form.
 pub fn parse_header(line: &str) -> Result<(String, String)> {
-    let (name, value) = line.split_once(':').ok_or_else(|| Error::Header(line.to_owned()))?;
+    let (name, value) = line.split_once(':').ok_or_else(|| bad_header(line))?;
     let (name, value) = (name.trim(), value.trim());
     if http::HeaderName::from_bytes(name.as_bytes()).is_err() || http::HeaderValue::from_str(value).is_err() {
-        return Err(Error::Header(line.to_owned()));
+        return Err(bad_header(line));
     }
     Ok((name.to_owned(), value.to_owned()))
 }
@@ -197,12 +200,11 @@ mod tests {
 
     #[test]
     fn urls_headers_and_names_are_checked() {
-        let header = |name: &str| [(name.to_owned(), "x".to_owned())];
         assert!(HttpSpec::new("https://mcp.example.com/mcp", []).is_ok());
-        assert!(matches!(HttpSpec::new("ftp://example.com", []), Err(Error::Url { .. })));
-        assert!(matches!(HttpSpec::new("not a url", []), Err(Error::Url { .. })));
-        assert!(matches!(HttpSpec::new("http://127.0.0.1:1/mcp", header("Mcp-Session-Id")), Err(Error::ReservedHeader(_))));
-        assert!(matches!(HttpSpec::new("http://127.0.0.1:1/mcp", header("Bad Header")), Err(Error::Header(_))));
+        for (url, header, want) in [("ftp://example.com", "X", "scheme"), ("not a url", "X", "usable"), ("http://h/mcp", "Mcp-Session-Id", "can't be overridden"), ("http://h/mcp", "Bad Header", "valid HTTP header")] {
+            let e = HttpSpec::new(url, [(header.to_owned(), "x".to_owned())]).unwrap_err();
+            assert!(e.code == Errc::InvalidArgument && e.msg.contains(want), "{e}");
+        }
         assert_eq!(parse_header("Authorization:  Bearer abc ").unwrap(), ("Authorization".to_owned(), "Bearer abc".to_owned()));
         assert!(parse_header("no colon").is_err());
         for (name, ok) in [("hub-mcp_2.0", true), ("", false), ("has space", false), ("a/b", false)] {

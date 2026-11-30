@@ -1,9 +1,12 @@
-//! The port to this node's own sessions, which peers may view and drive.
+//! This node's own sessions, which peers may view and drive.
 
-use loa_bus::{Bus, SessionWriter};
+use loa_bus::{Listing, SessionWriter};
 use loa_core::{Dom, ElementKind, NodeId, attr};
+use loa_session::library::Library;
 use loa_trust::SessionFacts;
-use std::sync::Arc;
+use loa_util::LockExt;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Characters of a prompt shown when picking it as a grant resource.
 const PREVIEW_CHARS: usize = 60;
@@ -66,42 +69,48 @@ fn preview(dom: &Dom, turn: NodeId) -> String {
     out
 }
 
-/// What the node needs from the app's sessions. `loa-app` backs it with its
-/// session registry, which opens sessions lazily from the journal store.
-pub trait LocalSessions: Send + Sync {
-    /// Every session this node owns that grants can name.
-    fn sessions(&self) -> Vec<LocalSession>;
-    /// The live writer of a session this node owns, opening it if needed.
-    /// `None` for unknown sessions and for mirrors of other nodes' sessions.
-    fn writer(&self, id: &str) -> Option<Arc<SessionWriter>>;
+/// This node's sessions in the app's [`Library`], live or only journaled; peers' requests open writers through the library, so their changes are journaled like the user's own.
+pub(crate) struct Sessions {
+    pub library: Arc<Library>,
+    /// Sessions read from their journals, by id, with the sequence they were read at.
+    cache: Mutex<HashMap<String, LocalSession>>,
 }
 
-/// The sessions open on a [`Bus`] that this node writes.
-pub struct BusSessions {
-    bus: Arc<Bus>,
-}
+impl Sessions {
+    pub fn new(library: Arc<Library>) -> Self { Self { library, cache: Mutex::default() } }
 
-impl BusSessions {
-    pub fn new(bus: Arc<Bus>) -> Self {
-        Self { bus }
-    }
-}
-
-impl LocalSessions for BusSessions {
-    fn sessions(&self) -> Vec<LocalSession> {
-        let mut out: Vec<LocalSession> = self
-            .bus
-            .ids()
+    /// Every session this node owns, newest first.
+    pub fn list(&self) -> Vec<LocalSession> {
+        let Ok(listings) = self.library.store().list() else { return Vec::new() };
+        let mut out: Vec<LocalSession> = listings
             .into_iter()
-            .filter_map(|id| self.bus.get(id.as_str()))
-            .filter(|writer| writer.is_writer())
-            .filter_map(|writer| writer.with_dom(LocalSession::from_dom))
+            .filter_map(|listing| match listing {
+                Listing::Session(info) => Some(info),
+                Listing::Unreadable { .. } => None,
+            })
+            .filter_map(|info| match self.library.live(&info.id) {
+                Some(live) => live.writer.is_writer().then(|| live.writer.with_dom(LocalSession::from_dom)).flatten(),
+                None => self.closed(&info.id, info.last_seq),
+            })
             .collect();
         out.sort_by(|a, b| b.facts.created_ms.cmp(&a.facts.created_ms).then_with(|| a.facts.id.cmp(&b.facts.id)));
         out
     }
 
-    fn writer(&self, id: &str) -> Option<Arc<SessionWriter>> {
-        self.bus.get(id).filter(|writer| writer.is_writer())
+    /// `id` at journal sequence `seq`, read again only when the journal moved.
+    fn closed(&self, id: &str, seq: u64) -> Option<LocalSession> {
+        let mut cache = self.cache.locked();
+        if let Some(session) = cache.get(id).filter(|s| s.last_seq == seq) {
+            return Some(session.clone());
+        }
+        let session = LocalSession::from_dom(&self.library.load(id).ok()?)?;
+        cache.insert(id.to_owned(), session.clone());
+        Some(session)
+    }
+
+    /// The live writer of a session this node owns, opened if needed; `None` for unknown sessions and mirrors.
+    pub fn writer(&self, id: &str) -> Option<Arc<SessionWriter>> {
+        let live = self.library.open(id).ok()?;
+        live.writer.is_writer().then_some(live.writer)
     }
 }

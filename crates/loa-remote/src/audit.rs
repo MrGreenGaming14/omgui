@@ -1,15 +1,13 @@
-//! Audit log of every remote action, refused and denied ones included, behind the [`AuditSink`]
-//! port: [`SqliteAudit`] for the app, [`MemoryAudit`] for tests.
+//! Audit log of every remote action, refused and denied ones included, in the `remote_audit` SQLite table.
 
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params_from_iter, types::Value};
+use rusqlite::Connection;
 use serde::Serialize;
-
-use crate::error::Result;
 
 loa_util::str_enum! {
     /// What the agent (or, for `Terminal`, the user) asked a host to do.
@@ -28,20 +26,7 @@ loa_util::str_enum! {
     pub Outcome { Ok => "ok", Error => "error", Refused => "refused", Denied => "denied", Cancelled => "cancelled", TimedOut => "timed_out" }
 }
 
-/// A row to append.
-#[derive(Debug, Clone)]
-pub struct NewRecord {
-    pub at: SystemTime,
-    pub host: String,
-    pub session_id: String,
-    pub action: Action,
-    pub target: String,
-    pub outcome: Outcome,
-    /// Exit status, error text, refusal reason, byte counts.
-    pub detail: String,
-}
-
-/// A stored row.
+/// One row; `detail` holds the exit status, error text, refusal reason or byte counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AuditRecord {
     pub id: i64,
@@ -54,66 +39,8 @@ pub struct AuditRecord {
     pub detail: String,
 }
 
-/// Filter for [`AuditSink::query`]; rows come newest first, at most `limit` (0 means 200).
-#[derive(Debug, Clone, Default)]
-pub struct AuditQuery {
-    pub host: Option<String>,
-    pub session_id: Option<String>,
-    pub action: Option<Action>,
-    pub outcome: Option<Outcome>,
-    pub since: Option<SystemTime>,
-    pub until: Option<SystemTime>,
-    /// Only rows with a smaller id (paging backwards).
-    pub before_id: Option<i64>,
-    pub limit: usize,
-}
-
-impl AuditQuery {
-    fn limit(&self) -> usize {
-        if self.limit == 0 { 200 } else { self.limit }
-    }
-
-    fn matches(&self, r: &AuditRecord) -> bool {
-        self.host.as_ref().is_none_or(|h| *h == r.host)
-            && self.session_id.as_ref().is_none_or(|s| *s == r.session_id)
-            && self.action.is_none_or(|a| a == r.action)
-            && self.outcome.is_none_or(|o| o == r.outcome)
-            && self.since.is_none_or(|t| to_ms(r.at) >= to_ms(t))
-            && self.until.is_none_or(|t| to_ms(r.at) < to_ms(t))
-            && self.before_id.is_none_or(|id| r.id < id)
-    }
-}
-
-/// Where audit rows go.
-pub trait AuditSink: Send + Sync {
-    /// Appends a row and returns its id.
-    fn record(&self, r: NewRecord) -> Result<i64>;
-    fn query(&self, q: &AuditQuery) -> Result<Vec<AuditRecord>>;
-    fn last(&self) -> Result<Option<AuditRecord>> {
-        Ok(self.query(&AuditQuery { limit: 1, ..AuditQuery::default() })?.pop())
-    }
-}
-
-/// Rows kept in memory.
-#[derive(Default)]
-pub struct MemoryAudit(Mutex<Vec<AuditRecord>>);
-
-impl AuditSink for MemoryAudit {
-    fn record(&self, r: NewRecord) -> Result<i64> {
-        let mut rows = self.0.locked();
-        let id = rows.len() as i64 + 1;
-        let NewRecord { at, host, session_id, action, target, outcome, detail } = r;
-        rows.push(AuditRecord { id, at: from_ms(to_ms(at)), host, session_id, action, target, outcome, detail });
-        Ok(id)
-    }
-
-    fn query(&self, q: &AuditQuery) -> Result<Vec<AuditRecord>> {
-        Ok(self.0.locked().iter().rev().filter(|r| q.matches(r)).take(q.limit()).cloned().collect())
-    }
-}
-
-/// Rows in the `remote_audit` table of an SQLite database.
-pub struct SqliteAudit(Mutex<Connection>);
+/// The `remote_audit` table of an SQLite database.
+pub struct Audit(Mutex<Connection>);
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -129,13 +56,8 @@ fn from_ms(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-impl SqliteAudit {
-    /// Opens (and creates) the log in the database at `path`.
-    pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
-        Ok(Self(Mutex::new(conn)))
-    }
+fn db(e: rusqlite::Error) -> Error {
+    Error::new(Errc::Io, format!("audit log: {e}"))
 }
 
 fn column<T: std::str::FromStr<Err = String>>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
@@ -143,47 +65,48 @@ fn column<T: std::str::FromStr<Err = String>>(row: &rusqlite::Row<'_>, index: us
     text.parse().map_err(|e: String| rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, e.into()))
 }
 
-impl AuditSink for SqliteAudit {
-    fn record(&self, r: NewRecord) -> Result<i64> {
+impl Audit {
+    /// Opens (and creates) the log in the database at `path`.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path).map_err(db)?;
+        conn.execute_batch(SCHEMA).map_err(db)?;
+        Ok(Self(Mutex::new(conn)))
+    }
+
+    /// A log kept in memory, for when the database can't be opened.
+    pub fn memory() -> Self {
+        Self::open(Path::new(":memory:")).expect("an in-memory SQLite database opens")
+    }
+
+    pub(crate) fn record(&self, r: &AuditRecord) -> Result<i64> {
         let conn = self.0.locked();
         let sql = "INSERT INTO remote_audit (at_ms, host, session_id, action, target, outcome, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-        conn.prepare_cached(sql)?.execute((to_ms(r.at), r.host, r.session_id, r.action.as_str(), r.target, r.outcome.as_str(), r.detail))?;
+        let row = (to_ms(r.at), &r.host, &r.session_id, r.action.as_str(), &r.target, r.outcome.as_str(), &r.detail);
+        conn.prepare_cached(sql).and_then(|mut stmt| stmt.execute(row)).map_err(db)?;
         Ok(conn.last_insert_rowid())
     }
 
-    fn query(&self, q: &AuditQuery) -> Result<Vec<AuditRecord>> {
-        let mut sql = String::from("SELECT id, at_ms, host, session_id, action, target, outcome, detail FROM remote_audit WHERE 1=1");
-        let mut args: Vec<Value> = Vec::new();
-        let filters = [
-            (" AND host = ?", q.host.clone().map(Value::Text)),
-            (" AND session_id = ?", q.session_id.clone().map(Value::Text)),
-            (" AND action = ?", q.action.map(|a| Value::Text(a.as_str().into()))),
-            (" AND outcome = ?", q.outcome.map(|o| Value::Text(o.as_str().into()))),
-            (" AND at_ms >= ?", q.since.map(|t| Value::Integer(to_ms(t)))),
-            (" AND at_ms < ?", q.until.map(|t| Value::Integer(to_ms(t)))),
-            (" AND id < ?", q.before_id.map(Value::Integer)),
-        ];
-        for (clause, value) in filters.into_iter().filter_map(|(c, v)| Some((c, v?))) {
-            sql.push_str(clause);
-            args.push(value);
-        }
-        sql.push_str(" ORDER BY id DESC LIMIT ?");
-        args.push(Value::Integer(i64::try_from(q.limit()).unwrap_or(i64::MAX)));
+    /// The newest `limit` rows, of `host` only when given, newest first.
+    pub fn query(&self, host: Option<&str>, limit: usize) -> Result<Vec<AuditRecord>> {
+        let sql = "SELECT id, at_ms, host, session_id, action, target, outcome, detail FROM remote_audit
+            WHERE ?1 IS NULL OR host = ?1 ORDER BY id DESC LIMIT ?2";
         let conn = self.0.locked();
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args), |row| {
-            Ok(AuditRecord {
-                id: row.get(0)?,
-                at: from_ms(row.get(1)?),
-                host: row.get(2)?,
-                session_id: row.get(3)?,
-                action: column(row, 4)?,
-                target: row.get(5)?,
-                outcome: column(row, 6)?,
-                detail: row.get(7)?,
+        let mut stmt = conn.prepare_cached(sql).map_err(db)?;
+        let rows = stmt
+            .query_map((host, i64::try_from(limit).unwrap_or(i64::MAX)), |row| {
+                Ok(AuditRecord {
+                    id: row.get(0)?,
+                    at: from_ms(row.get(1)?),
+                    host: row.get(2)?,
+                    session_id: row.get(3)?,
+                    action: column(row, 4)?,
+                    target: row.get(5)?,
+                    outcome: column(row, 6)?,
+                    detail: row.get(7)?,
+                })
             })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            .map_err(db)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
     }
 }
 
@@ -192,33 +115,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_sinks_filter_the_same_and_sqlite_survives_reopen() {
+    fn rows_round_trip_filter_by_host_and_survive_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.db");
-        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let memory = MemoryAudit::default();
-        for (i, (session, outcome)) in [("s1", Outcome::Ok), ("s2", Outcome::Refused), ("s1", Outcome::Denied)].into_iter().enumerate() {
-            let row = NewRecord {
-                at: t0 + Duration::from_secs(i as u64),
-                host: "db".into(),
-                session_id: session.into(),
-                action: Action::Write,
-                target: "/etc/app.conf".into(),
-                outcome,
-                detail: String::new(),
-            };
-            SqliteAudit::open(&path).unwrap().record(row.clone()).unwrap();
-            memory.record(row).unwrap();
+        let row = |id, host: &str, outcome| {
+            let (session_id, target, at) = ("s1".into(), "/etc/app.conf".into(), UNIX_EPOCH + Duration::from_millis(1_700_000_000_123));
+            AuditRecord { id, at, host: host.into(), session_id, action: Action::Write, target, outcome, detail: "d".into() }
+        };
+        let rows = [row(1, "db", Outcome::Ok), row(2, "web", Outcome::Refused), row(3, "db", Outcome::Denied)];
+        for r in &rows {
+            Audit::open(&path).unwrap().record(r).unwrap();
         }
-        let sqlite = SqliteAudit::open(&path).unwrap();
-        for sink in [&sqlite as &dyn AuditSink, &memory] {
-            let s1 = sink.query(&AuditQuery { session_id: Some("s1".into()), ..Default::default() }).unwrap();
-            assert_eq!(s1.iter().map(|r| (r.outcome, r.at)).collect::<Vec<_>>(), [(Outcome::Denied, t0 + Duration::from_secs(2)), (Outcome::Ok, t0)]);
-            let refused = sink.query(&AuditQuery { outcome: Some(Outcome::Refused), since: Some(t0 + Duration::from_secs(1)), ..Default::default() });
-            assert_eq!(refused.unwrap()[0].session_id, "s2");
-            let page = sink.query(&AuditQuery { before_id: Some(s1[0].id), limit: 1, ..Default::default() }).unwrap();
-            assert_eq!(page[0].session_id, "s2");
-            assert_eq!(sink.last().unwrap().unwrap().id, s1[0].id);
-        }
+        let audit = Audit::open(&path).unwrap();
+        assert_eq!(audit.query(Some("db"), 10).unwrap(), [rows[2].clone(), rows[0].clone()]);
+        assert_eq!(audit.query(None, 1).unwrap(), [rows[2].clone()]);
     }
 }

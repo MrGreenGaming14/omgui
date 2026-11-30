@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use iced::Task;
 use loa_core::attr;
-use loa_ui_panel::{diff, files};
-use loa_ui_terminal as terminal;
+use crate::panel::{diff, files};
+use crate::terminal as terminal;
 
 use super::{App, Message};
 use crate::areas;
@@ -124,14 +124,14 @@ pub(crate) struct Workspace {
 }
 
 /// The composer's folder chip for `cwd`: home shortened to `~`, and the git branch.
-pub(crate) fn chip(git: &dyn GitProbe, cwd: &Path) -> loa_view::session::composer::Workspace {
+pub(crate) fn chip(git: &dyn GitProbe, cwd: &Path) -> crate::view::session::composer::Workspace {
     let full = cwd.display().to_string();
     let path = match loa_util::fs::home().and_then(|home| cwd.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
         None => full.clone(),
     };
-    loa_view::session::composer::Workspace { path, full, branch: git.branch(cwd) }
+    crate::view::session::composer::Workspace { path, full, branch: git.branch(cwd) }
 }
 
 impl App {
@@ -147,7 +147,7 @@ impl App {
         }
         let moved = self.set_folder(path);
         let start = if self.ctx.runtime.sessions().active().is_some() {
-            self.lifecycle(|s, ctx, areas| s.run(ctx, areas, loa_runtime::lifecycle::Command::Start { prompt: None }))
+            self.lifecycle(|s, ctx, areas| s.run(ctx, areas, crate::runtime::lifecycle::Command::Start { prompt: None }))
         } else {
             Task::none()
         };

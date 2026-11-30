@@ -1,19 +1,18 @@
-//! `omp/folder/1`: folders shared through folder grants. A read grant lists
-//! and reads, a write grant also writes; every path stays inside the folder.
-//! One request per stream: the request, the grant challenge, the owner's
-//! go-ahead, then a write's bytes or a read's chunks.
+//! `omp/folder/1`: folders shared through folder grants; a read grant lists and reads, a write grant
+//! also writes, and every path stays inside the folder. One request per stream: the request, the
+//! grant challenge, the owner's go-ahead, then a write's bytes or a read's chunks.
 
-use crate::auth::GrantGate;
 use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
-use crate::{NodeError, NodeId, Result};
+use crate::{NodeId, protocol};
 use loa_trust::{Action, PublicKey, Request};
+use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_ms;
 use std::path::{Path, PathBuf};
 
 /// Largest file read or written over the protocol.
-pub const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_FILE: u64 = 16 * 1024 * 1024;
 /// File bytes per frame, well under the frame limit.
 const CHUNK: usize = 512 * 1024;
 
@@ -52,7 +51,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 fn reply(error: String) -> FolderReply { FolderReply::ack(Some(error)) }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> Result<()> {
-    let request: FolderRequest = wire::recv(&mut stream.recv).await?.ok_or_else(|| NodeError::Protocol("no request".into()))?;
+    let request: FolderRequest = wire::recv(&mut stream.recv).await?.ok_or_else(|| protocol("no request"))?;
     node.0.grants.challenge(conn.remote(), &mut stream).await?;
     let peer = PublicKey::from(conn.remote()).into();
     let op = OPS.iter().find(|(_, name)| *name == request.op).map(|(op, _)| *op);
@@ -102,8 +101,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     }
 }
 
-/// The real path an op acts on: the folder must be covered as asked and once
-/// links are resolved, and the path must stay inside it.
+/// The real path an op acts on: the folder must be covered as asked and once links are resolved, and the path must stay inside it.
 fn resolve(covered: &dyn Fn(&str) -> bool, write: bool, folder: &str, path: &str) -> Result<PathBuf, String> {
     let verb = if write { "write to" } else { "read" };
     if !covered(folder) {
@@ -155,14 +153,11 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
 
 /// The requester side: one op on a fresh stream; `on_reply` takes each reply until it says done.
 async fn request(node: &Node, peer: NodeId, op: &str, folder: &str, path: &str, upload: &[u8], mut on_reply: impl FnMut(FolderReply) -> Result<bool>) -> Result<()> {
-    let conn = node.dial(peer, wire::FOLDER).await?;
+    let opening = FolderRequest { op: op.into(), folder: folder.into(), path: path.into(), size: upload.len() as u64, data: Vec::new() };
+    let (conn, mut stream) = super::open(node, peer, wire::FOLDER, &opening).await?;
     let result = async {
-        let mut stream = conn.open_stream().await?;
-        let opening = FolderRequest { op: op.into(), folder: folder.into(), path: path.into(), size: upload.len() as u64, data: Vec::new() };
-        wire::send(&mut stream.send, &opening).await?;
-        node.0.grants.present(peer, &mut stream).await?;
         if !wire::expect::<FolderReply>(&mut stream.recv).await?.ready {
-            return Err(NodeError::Protocol("expected the owner's go-ahead".into()));
+            return Err(protocol("expected the owner's go-ahead"));
         }
         for chunk in upload.chunks(CHUNK) {
             wire::send(&mut stream.send, &FolderRequest { data: chunk.to_vec(), ..FolderRequest::default() }).await?;
@@ -190,7 +185,7 @@ pub(crate) async fn read_remote(node: &Node, peer: NodeId, folder: &str, path: &
     request(node, peer, "read", folder, path, &[], |reply| {
         bytes.extend_from_slice(&reply.data);
         if bytes.len() as u64 > MAX_FILE {
-            return Err(NodeError::Protocol("the file is larger than the owner said".into()));
+            return Err(protocol("the file is larger than the owner said"));
         }
         Ok(reply.done)
     })
@@ -200,7 +195,7 @@ pub(crate) async fn read_remote(node: &Node, peer: NodeId, folder: &str, path: &
 
 pub(crate) async fn write_remote(node: &Node, peer: NodeId, folder: &str, path: &str, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 > MAX_FILE {
-        return Err(NodeError::Refused(too_big("written")));
+        return Err(Error::new(Errc::InvalidArgument, too_big("written")));
     }
     request(node, peer, "write", folder, path, bytes, |_| Ok(true)).await
 }

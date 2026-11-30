@@ -10,14 +10,14 @@ use iced::widget::{button, column, container, mouse_area, opaque, row, rule, scr
 use iced::{Alignment, Element, Fill, Font, Padding, Subscription, Task, Theme};
 use loa_contracts::harness::Prompt;
 use loa_core::NodeId;
-use loa_ui_kit::style::{ButtonKind, Surface, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, width};
-use loa_ui_kit::widgets::label;
-use loa_ui_panel::{diff, files};
-use loa_ui_session::composer;
-use loa_ui_session::transcript as chat;
-use loa_ui_shell::theme::style;
-use loa_ui_shell::{self as shell, palette};
+use crate::kit::style::{ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, width};
+use crate::kit::widgets::label;
+use crate::panel::{diff, files};
+use crate::session::composer;
+use crate::session::transcript as chat;
+use crate::shell::theme::style;
+use crate::shell::{self as shell, palette};
 use loa_bus::SessionId;
 use loa_harness::account_support::opener::SystemUrlOpener;
 use loa_harness::omp::OneShot;
@@ -25,16 +25,16 @@ use loa_harness::omp::account::OmpLaunch;
 use loa_settings::models::login::UrlOpener;
 use loa_models::service::Backend;
 use loa_projects::Summarizers;
-use loa_runtime::harnesses::Harnesses;
-use loa_runtime::lifecycle::Command;
-use loa_runtime::{Runtime, RuntimeParts};
+use crate::runtime::harnesses::Harnesses;
+use crate::runtime::lifecycle::Command;
+use crate::runtime::{Runtime, RuntimeParts};
 use loa_session::library::Library;
-use loa_ui_terminal as terminal;
+use crate::terminal as terminal;
 use loa_util::time::{ago, now_ms};
-use loa_view::session::composer::Intent as ComposerIntent;
-use loa_view::session::transcript::Intent as ChatIntent;
-use loa_view::shell::{Intent as ShellIntent, PanelTab, SessionSummary, SidebarIntent as Nav};
-use loa_view::theme::ThemeRef;
+use crate::view::session::composer::Intent as ComposerIntent;
+use crate::view::session::transcript::Intent as ChatIntent;
+use crate::view::shell::{Intent as ShellIntent, PanelTab, SessionSummary, SidebarIntent as Nav};
+use crate::view::theme::ThemeRef;
 
 use crate::adapters::summarizer::OmpSummarizers;
 use crate::area::{Area, AreaMsg, Backends, Ctx, Request};
@@ -272,13 +272,13 @@ impl App {
         let saved = services.storage.config.load().unwrap_or_default();
         let AppParts { runtime, models, summarizer, home, opener } = parts;
         let mut runtime = Runtime::new(runtime);
-        let (shell, setup) = shell::State::new(crate::view::theme::to_view(&saved.appearance));
+        let (shell, setup) = shell::State::new(crate::projection::theme::to_view(&saved.appearance));
         let theme = shell.theme();
         let mut composer = composer::State::new();
         runtime.sessions_mut().harness = runtime.harnesses().default_id();
         composer.set_harnesses(harness::options(runtime.harnesses()), runtime.sessions().harness.as_deref());
         let problems: Vec<_> = shell.theme_state().errors().iter().map(|e| format!("Theme: {e}")).collect();
-        let metrics = terminal::canvas::Metrics::measure(Font::MONOSPACE, loa_ui_kit::theme::text_size(TextRole::Label));
+        let metrics = terminal::canvas::Metrics::measure(Font::MONOSPACE, crate::kit::theme::text_size(TextRole::Label));
         let terminal = terminal::state::State::new(metrics, terminal::local::LocalShell::login_shell(runtime.cwd().to_path_buf()));
         let files = files::State::new(runtime.cwd().to_path_buf(), Box::new(files::LocalFs));
         let usage = usage::State::new(services.host.usage.clone());
@@ -332,7 +332,7 @@ impl App {
         // The sidebar fills in once the sessions on disk have been read.
         let recents = Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || loa_runtime::session::recents(&library))
+                tokio::task::spawn_blocking(move || crate::runtime::session::recents(&library))
                     .await
                     .unwrap_or_else(|error| (Vec::new(), vec![format!("Can't read sessions: {error}")], Vec::new()))
             },
@@ -540,7 +540,7 @@ impl App {
                 self.areas.get_mut::<areas::decisions::State>().set_theme(&active);
                 self.areas.get_mut::<areas::sessions::State>().set_theme(&active);
                 if let Some(theme) = picked {
-                    self.ctx.edit_config("settings", |config| config.appearance.theme = crate::view::theme::theme_from_view(theme));
+                    self.ctx.edit_config("settings", |config| config.appearance.theme = crate::projection::theme::theme_from_view(theme));
                 }
                 Task::none()
             }
@@ -592,7 +592,7 @@ impl App {
             }
             Message::Files(message) => {
                 let (task, event) = self.files.update(message);
-                if let Some(loa_view::panel::FilesIntent::Open(path)) = event {
+                if let Some(crate::view::panel::FilesIntent::Open(path)) = event {
                     self.ctx.notify(path.display().to_string());
                 }
                 task.map(Message::Files)
@@ -824,7 +824,7 @@ fn file_drop(event: iced::Event, _: iced::event::Status, _: iced::window::Id) ->
 /// A full-width row button of a [`divided`] list.
 fn list_row<'a>(content: iced::widget::Row<'a, Message>, on: Option<Message>) -> Element<'a, Message> {
     let content = content.spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
-    button(content).width(Fill).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).style(loa_ui_kit::style::button(ButtonKind::Row { selected: false })).on_press_maybe(on).into()
+    button(content).width(Fill).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).style(crate::kit::style::button(ButtonKind::Row { selected: false })).on_press_maybe(on).into()
 }
 
 /// `rows` in a card, divided by rules.
@@ -833,5 +833,5 @@ fn divided(rows: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     for (index, row) in rows.into_iter().enumerate() {
         list = list.push((index > 0).then(|| rule::horizontal(1).style(style::divider))).push(row);
     }
-    container(list).style(loa_ui_kit::style::container(Surface::Card)).width(Fill).into()
+    container(list).style(crate::kit::style::container(Surface::Card)).width(Fill).into()
 }

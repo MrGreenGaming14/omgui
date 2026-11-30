@@ -1,5 +1,4 @@
-//! Frame fan-out ([`FrameFeed`]) and the input clock ([`InputLog`]) that
-//! stamps `Frame::input_seq`, shared by every pixel surface.
+//! Frame fan-out ([`FrameFeed`]) and the input clock ([`InputLog`]) that stamps `Frame::input_seq`.
 
 use loa_contracts::surface::Frame;
 use loa_util::LockExt;
@@ -8,21 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
-/// How browser tabs are captured; the surface launcher shows the same choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CaptureMode {
-    /// Headless Chrome's JPEG screencast.
-    #[default]
-    Screencast,
-    /// Headed Chrome on an Xvfb virtual display per tab, captured raw.
-    VirtualDisplay,
-}
-
 /// Inputs remembered for stamping frames captured a little after them.
 const INPUT_HISTORY: usize = 256;
 
-/// Numbers frames, keeps the last keyframe for late viewers and fans frames
-/// out to every viewer of one surface.
+/// Numbers frames, keeps the last keyframe for late viewers and fans frames out to every viewer.
 pub struct FrameFeed {
     tx: broadcast::Sender<Arc<Frame>>,
     seq: AtomicU64,
@@ -39,7 +27,6 @@ impl FrameFeed {
         self.tx.subscribe()
     }
 
-    /// Viewers subscribed right now.
     pub fn viewers(&self) -> usize {
         self.tx.receiver_count()
     }
@@ -54,17 +41,16 @@ impl FrameFeed {
         let _ = self.tx.send(frame);
     }
 
-    /// Sends the last keyframe again under a new sequence number. Returns
-    /// false when no keyframe was captured yet.
-    pub fn republish_keyframe(&self) -> bool {
-        let Some(last) = self.last_key.locked().clone() else { return false };
-        self.publish(Frame::clone(&last));
-        true
+    /// Sends the last keyframe again under a new sequence number, if there is one.
+    pub fn republish_keyframe(&self) {
+        let last = self.last_key.locked().clone();
+        if let Some(last) = last {
+            self.publish(Frame::clone(&last));
+        }
     }
 }
 
-/// Remembers when inputs were dispatched, to find the newest input sent
-/// before a frame was captured.
+/// Remembers when inputs were dispatched, to find the newest input sent before a frame was captured.
 #[derive(Default)]
 pub struct InputLog {
     /// `(sent_us, highest seq dispatched so far)`, in dispatch order.

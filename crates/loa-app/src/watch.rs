@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use iced::Subscription;
 use iced::futures::{Stream, stream};
 use loa_bus::{Policy, SessionId};
-use loa_runtime::feed::Source;
-use loa_runtime::session::{Feed, Sessions, WriterFeed};
+use crate::runtime::feed::Source;
+use crate::runtime::session::{Feed, Sessions, WriterFeed};
 use loa_util::LockExt;
 
 /// Undelivered patches a session feed may hold before it resubscribes.

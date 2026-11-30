@@ -81,8 +81,8 @@ fn signing_out_removes_the_picked_sign_in_and_reads_the_rows_again() {
     // One stored sign in, one Remove: clicking it removes credential 7 in omp.
     test.click("Remove");
     assert_eq!(auth(&test), view::Auth::Login { signed_in: false, account: None }, "the rows are read again");
-    assert!(loa_ui_kit::testkit::click_label(test.app.view(), "Sign out").is_empty(), "nothing is left to sign out of");
+    assert!(crate::kit::testkit::click_label(test.app.view(), "Sign out").is_empty(), "nothing is left to sign out of");
     // The outcome stays on the row through the refresh until dismissed.
     test.click("Dismiss");
-    assert!(!loa_ui_kit::testkit::click_label(test.app.view(), "Sign in").is_empty(), "the row signs in again");
+    assert!(!crate::kit::testkit::click_label(test.app.view(), "Sign in").is_empty(), "the row signs in again");
 }

@@ -1,6 +1,6 @@
 //! Agents: the form that builds an omp agent definition.
 //!
-//! The screen comes from `loa_ui_settings::agents`; Configs › Agents draws it, and the palette's
+//! The screen comes from `crate::settings::agents`; Configs › Agents draws it, and the palette's
 //! New agent and Edit agent commands open it in the center. Opening it resolves omp's agent
 //! directory through the model backend, lists the user agents there and the project agents
 //! under the active folder, and reads what the form offers: omp's models and role aliases, and
@@ -23,12 +23,12 @@ use loa_models::service::Backend;
 use loa_settings::models::agents::{self, AgentDefinition, AgentFile, Overwrite};
 use loa_settings::models::error::{Error, Result as SettingsResult};
 use loa_settings::models::selector::THINKING_LEVELS;
-use loa_ui_kit::widgets::Screen;
-use loa_ui_settings::agents as screen;
-use loa_view::settings::agents::{self as view, Draft, Intent};
+use crate::kit::widgets::Screen;
+use crate::settings::agents as screen;
+use crate::view::settings::agents::{self as view, Draft, Intent};
 
 use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Listed};
-use crate::view::settings::agents::{entry_to_view, field_error_to_view, fields_from_view};
+use crate::projection::settings::agents::{entry_to_view, field_error_to_view, fields_from_view};
 
 #[cfg(test)]
 mod live;

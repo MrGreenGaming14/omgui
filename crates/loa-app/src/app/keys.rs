@@ -6,9 +6,9 @@ use iced::Task;
 use iced::keyboard::{Modifiers, key::Named};
 use iced::widget::operation;
 use loa_core::SessionMode;
-use loa_ui_session::composer as composer;
-use loa_ui_shell::palette::{self, Chord, CommandId, ids};
-use loa_ui_shell as shell;
+use crate::session::composer as composer;
+use crate::shell::palette::{self, Chord, CommandId, ids};
+use crate::shell as shell;
 
 use super::{App, Message};
 use crate::area::{CommandSpec, Listed};
@@ -28,7 +28,7 @@ const fn command(id: &'static str, title: &'static str, section: &'static str, r
 
 /// Every app command, in palette order. Area commands follow them.
 pub(crate) const APP_COMMANDS: &[AppCommand] = &[
-    command("session.new", "New session", "Commands", |app, _| app.lifecycle(|s, ctx, areas| s.run(ctx, areas, loa_runtime::lifecycle::Command::Start { prompt: None })))
+    command("session.new", "New session", "Commands", |app, _| app.lifecycle(|s, ctx, areas| s.run(ctx, areas, crate::runtime::lifecycle::Command::Start { prompt: None })))
         .slash("new", "Start a new session"),
     command("panel.toggle", "Toggle right panel", "Commands", |app, _| {
         app.ctx.shell.set_panel_open(!app.ctx.shell.panel_open());
@@ -50,7 +50,7 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
         if !app.ctx.shell.theme_state().themes().iter().any(|(key, _)| key == theme) {
             return app.unknown("theme.", theme);
         }
-        app.update(Message::Shell(shell::Message::SetTheme(loa_view::theme::ThemeRef(theme.to_owned()))))
+        app.update(Message::Shell(shell::Message::SetTheme(crate::view::theme::ThemeRef(theme.to_owned()))))
     })
     .listed(Listed::Each(|app, _| {
         app.ctx.shell.theme_state().themes().into_iter().map(|(key, label)| (key.to_string(), format!("Theme: {label}"))).collect()

@@ -1,16 +1,13 @@
-//! Test doubles for harness tests: a scripted stand-in process, a sink that
-//! can be awaited, the DOM convention checks, the transcript-replay and
-//! native round-trip runners, and a scripted harness for app tests.
+//! Test helpers: a scripted stand-in process, a sink that can be awaited, the native round-trip check, and
+//! a scripted harness for app tests.
 
-mod dom;
 mod scripted;
 
-pub use dom::{Phase, Rule, Violation, check_dom, check_dom_in, check_history};
 pub use scripted::{FORM, ScriptedAdapter, Seen};
 
-use crate::kit::{EventMapper, NativeCodec};
-use loa_core::{CommitError, Dom, DomWriter, Draft, MemorySink, Patch, PatchSink};
-use serde::de::DeserializeOwned;
+use crate::kit::NativeCodec;
+use loa_core::{Dom, Draft, MemorySink, Patch, PatchSink};
+use loa_util::error::Result;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +21,7 @@ pub struct WatchSink {
 }
 
 impl PatchSink for WatchSink {
-    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch, CommitError> {
+    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let patch = self.inner.commit_at(draft, ts)?;
         self.seq.send_replace(patch.seq);
         Ok(patch)
@@ -46,52 +43,7 @@ impl WatchSink {
     }
 }
 
-/// Feeds every line of `fixture` (one JSON event each, `#` comments allowed)
-/// to `mapper`, writing to `sink`. Returns the replies in order.
-pub fn replay<M>(mut mapper: M, sink: &dyn PatchSink, fixture: &Path) -> Vec<M::Reply>
-where
-    M: EventMapper,
-    M::Event: DeserializeOwned,
-{
-    let text = std::fs::read_to_string(fixture).unwrap_or_else(|e| panic!("{}: {e}", fixture.display()));
-    let w = DomWriter::new(sink).at(0);
-    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
-    lines
-        .flat_map(|line| {
-            let event = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
-            mapper.apply(event, &w).unwrap_or_else(|e| panic!("{line}: {e}"))
-        })
-        .collect()
-}
-
-/// Asserts `actual` equals the golden file at `path`; `LOA_BLESS=1` rewrites it.
-pub fn golden(path: &Path, actual: &str) {
-    if std::env::var_os("LOA_BLESS").is_some() {
-        std::fs::write(path, actual).unwrap();
-    }
-    let expected = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(actual, expected, "{} differs (LOA_BLESS=1 rewrites it)", path.display());
-}
-
-/// The DOM as golden text: its XML without the seq header, timestamps masked.
-pub fn render(dom: &Dom) -> String {
-    let xml = loa_core::xml::to_string(dom);
-    let mut out = String::new();
-    for mut rest in xml.lines().skip(2) {
-        let names = [" started.int=\"", " ended.int=\"", " created.int=\""];
-        while let Some(at) = names.iter().filter_map(|n| rest.find(n).map(|at| at + n.len())).min() {
-            out.push_str(&rest[..at]);
-            out.push('T');
-            rest = &rest[at + rest[at..].find('"').unwrap_or(0)..];
-        }
-        out.push_str(rest);
-        out.push('\n');
-    }
-    out
-}
-
-/// Imports `native`, exports it and imports the export again; both DOMs
-/// must render the same.
+/// Imports `native`, exports it and imports the export again; both DOMs must be equal.
 pub fn round_trip<C: NativeCodec>(native: &Path) {
     let import = |path: &Path| {
         let sink = MemorySink::new();
@@ -138,15 +90,12 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$dir/stdin.log"; done
 exit 0
 "#;
 
-/// A scripted stand-in for a harness executable speaking line-delimited
-/// JSON on stdio. Script lines:
+/// A scripted stand-in for a harness executable speaking line-delimited JSON on stdio. Script lines:
 /// - `> {json}`: write the frame to stdout; `{{name}}` is replaced by an id captured earlier.
-/// - `< kind [name]`: read one stdin frame, fail (exit 3) unless its `type`
-///   or `method` is `kind`, and capture its `id` as `name`.
+/// - `< kind [name]`: read one stdin frame, exit 3 unless its `type` or `method` is `kind`; capture its `id` as `name`.
 /// - `stderr text`, `exit code`; `# …` and blank lines are ignored.
 ///
-/// After the last line it reads stdin until EOF, then exits 0. It records
-/// its arguments and every stdin frame for assertions.
+/// After the last line it reads stdin until EOF and exits 0, recording its arguments and every stdin frame.
 #[derive(Debug, Clone)]
 pub struct FakeProcess {
     dir: PathBuf,
@@ -159,12 +108,9 @@ impl FakeProcess {
         let executable = dir.join("harness");
         std::fs::write(dir.join("script"), script)?;
         std::fs::write(dir.join("version"), "19.0.0\n")?;
-        // Written by a separate process so no fork of this one can hold it
-        // open for writing when it runs ("Text file busy").
-        // Forward slashes: Git Bash on Windows reads them where backslashes
-        // would need escaping, and every other platform is unaffected.
+        // Forward slashes: Git Bash on Windows reads them; other platforms are unaffected.
         loa_util::exec::write_executable(&executable, SCRIPT.replace("@DIR@", &dir.display().to_string().replace('\\', "/")))?;
-        // What to spawn: on Windows the `.cmd` launcher written beside the script.
+        // On Windows, the `.cmd` launcher written beside the script.
         let executable = loa_util::exec::resolve(&executable);
         Ok(Self { dir: dir.to_path_buf(), executable })
     }

@@ -3,7 +3,7 @@
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
-use loa_ui_shell::palette::{Platform, Scope};
+use crate::shell::palette::{Platform, Scope};
 
 use loa_core::{DecisionKind, DecisionStatus, Draft, ElementKind, PatchSink, TurnStatus, Value, attr};
 use super::keys::APP_COMMANDS;
@@ -34,8 +34,8 @@ fn owned(id: &str) -> bool {
 #[test]
 fn keymap_chords_run_app_commands() {
     let keymap = palette::Keymap::defaults(Platform::Other);
-    let char = |c: &str, m| loa_ui_kit::testkit::key(Key::Character(c.into()), m, None);
-    let named = |n, m| loa_ui_kit::testkit::named(n, m);
+    let char = |c: &str, m| crate::kit::testkit::key(Key::Character(c.into()), m, None);
+    let named = |n, m| crate::kit::testkit::named(n, m);
     let keyboard = |event| match event {
         iced::Event::Keyboard(event) => event,
         _ => unreachable!("a key event"),
@@ -268,7 +268,7 @@ fn the_sidebar_tracks_a_background_session_while_it_runs_and_clears_when_it_ends
     let (writer, root, turn) = {
         let session = test.app.ctx.runtime.sessions().get(&first).expect("first still open");
         let root = session.dom().root().expect("root").id;
-        let turn = loa_runtime::session::dom_turns(session.dom()).last().expect("running turn").id;
+        let turn = crate::runtime::session::dom_turns(session.dom()).last().expect("running turn").id;
         (Arc::clone(session.writer()), root, turn)
     };
     writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Error)).unwrap();

@@ -13,17 +13,17 @@ use loa_bus::SessionId;
 use loa_settings::models::login::UrlOpener;
 use loa_models::service::Backend;
 use loa_projects::Summarizers;
-use loa_ui_session::composer;
-use loa_ui_shell::palette;
-use loa_ui_shell as shell;
-use loa_view::theme::Icon;
+use crate::session::composer;
+use crate::shell::palette;
+use crate::shell as shell;
+use crate::view::theme::Icon;
 
 use crate::app::Message;
 use crate::services::Services;
 use crate::services::harness;
-use loa_runtime::Runtime;
-use loa_runtime::lifecycle::{Command, RuntimeEvent, Spawn, Transition};
-use loa_runtime::session::{Session, SessionEvent};
+use crate::runtime::Runtime;
+use crate::runtime::lifecycle::{Command, RuntimeEvent, Spawn, Transition};
+use crate::runtime::session::{Session, SessionEvent};
 
 /// A message of one area; [`AreaMessage::Area`] handles it.
 pub trait AreaMessage: Clone + fmt::Debug + Send + 'static {
@@ -99,7 +99,7 @@ impl PanelTab {
     }
 
     /// The tab of a kit pane, named and drawn as the pane says.
-    pub fn of<P: loa_ui_kit::widgets::PanelPane>(pane: &P, shown: bool) -> Self {
+    pub fn of<P: crate::kit::widgets::PanelPane>(pane: &P, shown: bool) -> Self {
         Self { icon: Some(pane.icon()), ..Self::new(pane.id(), pane.title(), shown) }
     }
 
@@ -183,7 +183,7 @@ pub struct Ctx {
     pub composer: composer::State,
     pub keymap: palette::Keymap,
     /// App tools areas serve to sessions, as the Tools panel lists them.
-    pub app_tools: Vec<loa_view::panel::ToolInfo>,
+    pub app_tools: Vec<crate::view::panel::ToolInfo>,
     /// Bumped whenever an app tool is added or changed. Views that list the tools compare it to
     /// know when to rebuild.
     pub(crate) app_tools_rev: u64,
@@ -191,7 +191,7 @@ pub struct Ctx {
     /// clones of the slot see the current node.
     pub node: loa_p2p::NodeSlot,
     /// The app's `/` commands, from every [`Area::COMMANDS`].
-    pub slash: Vec<loa_view::session::composer::Command>,
+    pub slash: Vec<crate::view::session::composer::Command>,
     pub(crate) screen: Option<&'static str>,
     pub(crate) notice: Option<String>,
     pub(crate) requests: Vec<Request>,
@@ -235,7 +235,7 @@ impl Ctx {
 
     /// Lists `info` among the app tools, replacing the entry of the same
     /// name. An unchanged entry leaves the revision alone.
-    pub fn set_app_tool(&mut self, info: loa_view::panel::ToolInfo) {
+    pub fn set_app_tool(&mut self, info: crate::view::panel::ToolInfo) {
         match self.app_tools.iter_mut().find(|tool| tool.name == info.name) {
             Some(tool) if *tool == info => return,
             Some(tool) => *tool = info,
@@ -493,8 +493,8 @@ pub fn split_slash(text: &str) -> Option<(&str, &str)> {
 }
 
 /// The composer rows of the `/` commands among `specs`.
-pub fn slash_rows<S, Run>(specs: &[CommandSpec<S, Run>]) -> impl Iterator<Item = loa_view::session::composer::Command> + '_ {
-    specs.iter().filter_map(|spec| spec.slash).map(|(name, description)| loa_view::session::composer::Command { name: name.to_owned(), description: description.to_owned() })
+pub fn slash_rows<S, Run>(specs: &[CommandSpec<S, Run>]) -> impl Iterator<Item = crate::view::session::composer::Command> + '_ {
+    specs.iter().filter_map(|spec| spec.slash).map(|(name, description)| crate::view::session::composer::Command { name: name.to_owned(), description: description.to_owned() })
 }
 
 /// Runs `future` off the UI thread and hands its result, the error as text,
@@ -521,7 +521,7 @@ pub trait AreaDyn: Any {
     fn run(&mut self, id: &str, ctx: &mut Ctx) -> Option<Task<Message>>;
     /// Runs the `/` command `text` types; `None` when it isn't this area's.
     fn slash(&mut self, text: &str, ctx: &mut Ctx) -> Option<Task<Message>>;
-    fn slash_rows(&self) -> Vec<loa_view::session::composer::Command>;
+    fn slash_rows(&self) -> Vec<crate::view::session::composer::Command>;
     fn panel_tabs(&self) -> Vec<PanelTab>;
     fn view_tab<'a>(&'a self, id: &str, ctx: &'a Ctx) -> Option<Element<'a, Message>>;
     fn view_screen<'a>(&'a self, ctx: &'a Ctx) -> Option<Element<'a, Message>>;
@@ -565,7 +565,7 @@ impl<A: Area> AreaDyn for Typed<A> {
         Some((spec.run)(&mut self.0, args, ctx).map(Message::area))
     }
 
-    fn slash_rows(&self) -> Vec<loa_view::session::composer::Command> {
+    fn slash_rows(&self) -> Vec<crate::view::session::composer::Command> {
         slash_rows(A::COMMANDS).collect()
     }
 

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use loa_surfaces::docs::raster::Color;
 use loa_surfaces::docs::{DocPalette, FORMATS, Fonts, Format, Paged, RenderOpts, open_pages};
 use loa_surfaces::pixels::{self, STILL_ENCODINGS};
-use loa_view::surface::port::{
+use crate::view::surface::port::{
     DecodeError, Decoders, DocumentPalette, DocumentRenderer, FrameDecoder, OpenedDocument, PageSize, PagedDocument, RgbaPage,
 };
-use loa_view::surface::{Document, Encoding, Frame};
+use crate::view::surface::{Document, Encoding, Frame};
 
 /// RGBA, PNG and JPEG regions, written onto the retained picture.
 pub struct StillDecoder;
@@ -48,7 +48,7 @@ impl FrameDecoder for H264Decoder {
 /// The decoders of the app's pixel tabs: H.264 first when live video is built in, then stills.
 pub fn decoders() -> Decoders {
     #[cfg(feature = "remote-video")]
-    let extra: Option<loa_view::surface::port::NewDecoder> = Some(Arc::new(|| Box::new(H264Decoder::default())));
+    let extra: Option<crate::view::surface::port::NewDecoder> = Some(Arc::new(|| Box::new(H264Decoder::default())));
     #[cfg(not(feature = "remote-video"))]
     let extra = None;
     Decoders { extra, still: Arc::new(|| Box::new(StillDecoder)) }
@@ -120,7 +120,7 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use loa_surfaces::pixels::RgbaImage;
-    use loa_view::surface::Rect;
+    use crate::view::surface::Rect;
 
     fn frame(seq: u64, region: Rect, encoding: Encoding, data: Vec<u8>) -> Frame {
         let keyframe = region == Rect { x: 0, y: 0, width: 8, height: 8 };
@@ -185,6 +185,6 @@ mod tests {
         for ext in ["pdf", "xlsx", "xlsm", "docx", "pptx", "png", "jpg", "jpeg", "gif", "webp", "bmp"] {
             assert!(extensions.iter().any(|e| e == ext), "{ext}");
         }
-        assert_eq!(loa_view::surface::DOCUMENT_SERVER, loa_surfaces::docs::SERVER_NAME);
+        assert_eq!(crate::view::surface::DOCUMENT_SERVER, loa_surfaces::docs::SERVER_NAME);
     }
 }

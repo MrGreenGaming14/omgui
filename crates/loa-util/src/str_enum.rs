@@ -1,10 +1,4 @@
-/// A fieldless enum with stable wire strings: `ALL`, `COUNT`, `VALUES`, `as_str`, `parse`,
-/// `FromStr`, `Display` and string serde.
-///
-/// ```
-/// loa_util::str_enum! { pub Mode { Fast => "fast", Slow => "slow" } }
-/// assert_eq!("slow".parse::<Mode>(), Ok(Mode::Slow));
-/// ```
+/// A fieldless enum with stable wire strings: `ALL`, `COUNT`, `VALUES`, `as_str`, `parse`, `FromStr`, `Display` and string serde.
 #[macro_export]
 macro_rules! str_enum {
     ($(#[$meta:meta])* $vis:vis $name:ident { $($(#[$vmeta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
@@ -23,9 +17,7 @@ macro_rules! str_enum {
 
         impl ::std::str::FromStr for $name {
             type Err = String;
-            fn from_str(text: &str) -> Result<Self, String> {
-                Self::parse(text).ok_or_else(|| format!("unknown {} `{text}`", stringify!($name)))
-            }
+            fn from_str(text: &str) -> Result<Self, String> { Self::parse(text).ok_or_else(|| format!("unknown {} `{text}`", stringify!($name))) }
         }
 
         impl ::std::fmt::Display for $name {
@@ -47,20 +39,16 @@ macro_rules! str_enum {
 
 #[cfg(test)]
 mod tests {
-    use crate::Semantic;
+    crate::str_enum! { Mode { Fast => "fast", Slow => "slow" } }
 
     #[test]
     fn variants_round_trip_through_every_form() {
-        assert_eq!(Semantic::COUNT, 7);
-        for (i, &v) in Semantic::ALL.iter().enumerate() {
-            assert_eq!(v as usize, i);
-            assert_eq!(v.as_str(), Semantic::VALUES[i]);
-            assert_eq!(v.to_string().parse::<Semantic>(), Ok(v));
+        assert_eq!((Mode::COUNT, Mode::VALUES), (2, &["fast", "slow"][..]));
+        for (i, &v) in Mode::ALL.iter().enumerate() {
+            assert_eq!((v as usize, v.to_string().parse::<Mode>()), (i, Ok(v)));
             let json = serde_json::to_string(&v).unwrap();
-            assert_eq!(json, format!("\"{}\"", v.as_str()));
-            assert_eq!(serde_json::from_str::<Semantic>(&json).unwrap(), v);
+            assert_eq!((json.clone(), serde_json::from_str::<Mode>(&json).unwrap()), (format!("\"{v}\""), v));
         }
-        assert!("Ok".parse::<Semantic>().is_err());
-        assert!(serde_json::from_str::<Semantic>("\"nope\"").is_err());
+        assert!("Fast".parse::<Mode>().is_err() && serde_json::from_str::<Mode>("\"nope\"").is_err());
     }
 }

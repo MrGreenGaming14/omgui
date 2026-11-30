@@ -11,8 +11,8 @@ use loa_session::library::Library;
 
 use super::{Message, SMALL_MODEL, State, title_of};
 use crate::area::{Ctx, Request, perform};
-use loa_runtime::lifecycle::{Spawn, SpawnStart};
-use loa_runtime::session::new_session_id;
+use crate::runtime::lifecycle::{Spawn, SpawnStart};
+use crate::runtime::session::new_session_id;
 
 /// How a new session branches off its source.
 pub(super) enum Branch {

@@ -76,6 +76,22 @@ loa-app (iced GUI + headless session runtime) → every lib
   features render domain types directly.
 - No library crate depends on `iced`.
 
+### 4.1 GUI composition contract (`loa-app`)
+
+- **Areas.** `area::Area` stays: it is the one trait every feature controller implements (12 impls). Its
+  signatures stay as they are, except that `host_tools` returns `Vec<ToolSpec>` (`HostToolSet` is deleted)
+  and `contribute` receives tools the same way. `Ctx` keeps its public methods.
+- **No type erasure.** `AreaMsg`, `AreaDyn`, `Erased` and `Typed` are replaced by one `enum` of area messages
+  (one variant per area) inside `app`. `Message::area(m)` keeps its name and signature, so features build
+  cross-area messages exactly as today.
+- **No view-model layer.** `view/` and `projection/` are deleted. A feature's UI widgets render domain types
+  (or the area's own state) directly; what a view model carried becomes fields of the area state or plain
+  function arguments. Exception kept only while needed: `view::panel::ToolInfo` (used by `Ctx`).
+- **Commands.** Each area's commands stay rows (`CommandSpec`) in a `static` table.
+- **Feature folders.** Area controller (`areas/<x>`), its widgets (`session/`, `settings/<x>`, `panel/<x>`,
+  `surface/`, `terminal/`) and adapters (`adapters/<x>.rs`) together form one feature; merge them where a
+  file only forwards to another.
+
 ## 5. Per-crate direction (budgets in `scripts/budgets.txt`)
 
 - **loa-util:** error module (done), locks, fs, exec, time, text, `str_enum!`. Delete `registry`, any helper with one caller (inline it).

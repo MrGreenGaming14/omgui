@@ -4,7 +4,7 @@
 use super::{App, Message};
 use crate::area::PanelTab;
 use iced::Element;
-use loa_ui_kit::widgets::PanelPane;
+use crate::kit::widgets::PanelPane;
 
 /// A pane the registry holds.
 pub(super) trait Pane {

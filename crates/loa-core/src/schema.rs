@@ -1,12 +1,8 @@
-//! Element schema v1, declared once in [`schema!`]: kinds, attribute names,
-//! allowed parents and attribute types. [`Dom::check`](crate::Dom::check)
-//! enforces it on every `insert` and `set`.
-//!
-//! Extension rules, so adapters never need a schema change to keep data:
-//! - any element accepts attributes whose name starts with `x-`, of any type
-//! - `<ext>` accepts any attribute and may sit under any element
+//! Element schema v1, declared once in [`schema!`]; [`Dom::check`](crate::Dom::check) enforces it.
+//! Any element accepts `x-` attributes of any type; `<ext>` accepts any attribute under any element.
 
 use crate::value::{Value, ValueType};
+use loa_util::error::{Errc, Result, fail};
 use serde::{Deserialize, Serialize};
 
 /// Version of the element schema. `<session schema="…">` records it.
@@ -18,41 +14,23 @@ pub const TEXT: &str = "#text";
 /// Prefix of attributes that bypass the schema.
 pub const EXTENSION_PREFIX: &str = "x-";
 
-/// Status and kind enums: wire strings via `loa_util::str_enum!`, stored as `Value::Str`.
-macro_rules! value_enums {
-    ($($name:ident { $($variant:ident => $text:literal),+ $(,)? })*) => {$(
-        loa_util::str_enum! { pub $name { $($variant => $text),+ } }
-        impl From<$name> for Value {
-            fn from(v: $name) -> Self { Value::Str(v.as_str().to_owned()) }
-        }
-    )*};
-}
-
-value_enums! {
-    Role { User => "user", Assistant => "assistant", System => "system" }
-    MessageKind { Text => "text", Thinking => "thinking" }
-    MessageStatus { Streaming => "streaming", Done => "done", Error => "error", Cancelled => "cancelled" }
-    TurnStatus { Running => "running", Waiting => "waiting", Done => "done", Error => "error", Cancelled => "cancelled" }
-    CallStatus { Pending => "pending", Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
-    DecisionKind { Approval => "approval", Question => "question", Plan => "plan", Form => "form" }
-    DecisionStatus { Waiting => "waiting", Answered => "answered", Expired => "expired", Cancelled => "cancelled" }
-    JobKind { Shell => "shell", Subagent => "subagent" }
-    JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
-    TodoState { Pending => "pending", InProgress => "in_progress", Done => "done", Cancelled => "cancelled" }
-    SurfaceMode { Pixel => "pixel", Document => "document" }
-    SurfaceStatus { Open => "open", Closed => "closed" }
-    SessionMode { Normal => "normal", Plan => "plan" }
-}
-
-/// Emits the `attr` name constants, [`ElementKind`] and one [`ElementSpec`] per
+/// Emits the value enums, the `attr` name constants, [`ElementKind`] and one [`ElementSpec`] per
 /// kind. Attributes read `req|opt NAME: Type` or `opt NAME: Str(Enum)`.
 macro_rules! schema {
     (
+        enums { $($enum_name:ident { $($variant:ident => $text:literal),+ $(,)? })* }
         attrs { $($attr:ident = $attr_name:literal),* $(,)? }
         $($kind:ident = $tag:literal under $parents:tt $(, open = $open:literal)? {
             $($q:ident $name:ident : $ty:ident $(($enum:ident))?),* $(,)?
         })*
     ) => {
+        $(
+            loa_util::str_enum! { pub $enum_name { $($variant => $text),+ } }
+            impl From<$enum_name> for Value {
+                fn from(v: $enum_name) -> Self { Value::Str(v.as_str().to_owned()) }
+            }
+        )*
+
         /// Attribute names of schema v1.
         pub mod attr { $(pub const $attr: &str = $attr_name;)* }
 
@@ -62,7 +40,6 @@ macro_rules! schema {
 
         impl ElementKind {
             pub const ALL: &'static [ElementKind] = &[$(ElementKind::$kind),*];
-            pub const VALUES: &'static [&'static str] = &[$($tag),*];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(ElementKind::$kind => $tag),* }
@@ -101,6 +78,21 @@ macro_rules! schema {
 }
 
 schema! {
+    enums {
+        Role { User => "user", Assistant => "assistant", System => "system" }
+        MessageKind { Text => "text", Thinking => "thinking" }
+        MessageStatus { Streaming => "streaming", Done => "done", Error => "error", Cancelled => "cancelled" }
+        TurnStatus { Running => "running", Waiting => "waiting", Done => "done", Error => "error", Cancelled => "cancelled" }
+        CallStatus { Pending => "pending", Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
+        DecisionKind { Approval => "approval", Question => "question", Plan => "plan", Form => "form" }
+        DecisionStatus { Waiting => "waiting", Answered => "answered", Expired => "expired", Cancelled => "cancelled" }
+        JobKind { Shell => "shell", Subagent => "subagent" }
+        JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
+        TodoState { Pending => "pending", InProgress => "in_progress", Done => "done", Cancelled => "cancelled" }
+        SurfaceMode { Pixel => "pixel", Document => "document" }
+        SurfaceStatus { Open => "open", Closed => "closed" }
+        SessionMode { Normal => "normal", Plan => "plan" }
+    }
     attrs {
         ID = "id", SCHEMA = "schema", HARNESS = "harness", PROJECT = "project", NODE = "node",
         CREATED = "created", TITLE = "title", CWD = "cwd", MODEL = "model", ROLE = "role",
@@ -195,32 +187,27 @@ pub mod answer {
     pub const ALLOW_ONCE: &str = "allow_once";
     pub const ALLOW_SESSION: &str = "allow_session";
     pub const DENY: &str = "deny";
-    /// Plan review: run as written, run the edited plan in the decision text,
-    /// or refuse with feedback in `reason`.
+    /// Plan review: run as written, run the edited plan in the decision text, or refuse.
     pub const APPROVE: &str = "approve";
     pub const EDIT: &str = "edit";
     pub const REJECT: &str = "reject";
 }
 
-/// One attribute an element accepts.
+/// One attribute an element accepts; `values` empty means any value of `ty`.
 #[derive(Debug)]
 pub struct AttrSpec {
     pub name: &'static str,
     pub ty: ValueType,
-    /// Must be present on insert and can't be cleared.
     pub required: bool,
-    /// Closed set of allowed strings. Empty means any value of `ty`.
     pub values: &'static [&'static str],
 }
 
-/// The schema of one element.
+/// The schema of one element; empty `parents` means document root only, `open` accepts unlisted attributes.
 #[derive(Debug)]
 pub struct ElementSpec {
     pub kind: ElementKind,
-    /// Kinds this element may sit under. Empty means document root only.
     pub parents: &'static [ElementKind],
     pub attrs: &'static [AttrSpec],
-    /// Accepts attributes that are not listed in `attrs`.
     pub open: bool,
 }
 
@@ -229,79 +216,63 @@ impl ElementSpec {
         self.attrs.iter().find(|a| a.name == name)
     }
 
-    fn unlisted_ok(&self, name: &str) -> bool {
-        self.open || name.starts_with(EXTENSION_PREFIX)
+    fn unknown(&self, name: &str) -> Result<()> {
+        match self.open || name.starts_with(EXTENSION_PREFIX) {
+            true => Ok(()),
+            false => fail(Errc::InvalidArgument, format!("<{}> has no attribute `{name}`", self.kind)),
+        }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-pub enum SchemaError {
-    #[error("<{child}> can't sit under {}", parent.map_or("the document".to_owned(), |p| format!("<{p}>")))]
-    Parent { child: ElementKind, parent: Option<ElementKind> },
-    #[error("<{kind}> has no attribute `{name}`")]
-    UnknownAttr { kind: ElementKind, name: String },
-    #[error("<{kind} {name}> expects {expected:?}, got {got:?}")]
-    Type { kind: ElementKind, name: String, expected: ValueType, got: ValueType },
-    #[error("<{kind} {name}> doesn't allow `{value}`")]
-    EnumValue { kind: ElementKind, name: String, value: String },
-    #[error("<{kind}> requires attribute `{name}`")]
-    Required { kind: ElementKind, name: &'static str },
-    #[error("`{}` takes a string", TEXT)]
-    TextType,
+fn required(kind: ElementKind, name: &str) -> Result<()> {
+    fail(Errc::InvalidArgument, format!("<{kind}> requires attribute `{name}`"))
 }
 
-/// Checks that `kind` may be inserted under `parent` (`None` is the document)
-/// with `attrs`.
+/// Checks that `kind` may be inserted under `parent` (`None` is the document) with `attrs`.
 pub fn validate_insert<'a>(
     parent: Option<ElementKind>,
     kind: ElementKind,
     attrs: impl IntoIterator<Item = (&'a str, &'a Value)> + Clone,
-) -> Result<(), SchemaError> {
+) -> Result<()> {
     let spec = kind.spec();
-    let parent_ok = parent.map_or(spec.parents.is_empty(), |p| spec.parents.contains(&p));
-    if !parent_ok {
-        return Err(SchemaError::Parent { child: kind, parent });
+    if !parent.map_or(spec.parents.is_empty(), |p| spec.parents.contains(&p)) {
+        let under = parent.map_or("the document".to_owned(), |p| format!("<{p}>"));
+        return fail(Errc::InvalidArgument, format!("<{kind}> can't sit under {under}"));
     }
     for (name, value) in attrs.clone() {
         validate_attr(spec, name, value)?;
     }
     match spec.attrs.iter().find(|a| a.required && !attrs.clone().into_iter().any(|(n, _)| n == a.name)) {
-        Some(missing) => Err(SchemaError::Required { kind, name: missing.name }),
+        Some(missing) => required(kind, missing.name),
         None => Ok(()),
     }
 }
 
 /// Checks a `set` of `name` on an element of `kind`. `None` clears.
-pub fn validate_set(kind: ElementKind, name: &str, value: Option<&Value>) -> Result<(), SchemaError> {
+pub fn validate_set(kind: ElementKind, name: &str, value: Option<&Value>) -> Result<()> {
     let spec = kind.spec();
     match (name == TEXT, value) {
         (true, None | Some(Value::Str(_))) => Ok(()),
-        (true, Some(_)) => Err(SchemaError::TextType),
+        (true, Some(_)) => fail(Errc::InvalidArgument, format!("`{TEXT}` takes a string")),
         (false, Some(value)) => validate_attr(spec, name, value),
         (false, None) => match spec.attr(name) {
-            Some(a) if a.required => Err(SchemaError::Required { kind, name: a.name }),
+            Some(a) if a.required => required(kind, a.name),
             Some(_) => Ok(()),
-            None if spec.unlisted_ok(name) => Ok(()),
-            None => Err(SchemaError::UnknownAttr { kind, name: name.to_owned() }),
+            None => spec.unknown(name),
         },
     }
 }
 
-fn validate_attr(spec: &ElementSpec, name: &str, value: &Value) -> Result<(), SchemaError> {
+fn validate_attr(spec: &ElementSpec, name: &str, value: &Value) -> Result<()> {
     let kind = spec.kind;
-    let Some(attr) = spec.attr(name) else {
-        return match spec.unlisted_ok(name) {
-            true => Ok(()),
-            false => Err(SchemaError::UnknownAttr { kind, name: name.to_owned() }),
-        };
-    };
+    let Some(attr) = spec.attr(name) else { return spec.unknown(name) };
     let got = value.value_type();
     if got != attr.ty {
-        return Err(SchemaError::Type { kind, name: name.to_owned(), expected: attr.ty, got });
+        return fail(Errc::InvalidArgument, format!("<{kind} {name}> expects {:?}, got {got:?}", attr.ty));
     }
     match value {
         Value::Str(text) if !attr.values.is_empty() && !attr.values.contains(&text.as_str()) => {
-            Err(SchemaError::EnumValue { kind, name: name.to_owned(), value: text.clone() })
+            fail(Errc::InvalidArgument, format!("<{kind} {name}> doesn't allow `{text}`"))
         }
         _ => Ok(()),
     }

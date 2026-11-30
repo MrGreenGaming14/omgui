@@ -1,6 +1,7 @@
 //! Office Open XML packages: zip parts, relationships and quick-xml attribute helpers.
 
-use crate::docs::{DocsError, Format, Result};
+use crate::docs::{Format, Result, invalid};
+use loa_util::error::Error;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::QName;
 use quick_xml::{Reader, XmlVersion};
@@ -28,12 +29,12 @@ pub(crate) struct Rel {
 
 impl<'b> Package<'b> {
     pub fn open(bytes: &'b [u8], format: Format) -> Result<Self> {
-        let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| DocsError::invalid(format, e))?;
+        let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| invalid(format, e))?;
         Ok(Self { zip, format })
     }
 
-    pub fn invalid(&self, message: impl std::fmt::Display) -> DocsError {
-        DocsError::invalid(self.format, message)
+    pub fn invalid(&self, message: impl std::fmt::Display) -> Error {
+        invalid(self.format, message)
     }
 
     /// Bytes of a part, `None` when the zip has no such entry.
@@ -41,7 +42,7 @@ impl<'b> Package<'b> {
         let file = match self.zip.by_name(name) {
             Ok(file) => file,
             Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-            Err(e) => return Err(DocsError::invalid(self.format, format!("{name}: {e}"))),
+            Err(e) => return Err(invalid(self.format, format!("{name}: {e}"))),
         };
         let mut out = Vec::new();
         let read = file.take(MAX_PART_BYTES + 1).read_to_end(&mut out);

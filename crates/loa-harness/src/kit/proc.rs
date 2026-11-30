@@ -1,8 +1,6 @@
-//! Harness processes: piped spawn that survives `ETXTBSY`, a stderr tail,
-//! and the error mapping every adapter shares.
+//! Harness processes: piped spawn that survives `ETXTBSY`, a stderr tail, and an output tail buffer.
 
 use super::rpc::RpcError;
-use loa_contracts::harness::AdapterError;
 use loa_util::exec::{StderrTail, retry_busy};
 use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -81,16 +79,5 @@ impl TailBuffer {
     /// Whether bytes were cut.
     pub fn truncated(&self) -> bool {
         self.truncated
-    }
-}
-
-impl From<RpcError> for AdapterError {
-    fn from(err: RpcError) -> Self {
-        match err {
-            RpcError::NotFound(program) => AdapterError::NotInstalled(program),
-            RpcError::Io(err) => AdapterError::Io(err),
-            RpcError::Closed => AdapterError::Closed,
-            other => AdapterError::Protocol(other.to_string()),
-        }
     }
 }

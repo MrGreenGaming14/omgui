@@ -17,8 +17,8 @@ use iced_futures::subscription::{Tracker, into_recipes};
 use iced_runtime::Action as RuntimeAction;
 use loa_harness::testing::ScriptedAdapter;
 use loa_trust::NodeIdentity;
-use loa_ui_session::composer;
-use loa_ui_shell::palette;
+use crate::session::composer;
+use crate::shell::palette;
 use loa_settings::models::error::{Result as CheckResult, SettingsValidator};
 use loa_settings::models::files::OmpFiles;
 use loa_settings::models::keys::EnvironmentPresence;
@@ -34,7 +34,7 @@ use crate::app::workspace::{FolderPicker, GitProbe};
 use crate::app::{App, AppParts, Message, runtime_parts};
 use crate::area::Area;
 use crate::services::{Dirs, Host, NodeServices, Services, open_library};
-use loa_runtime::harnesses::Harnesses;
+use crate::runtime::harnesses::Harnesses;
 
 /// The scripted harness of [`TestApp`] sessions.
 pub(crate) type FakeHarness = ScriptedAdapter;
@@ -122,7 +122,7 @@ impl TestApp {
     /// Lists the stored sessions in Recents, as the journal scan `App::build` starts does once it
     /// finishes.
     pub fn list_recents(&mut self) {
-        let (summaries, problems, empty) = loa_runtime::session::recents(self.app.ctx.runtime.library());
+        let (summaries, problems, empty) = crate::runtime::session::recents(self.app.ctx.runtime.library());
         self.send(Message::Recents { summaries, problems, empty });
     }
 
@@ -194,13 +194,13 @@ impl TestApp {
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {
-        let iced::Event::Keyboard(event) = loa_ui_kit::testkit::key(key, modifiers, None) else { unreachable!("a key event") };
+        let iced::Event::Keyboard(event) = crate::kit::testkit::key(key, modifiers, None) else { unreachable!("a key event") };
         self.send(Message::Keyboard(event));
     }
 
     /// Clicks the button labelled `label` in the app's view.
     pub fn click(&mut self, label: &str) {
-        let messages = loa_ui_kit::testkit::click_label(self.app.view(), label);
+        let messages = crate::kit::testkit::click_label(self.app.view(), label);
         assert!(!messages.is_empty(), "nothing labelled {label} to click");
         messages.into_iter().for_each(|message| self.send(message));
     }

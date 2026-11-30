@@ -1,17 +1,14 @@
-//! The stub protocol, the worker's host boundary and `sandbox_task` as the app
-//! wires it, against the real stub binary and a scripted harness standing in
-//! for the model.
+//! The stub protocol, the worker's host boundary and `sandbox_task` as the app wires it, against the real stub
+//! binary and a scripted harness standing in for the model.
 
 use async_trait::async_trait;
-use loa_contracts::harness::{Adapter, AdapterError, Answer, Capabilities, HarnessSession, HostTools, Prompt, Result, SessionConfig, SessionState};
+use loa_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
+use loa_contracts::tools::{CallCtx, ToolSpec, call};
 use loa_core::{Dom, Draft, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, Value, attr};
-use loa_sandbox::client::StubClient;
 use loa_sandbox::isolation::{apply_patch, patch_files};
 use loa_sandbox::proto::ExecRequest;
-use loa_sandbox::provider::local::LocalProvider;
-use loa_sandbox::provider::{Sandbox, SandboxProvider, SandboxSpec};
-use loa_sandbox::worker::WorkerJournal;
-use loa_sandbox::{SandboxConfig, SandboxEvent, SandboxKind, SandboxService, SandboxTaskResult};
+use loa_sandbox::{Machine, OpenJournal, Sandbox, SandboxConfig, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
+use loa_util::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
@@ -73,14 +70,9 @@ const OVERWRITE_TRACKED: &str = r#"{"command":"printf 'changed\\n' > tracked.txt
 #[cfg(windows)]
 const OVERWRITE_TRACKED: &str = r#"{"command":"echo changed> tracked.txt"}"#;
 
-struct Journal;
-
-impl WorkerJournal for Journal {
-    fn open(&self, _: &str) -> loa_sandbox::Result<Arc<dyn PatchSink>> { Ok(Arc::new(MemorySink::new())) }
-}
-
 fn service() -> SandboxService {
-    SandboxService::new(SandboxConfig::default(), Arc::new(Journal)).with_stub(Some(stub()))
+    let journal: OpenJournal = Arc::new(|_: &str| -> loa_util::error::Result<Arc<dyn PatchSink>> { Ok(Arc::new(MemorySink::new())) });
+    SandboxService::new(SandboxConfig::default(), journal).with_stub(Some(stub()))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -100,9 +92,8 @@ fn repository() -> tempfile::TempDir {
 /// What a scripted session does with its sandbox tools: `(tool, arguments)`.
 type Calls = &'static [(&'static str, &'static str)];
 
-/// A harness whose "model" makes fixed tool calls when prompted, or, when
-/// `asks`, first raises an approval and makes them once it is answered.
-/// Answers and tool outputs go to `log` in order.
+/// A harness whose "model" makes fixed tool calls when prompted, or, when `asks`, first raises an approval and
+/// makes them once it is answered. Answers and tool outputs go to `log` in order.
 #[derive(Default)]
 struct Scripted {
     calls: Calls,
@@ -112,7 +103,7 @@ struct Scripted {
 }
 
 struct Session {
-    tools: Arc<dyn HostTools>,
+    tools: Vec<ToolSpec>,
     id: String,
     sink: Arc<dyn PatchSink>,
     calls: Calls,
@@ -124,8 +115,8 @@ struct Session {
 impl Session {
     async fn call(&self) -> Result<()> {
         for (tool, args) in self.calls {
-            let output = self.tools.call(&self.id, tool, args).await.map_err(AdapterError::Protocol)?;
-            self.log.lock().unwrap().push(output);
+            let output = call(&self.tools, CallCtx { session_id: self.id.clone() }, tool, serde_json::from_str(args)?).await?;
+            self.log.lock().unwrap().push(output.joined_text());
         }
         Ok(())
     }
@@ -136,14 +127,13 @@ impl Adapter for Scripted {
     fn harness(&self) -> &'static str { "scripted" }
     fn capabilities(&self) -> Capabilities { Capabilities::default() }
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        assert!(config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
+        assert!(!config.host_tools.is_empty() && config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
         self.check.inspect(|check| check(&config));
-        let tools = config.host_tool_handler.ok_or_else(|| AdapterError::Format("worker has no sandbox tools".into()))?;
         let (calls, asks, log) = (self.calls, self.asks, Arc::clone(&self.log));
-        Ok(Box::new(Session { tools, id: config.session_id, sink, calls, asks, answered: Notify::new(), log }))
+        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, answered: Notify::new(), log }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        Err(AdapterError::Format("unexpected resume".into()))
+        Err(Error::new(Errc::Unsupported, "unexpected resume"))
     }
 }
 
@@ -178,10 +168,11 @@ impl HarnessSession for Session {
     async fn shutdown(&self) -> Result<()> { Ok(()) }
 }
 
-async fn connect(root: &Path) -> (StubClient, Box<dyn Sandbox>) {
+async fn connect(root: &Path) -> (StubClient, Sandbox) {
     let spec = SandboxSpec { name: "protocol-test".into(), workspace: root.into(), env: Vec::new(), options: Default::default() };
-    let mut sandbox = LocalProvider::new(stub()).start(&spec).await.unwrap();
-    let client = StubClient::connect(sandbox.take_channel().unwrap()).await.unwrap();
+    let machine = Machine { stub: Some(stub()), ..Machine::default() };
+    let mut sandbox = loa_sandbox::start(&machine, SandboxKind::Local, spec).await.unwrap();
+    let client = StubClient::connect(sandbox.channel.take().unwrap()).await.unwrap();
     (client, sandbox)
 }
 
@@ -206,10 +197,10 @@ async fn copied_workspaces_go_in_and_come_back_without_git_data() {
     std::fs::write(workspace.path().join("kept.txt"), "kept").unwrap();
     std::fs::write(workspace.path().join("gone.txt"), "gone").unwrap();
     let (client, sandbox) = connect(root.path()).await;
-    loa_sandbox::sync::copy_in(&client, workspace.path()).await.unwrap();
+    loa_sandbox::copy_in(&client, workspace.path()).await.unwrap();
     assert!(!root.path().join(".git").exists() && root.path().join("kept.txt").exists());
     client.run(ExecRequest::shell(CHANGE_FILES, &[])).await.unwrap();
-    loa_sandbox::sync::copy_out(&client, workspace.path()).await.unwrap();
+    loa_sandbox::copy_out(&client, workspace.path()).await.unwrap();
     let mut names: Vec<_> = std::fs::read_dir(workspace.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, [".git", "kept.txt", "new"]);
@@ -219,9 +210,8 @@ async fn copied_workspaces_go_in_and_come_back_without_git_data() {
     sandbox.stop().await.unwrap();
 }
 
-/// omp in always-ask mode asks before its tool calls and only goes on once
-/// the decision is answered; the worker answers for itself. Host secrets
-/// never reach the sandbox, and the workspace only changes through the patch.
+/// omp in always-ask mode asks before its tool calls and only goes on once the decision is answered; the worker
+/// answers for itself. Host secrets never reach the sandbox, and the workspace only changes through the patch.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
     let repo = repository();
@@ -246,15 +236,15 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
         ..Scripted::default()
     });
     let log = Arc::clone(&adapter.log);
-    let (spec, handler) = service.host_tool(adapter, &template).expect("the local provider is available");
+    let spec = service.host_tool(adapter, &template).expect("the local provider is available");
     assert_eq!(spec.name, "sandbox_task");
-    let schema: serde_json::Value = serde_json::from_str(&spec.input_schema).unwrap();
-    let kinds = schema["properties"]["kind"]["enum"].as_array().unwrap();
+    let kinds = spec.input_schema["properties"]["kind"]["enum"].as_array().unwrap();
     assert!(kinds.contains(&"local".into()) && !kinds.contains(&"firecracker".into()), "{kinds:?}");
 
-    let call = handler.call("parent", "sandbox_task", r#"{"task":"Write the notes","kind":"local","isolation":true}"#);
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(30), call).await.expect("the worker doesn't wait on nobody").unwrap();
-    let result: SandboxTaskResult = serde_json::from_str(&answer).unwrap();
+    let args = serde_json::json!({"task": "Write the notes", "kind": "local", "isolation": true});
+    let run = call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into() }, "sandbox_task", args);
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the worker doesn't wait on nobody").unwrap();
+    let result: SandboxTaskResult = serde_json::from_str(&answer.joined_text()).unwrap();
     let log = log.lock().unwrap().clone();
     assert_eq!(log[0], "allow_once by host", "the worker answers its one approval");
     assert!(log[1].contains("unset"), "the sandbox inherited the host environment: {}", log[1]);
@@ -286,11 +276,12 @@ async fn a_failed_run_is_reported() {
     let service = service();
     let mut events = service.subscribe();
     let template = SessionConfig { session_id: "parent".into(), cwd: plain.path().into(), ..SessionConfig::default() };
-    let (_, handler) = service.host_tool(Arc::new(Scripted::default()), &template).unwrap();
-    let error = handler.call("parent", "sandbox_task", r#"{"task":"x","kind":"local","isolation":true}"#).await.unwrap_err();
-    assert!(error.contains("isolation"), "{error}");
+    let spec = service.host_tool(Arc::new(Scripted::default()), &template).unwrap();
+    let ctx = CallCtx { session_id: "parent".into() };
+    let error = (spec.run)(ctx.clone(), serde_json::json!({"task": "x", "kind": "local", "isolation": true})).await.unwrap_err();
+    assert!(error.msg.contains("isolation"), "{error}");
     assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Started(_)));
-    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.contains(&reported)));
-    let error = handler.call("parent", "sandbox_task", r#"{"task":"x","kind":"firecracker"}"#).await.unwrap_err();
-    assert!(error.contains("firecracker"), "{error}");
+    assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Failed { error: reported, .. } if error.msg.contains(&reported)));
+    let error = (spec.run)(ctx, serde_json::json!({"task": "x", "kind": "firecracker"})).await.unwrap_err();
+    assert!(error.msg.contains("firecracker"), "{error}");
 }

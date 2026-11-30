@@ -1,76 +1,55 @@
-//! Adding, editing and removing servers, persisted through a port.
+//! The central config's `mcp_servers` table kept in step with the running [`Manager`].
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
 
-use async_trait::async_trait;
-use loa_util::LockExt;
+use loa_contracts::harness::{McpServerSpec, McpTransport};
+use loa_settings::app::{ConfigStore, McpServer, ProjectSettings};
+use loa_util::error::{Context, Errc, Error, Result, fail};
 use rmcp::model::Tool;
 
+use crate::Manager;
 use crate::import::{self, Found, ImportReport};
-use crate::spec::ServerSpec;
-use crate::{Error, Manager, Result};
+use crate::spec::{HttpSpec, ServerSpec, StdioSpec, Transport};
 
-pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
-
-/// Where the server list lives; the central config implements it.
-#[async_trait]
-pub trait ServerStore: Send + Sync {
-    async fn load(&self) -> Result<Vec<ServerSpec>, StoreError>;
-    /// Replaces the stored list.
-    async fn save(&self, servers: &[ServerSpec]) -> Result<(), StoreError>;
+/// A server of the central config; one that doesn't validate is still returned and the manager refuses to run it.
+fn from_config(name: &str, server: &McpServer) -> ServerSpec {
+    let transport = match &server.transport {
+        McpTransport::Stdio { command, args, env } => Transport::Stdio(StdioSpec { command: command.clone(), args: args.clone(), env: env.clone(), cwd: None }),
+        McpTransport::Http { url, headers } => Transport::Http(HttpSpec { url: url.clone(), headers: headers.clone() }),
+    };
+    ServerSpec { name: name.to_owned(), enabled: server.enabled, transport }
 }
 
-#[async_trait]
-impl<T: ServerStore + ?Sized> ServerStore for std::sync::Arc<T> {
-    async fn load(&self) -> Result<Vec<ServerSpec>, StoreError> {
-        (**self).load().await
-    }
-
-    async fn save(&self, servers: &[ServerSpec]) -> Result<(), StoreError> {
-        (**self).save(servers).await
+/// The contract's transport for a spec; a stdio server's working directory is dropped.
+pub fn transport(spec: &ServerSpec) -> McpTransport {
+    match &spec.transport {
+        Transport::Stdio(stdio) => McpTransport::Stdio { command: stdio.command.clone(), args: stdio.args.clone(), env: stdio.env.clone() },
+        Transport::Http(http) => McpTransport::Http { url: http.url.clone(), headers: http.headers.clone() },
     }
 }
 
-/// The list in memory, for throwaway profiles and tests.
-#[derive(Debug, Default)]
-pub struct MemoryStore(Mutex<Vec<ServerSpec>>);
-
-impl MemoryStore {
-    pub fn new(servers: Vec<ServerSpec>) -> Self {
-        Self(Mutex::new(servers))
-    }
-
-    pub fn servers(&self) -> Vec<ServerSpec> {
-        self.0.locked().clone()
-    }
+/// The server as a harness is told about it in its `SessionConfig`.
+pub fn session_spec(spec: &ServerSpec) -> McpServerSpec {
+    McpServerSpec { name: spec.name.clone(), transport: transport(spec) }
 }
 
-#[async_trait]
-impl ServerStore for MemoryStore {
-    async fn load(&self) -> Result<Vec<ServerSpec>, StoreError> {
-        Ok(self.servers())
-    }
-
-    async fn save(&self, servers: &[ServerSpec]) -> Result<(), StoreError> {
-        *self.0.locked() = servers.to_vec();
-        Ok(())
-    }
+/// A server typed in the Tools panel's add form.
+pub fn from_session_spec(spec: &McpServerSpec) -> ServerSpec {
+    from_config(&spec.name, &McpServer { transport: spec.transport.clone(), enabled: true })
 }
 
-/// The saved server list kept in step with the running [`Manager`].
-pub struct Registry<S> {
-    store: S,
-    manager: Manager,
-    /// Everything stored, including entries the manager can't run, so saving never drops them.
-    specs: tokio::sync::Mutex<Vec<ServerSpec>>,
+/// A session's `disabled_tools` for a project: built in tools as they are, MCP tools as `mcp__server__tool`.
+pub fn session_disabled_tools(settings: &ProjectSettings) -> Vec<String> {
+    let mcp = settings.disabled_mcp_tools.iter().flat_map(|(server, tools)| tools.iter().map(move |tool| format!("mcp__{server}__{tool}")));
+    settings.disabled_tools.iter().cloned().chain(mcp).collect()
 }
 
 fn position(specs: &[ServerSpec], name: &str) -> Result<usize> {
-    specs.iter().position(|other| other.name == name).ok_or_else(|| Error::UnknownServer(name.to_owned()))
+    specs.iter().position(|other| other.name == name).ok_or_else(|| Error::new(Errc::NotFound, format!("no server named `{name}`")))
 }
 
 fn free(specs: &[ServerSpec], name: &str) -> Result<()> {
-    if specs.iter().any(|other| other.name == name) { Err(Error::NameTaken(name.to_owned())) } else { Ok(()) }
+    if specs.iter().any(|other| other.name == name) { fail(Errc::AlreadyExists, format!("a server named `{name}` already exists")) } else { Ok(()) }
 }
 
 /// Where `name` sits, provided renaming it to `new` collides with nothing.
@@ -82,10 +61,20 @@ fn editable(specs: &[ServerSpec], name: &str, new: &str) -> Result<usize> {
     Ok(index)
 }
 
-impl<S: ServerStore> Registry<S> {
+/// The saved server list and the [`Manager`] running it.
+pub struct Registry {
+    store: ConfigStore,
+    manager: Manager,
+    /// Everything stored, including entries the manager can't run, so saving never drops them.
+    specs: tokio::sync::Mutex<Vec<ServerSpec>>,
+}
+
+impl Registry {
     /// Loads the stored servers and starts the enabled ones.
-    pub async fn open(store: S, manager: Manager) -> Result<Self> {
-        let specs = store.load().await.map_err(Error::Store)?;
+    pub async fn open(store: ConfigStore, manager: Manager) -> Result<Self> {
+        let loading = store.clone();
+        let config = tokio::task::spawn_blocking(move || loading.load()).await?.context("server config store")?;
+        let specs: Vec<_> = config.mcp_servers.iter().map(|(name, server)| from_config(name, server)).collect();
         for spec in &specs {
             if let Err(e) = manager.add(spec.clone()) {
                 tracing::warn!(server = spec.name, "not starting a stored server: {e}");
@@ -102,13 +91,14 @@ impl<S: ServerStore> Registry<S> {
         self.specs.lock().await.clone()
     }
 
-    /// Applies `change` to a copy of the list and saves it; the list only
-    /// changes when both succeed, so a failed save rolls back.
-    pub async fn commit<T>(&self, change: impl FnOnce(&mut Vec<ServerSpec>) -> Result<T>) -> Result<T> {
+    /// Applies `change` to a copy of the list and saves only the `mcp_servers` table; the list changes when both succeed.
+    async fn commit<T>(&self, change: impl FnOnce(&mut Vec<ServerSpec>) -> Result<T>) -> Result<T> {
         let mut specs = self.specs.lock().await;
         let mut next = specs.clone();
         let out = change(&mut next)?;
-        self.store.save(&next).await.map_err(Error::Store)?;
+        let table: BTreeMap<_, _> = next.iter().map(|spec| (spec.name.clone(), McpServer { transport: transport(spec), enabled: spec.enabled })).collect();
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.edit(|config| config.mcp_servers = table)).await?.context("server config store")?;
         *specs = next;
         Ok(out)
     }
@@ -128,12 +118,7 @@ impl<S: ServerStore> Registry<S> {
         spec.validate()?;
         editable(&self.specs.lock().await, name, &spec.name)?;
         let tools = self.manager.probe(&spec).await?;
-        self.commit(|specs| {
-            let index = editable(specs, name, &spec.name)?;
-            specs[index] = spec.clone();
-            Ok(())
-        })
-        .await?;
+        self.commit(|specs| editable(specs, name, &spec.name).map(|index| specs[index] = spec.clone())).await?;
         self.manager.replace(name, spec).await?;
         Ok(tools)
     }
@@ -142,8 +127,8 @@ impl<S: ServerStore> Registry<S> {
     pub async fn remove(&self, name: &str) -> Result<()> {
         self.commit(|specs| position(specs, name).map(|index| drop(specs.remove(index)))).await?;
         match self.manager.remove(name).await {
-            Ok(_) | Err(Error::UnknownServer(_)) => Ok(()),
-            Err(e) => Err(e),
+            Err(e) if e.code != Errc::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 
@@ -155,12 +140,13 @@ impl<S: ServerStore> Registry<S> {
 
     /// Imports entries an [`import::scan`] found and the user picked, saving and starting the new ones.
     pub async fn import_found(&self, found: Vec<Found>) -> Result<ImportReport> {
-        let report = self.commit(|specs| {
-            let report = import::plan_found(specs, found);
-            specs.extend(report.imported().cloned());
-            Ok(report)
-        });
-        let report = report.await?;
+        let report = self
+            .commit(|specs| {
+                let report = import::plan_found(specs, found);
+                specs.extend(report.imported().cloned());
+                Ok(report)
+            })
+            .await?;
         report.imported().try_for_each(|spec| self.manager.add(spec.clone()))?;
         Ok(report)
     }

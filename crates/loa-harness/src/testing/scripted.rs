@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use loa_contracts::harness::{
-    Adapter, AdapterError, Answer, Availability, Capabilities, Feature, HarnessModel, HarnessSession, ModelSelection, Prompt, Result,
-    SessionConfig, SessionState, SubagentTranscript,
+    Adapter, Answer, Availability, Capabilities, Feature, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
+    SessionState, SubagentTranscript, unsupported,
 };
-use loa_core::{CallStatus, CommitError, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr, now_ms};
+use loa_contracts::tools::CallCtx;
+use loa_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr, now_ms};
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result, fail};
 
 /// The fields of the `ask form` decision.
 pub const FORM: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"Release name"},"channel":{"enum":["beta","stable"]}},"required":["name","channel"]}"#;
@@ -152,8 +154,7 @@ impl ScriptedAdapter {
     }
 
     fn session(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, root: NodeId) -> Box<dyn HarnessSession> {
-        // Without the handler: what it routes to may hold the session open.
-        self.seen.locked().configs.push(SessionConfig { host_tool_handler: None, ..config.clone() });
+        self.seen.locked().configs.push(config.clone());
         Box::new(ScriptedSession { adapter: self.clone(), config, sink, root, waiting: Mutex::new(None), working: Mutex::new(None) })
     }
 }
@@ -174,7 +175,7 @@ impl Adapter for ScriptedAdapter {
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         if !self.starts {
-            return Err(AdapterError::NotInstalled(self.id.to_owned()));
+            return fail(Errc::NotFound, format!("the harness executable `{}` wasn't found", self.id));
         }
         let mut attrs: Vec<(&str, Value)> = vec![
             (attr::ID, config.session_id.as_str().into()),
@@ -192,16 +193,16 @@ impl Adapter for ScriptedAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         if !self.resumes {
-            return Err(AdapterError::Unsupported { harness: self.id, what: "resume" });
+            return Err(unsupported(self.id, "resume"));
         }
         self.seen.locked().resumes += 1;
-        let root = dom.root().map(|root| root.id).ok_or_else(|| AdapterError::Format("empty DOM".into()))?;
+        let root = dom.root().map(|root| root.id).ok_or_else(|| Error::new(Errc::Corrupt, "empty DOM"))?;
         Ok(self.session(config, sink, root))
     }
 
     /// A native file is one user message per line.
     fn import(&self, native: &Path, sink: &dyn PatchSink) -> Result<()> {
-        let text = std::fs::read_to_string(native).map_err(|error| AdapterError::Format(error.to_string()))?;
+        let text = std::fs::read_to_string(native)?;
         let attrs: [(&str, Value); 5] = [(attr::ID, "scripted-import".into()), (attr::NODE, "testhost".into()), (attr::HARNESS, self.id.into()), (attr::CREATED, now_ms().into()), (attr::TITLE, "Imported".into())];
         let root = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""))?.node;
         for line in text.lines() {
@@ -213,7 +214,7 @@ impl Adapter for ScriptedAdapter {
 
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
         let lines: Vec<&str> = dom.iter().filter(|node| node.kind == ElementKind::Message).map(|node| node.text.as_str()).collect();
-        std::fs::write(out, lines.join("\n")).map_err(|error| AdapterError::Format(error.to_string()))
+        Ok(std::fs::write(out, lines.join("\n"))?)
     }
 }
 
@@ -279,9 +280,15 @@ impl HarnessSession for ScriptedSession {
         }
         if let Some(call) = prompt.text.strip_prefix("tool ") {
             let (tool, args) = call.split_once(' ').unwrap_or((call, "{}"));
-            let reply = match &self.config.host_tool_handler {
-                Some(tools) => tools.call(&self.config.session_id, tool, args).await.unwrap_or_else(|error| format!("failed: {error}")),
-                None => "failed: no host tools".to_owned(),
+            let reply = if self.config.host_tools.is_empty() {
+                "failed: no host tools".to_owned()
+            } else {
+                let ctx = CallCtx { session_id: self.config.session_id.clone() };
+                match loa_contracts::tools::call(&self.config.host_tools, ctx, tool, serde_json::from_str(args).unwrap_or_default()).await {
+                    Ok(output) if output.is_error => format!("failed: {}", output.joined_text()),
+                    Ok(output) => output.joined_text(),
+                    Err(error) => format!("failed: {error}"),
+                }
             };
             return self.end(turn, &reply);
         }
@@ -301,7 +308,7 @@ impl HarnessSession for ScriptedSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
-        let turn = self.waiting.locked().take().ok_or(AdapterError::UnknownDecision(decision))?;
+        let turn = self.waiting.locked().take().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         let values = Value::List(answer.values.into_iter().map(Value::from).collect());
         self.sink.commit(Draft::set(decision, attr::ANSWER, values))?;
         self.sink.commit(Draft::set(decision, attr::BY, answer.by))?;
@@ -315,7 +322,7 @@ impl HarnessSession for ScriptedSession {
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         if !self.adapter.models.iter().any(|model| model.id == selection.model) {
-            return Err(AdapterError::Protocol(format!("unknown model {}", selection.model)));
+            return fail(Errc::Protocol, format!("unknown model {}", selection.model));
         }
         self.sink.commit(Draft::set(self.root, attr::MODEL, selection.model.as_str()))?;
         self.adapter.seen.locked().models.push(selection.model);
@@ -330,14 +337,14 @@ impl HarnessSession for ScriptedSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         if self.adapter.models.is_empty() {
-            return Err(AdapterError::Unsupported { harness: self.adapter.id, what: "listing models" });
+            return Err(unsupported(self.adapter.id, "listing models"));
         }
         Ok(self.adapter.models.clone())
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
         if !self.adapter.effort {
-            return Err(AdapterError::Unsupported { harness: self.adapter.id, what: "set_effort" });
+            return Err(unsupported(self.adapter.id, "set_effort"));
         }
         self.sink.commit(Draft::set(self.root, attr::EFFORT, effort.as_str()))?;
         self.adapter.seen.locked().efforts.push(effort);
@@ -351,7 +358,7 @@ impl HarnessSession for ScriptedSession {
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
         if !self.adapter.capabilities.has(Feature::SubagentMessages) {
-            return Err(AdapterError::Unsupported { harness: self.adapter.id, what: "reading subagent conversations" });
+            return Err(unsupported(self.adapter.id, "reading subagent conversations"));
         }
         self.adapter.seen.locked().subagent_transcripts.push(id.to_owned());
         let subagents = self.adapter.subagents.locked();
@@ -359,24 +366,24 @@ impl HarnessSession for ScriptedSession {
             return Ok(SubagentTranscript { dom: Dom::new(), addressable: false });
         };
         if let Some(error) = &entry.transcript_error {
-            return Err(AdapterError::Protocol(error.clone()));
+            return fail(Errc::Protocol, error.clone());
         }
         Ok(SubagentTranscript { dom: entry.dom.clone(), addressable: entry.addressable })
     }
 
     async fn message_subagent(&self, id: &str, text: String) -> Result<()> {
         if !self.adapter.capabilities.has(Feature::SubagentMessages) {
-            return Err(AdapterError::Unsupported { harness: self.adapter.id, what: "messaging subagents" });
+            return Err(unsupported(self.adapter.id, "messaging subagents"));
         }
         let mut subagents = self.adapter.subagents.locked();
         let Some(entry) = subagents.get_mut(id) else {
-            return Err(AdapterError::NotAddressable(format!("unknown subagent {id}")));
+            return fail(Errc::Closed, format!("unknown subagent {id}"));
         };
         if let Some(error) = &entry.message_error {
-            return Err(AdapterError::Protocol(error.clone()));
+            return fail(Errc::Protocol, error.clone());
         }
         if !entry.addressable {
-            return Err(AdapterError::NotAddressable(format!("subagent {id} is no longer addressable")));
+            return fail(Errc::Closed, format!("subagent {id} is no longer addressable"));
         }
         let ts = now_ms();
         let root = match entry.dom.root() {
@@ -388,12 +395,12 @@ impl HarnessSession for ScriptedSession {
                     (attr::NODE, self.config.node.as_str().into()),
                     (attr::CREATED, ts.into()),
                 ];
-                entry.dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), ts).map_err(CommitError::from)?.node
+                entry.dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), ts)?.node
             }
         };
-        let turn = entry.dom.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, Value::from(TurnStatus::Done))], ""), ts).map_err(CommitError::from)?.node;
+        let turn = entry.dom.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, Value::from(TurnStatus::Done))], ""), ts)?.node;
         let msg_attrs: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, self.config.node.as_str().into())];
-        entry.dom.commit(Draft::insert(turn, ElementKind::Message, msg_attrs, text.as_str()), ts).map_err(CommitError::from)?;
+        entry.dom.commit(Draft::insert(turn, ElementKind::Message, msg_attrs, text.as_str()), ts)?;
         drop(subagents);
         self.adapter.seen.locked().subagent_messages.push((id.to_owned(), text));
         Ok(())

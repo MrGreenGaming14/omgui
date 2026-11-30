@@ -3,7 +3,7 @@ use std::sync::Arc;
 use iced::keyboard::{Key, Modifiers};
 use loa_bus::Listing;
 use loa_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, Role, TurnStatus, Value, attr};
-use loa_view::session::transcript;
+use crate::view::session::transcript;
 
 use crate::app::Message;
 use crate::app::windows::Detached;
@@ -77,7 +77,7 @@ fn slash_commands_branch_switch_mode_export_and_delete_sessions() {
     assert_eq!(root.as_deref(), Some(first.as_str()), "the fork links its parent");
 
     test.send(Message::OpenRecent(first.clone()));
-    let turn = loa_runtime::session::dom_turns(test.app.ctx.runtime.sessions().active().unwrap().dom()).last().expect("a turn").id;
+    let turn = crate::runtime::session::dom_turns(test.app.ctx.runtime.sessions().active().unwrap().dom()).last().expect("a turn").id;
     test.send(Message::area(super::Message::Chat(transcript::Intent::Rewind(turn))));
     test.until("the rewind is active", |app| app.ctx.runtime.sessions().active_id().is_some_and(|id| id.as_str() != fork && id.as_str() != first));
     let title = test.app.ctx.runtime.sessions().active().unwrap().summary().map(|summary| summary.title.clone());
@@ -100,7 +100,7 @@ fn slash_commands_branch_switch_mode_export_and_delete_sessions() {
 #[test]
 fn a_compacted_session_takes_over_what_was_typed_in_its_source() {
     let mut test = TestApp::new();
-    let paste = |test: &mut TestApp, path: &str| drop(test.app.ctx.composer.attach_image(loa_ui_session::composer::pasted(path.into(), None)));
+    let paste = |test: &mut TestApp, path: &str| drop(test.app.ctx.composer.attach_image(crate::session::composer::pasted(path.into(), None)));
     let source = test.session("hello");
     test.prompt("/fork");
     test.until("the fork is active", |app| app.ctx.runtime.sessions().active_id().is_some_and(|id| id.as_str() != source));
@@ -116,7 +116,7 @@ fn a_compacted_session_takes_over_what_was_typed_in_its_source() {
     test.send(Message::OpenRecent(compacted));
     assert!(test.app.ctx.runtime.sessions().get(&source).is_none(), "the source closed");
     assert_eq!(test.app.ctx.composer.text(), "keep me [Image #2] \n\ntyped in the fork [Image #1] ", "both texts stay, their images numbered apart");
-    test.send(Message::Composer(loa_ui_session::composer::Message::Submit));
+    test.send(Message::Composer(crate::session::composer::Message::Submit));
     test.until("the merged prompt ran", |app| !app.ctx.composer.is_busy());
     assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("keep me [Image #2] \n\ntyped in the fork [Image #1]"));
 }
@@ -159,7 +159,7 @@ fn agents_and_jobs_filter_by_kind_and_transcript_avoids_recents_and_runtime_sess
     drop(agents);
     assert!(view_shows(&test, "Transcript"));
 
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Detach(alpha))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Detach(alpha))));
     assert!(
         test.app.windows.detached.iter().any(|(_, what)| matches!(what, Detached::Transcript(k) if k == &file.display().to_string())),
         "Transcript opens a detached read-only window; notice: {}", test.notice()
@@ -193,7 +193,7 @@ fn subagent_tabs_isolate_alpha_beta_messages_polling_and_errors() {
     test.until("subagent jobs registered", |app| app.areas.get::<super::State>().agents.jobs().count() == 2);
 
     test.key(Key::Character("a".into()), Modifiers::ALT);
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(alpha_node))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(alpha_node))));
     assert_eq!(test.area::<super::State>().subagents.selected_of(&parent), Some("alpha"));
     assert!(view_shows(&test, "Alpha initial"));
     assert!(!view_shows(&test, "Beta initial"));
@@ -201,7 +201,7 @@ fn subagent_tabs_isolate_alpha_beta_messages_polling_and_errors() {
 
     test.send(Message::area(super::Message::SubagentDraft(parent.clone(), "alpha".into(), "draft for alpha".into())));
     test.send(Message::area(super::Message::SubagentSelect(None)));
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(beta_node))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(beta_node))));
     assert_eq!(test.area::<super::State>().subagents.selected_of(&parent), Some("beta"));
     assert!(view_shows(&test, "Beta initial"));
     assert!(!view_shows(&test, "Alpha initial"));
@@ -298,9 +298,9 @@ fn alt_a_preserves_child_selection_across_tabs_and_sessions_and_cleans_up_on_del
     test.until("two subagents", |app| app.areas.get::<super::State>().agents.jobs().count() == 2);
 
     test.key(Key::Character("a".into()), Modifiers::ALT);
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(alpha))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(alpha))));
     test.send(Message::area(super::Message::SubagentSelect(None)));
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(beta))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(beta))));
     test.send(Message::area(super::Message::SubagentSelect(Some("alpha".into()))));
     assert_eq!(test.area::<super::State>().subagents.selected_of(&p1), Some("alpha"));
 
@@ -340,7 +340,7 @@ fn a_failed_first_read_keeps_polling_and_a_closed_tab_ignores_late_results() {
 
     // The first read fails, but the job still runs, so the tab keeps polling instead of
     // calling the subagent finished.
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(alpha))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(alpha))));
     test.until("the failed read settles", |app| app.areas.get::<super::State>().subagents.parents[&parent].children["alpha"].fetch_error.is_some());
     assert!(!view_shows(&test, "alpha has finished, so OMP no longer accepts messages for it. Its conversation stays readable here."));
     test.harness.set_subagent_error("alpha", None, None);
@@ -351,7 +351,7 @@ fn a_failed_first_read_keeps_polling_and_a_closed_tab_ignores_late_results() {
     // A send result from a tab that was closed never lands on the tab reopened for the same subagent.
     let stale = test.area::<super::State>().subagents.parents[&parent].children["alpha"].generation;
     test.send(Message::area(super::Message::SubagentClose("alpha".into())));
-    test.send(Message::area(super::Message::Agents(loa_ui_panel::agents::Message::Open(alpha))));
+    test.send(Message::area(super::Message::Agents(crate::panel::agents::Message::Open(alpha))));
     test.until("the reopened tab loads", |app| app.areas.get::<super::State>().subagents.parents[&parent].children["alpha"].dom.is_some());
     test.send(Message::area(super::Message::SubagentMessageSent {
         parent: parent.clone(),

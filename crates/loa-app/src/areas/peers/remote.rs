@@ -9,20 +9,20 @@ use loa_bus::{Event, Policy};
 use loa_core::{Dom, NodeId, Op, attr};
 use loa_trust::Action;
 use loa_p2p::RemoteView;
-use loa_ui_session::transcript as chat;
-use loa_ui_session::decisions as cards;
-use loa_ui_kit::icons::tinted;
-use loa_ui_kit::style::{self, ButtonKind, Tone};
-use loa_ui_kit::widgets::{icon_button, label, text_button};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
-use loa_view::session::{decisions, transcript};
-use loa_view::settings::peers::Intent;
-use loa_view::theme::Icon;
+use crate::session::transcript as chat;
+use crate::session::decisions as cards;
+use crate::kit::icons::tinted;
+use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::widgets::{icon_button, label, text_button};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
+use crate::view::session::{decisions, transcript};
+use crate::view::settings::peers::Intent;
+use crate::view::theme::Icon;
 use loa_contracts::session::SessionSummary;
 
 use super::{Message, State};
 use crate::area::{perform, Area, Ctx};
-use loa_runtime::session::{Feed, WriterFeed};
+use crate::runtime::session::{Feed, WriterFeed};
 use crate::watch::{PtrKey, watch};
 
 /// Patches the mirror's feed may hold before it resubscribes.
@@ -167,7 +167,7 @@ impl Remote {
             container(transcript).height(Fill),
             container(container(footer).width(Fill).max_width(width(LayoutRole::ComposerWidth)))
                 .center_x(Fill)
-                .padding(loa_ui_kit::theme::pad_x(SpaceRole::Xl).top(sp(SpaceRole::S)).bottom(sp(SpaceRole::L))),
+                .padding(crate::kit::theme::pad_x(SpaceRole::Xl).top(sp(SpaceRole::S)).bottom(sp(SpaceRole::L))),
         ]
         .into()
     }

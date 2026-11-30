@@ -1,8 +1,8 @@
 //! The typed config schema. Defaults live in serde attributes; the non-derivable
 //! `Default`s deserialize an empty table, so the two can't drift apart.
 
-use super::codec::UnknownKey;
-use loa_contracts::harness::{McpServerSpec, McpTransport, SessionConfig};
+use super::UnknownKey;
+use loa_contracts::harness::McpTransport;
 use loa_core::DecisionKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,16 +75,11 @@ pub struct ThemeRef(pub String);
 
 impl ThemeRef {
     pub const SYSTEM: &str = "system";
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+    pub fn as_str(&self) -> &str { &self.0 }
 }
 
 impl Default for ThemeRef {
-    fn default() -> Self {
-        Self(Self::SYSTEM.to_owned())
-    }
+    fn default() -> Self { Self(Self::SYSTEM.to_owned()) }
 }
 
 /// The UI theme plus token overrides; config names a theme, never its colors. Written as
@@ -148,9 +143,7 @@ pub struct HarnessSettings {
 }
 
 impl HarnessSettings {
-    pub fn executable(&self, harness: &str) -> Option<&Path> {
-        self.executables.get(harness).map(PathBuf::as_path)
-    }
+    pub fn executable(&self, harness: &str) -> Option<&Path> { self.executables.get(harness).map(PathBuf::as_path) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,9 +181,7 @@ pub struct UpdaterSettings {
 }
 
 impl UpdaterSettings {
-    pub fn check_interval(&self) -> Duration {
-        Duration::from_secs(self.check_interval_secs)
-    }
+    pub fn check_interval(&self) -> Duration { Duration::from_secs(self.check_interval_secs) }
 }
 
 /// Default answers for decisions nobody answers in time; a kind without one waits forever.
@@ -228,12 +219,6 @@ pub struct DecisionDefault {
 pub struct McpServer {
     pub transport: McpTransport,
     pub enabled: bool,
-}
-
-impl McpServer {
-    pub fn spec(&self, name: &str) -> McpServerSpec {
-        McpServerSpec { name: name.to_owned(), transport: self.transport.clone() }
-    }
 }
 
 /// File shape of [`McpServer`]: `command` (stdio) or `url` (HTTP), never both.
@@ -302,26 +287,10 @@ pub struct ProjectSettings {
 }
 
 impl ProjectSettings {
-    pub fn mcp_tool_enabled(&self, server: &str, tool: &str) -> bool {
-        self.disabled_mcp_tools.get(server).is_none_or(|tools| !tools.contains(tool))
-    }
+    pub fn mcp_tool_enabled(&self, server: &str, tool: &str) -> bool { self.disabled_mcp_tools.get(server).is_none_or(|tools| !tools.contains(tool)) }
 }
 
 impl Config {
     /// Settings of project `id`, or the defaults when it has none.
-    pub fn project(&self, id: &str) -> ProjectSettings {
-        self.projects.get(id).cloned().unwrap_or_default()
-    }
-
-    /// Adds enabled MCP servers, the project's disabled tools and the harness
-    /// executable override to `session`, keeping whatever the caller set.
-    pub fn apply_to_session(&self, harness: &str, session: &mut SessionConfig) {
-        session.mcp_servers.extend(self.mcp_servers.iter().filter(|(_, s)| s.enabled).map(|(name, s)| s.spec(name)));
-        if let Some(project) = session.project.as_deref().and_then(|p| self.projects.get(p)) {
-            session.disabled_tools.extend(project.disabled_tools.iter().cloned());
-        }
-        if session.executable.is_none() {
-            session.executable = self.harness.executable(harness).map(Path::to_path_buf);
-        }
-    }
+    pub fn project(&self, id: &str) -> ProjectSettings { self.projects.get(id).cloned().unwrap_or_default() }
 }

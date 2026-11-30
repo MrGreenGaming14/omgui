@@ -1,7 +1,7 @@
 use super::*;
 use crate::{app::Message as AppMessage, testing::{FakeHarness, TestApp}};
-use loa_ui_kit::widgets::Msg;
-use loa_ui_settings::workflows::Local;
+use crate::kit::widgets::Msg;
+use crate::settings::workflows::Local;
 
 fn app(harness: &'static str) -> TestApp {
     let mut test = TestApp::with(FakeHarness::new(harness));
@@ -34,8 +34,8 @@ fn sent(app: &crate::app::App, text: &str) -> bool {
     app.ctx.runtime.sessions().active().is_some_and(|session| !session.is_busy() && session.dom().iter().any(|node| node.text == text))
 }
 fn open(test: &mut TestApp, id: &str) {
-    use loa_ui_shell as shell;
-    let nav = loa_view::shell::SidebarIntent::OpenSession(id.to_owned());
+    use crate::shell as shell;
+    let nav = crate::view::shell::SidebarIntent::OpenSession(id.to_owned());
     test.send(AppMessage::Shell(shell::Message::Sidebar(shell::sidebar::Message::Emit(nav))));
 }
 
@@ -54,7 +54,7 @@ fn loads_and_edits_handwritten_rules() {
 #[test]
 fn creates_structured_workflow_and_reopens_the_same_fields() {
     use iced::widget::text_editor::{Action, Edit};
-    use loa_view::settings::workflows::{ManagedFields, RoutingNote, RuleBlock, Rules};
+    use crate::view::settings::workflows::{ManagedFields, RoutingNote, RuleBlock, Rules};
 
     let mut test = app("omp");
     let path = test.dir.path().join("omp/RULES.md");
@@ -167,7 +167,7 @@ fn saving_disables_editor_actions_until_the_file_is_reloaded() {
     local(&mut test, Local::Description("Original draft.".into()));
     let save = test.app.update(AppMessage::area(Message::Screen(Msg::Local(Local::Save))));
     let view = test.area::<State>().view_screen(&test.app.ctx).unwrap();
-    assert!(loa_ui_kit::testkit::click_label(view, "Saving workflow…").is_empty());
+    assert!(crate::kit::testkit::click_label(view, "Saving workflow…").is_empty());
     local(&mut test, Local::Description("Late edit.".into()));
     let view::Rules::Managed { fields, .. } = test.area::<State>().screen.draft().workflow.rules else { panic!("not managed") };
     assert_eq!(fields.description, "Original draft.");
@@ -185,7 +185,7 @@ fn stale_save_does_not_overwrite_external_changes() {
     std::fs::write(&path, "outside edit\n").unwrap();
     local(&mut test, Local::Save);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "outside edit\n");
-    assert!(!loa_ui_kit::testkit::click_label(test.area::<State>().screen.view(), "Reload").is_empty());
+    assert!(!crate::kit::testkit::click_label(test.area::<State>().screen.view(), "Reload").is_empty());
     assert_eq!(test.area::<State>().workflows.len(), 2);
 }
 
@@ -264,7 +264,7 @@ fn failed_role_switch_releases_the_held_prompt() {
 fn prompt_sent_while_an_idle_session_switches_waits_for_the_switch() {
     let mut test = role_app(DEEP, true);
     test.session("hello");
-    let switch = test.app.command(&loa_ui_shell::palette::CommandId::new("sessions.role.DEEP"));
+    let switch = test.app.command(&crate::shell::palette::CommandId::new("sessions.role.DEEP"));
     test.prompt("during");
     assert!(!test.harness.seen().prompts.iter().any(|prompt| prompt.contains("during")), "sent before the switch ended");
     assert!(test.app.ctx.composer.is_busy());

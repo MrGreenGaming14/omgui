@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use loa_ui_kit::widgets::Msg;
-use loa_ui_settings::agents::Local;
+use crate::kit::widgets::Msg;
+use crate::settings::agents::Local;
 
 use super::*;
 use crate::app::Message as AppMessage;

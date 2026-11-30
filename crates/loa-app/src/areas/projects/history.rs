@@ -8,7 +8,7 @@ use iced::Task;
 use loa_core::{Draft, NodeId, attr};
 use loa_harness::omp::{HARNESS, native::{self, ProjectSession, X_SESSION_FILE, delete_project_session, project_history, project_session}};
 use loa_session::Error;
-use loa_view::settings::projects::{OmpHistory, OmpHistoryRow};
+use crate::view::settings::projects::{OmpHistory, OmpHistoryRow};
 
 use super::{Message, State};
 use crate::area::{Area, Ctx, Request};
@@ -120,7 +120,7 @@ impl State {
             }
             tokio::task::spawn_blocking(move || {
                 let cwd = loa_util::fs::canonicalize(&folder).map_err(|error| error.to_string())?;
-                let id = loa_runtime::session::new_session_id();
+                let id = crate::runtime::session::new_session_id();
                 library.import_staged(&id, &owner, &project, |staged, target, sink| {
                     let name = "terminal-history.jsonl";
                     let copy = staged.join(name);

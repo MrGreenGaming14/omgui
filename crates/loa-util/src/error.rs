@@ -1,5 +1,4 @@
-//! The workspace's one error type: a code plus a human message. Detail that used to live in
-//! per-crate error variants (paths, offsets, sequence numbers) goes in `msg`.
+//! The workspace's one error type: a code to branch on plus a human message carrying the detail.
 
 use std::fmt;
 
@@ -101,8 +100,7 @@ impl From<tokio::task::JoinError> for Error {
     }
 }
 
-/// Adds a prefix naming what was being done: `.context("opening journal")?` gives
-/// `"opening journal: <msg>"` and keeps the code.
+/// `.context("opening journal")?` gives `"opening journal: <msg>"` and keeps the code.
 pub trait Context<T> {
     fn context(self, what: impl fmt::Display) -> Result<T>;
     fn with_context<D: fmt::Display>(self, what: impl FnOnce() -> D) -> Result<T>;

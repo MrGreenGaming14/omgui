@@ -11,11 +11,11 @@ use loa_bus::SessionId;
 use loa_contracts::harness::{HostToolRouter, Prompt, SessionConfig};
 use loa_contracts::session::SessionSummary;
 use loa_core::{Dom, Op, Patch, TurnStatus, attr};
-use loa_runtime::lifecycle::{ACCESS, ACCESS_DEFAULT, Command, Completion, Effect, RuntimeEvent, Transition, session_cwd};
-use loa_runtime::session::{Feed, Session, SessionEvent, Sessions, dom_turns};
-use loa_ui_session::composer;
-use loa_ui_session::transcript as chat;
-use loa_view::session::composer::AccessOption;
+use crate::runtime::lifecycle::{ACCESS, ACCESS_DEFAULT, Command, Completion, Effect, RuntimeEvent, Transition, session_cwd};
+use crate::runtime::session::{Feed, Session, SessionEvent, Sessions, dom_turns};
+use crate::session::composer;
+use crate::session::transcript as chat;
+use crate::view::session::composer::AccessOption;
 
 use super::Message as AppMessage;
 use crate::area::{Ctx, Target};
@@ -71,7 +71,7 @@ fn perform(effect: Effect) -> Task<AppMessage> {
 impl SessionController {
     pub fn new(theme: &Theme) -> Self {
         let mut chat = chat::State::new(theme);
-        chat.set_bottom_inset(loa_ui_kit::theme::width(loa_ui_kit::theme::LayoutRole::ComposerInset));
+        chat.set_bottom_inset(crate::kit::theme::width(crate::kit::theme::LayoutRole::ComposerInset));
         Self { chat, detached_transcripts: HashMap::new(), after: Vec::new(), shown: None, drafts: HashMap::new(), carried: None }
     }
 

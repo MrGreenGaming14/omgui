@@ -1,9 +1,9 @@
 //! The client methods agents call: `fs/*` and `terminal/*`, confined to the session cwd.
 
-use super::wire::{CreateTerminalRequest, ReadTextFileRequest, TerminalRef, WriteTextFileRequest};
 use crate::kit::RpcError;
 use crate::kit::proc::TailBuffer;
 use loa_util::LockExt;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
@@ -19,6 +19,43 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL: i64 = -32603;
 const RESOURCE_NOT_FOUND: i64 = -32002;
+
+#[derive(Deserialize)]
+struct ReadRequest {
+    path: String,
+    /// 1-based first line.
+    line: Option<u32>,
+    /// Number of lines.
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct WriteRequest {
+    path: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateRequest {
+    command: String,
+    args: Option<Vec<String>>,
+    env: Option<Vec<EnvVariable>>,
+    cwd: Option<String>,
+    output_byte_limit: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct EnvVariable {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalRef {
+    terminal_id: String,
+}
 
 fn fail(code: i64, message: impl Into<String>) -> RpcError {
     RpcError::Command { command: "request".into(), message: message.into(), code: Some(code.to_string()) }
@@ -68,13 +105,14 @@ impl Host {
         &self.root
     }
 
-    /// `path` (absolute, or relative to the root) inside the root; `..`, and
-    /// symlinks that lead out, are refused.
+    /// `path` (absolute, or relative to the root) inside the root; `..`, and symlinks that lead out, are refused.
     pub fn resolve(&self, path: &str) -> io::Result<PathBuf> {
         let path = Path::new(path);
         let rel = match path.strip_prefix(&self.root) {
             Ok(rel) => rel,
-            Err(_) if path.is_absolute() => return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is outside the session directory", path.display()))),
+            Err(_) if path.is_absolute() => {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is outside the session directory", path.display())));
+            }
             Err(_) => path,
         };
         loa_util::fs::confine(&self.root, rel)
@@ -84,15 +122,15 @@ impl Host {
     pub async fn serve(&self, method: &str, request: Json) -> Result<Json, RpcError> {
         match method {
             "fs/read_text_file" => {
-                let request: ReadTextFileRequest = params(request)?;
-                let text = tokio::fs::read_to_string(self.resolve(&request.path).map_err(|e| io_error(&request.path, &e))?).await;
-                let text = text.map_err(|e| io_error(&request.path, &e))?;
+                let request: ReadRequest = params(request)?;
+                let path = self.resolve(&request.path).map_err(|e| io_error(&request.path, &e))?;
+                let text = tokio::fs::read_to_string(path).await.map_err(|e| io_error(&request.path, &e))?;
                 let skip = request.line.map_or(0, |line| line.saturating_sub(1) as usize);
                 let take = request.limit.map_or(usize::MAX, |limit| limit as usize);
                 Ok(json!({ "content": text.split_inclusive('\n').skip(skip).take(take).collect::<String>() }))
             }
             "fs/write_text_file" => {
-                let request: WriteTextFileRequest = params(request)?;
+                let request: WriteRequest = params(request)?;
                 let path = self.resolve(&request.path).map_err(|e| io_error(&request.path, &e))?;
                 if let Some(parent) = path.parent() {
                     tokio::fs::create_dir_all(parent).await.map_err(|e| io_error(&request.path, &e))?;
@@ -124,7 +162,7 @@ impl Host {
         }
     }
 
-    fn create(&self, request: CreateTerminalRequest) -> Result<Json, RpcError> {
+    fn create(&self, request: CreateRequest) -> Result<Json, RpcError> {
         let cwd = match &request.cwd {
             Some(cwd) => self.resolve(cwd).map_err(|e| io_error(cwd, &e))?,
             None => self.root.clone(),
@@ -149,7 +187,7 @@ impl Host {
             (child, stdout, stderr)
         };
         #[cfg(not(windows))]
-        let (mut child, stdout, stderr) = {
+        let (child, stdout, stderr) = {
             let mut child = command.spawn().map_err(start_failed)?;
             let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
             (child, stdout, stderr)
@@ -160,8 +198,7 @@ impl Host {
         let (exit_tx, exit) = watch::channel(None);
         let (kill, killed) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            // Windows: the job's own wait would also wait for background
-            // helpers, so wait for the command itself and end the job after.
+            // Windows: the job's own wait would also wait for background helpers, so wait for the command itself and end the job after.
             #[cfg(windows)]
             let status = {
                 let status = tokio::select! {
@@ -172,21 +209,15 @@ impl Host {
                     }
                 };
                 drop(child);
-                status
+                status.ok()
             };
             #[cfg(not(windows))]
-            let status = tokio::select! {
-                status = child.wait() => status,
-                _ = killed => {
-                    let _ = child.start_kill();
-                    child.wait().await
-                }
-            };
+            let status = crate::kit::proc::reap(child, Some(killed)).await;
             // Publish the exit only once all output is in.
             for reader in readers.into_iter().flatten() {
                 let _ = reader.await;
             }
-            exit_tx.send_replace(Some(status.map_or_else(|_| json!({ "exitCode": null, "signal": null }), exit_json)));
+            exit_tx.send_replace(Some(status.map_or_else(|| json!({ "exitCode": null, "signal": null }), exit_json)));
         });
         let id = format!("term-{}", self.next.fetch_add(1, Ordering::Relaxed));
         self.terminals.locked().insert(id.clone(), Arc::new(Terminal { output, exit, kill: Mutex::new(Some(kill)) }));
@@ -215,15 +246,10 @@ fn pump(mut from: impl AsyncRead + Unpin + Send + 'static, into: &Arc<Mutex<Tail
 
 fn exit_json(status: std::process::ExitStatus) -> Json {
     #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(|signal| match signal {
-        1 => "SIGHUP".to_owned(),
-        2 => "SIGINT".to_owned(),
-        6 => "SIGABRT".to_owned(),
-        9 => "SIGKILL".to_owned(),
-        11 => "SIGSEGV".to_owned(),
-        13 => "SIGPIPE".to_owned(),
-        15 => "SIGTERM".to_owned(),
-        other => format!("SIG{other}"),
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(|signal| {
+        const NAMES: [(i32, &str); 7] = [(1, "HUP"), (2, "INT"), (6, "ABRT"), (9, "KILL"), (11, "SEGV"), (13, "PIPE"), (15, "TERM")];
+        let name = NAMES.iter().find(|(n, _)| *n == signal).map_or_else(|| signal.to_string(), |(_, name)| (*name).to_owned());
+        format!("SIG{name}")
     });
     #[cfg(not(unix))]
     let signal: Option<String> = None;

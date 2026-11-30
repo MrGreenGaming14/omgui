@@ -24,15 +24,15 @@ use loa_core::{Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionM
 use loa_session::hooks::TurnHooks;
 use loa_session::plan::{self as plan_mode, PlanGate};
 use loa_settings::models::login::UrlOpener;
-use loa_ui_panel::{agents, session_tree};
-use loa_ui_session::transcript as chat;
-use loa_view::session::composer::{Command, ModelOption};
-use loa_view::session::transcript;
-use loa_view::panel::{AgentsIntent, SessionTreeIntent};
+use crate::panel::{agents, session_tree};
+use crate::session::transcript as chat;
+use crate::view::session::composer::{Command, ModelOption};
+use crate::view::session::transcript;
+use crate::view::panel::{AgentsIntent, SessionTreeIntent};
 use loa_contracts::session::SessionSummary;
 
 use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Listed, PanelTab, Request, Target, perform};
-use loa_runtime::session::{Session, SessionEvent};
+use crate::runtime::session::{Session, SessionEvent};
 pub use plan::{Held, PlanNext};
 
 /// Model or omp role of the app's small-model calls: compaction summaries and advisor notes.

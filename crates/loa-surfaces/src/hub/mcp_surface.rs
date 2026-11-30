@@ -1,27 +1,23 @@
-//! A surface a third party MCP server declares, viewed through its own
-//! `surface_*` tools.
-//!
-//! The frame and input stream (`omp/surface/1`) is not reachable through MCP
-//! alone, so the picture comes from `surface_screenshot` (taken when a viewer
-//! subscribes, after each input and twice a second while watched) and input
-//! goes out as `surface_click`, `surface_type` and `surface_scroll` calls.
-//! Mouse moves, drags and keys other than Enter have no tool and are not
-//! sent. Document surfaces are read once with `resources/read`.
+//! A surface a third party MCP server declares, driven through its own `surface_*` tools: pictures from
+//! `surface_screenshot` (on subscribe, after input, twice a second while watched), input as click, type and
+//! scroll calls (moves, drags and keys other than Enter have no tool), documents read once with `resources/read`.
 
 use crate::feed::FrameFeed;
 use crate::hub::tools::{CLICK, SCREENSHOT, SCROLL, TYPE};
+use crate::mode_error;
 use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
 use loa_contracts::surface::{
-    Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceError, SurfaceInfo,
-    SurfaceMode,
+    Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
 };
 use loa_contracts::tools::{OutputBlock, ToolOutput};
-use loa_mcp::model::ResourceContents;
-use loa_mcp::{AllowAll, Manager};
+use loa_mcp::Manager;
+use loa_mcp::model::{Resource, ResourceContents};
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::time::now_us;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,8 +25,37 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
+/// `_meta` key of the surface fields on a resource.
+pub(crate) const META_KEY: &str = "omp/surface";
+
 /// Time between screenshots while a viewer watches.
 const POLL: Duration = Duration::from_millis(500);
+
+#[derive(Deserialize)]
+struct SurfaceMeta {
+    width: u32,
+    height: u32,
+    mode: String,
+}
+
+/// What a declared resource says about itself; without valid `_meta["omp/surface"]` it is a pixel surface
+/// (a document when it has a MIME type) of unknown size.
+pub(crate) fn declared_info(uri: SurfaceUri, resource: &Resource) -> SurfaceInfo {
+    let value = serde_json::to_value(resource).unwrap_or_default();
+    let meta = value.get("_meta").and_then(|m| m.get(META_KEY)).and_then(|m| SurfaceMeta::deserialize(m).ok());
+    let mime = resource.mime_type.clone();
+    match meta.and_then(|m| Some((SurfaceMode::parse(&m.mode)?, m))) {
+        Some((mode, m)) => SurfaceInfo { uri, name: resource.name.clone(), width: m.width, height: m.height, mode, mime },
+        None => SurfaceInfo {
+            uri,
+            name: resource.title.clone().unwrap_or_else(|| resource.name.clone()),
+            width: 0,
+            height: 0,
+            mode: if mime.is_some() { SurfaceMode::Document } else { SurfaceMode::Pixel },
+            mime,
+        },
+    }
+}
 
 struct Shared {
     manager: Manager,
@@ -40,17 +65,17 @@ struct Shared {
     /// Highest input whose tool call returned.
     input_done: AtomicU64,
     wake: Notify,
-    /// Left button press waiting for its release to become a click.
+    /// Button press waiting for its release to become a click.
     press: Mutex<Option<MouseButton>>,
 }
 
 impl Shared {
-    async fn call(&self, tool: &str, arguments: Value) -> loa_contracts::surface::Result<ToolOutput> {
+    async fn call(&self, tool: &str, arguments: Value) -> Result<ToolOutput> {
         let arguments = if let Value::Object(map) = arguments { Some(map) } else { None };
-        let result = self.manager.call_tool(&self.server, tool, arguments, &AllowAll).await;
-        let output = loa_mcp::toolkit::to_output(result.map_err(|e| SurfaceError::Backend(e.to_string()))?);
+        let result = self.manager.call_tool(&self.server, tool, arguments, &loa_mcp::allow_all).await?;
+        let output = loa_mcp::to_output(result);
         if output.is_error {
-            return Err(SurfaceError::Backend(format!("{tool} on {}: {}", self.server, output.joined_text())));
+            return fail(Errc::Rejected, format!("{tool} on {}: {}", self.server, output.joined_text()));
         }
         Ok(output)
     }
@@ -59,43 +84,29 @@ impl Shared {
         self.info.locked().uri.as_str().to_owned()
     }
 
-    async fn screenshot(&self) -> loa_contracts::surface::Result<Bytes> {
+    async fn screenshot(&self) -> Result<Bytes> {
         let output = self.call(SCREENSHOT, json!({ "uri": self.uri() })).await?;
         let image = output.blocks.into_iter().find_map(|b| if let OutputBlock::Image { data, .. } = b { Some(data) } else { None });
-        image.ok_or_else(|| SurfaceError::Backend(format!("{SCREENSHOT} returned no image")))
+        image.ok_or_else(|| Error::new(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
     }
 
     /// Takes a screenshot and publishes it as a PNG keyframe.
-    async fn publish(&self) -> loa_contracts::surface::Result<()> {
+    async fn publish(&self) -> Result<()> {
         let input_seq = self.input_done.load(Ordering::Acquire);
         let png = self.screenshot().await?;
-        let (width, height) = png_size(&png).ok_or_else(|| SurfaceError::Backend(format!("{SCREENSHOT} isn't a PNG")))?;
+        let (width, height) = png_size(&png).ok_or_else(|| Error::new(Errc::Protocol, format!("{SCREENSHOT} isn't a PNG")))?;
         {
             let mut info = self.info.locked();
             (info.width, info.height) = (width, height);
         }
-        self.feed.publish(Frame {
-            seq: 0,
-            captured_us: now_us(),
-            input_seq,
-            width,
-            height,
-            region: Rect { x: 0, y: 0, width, height },
-            encoding: Encoding::Png,
-            keyframe: true,
-            data: png,
-        });
+        let region = Rect { x: 0, y: 0, width, height };
+        let frame = Frame { seq: 0, captured_us: now_us(), input_seq, width, height, region, encoding: Encoding::Png, keyframe: true, data: png };
+        self.feed.publish(frame);
         Ok(())
     }
 
-    async fn input(&self, event: &InputEvent) -> loa_contracts::surface::Result<()> {
+    async fn input(&self, event: &InputEvent) -> Result<()> {
         let uri = self.uri();
-        let button_name = |button: MouseButton| match button {
-            MouseButton::Left => Ok("left"),
-            MouseButton::Middle => Ok("middle"),
-            MouseButton::Right => Ok("right"),
-            MouseButton::Back | MouseButton::Forward => Err(SurfaceError::Backend(format!("{CLICK} takes left, middle and right clicks"))),
-        };
         let modifier_names = |m: &Modifiers| {
             let all = [(m.shift, "shift"), (m.ctrl, "ctrl"), (m.alt, "alt"), (m.meta, "meta")];
             all.into_iter().filter_map(|(on, name)| on.then_some(name)).collect::<Vec<_>>()
@@ -106,12 +117,16 @@ impl Shared {
                 return Ok(());
             }
             Input::MouseButton { x, y, button, pressed: false, modifiers } => {
-                let pressed = self.press.locked().take();
-                if pressed != Some(*button) {
+                if self.press.locked().take() != Some(*button) {
                     return Ok(());
                 }
-                let args = json!({ "uri": uri, "x": x, "y": y, "button": button_name(*button)?, "modifiers": modifier_names(modifiers) });
-                self.call(CLICK, args).await?;
+                let name = match button {
+                    MouseButton::Left => "left",
+                    MouseButton::Middle => "middle",
+                    MouseButton::Right => "right",
+                    MouseButton::Back | MouseButton::Forward => return fail(Errc::Unsupported, format!("{CLICK} takes left, middle and right clicks")),
+                };
+                self.call(CLICK, json!({ "uri": uri, "x": x, "y": y, "button": name, "modifiers": modifier_names(modifiers) })).await?;
             }
             Input::Scroll { x, y, dx, dy, .. } => {
                 self.call(SCROLL, json!({ "uri": uri, "x": x, "y": y, "dx": dx, "dy": dy })).await?;
@@ -131,7 +146,7 @@ impl Shared {
 }
 
 /// A declared surface of a third party MCP server.
-pub struct McpSurface {
+pub(crate) struct McpSurface {
     shared: Arc<Shared>,
     poll: Option<JoinHandle<()>>,
 }
@@ -146,7 +161,7 @@ impl Drop for McpSurface {
 
 impl McpSurface {
     /// `info` as the server declared it; `server` is its name in `manager`.
-    pub fn new(manager: Manager, server: String, info: SurfaceInfo) -> Self {
+    pub(crate) fn new(manager: Manager, server: String, info: SurfaceInfo) -> Self {
         let pixel = info.mode == SurfaceMode::Pixel;
         let shared = Arc::new(Shared {
             manager,
@@ -162,17 +177,16 @@ impl McpSurface {
     }
 
     /// The surface's info, or a mode error unless it is in `mode`.
-    fn in_mode(&self, mode: SurfaceMode) -> loa_contracts::surface::Result<SurfaceInfo> {
+    fn in_mode(&self, mode: SurfaceMode) -> Result<SurfaceInfo> {
         let info = self.info();
         if info.mode != mode {
-            return Err(SurfaceError::Mode { uri: info.uri, mode: info.mode });
+            return Err(mode_error(&info.uri, info.mode));
         }
         Ok(info)
     }
 }
 
-/// Publishes screenshots while someone watches: right away when woken, else
-/// every [`POLL`].
+/// Publishes screenshots while someone watches: right away when woken, else every [`POLL`].
 async fn poll(shared: std::sync::Weak<Shared>) {
     loop {
         let Some(strong) = shared.upgrade() else { return };
@@ -181,8 +195,7 @@ async fn poll(shared: std::sync::Weak<Shared>) {
         {
             tracing::debug!(%error, server = strong.server, "mcp surface screenshot");
         }
-        let woken = async { strong.wake.notified().await };
-        let _ = tokio::time::timeout(POLL, woken).await;
+        let _ = tokio::time::timeout(POLL, strong.wake.notified()).await;
     }
 }
 
@@ -192,44 +205,41 @@ impl Surface for McpSurface {
         self.shared.info.locked().clone()
     }
 
-    fn frames(&self) -> loa_contracts::surface::Result<broadcast::Receiver<Arc<Frame>>> {
+    fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
         self.in_mode(SurfaceMode::Pixel)?;
         let receiver = self.shared.feed.subscribe();
         self.shared.wake.notify_one();
         Ok(receiver)
     }
 
-    async fn request_keyframe(&self) -> loa_contracts::surface::Result<()> {
+    async fn request_keyframe(&self) -> Result<()> {
         self.shared.wake.notify_one();
         Ok(())
     }
 
-    async fn input(&self, event: InputEvent) -> loa_contracts::surface::Result<()> {
+    async fn input(&self, event: InputEvent) -> Result<()> {
         self.in_mode(SurfaceMode::Pixel)?;
         self.shared.input(&event).await
     }
 
-    async fn document(&self) -> loa_contracts::surface::Result<Document> {
+    async fn document(&self) -> Result<Document> {
         use base64::Engine;
         let info = self.in_mode(SurfaceMode::Document)?;
-        let read = self.shared.manager.read_resource(&self.shared.server, info.uri.as_str()).await;
-        let contents = read.map_err(|e| SurfaceError::Backend(e.to_string()))?;
-        let (mime, data) = contents
-            .into_iter()
-            .find_map(|c| match c {
-                ResourceContents::BlobResourceContents { blob, mime_type, .. } => {
-                    let data = base64::engine::general_purpose::STANDARD.decode(blob).ok()?;
-                    Some((mime_type, Bytes::from(data)))
-                }
-                ResourceContents::TextResourceContents { text, mime_type, .. } => Some((mime_type, Bytes::from(text))),
-                _ => None,
-            })
-            .ok_or_else(|| SurfaceError::Backend(format!("{} has no contents", info.uri)))?;
+        let contents = self.shared.manager.read_resource(&self.shared.server, info.uri.as_str()).await?;
+        let found = contents.into_iter().find_map(|c| match c {
+            ResourceContents::BlobResourceContents { blob, mime_type, .. } => {
+                let data = base64::engine::general_purpose::STANDARD.decode(blob).ok()?;
+                Some((mime_type, Bytes::from(data)))
+            }
+            ResourceContents::TextResourceContents { text, mime_type, .. } => Some((mime_type, Bytes::from(text))),
+            _ => None,
+        });
+        let (mime, data) = found.ok_or_else(|| Error::new(Errc::Protocol, format!("{} has no contents", info.uri)))?;
         let mime = mime.or(info.mime).unwrap_or_else(|| "application/octet-stream".to_owned());
         Ok(Document { name: info.name, mime, data })
     }
 
-    async fn screenshot(&self) -> loa_contracts::surface::Result<Bytes> {
+    async fn screenshot(&self) -> Result<Bytes> {
         self.shared.screenshot().await
     }
 }

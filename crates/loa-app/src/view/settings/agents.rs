@@ -1,109 +1,97 @@
-//! omp agent definitions as [`loa_view::settings::agents`] views, and the form's fields back
-//! onto a definition.
+//! The agents screen: the omp agent definitions found on disk and the form that builds one, mirrored
+//! from the agent definition domain. The app checks a form's fields; the screen shows the
+//! [`FieldError`]s it reports next to their fields.
 
-use loa_settings::models::agents::{AgentDefinition, AgentFile, AgentSource, FieldError, ModelSpec};
-use loa_settings::models::error::Result;
-use loa_view::settings::agents as view;
+use std::path::PathBuf;
 
-fn model_to_view(model: ModelSpec) -> view::ModelSpec {
-    match model {
-        ModelSpec::One(m) => view::ModelSpec::One(m),
-        ModelSpec::Chain(c) => view::ModelSpec::Chain(c),
+/// Where an agent file was found: the user agents folder or the project's `.omp/agents`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AgentSource {
+    User,
+    Project,
+}
+
+/// The `model` key: one model or role alias, or a fallback chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelSpec {
+    One(String),
+    Chain(Vec<String>),
+}
+
+impl ModelSpec {
+    /// Every model entry in order.
+    pub fn entries(&self) -> &[String] {
+        match self {
+            Self::One(m) => std::slice::from_ref(m),
+            Self::Chain(c) => c,
+        }
     }
 }
 
-fn model_from_view(model: view::ModelSpec) -> ModelSpec {
-    match model {
-        view::ModelSpec::One(m) => ModelSpec::One(m),
-        view::ModelSpec::Chain(c) => ModelSpec::Chain(c),
-    }
+/// The parts of a definition the form edits. `None` leaves the key out, so omp's default applies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentFields {
+    pub name: String,
+    pub description: String,
+    pub model: Option<ModelSpec>,
+    pub thinking_level: Option<String>,
+    pub tools: Option<Vec<String>>,
+    pub spawns: Option<Vec<String>>,
+    /// The agent's system prompt.
+    pub body: String,
 }
 
-/// The parts of `def` the form edits.
-pub fn fields_to_view(def: &AgentDefinition) -> view::AgentFields {
-    view::AgentFields {
-        name: def.name().to_owned(),
-        description: def.description().to_owned(),
-        model: def.model().map(model_to_view),
-        thinking_level: def.thinking_level().map(str::to_owned),
-        tools: def.tools(),
-        spawns: def.spawns(),
-        body: def.body().to_owned(),
-    }
+/// An agent file on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentEntry {
+    pub path: PathBuf,
+    pub source: AgentSource,
+    pub enabled: bool,
+    pub fields: AgentFields,
 }
 
-/// `base` with the form's `fields`. Only the keys that differ are rewritten, so an unedited
-/// definition keeps its text.
-pub fn fields_from_view(base: &AgentDefinition, fields: view::AgentFields) -> Result<AgentDefinition> {
-    let before = fields_to_view(base);
-    let mut def = base.clone();
-    if fields.name != before.name {
-        def.set_name(&fields.name)?;
-    }
-    if fields.description != before.description {
-        def.set_description(&fields.description)?;
-    }
-    if fields.model != before.model {
-        def.set_model(fields.model.map(model_from_view))?;
-    }
-    if fields.thinking_level != before.thinking_level {
-        def.set_thinking_level(fields.thinking_level.as_deref())?;
-    }
-    if fields.tools != before.tools {
-        def.set_tools(fields.tools)?;
-    }
-    if fields.spawns != before.spawns {
-        def.set_spawns(fields.spawns)?;
-    }
-    if fields.body != before.body {
-        def.set_body(fields.body);
-    }
-    Ok(def)
+/// What the form offers: models and role aliases, thinking levels and tools.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// `provider/model` ids and role aliases such as `@slow`.
+    pub models: Vec<String>,
+    pub thinking_levels: Vec<String>,
+    pub tools: Vec<String>,
+    /// Where the tool list comes from when it isn't omp's own.
+    pub tools_note: Option<String>,
 }
 
-pub fn entry_to_view(file: &AgentFile) -> view::AgentEntry {
-    let source = match file.source {
-        AgentSource::User => view::AgentSource::User,
-        AgentSource::Project => view::AgentSource::Project,
-    };
-    view::AgentEntry { path: file.path.clone(), source, enabled: file.enabled, fields: fields_to_view(&file.definition) }
+/// A problem with one field (`"form"` for the form as a whole).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: &'static str,
+    pub message: String,
 }
 
-pub fn field_error_to_view(error: FieldError) -> view::FieldError {
-    view::FieldError { field: error.field, message: error.message }
+/// The form as the app writes it: the edited fields, the listed file they started from (whose keys
+/// the form has no field for are kept) and the file being edited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub fields: AgentFields,
+    /// The file the form was filled from (edited or copied); `None` for a blank agent.
+    pub base: Option<PathBuf>,
+    /// The file the form edits; `None` for a new agent or a copy.
+    pub editing: Option<PathBuf>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use loa_settings::models::agents::parse;
-
-    const PLAN: &str = "---\nname: plan\n# why: planning only\ndescription: \"Software architect: plans\"\nmodel:\n  - \"@slow\"\n  - anthropic/claude-opus-5-5\nthinkingLevel: high\nspawns:\n  - explore\ntools: [read, grep]\noutput:\n  properties:\n    plan:\n      type: string\n---\nPlan first.\n";
-
-    #[test]
-    fn agent_fields_round_trip() {
-        let def = parse(PLAN).unwrap();
-        let fields = fields_to_view(&def);
-        assert_eq!(fields.model, Some(view::ModelSpec::Chain(vec!["@slow".into(), "anthropic/claude-opus-5-5".into()])));
-        assert_eq!(fields.tools, Some(vec!["read".into(), "grep".into()]));
-        // Unedited fields leave the file byte identical.
-        assert_eq!(fields_from_view(&def, fields.clone()).unwrap().to_text(), PLAN);
-
-        let edited = view::AgentFields {
-            name: "plan-copy".into(),
-            description: "Plans".into(),
-            model: Some(view::ModelSpec::One("@default".into())),
-            thinking_level: None,
-            tools: Some(vec!["read".into(), "bash".into()]),
-            spawns: None,
-            body: "New body\n".into(),
-        };
-        let back = fields_from_view(&def, edited.clone()).unwrap();
-        assert_eq!(fields_to_view(&back), edited);
-        let text = back.to_text();
-        assert!(text.contains("# why: planning only") && text.contains("output:\n  properties:\n"), "unknown keys and comments survive: {text}");
-
-        let blank = AgentDefinition::new("", "").unwrap();
-        assert_eq!(fields_to_view(&fields_from_view(&blank, view::AgentFields::default()).unwrap()), view::AgentFields::default());
-    }
+/// What the app does for the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Check the draft and answer with its errors; sent by edits once Save showed errors.
+    Check(Draft),
+    /// Check the draft and, when it has no errors, write it: back to the file it edits or to a new
+    /// file in the user agents folder. Answer with the errors either way.
+    Save(Draft),
+    /// The user confirmed replacing the agent file at the path with the draft.
+    Replace(Draft, PathBuf),
+    /// Enable or disable the agent file at the path (the opposite of its state now).
+    Toggle(PathBuf),
+    /// The user confirmed deleting the agent file at the path.
+    Delete(PathBuf),
+    Close,
 }

@@ -9,7 +9,7 @@ use loa_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use loa_harness::omp::validate::OmpSettingsValidator;
 use loa_settings::models::keys::ProcessEnvironment;
 use loa_models::service::{FilesSource, OMP, Parts};
-use loa_runtime::harnesses::Harnesses;
+use crate::runtime::harnesses::Harnesses;
 
 /// The model screens' backend parts: omp started from `launch` (one RPC
 /// process, owned by omp's account), omp's active agent directory,

@@ -11,14 +11,14 @@ use loa_bus::SessionId;
 use loa_core::{NodeId, PatchSink, TurnStatus, attr};
 use loa_contracts::surface::SurfaceUri;
 use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, SurfaceTools, dom};
-use loa_ui_surface::{Options, Panel, panel};
-use loa_view::surface::{Capture, Intent};
+use crate::surface::{Options, Panel, panel};
+use crate::view::surface::{Capture, Intent};
 
 use crate::adapters::surface::{DocsRenderer, decoders};
-use crate::view::surface::{available, browser_status, capture_from_view, capture_status};
+use crate::projection::surface::{available, browser_status, capture_from_view, capture_status};
 use crate::area::{perform, Area, AreaCommand, AreaMessage, Ctx, HostToolSet, PanelTab, Target};
 use crate::watch::{PtrKey, watch};
-use loa_runtime::session::{SessionEvent, dom_turns};
+use crate::runtime::session::{SessionEvent, dom_turns};
 
 /// Id of the Surfaces panel tab.
 pub const TAB: &str = "surfaces";
@@ -79,7 +79,7 @@ impl State {
     pub(crate) fn with_hub(hub: Arc<SurfaceHub>, ctx: &mut Ctx) -> (Self, Task<Message>) {
         let tools = SurfaceTools::new(Arc::clone(&hub));
         for spec in tools.host_tools().0 {
-            ctx.set_app_tool(loa_view::panel::ToolInfo::from(&spec));
+            ctx.set_app_tool(crate::view::panel::ToolInfo::from(&spec));
         }
         let options = Options::new(decoders(), Arc::new(DocsRenderer::new(hub.config().fonts.clone())));
         let mut panel = Panel::new(options, browser_status(&hub), ctx.runtime.cwd().to_path_buf());
@@ -347,7 +347,7 @@ impl Area for State {
     }
 
     fn panel_tabs(&self) -> Vec<PanelTab> {
-        vec![PanelTab::new(TAB, "Surfaces", false).icon(loa_view::theme::Icon::Globe)]
+        vec![PanelTab::new(TAB, "Surfaces", false).icon(crate::view::theme::Icon::Globe)]
     }
 
     fn view_tab<'a>(&'a self, id: &str, _: &'a Ctx) -> Option<Element<'a, Message>> {

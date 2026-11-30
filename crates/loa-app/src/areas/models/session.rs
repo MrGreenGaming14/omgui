@@ -2,7 +2,7 @@
 //! draft recording which role it follows.
 
 use loa_core::{Attrs, Dom, Draft, ElementKind, NodeId, Value, attr};
-use loa_view::settings::models::SessionModel;
+use crate::view::settings::models::SessionModel;
 
 /// The root `<session>` of `dom` and its model; `None` without a session.
 pub fn session_model(dom: &Dom) -> Option<(NodeId, SessionModel)> {

@@ -10,17 +10,17 @@ use iced::{Alignment, Element, Fill, Length, Subscription, Task};
 use loa_contracts::harness::SessionConfig;
 use loa_sandbox::isolation::{apply_patch, backend_name};
 use loa_sandbox::{Availability, ProviderStatus, RunEntry, RunLog, RunState, SandboxConfig, SandboxEvent, SandboxKind, SandboxService};
-use loa_ui_kit::icons::tinted;
-use loa_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size, width};
-use loa_ui_kit::widgets::{Field, Form, Tab, badge, card, form_view, label, tab_strip, text_button};
-use loa_ui_panel::diff;
-use loa_view::panel::{DetailState, ToolDetail, ToolInfo};
-use loa_view::theme::Icon;
+use crate::kit::icons::tinted;
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size, width};
+use crate::kit::widgets::{Field, Form, Tab, badge, card, form_view, label, tab_strip, text_button};
+use crate::panel::diff;
+use crate::view::panel::{DetailState, ToolDetail, ToolInfo};
+use crate::view::theme::Icon;
 use tokio::sync::broadcast;
 
 use crate::area::{Area, AreaCommand, AreaMessage, Ctx, HostToolSet, PanelTab, Request, Target};
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 use crate::watch::{PtrKey, watch};
 
 use crate::adapters::sandbox::{self as peer, LibraryJournal};

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::proto::fragment::fragment;
-use crate::proto::transport::{DatagramError, Datagrams, MessageReader, MessageWriter, Transport};
+use crate::proto::transport::{Datagrams, MessageReader, MessageWriter, Transport};
 use crate::proto::wire::{
     Accept, Body, Close, DocumentChunk, DocumentHeader, FrameHeader, FrameMsg, Open, Reject, RejectCode, Resize,
     VERSION, encoding_from_wire,
 };
-use crate::proto::{ProtoError, Result};
+use crate::proto::{closed, protocol};
+use loa_util::error::{Errc, Error, Result};
 
 const DOCUMENT_CHUNK: usize = 64 * 1024;
 
@@ -29,7 +30,7 @@ pub async fn serve(surface: Arc<dyn Surface>, transport: Transport) -> Result<()
 struct Session {
     reader: MessageReader,
     writer: MessageWriter,
-    datagrams: Arc<dyn Datagrams>,
+    datagrams: Arc<Datagrams>,
 }
 
 impl Session {
@@ -59,10 +60,10 @@ impl Session {
         self.writer.send(Body::Close(Close { reason: reason.into() })).await
     }
 
-    async fn violation(&mut self, what: &str) -> ProtoError {
+    async fn violation(&mut self, what: &str) -> Error {
         // The viewer may already be gone.
         let _ = self.close(format!("protocol violation: {what}")).await;
-        ProtoError::Protocol(what.to_owned())
+        protocol(what)
     }
 
     async fn run(mut self, surface: Arc<dyn Surface>, open: Open) -> Result<()> {
@@ -114,7 +115,7 @@ impl Session {
                         if !encodings.contains(&frame.encoding) {
                             let reason = format!("the viewer can't decode {:?} frames", frame.encoding);
                             self.close(reason.clone()).await?;
-                            return Err(ProtoError::Closed(reason));
+                            return Err(closed(reason));
                         }
                         if size != (frame.width, frame.height) {
                             size = (frame.width, frame.height);
@@ -140,12 +141,12 @@ impl Session {
 
     /// `false` when the connection is gone.
     fn send_datagrams(&self, frame: &Frame) -> Result<bool> {
-        let max = self.datagrams.max_size().ok_or(DatagramError::Unsupported)?;
-        match fragment(frame, max, |datagram| Ok(self.datagrams.send(datagram)?)) {
+        let max = self.datagrams.max_size().ok_or_else(|| Error::new(Errc::Unsupported, "the connection does not carry datagrams"))?;
+        match fragment(frame, max, |datagram| self.datagrams.send(datagram)) {
             Ok(()) => Ok(true),
-            Err(ProtoError::Datagram(DatagramError::Closed)) => Ok(false),
+            Err(e) if e.code == Errc::Closed => Ok(false),
             // The path shrank: drop this late frame, the next is cut to fit.
-            Err(ProtoError::Datagram(DatagramError::TooLarge { .. })) => Ok(true),
+            Err(e) if e.code == Errc::InvalidArgument => Ok(true),
             Err(e) => Err(e),
         }
     }

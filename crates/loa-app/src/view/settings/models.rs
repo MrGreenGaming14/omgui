@@ -1,132 +1,360 @@
-//! Model settings, sign in and picker data as [`loa_view::settings::models`] views, and the
-//! edited views back as domain values.
+//! The models screen: provider sign in ([`signin`]), the session's model ([`picker`]) and omp's
+//! model settings ([`settings`]), mirrored from the model settings domain.
 
-use loa_contracts::harness::LoginUpdate;
-use loa_settings::models::login::{Auth, Credential, ProviderEntry, ProviderKey};
-use loa_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
-use loa_settings::models::settings::{
-    AuthMode, CustomProvider, FieldValue, HarnessModel, ModelOverride, ModelSettings, ModelToggle, OverrideField, ProviderToggle, RoleChain, ValidationError,
-};
-use loa_view::settings::models as view;
+use std::fmt;
 
-pub fn model_ref_to_view(model: &ModelRef) -> view::ModelRef { view::ModelRef { provider: model.provider.clone(), id: model.id.clone() } }
+/// One model, named the way omp's `set_model` takes it: a provider id and the model id within
+/// that provider.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModelRef {
+    pub provider: String,
+    pub id: String,
+}
 
-pub fn model_ref_from_view(model: view::ModelRef) -> ModelRef { ModelRef { provider: model.provider, id: model.id } }
+impl ModelRef {
+    pub fn new(provider: impl Into<String>, id: impl Into<String>) -> Self { Self { provider: provider.into(), id: id.into() } }
 
-pub fn catalog_to_view(catalog: &Catalog) -> view::Catalog {
-    view::Catalog {
-        models: catalog.models.iter().map(|m: &ModelInfo| view::ModelInfo { model: model_ref_to_view(&m.model), name: m.name.clone(), provider_name: m.provider_name.clone() }).collect(),
-        roles: catalog.roles.iter().map(|r: &RoleAssignment| view::RoleAssignment { role: r.role.clone(), model: model_ref_to_view(&r.model) }).collect(),
+    /// The `provider/id` selector.
+    pub fn selector(&self) -> String { format!("{}/{}", self.provider, self.id) }
+}
+
+impl fmt::Display for ModelRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}/{}", self.provider, self.id) }
+}
+
+/// A model the user can pick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub model: ModelRef,
+    /// Display name, e.g. "Claude Sonnet 4.5". Empty falls back to the id.
+    pub name: String,
+    /// Display name of the provider, e.g. "Anthropic". Empty falls back to the provider id.
+    pub provider_name: String,
+}
+
+impl ModelInfo {
+    pub fn display_name(&self) -> &str { if self.name.is_empty() { &self.model.id } else { &self.name } }
+    pub fn provider_display_name(&self) -> &str { if self.provider_name.is_empty() { &self.model.provider } else { &self.provider_name } }
+}
+
+/// A model role (`default`, `smol`, `plan`, …) and the model it resolves to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleAssignment {
+    pub role: String,
+    pub model: ModelRef,
+}
+
+/// The models and role assignments the picker offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub models: Vec<ModelInfo>,
+    pub roles: Vec<RoleAssignment>,
+}
+
+/// The session's model as its `<session>` element records it (`model`, `model_role`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionModel {
+    /// Model selector, `provider/id` or a bare id some harnesses write.
+    pub model: Option<String>,
+    /// The role the model was picked through, when it follows one.
+    pub role: Option<String>,
+}
+
+/// A model picked for the session: through `role` it follows that role, without one it follows none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionModelChange {
+    pub model: ModelRef,
+    pub role: Option<String>,
+}
+
+/// Identifies one sign in row: the harness that owns the login and its provider id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProviderKey {
+    pub harness: String,
+    pub provider: String,
+}
+
+impl ProviderKey {
+    pub fn new(harness: impl Into<String>, provider: impl Into<String>) -> Self { Self { harness: harness.into(), provider: provider.into() } }
+}
+
+/// How a provider authenticates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    /// Subscription login (OAuth) run by the harness.
+    Login { signed_in: bool, account: Option<String> },
+    /// Provider authenticated by an API key the harness reads itself.
+    ApiKey {
+        /// Where the key was found; `None` when no key is configured.
+        configured_via: Option<String>,
+        /// Tells the user where to put the key.
+        instructions: String,
+    },
+    /// No sign in can be offered now.
+    Unavailable { reason: String },
+}
+
+/// One provider row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderEntry {
+    pub key: ProviderKey,
+    /// Display name of the provider, e.g. "Anthropic".
+    pub name: String,
+    /// Display name of the owning harness; rows are grouped under it.
+    pub harness_name: String,
+    pub auth: Auth,
+}
+
+/// A stored sign in that signing out of a row removes; only its description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credential {
+    /// Names the credential to its harness; `None` for a harness that keeps one sign in.
+    pub id: Option<i64>,
+    pub label: String,
+    pub detail: String,
+    /// Whether the harness signs in with it now.
+    pub active: bool,
+}
+
+/// What a row shows about its login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginState {
+    Idle,
+    /// Sign in requested, waiting for the URL; progress so far is carried into `Browser`.
+    Starting { progress: Option<String> },
+    /// Browser step: URL shown and copyable, waiting for the user to finish.
+    Browser {
+        url: String,
+        /// The URL the Copy button writes: the launch URL when the harness sent one, the full URL otherwise.
+        copy_url: String,
+        instructions: Option<String>,
+        /// The latest progress message.
+        progress: Option<String>,
+        prompt: Option<LoginPrompt>,
+    },
+    Succeeded { account: Option<String> },
+    Failed { message: String },
+    Cancelled,
+}
+
+impl LoginState {
+    /// Whether a login is running for the row.
+    pub fn is_running(&self) -> bool { matches!(self, Self::Starting { .. } | Self::Browser { .. }) }
+}
+
+/// A pending prompt of a running login and what the user typed so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginPrompt {
+    pub message: String,
+    pub placeholder: Option<String>,
+    pub input: String,
+}
+
+/// Progress of a running login, as the harness reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginUpdate {
+    Url { url: String, launch_url: Option<String>, instructions: Option<String> },
+    Progress(String),
+    Prompt { message: String, placeholder: Option<String> },
+    Succeeded { account: Option<String> },
+    Failed(String),
+    Cancelled,
+}
+
+/// Everything the model settings page edits.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ModelSettings {
+    pub roles: Vec<RoleChain>,
+    pub models: Vec<ModelToggle>,
+    pub providers: Vec<ProviderToggle>,
+    pub overrides: Vec<ModelOverride>,
+    pub custom_providers: Vec<CustomProvider>,
+    /// The other harnesses' own default model settings.
+    pub harnesses: Vec<HarnessModel>,
+}
+
+/// The default model and effort another harness keeps in its own config file. Empty values
+/// leave the choice to the harness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessModel {
+    /// Harness key, e.g. `claude`.
+    pub harness: String,
+    /// Display name, e.g. "Claude Code".
+    pub name: String,
+    /// The config file the values live in, for display.
+    pub config_path: String,
+    pub model: String,
+    pub effort: String,
+    /// Effort values the harness accepts in its config.
+    pub efforts: Vec<String>,
+}
+
+/// A model role and its ordered chain: `chain[0]` is the primary model, the rest its fallbacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleChain {
+    pub role: String,
+    pub chain: Vec<String>,
+}
+
+/// Whether a model selector is enabled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelToggle {
+    pub selector: String,
+    pub enabled: bool,
+}
+
+/// A provider and whether it is enabled, in provider order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderToggle {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// The override fields set for one model selector.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelOverride {
+    pub selector: String,
+    pub fields: Vec<OverrideField>,
+}
+
+/// One overridden model field, e.g. `contextWindow: 200000`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverrideField {
+    pub key: String,
+    pub value: FieldValue,
+}
+
+/// A typed override value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    Text(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+/// A custom provider. The API key is only ever the name of the environment variable holding it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CustomProvider {
+    pub id: String,
+    pub base_url: String,
+    pub api: String,
+    pub auth: AuthMode,
+    pub api_key_env: String,
+    pub models: Vec<String>,
+}
+
+/// A problem the app (or omp) reported for a saved settings value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationError {
+    pub location: String,
+    pub message: String,
+}
+
+loa_util::str_enum! {
+    /// How a custom provider authenticates.
+    #[derive(Default)]
+    pub AuthMode { #[default] ApiKey => "apiKey", None => "none", OAuth => "oauth" }
+}
+
+loa_util::str_enum! {
+    /// Names an override field.
+    pub OverrideKey {
+        Name => "name",
+        ContextWindow => "contextWindow",
+        MaxContextWindow => "maxContextWindow",
+        MaxTokens => "maxTokens",
+        Reasoning => "reasoning",
+        Input => "input",
+        ContextPromotionTarget => "contextPromotionTarget",
+        CompactionModel => "compactionModel",
+        PreferWebsockets => "preferWebsockets",
+        Cost => "cost",
     }
 }
 
-pub fn provider_key_to_view(key: &ProviderKey) -> view::ProviderKey { view::ProviderKey { harness: key.harness.clone(), provider: key.provider.clone() } }
+/// The override fields the settings page edits, with the type each is edited as.
+pub const OVERRIDE_FIELDS: [(&str, OverrideKey); 8] = [
+    ("name", OverrideKey::Name),
+    ("contextWindow", OverrideKey::ContextWindow),
+    ("maxContextWindow", OverrideKey::MaxContextWindow),
+    ("maxTokens", OverrideKey::MaxTokens),
+    ("reasoning", OverrideKey::Reasoning),
+    ("contextPromotionTarget", OverrideKey::ContextPromotionTarget),
+    ("compactionModel", OverrideKey::CompactionModel),
+    ("preferWebsockets", OverrideKey::PreferWebsockets),
+];
 
-pub fn provider_key_from_view(key: view::ProviderKey) -> ProviderKey { ProviderKey { harness: key.harness, provider: key.provider } }
-
-pub fn provider_to_view(entry: &ProviderEntry) -> view::ProviderEntry {
-    let auth = match &entry.auth {
-        Auth::Login { signed_in, account } => view::Auth::Login { signed_in: *signed_in, account: account.clone() },
-        Auth::ApiKey { configured_via, instructions } => view::Auth::ApiKey { configured_via: configured_via.clone(), instructions: instructions.clone() },
-        Auth::Unavailable { reason } => view::Auth::Unavailable { reason: reason.clone() },
-    };
-    view::ProviderEntry { key: provider_key_to_view(&entry.key), name: entry.name.clone(), harness_name: entry.harness_name.clone(), auth }
+/// Whether `name` looks like an environment variable name by convention.
+pub fn is_env_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_uppercase() || c == '_') && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-pub fn credential_to_view(credential: &Credential) -> view::Credential {
-    view::Credential { id: credential.id, label: credential.label.clone(), detail: credential.detail.clone(), active: credential.active }
-}
+/// Whether `id` is a provider id omp accepts: letters, digits, `-`, `_` or `.`.
+pub fn is_provider_id(id: &str) -> bool { !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) }
 
-pub fn login_update_to_view(update: LoginUpdate) -> view::LoginUpdate {
-    match update {
-        LoginUpdate::Url { url, launch_url, instructions } => view::LoginUpdate::Url { url, launch_url, instructions },
-        LoginUpdate::Progress(message) => view::LoginUpdate::Progress(message),
-        LoginUpdate::Prompt { message, placeholder } => view::LoginUpdate::Prompt { message, placeholder },
-        LoginUpdate::Succeeded { account } => view::LoginUpdate::Succeeded { account },
-        LoginUpdate::Failed(message) => view::LoginUpdate::Failed(message),
-        LoginUpdate::Cancelled => view::LoginUpdate::Cancelled,
+/// The sign in page.
+pub mod signin {
+    use super::ProviderKey;
+
+    /// What the app acts on.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Intent {
+        /// Start this provider's login with its harness.
+        SignIn(ProviderKey),
+        /// Abort the running login.
+        Cancel(ProviderKey),
+        /// Answer the running login's prompt.
+        SubmitInput { key: ProviderKey, text: String },
+        /// Open a login's URL in the system browser.
+        OpenUrl(String),
+        /// Put a login's URL on the clipboard.
+        CopyUrl(String),
+        /// List the stored sign ins of a signed in provider, to pick the one to remove.
+        SignOut(ProviderKey),
+        /// Remove the stored sign in `credential` (a [`Credential::id`](super::Credential::id)) of the provider.
+        RemoveCredential { key: ProviderKey, credential: Option<i64> },
     }
 }
 
-pub fn validation_error_to_view(error: &ValidationError) -> view::ValidationError { view::ValidationError { location: error.location.clone(), message: error.message.clone() } }
+/// The model picker.
+pub mod picker {
+    use super::{ModelRef, SessionModelChange};
 
-fn auth_mode_to_view(mode: AuthMode) -> view::AuthMode {
-    match mode {
-        AuthMode::ApiKey => view::AuthMode::ApiKey,
-        AuthMode::None => view::AuthMode::None,
-        AuthMode::OAuth => view::AuthMode::OAuth,
+    /// What a pick changes.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Target {
+        /// The session's model; roles are rows too, and picking one makes the session follow it.
+        Session,
+        /// The model a role resolves to.
+        Role(String),
+    }
+
+    /// What the app acts on.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Intent {
+        /// Switch the session's model, following the change's role (or none).
+        SetSessionModel(SessionModelChange),
+        /// Assign `model` to `role` in the harness config.
+        SetRoleModel { role: String, model: ModelRef },
+        /// Dismissed without a pick.
+        Close,
     }
 }
 
-fn auth_mode_from_view(mode: view::AuthMode) -> AuthMode {
-    match mode {
-        view::AuthMode::ApiKey => AuthMode::ApiKey,
-        view::AuthMode::None => AuthMode::None,
-        view::AuthMode::OAuth => AuthMode::OAuth,
-    }
-}
+/// The model settings page.
+pub mod settings {
+    use super::ModelSettings;
 
-fn field_value_to_view(value: &FieldValue) -> view::FieldValue {
-    match value {
-        FieldValue::Text(text) => view::FieldValue::Text(text.clone()),
-        FieldValue::Int(n) => view::FieldValue::Int(*n),
-        FieldValue::Float(n) => view::FieldValue::Float(*n),
-        FieldValue::Bool(b) => view::FieldValue::Bool(*b),
-    }
-}
-
-fn field_value_from_view(value: view::FieldValue) -> FieldValue {
-    match value {
-        view::FieldValue::Text(text) => FieldValue::Text(text),
-        view::FieldValue::Int(n) => FieldValue::Int(n),
-        view::FieldValue::Float(n) => FieldValue::Float(n),
-        view::FieldValue::Bool(b) => FieldValue::Bool(b),
-    }
-}
-
-pub fn settings_to_view(s: &ModelSettings) -> view::ModelSettings {
-    view::ModelSettings {
-        roles: s.roles.iter().map(|r| view::RoleChain { role: r.role.clone(), chain: r.chain.clone() }).collect(),
-        models: s.models.iter().map(|m| view::ModelToggle { selector: m.selector.clone(), enabled: m.enabled }).collect(),
-        providers: s.providers.iter().map(|p| view::ProviderToggle { id: p.id.clone(), name: p.name.clone(), enabled: p.enabled }).collect(),
-        overrides: s
-            .overrides
-            .iter()
-            .map(|o| view::ModelOverride { selector: o.selector.clone(), fields: o.fields.iter().map(|f| view::OverrideField { key: f.key.clone(), value: field_value_to_view(&f.value) }).collect() })
-            .collect(),
-        custom_providers: s
-            .custom_providers
-            .iter()
-            .map(|p| view::CustomProvider { id: p.id.clone(), base_url: p.base_url.clone(), api: p.api.clone(), auth: auth_mode_to_view(p.auth), api_key_env: p.api_key_env.clone(), models: p.models.clone() })
-            .collect(),
-        harnesses: s
-            .harnesses
-            .iter()
-            .map(|h| view::HarnessModel { harness: h.harness.clone(), name: h.name.clone(), config_path: h.config_path.clone(), model: h.model.clone(), effort: h.effort.clone(), efforts: h.efforts.clone() })
-            .collect(),
-    }
-}
-
-pub fn settings_from_view(s: view::ModelSettings) -> ModelSettings {
-    ModelSettings {
-        roles: s.roles.into_iter().map(|r| RoleChain { role: r.role, chain: r.chain }).collect(),
-        models: s.models.into_iter().map(|m| ModelToggle { selector: m.selector, enabled: m.enabled }).collect(),
-        providers: s.providers.into_iter().map(|p| ProviderToggle { id: p.id, name: p.name, enabled: p.enabled }).collect(),
-        overrides: s
-            .overrides
-            .into_iter()
-            .map(|o| ModelOverride { selector: o.selector, fields: o.fields.into_iter().map(|f| OverrideField { key: f.key, value: field_value_from_view(f.value) }).collect() })
-            .collect(),
-        custom_providers: s
-            .custom_providers
-            .into_iter()
-            .map(|p| CustomProvider { id: p.id, base_url: p.base_url, api: p.api, auth: auth_mode_from_view(p.auth), api_key_env: p.api_key_env, models: p.models })
-            .collect(),
-        harnesses: s
-            .harnesses
-            .into_iter()
-            .map(|h| HarnessModel { harness: h.harness, name: h.name, config_path: h.config_path, model: h.model, effort: h.effort, efforts: h.efforts })
-            .collect(),
+    /// What the app acts on.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Intent {
+        /// Write these settings, then report the result back to the page.
+        Save(ModelSettings),
+        /// The unsaved changes were dropped.
+        Reverted,
     }
 }
 
@@ -135,35 +363,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_settings_round_trip() {
-        let settings = ModelSettings {
-            roles: vec![RoleChain { role: "default".into(), chain: vec!["anthropic/claude-sonnet-4-5:high".into(), "openai/gpt-5".into()] }],
-            models: vec![ModelToggle { selector: "openai/gpt-5".into(), enabled: true }, ModelToggle { selector: "google/gemini".into(), enabled: false }],
-            providers: vec![ProviderToggle { id: "anthropic".into(), name: "Anthropic".into(), enabled: true }],
-            overrides: vec![ModelOverride {
-                selector: "openai/gpt-5".into(),
-                fields: vec![
-                    OverrideField { key: "name".into(), value: FieldValue::Text("GPT".into()) },
-                    OverrideField { key: "contextWindow".into(), value: FieldValue::Int(400_000) },
-                    OverrideField { key: "temperature".into(), value: FieldValue::Float(0.5) },
-                    OverrideField { key: "reasoning".into(), value: FieldValue::Bool(true) },
-                ],
-            }],
-            custom_providers: [AuthMode::ApiKey, AuthMode::None, AuthMode::OAuth]
-                .into_iter()
-                .enumerate()
-                .map(|(i, auth)| CustomProvider { id: format!("local-{i}"), base_url: "http://localhost/v1".into(), api: "openai-completions".into(), auth, api_key_env: "LOCAL_KEY".into(), models: vec!["qwen3".into()] })
-                .collect(),
-            harnesses: vec![HarnessModel { harness: "codex".into(), name: "Codex".into(), config_path: "~/.codex/config.toml".into(), model: "o3".into(), effort: "high".into(), efforts: vec!["low".into(), "high".into()] }],
-        };
-        assert_eq!(settings_from_view(settings_to_view(&settings)), settings);
-    }
-
-    #[test]
-    fn model_refs_and_provider_keys_round_trip() {
-        let model = ModelRef::new("openrouter", "vendor/model");
-        assert_eq!(model_ref_from_view(model_ref_to_view(&model)), model);
-        let key = ProviderKey::new("omp", "anthropic");
-        assert_eq!(provider_key_from_view(provider_key_to_view(&key)), key);
+    fn names_and_ids_follow_omps_rules() {
+        assert!(is_env_var_name("OPENAI_API_KEY") && is_env_var_name("_X1"));
+        assert!(!is_env_var_name("sk-ant-api03") && !is_env_var_name("1KEY") && !is_env_var_name(""));
+        assert!(is_provider_id("local-llm.v1_x") && !is_provider_id("my provider") && !is_provider_id(""));
+        assert_eq!(ModelRef::new("openai", "gpt-5").selector(), ModelRef::new("openai", "gpt-5").to_string());
     }
 }

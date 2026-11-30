@@ -1,12 +1,10 @@
-//! `<surface>` elements: a surface opened during a session, recorded under
-//! the turn or tool call that opened it, or the session itself.
+//! `<surface>` elements: a surface opened during a session, under the turn, call or session that opened it.
 
-use crate::hub::service::Origin;
+use crate::hub::Origin;
 use loa_core::{Draft, ElementKind, NodeId, SurfaceStatus, Value, attr};
 use loa_contracts::surface::SurfaceInfo;
 
-/// Inserts `<surface uri mode name width height server status="open">`
-/// under `parent` (a session, turn or call node).
+/// Inserts `<surface uri mode name width height server status="open">` under `parent`.
 pub fn opened(parent: NodeId, info: &SurfaceInfo, origin: &Origin) -> Draft {
     let mut attrs = vec![
         (attr::URI, Value::from(info.uri.as_str())),

@@ -2,25 +2,25 @@
 
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
-use crate::kit::{EndEvent, TurnLedger};
-use loa_contracts::harness::{AdapterError, Answer, Prompt, Result, SessionConfig, SessionState};
-use loa_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind,
-    MessageStatus, NodeId, Role, SCHEMA_VERSION, SessionMode, TodoState, TurnStatus, Value, answer, attr, now_ms,
-};
+use crate::kit::{EndEvent, TurnLedger, insert_root};
+use loa_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use loa_core::schema::TEXT;
+use loa_core::{
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
+    TodoState, TurnStatus, Value, answer, attr, now_ms,
+};
+use loa_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 
 type Attrs = Vec<(&'static str, Value)>;
 
 /// What the session sends back to Codex.
-#[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     Result { id: Json, result: Json },
     Error { id: Json, code: i64, message: String },
-    /// `item/tool/call`, answered by the session through the host tool handler.
-    HostTool { id: Json, tool: String, arguments: String },
+    /// `item/tool/call`, answered by the session through its host tools.
+    HostTool { id: Json, tool: String, arguments: Json },
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ struct Item {
     kind: Kind,
     /// Bytes appended through deltas.
     streamed: usize,
-    /// `<result>` opened by streamed command output.
+    /// `<result>` opened by streamed command output, and its streamed bytes.
     result: Option<NodeId>,
     result_streamed: usize,
     /// Unified diff of a file change, the body of its approval decision.
@@ -74,7 +74,10 @@ const NOTIFICATIONS: &[(&str, Notification)] = &[
     ("item/commandExecution/outputDelta", Mapper::output_delta),
     ("item/fileChange/outputDelta", Mapper::output_delta),
     ("turn/plan/updated", Mapper::plan_updated),
-    ("thread/tokenUsage/updated", |m, p, _| { m.token_usage(p); Ok(()) }),
+    ("thread/tokenUsage/updated", |m, p, _| {
+        m.token_usage(p);
+        Ok(())
+    }),
     ("model/rerouted", |m, p, w| str_at(p, "toModel").map_or(Ok(()), |model| m.set_model(model, w))),
     ("serverRequest/resolved", |m, p, w| p.get("requestId").map_or(Ok(()), |id| m.request_cleared(id, w))),
     ("error", Mapper::error),
@@ -94,9 +97,9 @@ const REQUESTS: &[(&str, Request)] = &[
     ("item/tool/requestUserInput", Mapper::user_input),
     ("mcpServer/elicitation/request", Mapper::elicitation),
     ("item/tool/call", |_, id, p, _| {
-        let tool = str_at(p, "tool").unwrap_or_default().to_owned();
-        let arguments = p.get("arguments").map_or_else(|| "{}".to_owned(), |v| canonical(v.clone()));
-        Ok(Some(Reply::HostTool { id, tool, arguments }))
+        let mut arguments = p.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        arguments.sort_all_objects();
+        Ok(Some(Reply::HostTool { id, tool: str_at(p, "tool").unwrap_or_default().to_owned(), arguments }))
     }),
 ];
 
@@ -149,51 +152,24 @@ fn first_line(text: &str) -> String {
 }
 
 impl Mapper {
-    /// Writes the `<session>` of a new Codex thread.
+    /// Writes the `<session>` of a new Codex thread; `model` is the one Codex picked.
     pub fn start(config: &SessionConfig, thread_id: &str, model: Option<&str>, w: &DomWriter) -> Result<Self> {
-        let model = model.map(str::to_owned).or_else(|| config.model.clone());
-        let mut attrs: Attrs = vec![
-            (attr::ID, config.session_id.as_str().into()),
-            (attr::HARNESS, HARNESS.into()),
-            (attr::NODE, config.node.as_str().into()),
-            (attr::CREATED, now_ms().into()),
-            (attr::SCHEMA, i64::from(SCHEMA_VERSION).into()),
-            (attr::CWD, config.cwd.to_string_lossy().into_owned().into()),
-            (attr::NATIVE_ID, thread_id.into()),
-        ];
-        let optional = [
-            (attr::PROJECT, &config.project),
-            (attr::MODEL, &model),
-            (attr::MODEL_ROLE, &config.model_role),
-            (attr::EFFORT, &config.effort),
-        ];
-        attrs.extend(optional.into_iter().filter_map(|(name, value)| Some((name, value.as_deref()?.into()))));
-        attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
-        let session = w.insert(NodeId::DOCUMENT, E::Session, attrs, "")?;
-        Ok(Self::new(session, model))
+        let session = insert_root(w, HARNESS, config)?;
+        w.set(session, attr::NATIVE_ID, thread_id)?;
+        if let Some(model) = model.filter(|m| config.model.as_deref() != Some(*m)) {
+            w.set(session, attr::MODEL, model)?;
+        }
+        Ok(Self::new(session, model.map(str::to_owned).or_else(|| config.model.clone())))
     }
 
     fn new(session: NodeId, model: Option<String>) -> Self {
-        Self {
-            ledger: TurnLedger::new(session),
-            model,
-            turns: Vec::new(),
-            covered: 0,
-            turn_id: None,
-            prompted: false,
-            items: HashMap::new(),
-            usage: None,
-            todos: Vec::new(),
-            jobs: HashMap::new(),
-            decisions: HashMap::new(),
-            groups: HashMap::new(),
-        }
+        let (turns, todos, items, jobs, decisions, groups) = (Vec::new(), Vec::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, items, usage: None, todos, jobs, decisions, groups }
     }
 
     /// Continues a journaled session; what its dead process left running is cancelled.
     pub fn attach(dom: &Dom, w: &DomWriter) -> Result<Self> {
-        let root = dom.root().filter(|r| r.kind == E::Session);
-        let root = root.ok_or_else(|| AdapterError::Format("the DOM has no <session> root".to_owned()))?;
+        let Some(root) = dom.root().filter(|r| r.kind == E::Session) else { return fail(Errc::Parse, "the DOM has no <session> root") };
         let mut mapper = Self::new(root.id, root.str_attr(attr::MODEL).map(str::to_owned));
         for child in dom.children(root.id) {
             match child.kind {
@@ -226,6 +202,10 @@ impl Mapper {
         self.ledger.state()
     }
 
+    pub fn root(&self) -> NodeId {
+        self.ledger.session
+    }
+
     /// Codex's id for the running turn, once known.
     pub fn turn_id(&self) -> Option<&str> {
         self.turn_id.as_deref()
@@ -238,7 +218,7 @@ impl Mapper {
     /// Opens a `<turn>` with the user message of the prompt the app is about to send.
     pub fn begin_turn(&mut self, prompt: &Prompt, w: &DomWriter) -> Result<()> {
         if self.ledger.turn().is_some() {
-            return Err(AdapterError::Busy);
+            return fail(Errc::Busy, "a turn is already running");
         }
         let node = self.ledger.begin(w, prompt)?;
         self.opened(node, None, true, w)
@@ -282,15 +262,7 @@ impl Mapper {
 
     pub fn set_model(&mut self, model: &str, w: &DomWriter) -> Result<()> {
         self.model = Some(model.to_owned());
-        Ok(w.set(self.ledger.session, attr::MODEL, model)?)
-    }
-
-    pub fn set_effort(&mut self, effort: &str, w: &DomWriter) -> Result<()> {
-        Ok(w.set(self.ledger.session, attr::EFFORT, effort)?)
-    }
-
-    pub fn set_mode(&mut self, mode: SessionMode, w: &DomWriter) -> Result<()> {
-        Ok(w.set(self.ledger.session, attr::MODE, mode)?)
+        w.set(self.ledger.session, attr::MODEL, model)
     }
 
     /// Handles one notification (`id` is `None`) or server request; returns the reply to write now.
@@ -330,15 +302,14 @@ impl Mapper {
         } else if let Some(id) = turn_id {
             self.turn_accepted(id, w)?;
         }
-        self.ledger.turn().map(|t| t.node).ok_or_else(|| AdapterError::Protocol("no turn".to_owned()))
+        self.ledger.turn().map(|t| t.node).ok_or_else(|| Error::new(Errc::Protocol, "no turn"))
     }
 
     fn error(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
         if params.get("willRetry").and_then(Json::as_bool) != Some(true)
             && let Some(turn) = self.ledger.turn()
         {
-            let message = params.get("error").and_then(|e| str_at(e, "message")).unwrap_or_default();
-            w.ext(turn.node, HARNESS, "error", message)?;
+            w.ext(turn.node, HARNESS, "error", params.get("error").and_then(|e| str_at(e, "message")).unwrap_or_default())?;
         }
         Ok(())
     }
@@ -348,8 +319,7 @@ impl Mapper {
         if let Some(item) = self.items.get(id) {
             return Ok(item.node);
         }
-        let mut attrs: Attrs =
-            vec![(attr::ROLE, Role::Assistant.into()), (attr::STATUS, MessageStatus::Streaming.into()), (attr::ID, id.into())];
+        let mut attrs: Attrs = vec![(attr::ROLE, Role::Assistant.into()), (attr::STATUS, MessageStatus::Streaming.into()), (attr::ID, id.into())];
         attrs.extend((kind == Kind::Thinking).then(|| (attr::KIND, MessageKind::Thinking.into())));
         attrs.extend(self.model.as_deref().map(|m| (attr::MODEL, m.into())));
         attrs.extend((item_type == "plan").then(|| ("x-codex-item", "plan".into())));
@@ -363,8 +333,7 @@ impl Mapper {
         if kind != Kind::User {
             self.ledger.open(id.to_owned(), node);
         }
-        let item = Item { node, kind, streamed: 0, result: None, result_streamed: 0, diff: String::new() };
-        self.items.insert(id.to_owned(), item);
+        self.items.insert(id.to_owned(), Item { node, kind, streamed: 0, result: None, result_streamed: 0, diff: String::new() });
     }
 
     fn text_delta(&mut self, params: &Json, kind: Kind, item_type: &str, w: &DomWriter) -> Result<()> {
@@ -372,7 +341,7 @@ impl Mapper {
         if !delta.is_empty() {
             let node = self.message_item(str_at(params, "turnId"), id, kind, item_type, w)?;
             w.append(node, delta)?;
-            if let Some(item) = self.items.get_mut(id) { item.streamed += delta.len(); }
+            self.items.get_mut(id).into_iter().for_each(|item| item.streamed += delta.len());
         }
         Ok(())
     }
@@ -406,10 +375,7 @@ impl Mapper {
                 let paths: Vec<&str> = changes(item).filter_map(|c| str_at(c, "path")).collect();
                 ("apply_patch".into(), Some(format!("Edit {}", paths.join(", "))), json!({ "changes": item.get("changes") }))
             }
-            "mcpToolCall" => {
-                let title = format!("{}: {}", s("server"), s("tool"));
-                (format!("mcp__{}__{}", s("server"), s("tool")), Some(title), item.get("arguments").cloned().unwrap_or_default())
-            }
+            "mcpToolCall" => (format!("mcp__{}__{}", s("server"), s("tool")), Some(format!("{}: {}", s("server"), s("tool"))), item.get("arguments").cloned().unwrap_or_default()),
             "dynamicToolCall" => {
                 let tool = str_at(item, "namespace").map_or_else(|| s("tool").to_owned(), |ns| format!("{ns}.{}", s("tool")));
                 (tool, None, item.get("arguments").cloned().unwrap_or_default())
@@ -424,17 +390,9 @@ impl Mapper {
             "imageView" => ("view_image".into(), Some(s("path").into()), json!({ "path": s("path") })),
             _ => return Ok(false),
         };
-        let Some(id) = str_at(item, "id") else { return Ok(true) };
-        if self.items.contains_key(id) {
-            return Ok(true);
-        }
+        let Some(id) = str_at(item, "id").filter(|id| !self.items.contains_key(*id)) else { return Ok(true) };
         let started = item.get("startedAtMs").and_then(Json::as_i64).unwrap_or_else(now_ms);
-        let mut attrs: Attrs = vec![
-            (attr::TOOL, tool.into()),
-            (attr::CALL_ID, id.into()),
-            (attr::STATUS, CallStatus::Running.into()),
-            (attr::STARTED, started.into()),
-        ];
+        let mut attrs: Attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
         attrs.extend(title.map(|t| (attr::TITLE, t.into())));
         let parent = self.ensure_turn(turn_id, w)?;
         let node = w.insert(parent, E::Call, attrs, "")?;
@@ -470,14 +428,13 @@ impl Mapper {
                 let covers: Vec<Value> = self.turns[self.covered..].iter().map(|t| Value::from(*t)).collect();
                 self.covered = self.turns.len();
                 let attrs: Attrs = vec![(attr::COVERS, Value::List(covers)), (attr::CREATED, now_ms().into())];
-                return Ok(w.insert(self.ledger.session, E::Compaction, attrs, "").map(drop)?);
+                return w.insert(self.ledger.session, E::Compaction, attrs, "").map(drop);
             }
             _ if started => return self.start_call(turn_id, item, w).map(drop),
             _ => {
                 if !self.items.contains_key(id) && !self.start_call(turn_id, item, w)? {
                     let parent = self.ensure_turn(turn_id, w)?;
-                    w.ext(parent, HARNESS, &format!("item:{ty}"), canonical(item.clone()))?;
-                    return Ok(());
+                    return w.ext(parent, HARNESS, &format!("item:{ty}"), canonical(item.clone())).map(drop);
                 }
                 return self.finish_call(id, item, w);
             }
@@ -488,7 +445,7 @@ impl Mapper {
             // Text an item carries when it starts counts as streamed.
             if !text.is_empty() && streamed == 0 {
                 w.append(node, text.as_str())?;
-                if let Some(item) = self.items.get_mut(id) { item.streamed = text.len(); }
+                self.items.get_mut(id).into_iter().for_each(|item| item.streamed = text.len());
             }
             return Ok(());
         }
@@ -565,7 +522,7 @@ impl Mapper {
             w.insert(entry.node, E::Usage, [(attr::DURATION_MS, duration)], "")?;
         }
         w.set(entry.node, attr::STATUS, status)?;
-        Ok(w.set(entry.node, attr::ENDED, item.get("completedAtMs").and_then(Json::as_i64).unwrap_or_else(now_ms))?)
+        w.set(entry.node, attr::ENDED, item.get("completedAtMs").and_then(Json::as_i64).unwrap_or_else(now_ms))
     }
 
     /// A `<job kind="subagent">` per agent thread a spawn reaches; later collab calls update its status.
@@ -584,14 +541,8 @@ impl Mapper {
                 Some(job) if state.is_some() && status != JobStatus::Running => w.close(job, status)?,
                 Some(job) if state.is_some() => w.set(job, attr::STATUS, status)?,
                 None if spawn => {
-                    let mut attrs: Attrs = vec![
-                        (attr::KIND, JobKind::Subagent.into()),
-                        (attr::STATUS, status.into()),
-                        (attr::ID, thread.into()),
-                        (attr::AGENT, thread.into()),
-                        (attr::CALL, call.into()),
-                        (attr::STARTED, now_ms().into()),
-                    ];
+                    let mut attrs: Attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, status.into()), (attr::ID, thread.into())];
+                    attrs.extend([(attr::AGENT, thread.into()), (attr::CALL, call.into()), (attr::STARTED, now_ms().into())]);
                     attrs.extend(str_at(item, "prompt").map(|p| (attr::TITLE, first_line(p).into())));
                     self.jobs.insert(thread.to_owned(), w.insert(parent, E::Job, attrs, "")?);
                 }
@@ -618,10 +569,7 @@ impl Mapper {
                 None => self.todos.push(w.insert(self.ledger.session, E::Todo, [(attr::STATE, state)], text)?),
             }
         }
-        for todo in self.todos.drain(steps.len()..) {
-            w.set(todo, attr::STATE, TodoState::Cancelled)?;
-        }
-        Ok(())
+        self.todos.drain(steps.len()..).try_for_each(|todo| w.set(todo, attr::STATE, TodoState::Cancelled))
     }
 
     fn token_usage(&mut self, params: &Json) {
@@ -656,12 +604,7 @@ impl Mapper {
     fn end_turn(&mut self, status: TurnStatus, w: &DomWriter) -> Result<()> {
         let Some(turn) = self.ledger.turn().map(|t| t.node) else { return Ok(()) };
         if let Some([input, output, read, write]) = self.usage.take() {
-            let tokens = [
-                (attr::INPUT_TOKENS, input),
-                (attr::OUTPUT_TOKENS, output),
-                (attr::CACHE_READ_TOKENS, read),
-                (attr::CACHE_WRITE_TOKENS, write),
-            ];
+            let tokens = [(attr::INPUT_TOKENS, input), (attr::OUTPUT_TOKENS, output), (attr::CACHE_READ_TOKENS, read), (attr::CACHE_WRITE_TOKENS, write)];
             w.insert(turn, E::Usage, tokens, "")?;
         }
         let (mut children, mut decisions) = (Vec::new(), Vec::new());
@@ -706,28 +649,15 @@ impl Mapper {
         let Some(before) = self.ledger.turn().map(|t| t.waiting.len()) else { return Ok(()) };
         self.ledger.answered(decision);
         match self.ledger.turn() {
-            Some(turn) if before > 0 && turn.waiting.is_empty() => Ok(w.set(turn.node, attr::STATUS, TurnStatus::Running)?),
+            Some(turn) if before > 0 && turn.waiting.is_empty() => w.set(turn.node, attr::STATUS, TurnStatus::Running),
             _ => Ok(()),
         }
     }
 
+    /// Inserts a waiting decision under `parent` (about `call`) answering request `rpc_id`.
     #[allow(clippy::too_many_arguments)]
-    fn decide(
-        &mut self,
-        (parent, call): (NodeId, Option<NodeId>),
-        rpc_id: &Json,
-        kind: DecisionKind,
-        mut attrs: Attrs,
-        text: String,
-        pending: Pending,
-        w: &DomWriter,
-    ) -> Result<()> {
-        attrs.extend([
-            (attr::KIND, kind.into()),
-            (attr::STATUS, DecisionStatus::Waiting.into()),
-            (attr::REQUEST_ID, id_key(rpc_id).into()),
-            (attr::CREATED, now_ms().into()),
-        ]);
+    fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, kind: DecisionKind, mut attrs: Attrs, text: String, pending: Pending, w: &DomWriter) -> Result<()> {
+        attrs.extend([(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, id_key(rpc_id).into()), (attr::CREATED, now_ms().into())]);
         attrs.extend(call.map(|c| (attr::CALL, c.into())));
         let decision = w.insert(parent, E::Decision, attrs, text)?;
         self.decisions.insert(decision, (rpc_id.clone(), pending));
@@ -769,8 +699,7 @@ impl Mapper {
             body.push_str(reason);
         }
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, Self::options(session))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, pending, w)?;
-        Ok(None)
+        self.decide(target, &id, DecisionKind::Approval, attrs, body, pending, w).map(|()| None)
     }
 
     fn command_approval(&mut self, id: Json, params: &Json, w: &DomWriter) -> Result<Option<Reply>> {
@@ -810,20 +739,19 @@ impl Mapper {
         if matches!(str_at(params, "mode"), Some("form" | "openai/form")) {
             let schema = params.get("requestedSchema").map(|v| canonical(v.clone())).unwrap_or_default();
             let attrs = vec![(attr::TITLE, server.into()), (attr::FIELDS, schema.into())];
-            self.decide(target, &id, DecisionKind::Form, attrs, message.to_owned(), Pending::Form, w)?;
-            return Ok(None);
+            return self.decide(target, &id, DecisionKind::Form, attrs, message.to_owned(), Pending::Form, w).map(|()| None);
         }
         let body = format!("{message}\n\n{}", str_at(params, "url").unwrap_or_default());
         let attrs = vec![(attr::TITLE, server.into()), (attr::OPTIONS, Self::options(false))];
-        self.decide(target, &id, DecisionKind::Approval, attrs, body, Pending::Url, w)?;
-        Ok(None)
+        self.decide(target, &id, DecisionKind::Approval, attrs, body, Pending::Url, w).map(|()| None)
     }
 
     /// Records `answer` on `decision` and returns the reply Codex expects.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let (_, pending) = self.decisions.get(&decision).ok_or(AdapterError::UnknownDecision(decision))?;
+        let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
+        let (_, pending) = self.decisions.get(&decision).ok_or_else(unknown_decision)?;
         let first = answer.values.first().map(String::as_str);
-        let unknown = || AdapterError::Protocol(format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
+        let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let approval = |session: bool| match first {
             Some(answer::ALLOW_ONCE) => Ok("accept"),
             Some(answer::ALLOW_SESSION) if session => Ok("acceptForSession"),
@@ -842,13 +770,13 @@ impl Mapper {
                 Some(answer::DENY | answer::REJECT) => json!({ "action": "decline", "content": null }),
                 Some(text) => match serde_json::from_str::<Json>(text) {
                     Ok(content @ Json::Object(_)) => json!({ "action": "accept", "content": content }),
-                    _ => return Err(AdapterError::Protocol("a form answer must be one JSON object".to_owned())),
+                    _ => return fail(Errc::InvalidArgument, "a form answer must be one JSON object"),
                 },
                 None => return Err(unknown()),
             },
             Pending::Url => json!({ "action": if approval(false)? == "accept" { "accept" } else { "decline" }, "content": null }),
             Pending::Question { group, question } => {
-                let entry = self.groups.get_mut(group).ok_or(AdapterError::UnknownDecision(decision))?;
+                let entry = self.groups.get_mut(group).ok_or_else(unknown_decision)?;
                 entry.answers.insert(question.clone(), json!({ "answers": answer.values }));
                 entry.waiting = entry.waiting.saturating_sub(1);
                 Json::Null

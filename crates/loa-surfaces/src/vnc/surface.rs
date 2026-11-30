@@ -1,26 +1,38 @@
 //! One RFB connection as a pixel [`Surface`], with reconnect.
 
 use crate::feed::FrameFeed;
+use crate::mode_error;
 use crate::pixels::{RgbaImage, encode_png, region_fits};
-use crate::vnc::decode::{Cursor, Decoders, Update, is_pseudo, read_rect, skip};
+use crate::vnc::decode::{Decoders, Update, read_rect, skip};
 use crate::vnc::input::InputState;
 use crate::vnc::proto::{self, Msg};
-use crate::vnc::{PasswordSource, RfbEndpoint, RfbError, RfbOptions};
+use crate::vnc::protocol;
+use crate::vnc::server::Passwords;
 use async_trait::async_trait;
 use bytes::Bytes;
-use loa_contracts::surface::{
-    Document, Encoding, Frame, InputEvent, Rect, Surface, SurfaceError, SurfaceInfo, SurfaceMode, SurfaceUri,
-};
+use loa_contracts::surface::{Document, Encoding, Frame, InputEvent, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_us;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+
+/// Limit for TCP connect plus handshake.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Wait before the first reconnect, doubling per failed attempt up to [`BACKOFF_MAX`].
+const BACKOFF_INITIAL: Duration = Duration::from_millis(250);
+const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Scroll distance in surface pixels that makes one wheel click.
+const SCROLL_STEP: f32 = 40.0;
+/// Frames a viewer may fall behind before it lags.
+const FRAME_BACKLOG: usize = 16;
 
 /// The local framebuffer copy and the frame numbering.
 #[derive(Default)]
@@ -42,16 +54,14 @@ struct Link {
 }
 
 struct Shared {
+    /// `surface://vm/<host:port>`.
     uri: SurfaceUri,
-    endpoint: RfbEndpoint,
-    passwords: Arc<dyn PasswordSource>,
-    options: RfbOptions,
+    passwords: Passwords,
     picture: std::sync::Mutex<Picture>,
     feed: FrameFeed,
     link: tokio::sync::Mutex<Link>,
     /// `Link::last_input_seq` when the latest FramebufferUpdateRequest was written.
     requested_input_seq: AtomicU64,
-    cursor: watch::Sender<Option<Arc<Cursor>>>,
 }
 
 /// A connected RFB endpoint. Dropping it closes the connection.
@@ -67,33 +77,20 @@ impl Drop for RfbSurface {
 }
 
 impl RfbSurface {
-    /// Connects to `endpoint` and keeps the connection up until dropped. Fails
-    /// when the first connection fails; later drops are retried with backoff.
-    pub(crate) async fn connect(
-        uri: SurfaceUri,
-        endpoint: RfbEndpoint,
-        passwords: Arc<dyn PasswordSource>,
-        options: RfbOptions,
-    ) -> Result<Self, RfbError> {
+    /// Connects to the address in `uri` and keeps the connection up until dropped. Fails when the first
+    /// connection fails; later drops are retried with backoff.
+    pub(crate) async fn connect(uri: SurfaceUri, passwords: Passwords) -> Result<Self> {
         let shared = Arc::new(Shared {
             uri,
-            endpoint,
             passwords,
-            feed: FrameFeed::new(options.frame_capacity.max(1)),
-            options,
+            feed: FrameFeed::new(FRAME_BACKLOG),
             picture: Default::default(),
             link: Default::default(),
             requested_input_seq: AtomicU64::new(0),
-            cursor: watch::Sender::new(None),
         });
         let reader = shared.establish().await?;
         let task = tokio::spawn(Arc::clone(&shared).supervise(reader));
         Ok(Self { shared, task })
-    }
-
-    /// The remote pointer shape, or `None` until the server sends one.
-    pub fn cursor(&self) -> watch::Receiver<Option<Arc<Cursor>>> {
-        self.shared.cursor.subscribe()
     }
 }
 
@@ -101,42 +98,34 @@ impl RfbSurface {
 impl Surface for RfbSurface {
     fn info(&self) -> SurfaceInfo {
         let pic = self.shared.picture.locked();
-        let name = if pic.desktop.is_empty() { &self.shared.endpoint.name } else { &pic.desktop };
-        SurfaceInfo {
-            uri: self.shared.uri.clone(),
-            name: name.clone(),
-            width: pic.fb.width,
-            height: pic.fb.height,
-            mode: SurfaceMode::Pixel,
-            mime: None,
-        }
+        let name = if pic.desktop.is_empty() { self.shared.uri.name() } else { pic.desktop.as_str() };
+        let (width, height) = (pic.fb.width, pic.fb.height);
+        SurfaceInfo { uri: self.shared.uri.clone(), name: name.to_owned(), width, height, mode: SurfaceMode::Pixel, mime: None }
     }
 
-    fn frames(&self) -> loa_contracts::surface::Result<broadcast::Receiver<Arc<Frame>>> {
+    fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
         Ok(self.shared.feed.subscribe())
     }
 
-    /// Publishes the local framebuffer copy as a keyframe right away; it is
-    /// the complete picture, so no round trip to the server is needed.
-    async fn request_keyframe(&self) -> loa_contracts::surface::Result<()> {
+    /// Publishes the local framebuffer copy as a keyframe right away; it is the complete picture.
+    async fn request_keyframe(&self) -> Result<()> {
         let pic = self.shared.picture.locked();
         self.shared.send(&pic, pic.fb.full());
         Ok(())
     }
 
-    async fn input(&self, event: InputEvent) -> loa_contracts::surface::Result<()> {
-        Ok(self.shared.write(Some(&event)).await?)
+    async fn input(&self, event: InputEvent) -> Result<()> {
+        self.shared.write(Some(&event)).await
     }
 
-    async fn document(&self) -> loa_contracts::surface::Result<Document> {
-        Err(SurfaceError::Mode { uri: self.shared.uri.clone(), mode: SurfaceMode::Pixel })
+    async fn document(&self) -> Result<Document> {
+        Err(mode_error(&self.shared.uri, SurfaceMode::Pixel))
     }
 
-    async fn screenshot(&self) -> loa_contracts::surface::Result<Bytes> {
+    async fn screenshot(&self) -> Result<Bytes> {
         let fb = self.shared.picture.locked().fb.clone();
-        let png = tokio::task::spawn_blocking(move || encode_png(fb.width, fb.height, &fb.data)).await;
-        let png = png.map_err(|e| SurfaceError::Backend(e.to_string()))?;
-        Ok(Bytes::from(png.map_err(|e| SurfaceError::Backend(e.to_string()))?))
+        let png = tokio::task::spawn_blocking(move || encode_png(fb.width, fb.height, &fb.data)).await??;
+        Ok(Bytes::from(png))
     }
 }
 
@@ -158,16 +147,17 @@ impl Shared {
     }
 
     /// Connects, runs the handshake and installs the write half.
-    async fn establish(&self) -> Result<Reader, RfbError> {
-        let address = &self.endpoint.address;
+    async fn establish(&self) -> Result<Reader> {
+        let address = self.uri.name();
+        let password = self.passwords.locked().get(address).cloned();
         let connect = async {
-            let mut stream = TcpStream::connect(address.as_str()).await?;
+            let mut stream = TcpStream::connect(address).await?;
             stream.set_nodelay(true)?;
-            let init = proto::handshake(&mut stream, &self.endpoint.name, &*self.passwords, self.options.shared).await?;
-            Ok::<_, RfbError>((stream, init))
+            let init = proto::handshake(&mut stream, address, password).await?;
+            Ok::<_, Error>((stream, init))
         };
-        let (stream, init) =
-            tokio::time::timeout(self.options.connect_timeout, connect).await.map_err(|_| RfbError::Timeout(address.clone()))??;
+        let timed_out = |_| Error::new(Errc::Timeout, format!("connecting to {address} timed out"));
+        let (stream, init) = tokio::time::timeout(CONNECT_TIMEOUT, connect).await.map_err(timed_out)??;
         let (rd, wr) = stream.into_split();
         {
             let mut pic = self.picture.locked();
@@ -186,18 +176,19 @@ impl Shared {
 
     /// Reads until the connection fails, then reconnects with backoff, forever.
     async fn supervise(self: Arc<Self>, mut reader: Reader) {
+        let endpoint = self.uri.name();
         loop {
             let Err(error) = self.read_messages(&mut reader, &mut Decoders::new()).await;
-            tracing::debug!(endpoint = %self.endpoint.name, %error, "RFB connection lost");
+            tracing::debug!(endpoint, %error, "RFB connection lost");
             self.link.lock().await.stream = None;
-            let mut delay = self.options.backoff_initial;
+            let mut delay = BACKOFF_INITIAL;
             reader = loop {
                 tokio::time::sleep(delay).await;
                 match self.establish().await {
                     Ok(reader) => break reader,
                     Err(error) => {
-                        tracing::debug!(endpoint = %self.endpoint.name, %error, "RFB reconnect failed");
-                        delay = (delay * 2).min(self.options.backoff_max);
+                        tracing::debug!(endpoint, %error, "RFB reconnect failed");
+                        delay = (delay * 2).min(BACKOFF_MAX);
                     }
                 }
             };
@@ -205,9 +196,8 @@ impl Shared {
     }
 
     /// Handles server messages until the connection fails.
-    async fn read_messages(&self, rd: &mut Reader, dec: &mut Decoders) -> Result<Infallible, RfbError> {
-        // The first update after connecting answers the full request the
-        // handshake sent, so it is published as a keyframe.
+    async fn read_messages(&self, rd: &mut Reader, dec: &mut Decoders) -> Result<Infallible> {
+        // The first update after connecting answers the full request the handshake sent: a keyframe.
         let mut full = true;
         loop {
             match rd.read_u8().await? {
@@ -228,13 +218,13 @@ impl Shared {
                     let len = rd.read_u32().await?;
                     skip(rd, u64::from(len)).await?;
                 }
-                other => return Err(RfbError::Protocol(format!("unknown server message type {other}"))),
+                other => return Err(protocol(format!("unknown server message type {other}"))),
             }
         }
     }
 
     /// Applies one FramebufferUpdate to the framebuffer and publishes it.
-    async fn read_update(&self, rd: &mut Reader, dec: &mut Decoders, full: &mut bool) -> Result<(), RfbError> {
+    async fn read_update(&self, rd: &mut Reader, dec: &mut Decoders, full: &mut bool) -> Result<()> {
         let mut head = [0u8; 3];
         rd.read_exact(&mut head).await?;
         let count = u16::from_be_bytes([head[1], head[2]]);
@@ -244,13 +234,12 @@ impl Shared {
         for _ in 0..count {
             let r = read_rect(rd).await?;
             let encoding = rd.read_i32().await?;
-            let (decoder, scratch) =
-                dec.get(encoding).ok_or_else(|| RfbError::Protocol(format!("unrequested encoding {encoding}")))?;
             let inside = |r: Rect| region_fits(r, width, height);
-            if !is_pseudo(encoding) && !inside(r) {
-                return Err(RfbError::Protocol(format!("rectangle {r:?} outside {width}x{height}")));
+            // Pseudo encodings (negative) describe the desktop instead of painting inside it.
+            if encoding >= 0 && !inside(r) {
+                return Err(protocol(format!("rectangle {r:?} outside {width}x{height}")));
             }
-            match decoder.decode(r, &mut *rd, scratch).await? {
+            match dec.decode(encoding, r, &mut *rd).await? {
                 Update::Resize => {
                     (width, height) = (r.width, r.height);
                     self.picture.locked().fb = RgbaImage::filled(width, height, [0, 0, 0, 255]);
@@ -258,15 +247,9 @@ impl Shared {
                     dirty = None;
                     continue;
                 }
-                Update::Cursor(cursor) => {
-                    self.cursor.send_replace(Some(Arc::new(cursor)));
-                    continue;
-                }
                 Update::Copy { x, y } if inside(Rect { x, y, ..r }) => self.picture.locked().fb.copy_rect(x, y, r),
-                Update::Copy { x, y } => return Err(RfbError::Protocol(format!("CopyRect source {x},{y} outside"))),
-                Update::Blit => {
-                    self.picture.locked().fb.blit(r, &scratch.data).map_err(|e| RfbError::Protocol(e.to_string()))?;
-                }
+                Update::Copy { x, y } => return Err(protocol(format!("CopyRect source {x},{y} outside"))),
+                Update::Blit => self.picture.locked().fb.blit(r, &dec.scratch.data)?,
             }
             if r.width > 0 && r.height > 0 {
                 dirty = Some(union(dirty, r));
@@ -302,16 +285,16 @@ impl Shared {
         });
     }
 
-    /// Writes `event` (if any) followed by an incremental update request for the whole
-    /// framebuffer, so the update that shows its effect carries its sequence number.
-    async fn write(&self, event: Option<&InputEvent>) -> Result<(), RfbError> {
+    /// Writes `event` (if any) followed by an incremental update request for the whole framebuffer, so the
+    /// update that shows its effect carries its sequence number.
+    async fn write(&self, event: Option<&InputEvent>) -> Result<()> {
         let (width, height) = self.size();
         let mut link = self.link.lock().await;
         let Link { stream, input, last_input_seq, buf } = &mut *link;
-        let stream = stream.as_mut().ok_or(RfbError::Disconnected)?;
+        let stream = stream.as_mut().ok_or_else(|| Error::new(Errc::Closed, "not connected, reconnecting"))?;
         buf.clear();
         if let Some(event) = event {
-            input.encode(&event.input, width, height, self.options.scroll_step, buf)?;
+            input.encode(&event.input, width, height, SCROLL_STEP, buf)?;
             if buf.is_empty() {
                 return Ok(());
             }

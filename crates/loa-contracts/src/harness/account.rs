@@ -1,9 +1,8 @@
-//! Sign-in, model config and construction of one harness (ports only; `loa-harness` implements them).
+//! Sign-in and model config of one harness (`loa-harness` implements them).
 
-use super::{Adapter, AdapterError};
 use async_trait::async_trait;
+use loa_util::error::Result;
 use std::path::PathBuf;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// Whether a harness has usable credentials.
@@ -47,24 +46,13 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Constructs a command with no extra environment or working directory.
-    pub fn new<I, S>(program: impl Into<PathBuf>, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        Self {
-            program: program.into(),
-            args: args.into_iter().map(Into::into).collect(),
-            env: Vec::new(),
-            current_dir: None,
-        }
+    /// A command with no extra environment or working directory.
+    pub fn new(program: impl Into<PathBuf>, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self { program: program.into(), args: args.into_iter().map(Into::into).collect(), ..Self::default() }
     }
 
     /// The program as text, for error messages.
-    pub fn program_name(&self) -> String {
-        self.program.display().to_string()
-    }
+    pub fn program_name(&self) -> String { self.program.display().to_string() }
 }
 
 /// The model and effort a harness is configured with outside any session.
@@ -100,7 +88,7 @@ pub trait LoginStrategy: Send {
 
 /// Opens a web URL without waiting for the browser.
 pub trait UrlOpener: Send + Sync {
-    fn open_url(&self, url: &str) -> Result<(), String>;
+    fn open_url(&self, url: &str) -> Result<()>;
 }
 
 /// Sign-in state and model config of one harness.
@@ -110,13 +98,13 @@ pub trait HarnessAccount: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     async fn sign_in_state(&self) -> SignInState;
-    fn login(&self, kind: LoginKind) -> Result<Box<dyn LoginStrategy>, AdapterError>;
+    fn login(&self, kind: LoginKind) -> Result<Box<dyn LoginStrategy>>;
     fn logout_command(&self) -> Option<CommandSpec>;
     fn efforts(&self) -> &'static [&'static str];
     /// Config file displayed by the settings screen, if this account has one.
     fn config_path(&self) -> Option<PathBuf>;
-    fn read_model(&self) -> Result<ModelSettings, AdapterError>;
-    fn write_model(&self, m: &ModelSettings) -> Result<(), AdapterError>;
+    fn read_model(&self) -> Result<ModelSettings>;
+    fn write_model(&self, m: &ModelSettings) -> Result<()>;
 }
 
 /// Per-harness behavior the app queries instead of comparing harness ids.
@@ -125,16 +113,4 @@ pub struct HarnessTraits {
     pub approval_modes: &'static [&'static str],
     pub has_roles: bool,
     pub server_url: bool,
-}
-
-/// Builds the adapter and account of one harness; the registry entry for it.
-pub trait HarnessFactory: Send + Sync {
-    fn id(&self) -> &'static str;
-    fn label(&self) -> &'static str;
-    /// Icon token, e.g. `harness.claude`.
-    fn icon_token(&self) -> &'static str;
-    fn default_program(&self) -> &'static str;
-    fn build(&self, exe: Option<PathBuf>) -> Arc<dyn Adapter>;
-    fn account(&self, exe: Option<PathBuf>) -> Option<Arc<dyn HarnessAccount>>;
-    fn traits(&self) -> HarnessTraits;
 }

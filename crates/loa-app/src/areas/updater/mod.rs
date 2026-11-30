@@ -14,20 +14,20 @@ use iced::widget::container;
 use iced::{Element, Fill, Subscription, Task};
 use loa_contracts::harness::{Prompt, SessionConfig};
 use loa_bus::SessionId;
-use loa_ui_kit::style::Tone;
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use loa_ui_kit::widgets::{self as kit, Msg, Screen};
-use loa_ui_settings::updates;
+use crate::kit::style::Tone;
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{self as kit, Msg, Screen};
+use crate::settings::updates;
 use loa_settings::updates::{InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind};
-use loa_view::settings::updates::{Data, Intent};
-use crate::view::settings::updates::{hold_choice_from_view, peer_to_view, product_to_view};
+use crate::view::settings::updates::{Data, Intent};
+use crate::projection::settings::updates::{hold_choice_from_view, peer_to_view, product_to_view};
 use loa_updater::peers;
 use loa_updater::swap::SwapOutcome;
 use loa_updater::{Error as UpdaterError, TurnGate, Updater, UpdaterConfig, default_products};
 use semver::Version;
 
 use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Target};
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 
 use crate::adapters::update_gates::OmpPorts;
 

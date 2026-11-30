@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use loa_remote::RemoteService;
 use loa_remote::pty::{ShellRead, ShellReader, ShellWriter};
-use loa_view::terminal::port;
+use crate::view::terminal::port;
 
 /// [`port::RemotePty`] over the service's SSH shells.
 pub struct SshPty(pub Arc<RemoteService>);

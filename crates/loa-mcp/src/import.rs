@@ -1,11 +1,10 @@
-//! Reading the MCP server configs of Claude Code, Cursor and Codex. The files
-//! are only ever read; every entry ends up imported, a duplicate, or
-//! unsupported with the reason.
+//! Reading the MCP server configs of Claude Code, Cursor and Codex. The files are only ever read; every entry ends
+//! up imported, a duplicate, or unsupported with the reason.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::spec::{HttpSpec, ServerSpec, StdioSpec, Transport};
 
@@ -16,190 +15,128 @@ pub enum App {
     Codex,
 }
 
-/// A named server entry: its spec, or why it can't be used.
-pub type Entry = (String, Result<ServerSpec, String>);
-
-/// A config file of another app, read through its format's adapter.
-pub trait ImportSource: Send + Sync {
-    fn app(&self) -> App;
-    fn path(&self) -> &Path;
-    /// The `(name, entry)` pairs in the file's text.
-    fn entries(&self, text: &str) -> Result<Vec<Entry>, String>;
-
-    /// The server entries in the file; a missing file has none.
-    fn read(&self) -> Result<Vec<Found>, String> {
-        let text = match std::fs::read_to_string(self.path()) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            read => read.map_err(|e| format!("reading {}: {e}", self.path().display()))?,
-        };
-        let entries = self.entries(&text).map_err(|e| format!("parsing {}: {e}", self.path().display()))?;
-        Ok(entries.into_iter().map(|(name, spec)| Found { app: self.app(), file: self.path().to_owned(), name, spec }).collect())
-    }
-}
-
-/// Format-neutral access to one server entry; JSON objects and TOML tables implement it.
-pub trait ConfigValue {
-    /// The value at `key` as JSON; absent and null are both `None`.
-    fn json(&self, key: &str) -> Option<Value>;
-
-    fn str(&self, key: &str) -> Result<Option<String>, String> {
-        match self.json(key) {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text)),
-            Some(_) => Err(format!("`{key}` isn't a string")),
-        }
-    }
-
-    fn strings(&self, key: &str) -> Result<Vec<String>, String> {
-        match self.json(key) {
-            None => Ok(Vec::new()),
-            Some(Value::Array(items)) => {
-                items.into_iter().map(|item| item.as_str().map(str::to_owned).ok_or_else(|| format!("`{key}` holds a non string"))).collect()
-            }
-            Some(_) => Err(format!("`{key}` isn't a list")),
-        }
-    }
-
-    /// A map of strings; numbers and booleans are written as text.
-    fn map(&self, key: &str) -> Result<BTreeMap<String, String>, String> {
-        let scalar = |(name, value): (String, Value)| match value {
-            Value::String(text) => Ok((name, text)),
-            Value::Number(_) | Value::Bool(_) => Ok((name, value.to_string())),
-            _ => Err(format!("`{key}.{name}` isn't a string")),
-        };
-        match self.json(key) {
-            None => Ok(BTreeMap::new()),
-            Some(Value::Object(items)) => items.into_iter().map(scalar).collect(),
-            Some(_) => Err(format!("`{key}` isn't a map")),
-        }
-    }
-
-    fn flag(&self, key: &str) -> Option<bool> {
-        self.json(key)?.as_bool()
-    }
-}
-
-impl ConfigValue for serde_json::Map<String, Value> {
-    fn json(&self, key: &str) -> Option<Value> {
-        self.get(key).filter(|value| !value.is_null()).cloned()
-    }
-}
-
-impl ConfigValue for toml::Table {
-    fn json(&self, key: &str) -> Option<Value> {
-        serde_json::to_value(self.get(key)?).ok()
-    }
-}
-
-/// `mcpServers` of a Claude (`~/.claude.json`, a project's `.mcp.json`) or Cursor JSON file.
-/// `project` also reads the local scope servers under `projects.<project>`.
-pub struct JsonServers {
+/// A config file of another app: Codex's TOML `[mcp_servers.<name>]` tables, or a JSON `mcpServers` object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
     pub app: App,
     pub path: PathBuf,
+    /// Also reads the local scope servers under `projects.<project>` (Claude's `~/.claude.json`).
     pub project: Option<PathBuf>,
 }
 
-impl ImportSource for JsonServers {
-    fn app(&self) -> App {
-        self.app
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn entries(&self, text: &str) -> Result<Vec<Entry>, String> {
-        let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+impl Source {
+    /// The server entries in the file; a missing file has none.
+    fn read(&self) -> Result<Vec<Found>, String> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            read => read.map_err(|e| format!("reading {}: {e}", self.path.display()))?,
+        };
+        let root = self.parse(&text).map_err(|e| format!("parsing {}: {e}", self.path.display()))?;
+        let key = if self.app == App::Codex { "mcp_servers" } else { "mcpServers" };
         let local = self.project.as_ref().map(|project| &root["projects"][project.to_string_lossy().as_ref()]);
-        let mut out = Vec::new();
+        let mut found = Vec::new();
         for scope in std::iter::once(&root).chain(local) {
-            let Some(servers) = scope["mcpServers"].as_object() else { continue };
-            let mut entries: Vec<_> = servers.iter().map(|(name, entry)| (name.clone(), json_entry(name, entry))).collect();
-            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            out.extend(entries);
+            let Some(servers) = scope[key].as_object() else { continue };
+            let mut entries: Vec<_> = servers.iter().collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            found.extend(entries.into_iter().map(|(name, entry)| Found { app: self.app, file: self.path.clone(), name: name.clone(), spec: entry_spec(name, entry) }));
         }
-        Ok(out)
+        Ok(found)
+    }
+
+    fn parse(&self, text: &str) -> Result<Value, String> {
+        if self.app == App::Codex {
+            let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+            serde_json::to_value(table).map_err(|e| e.to_string())
+        } else {
+            serde_json::from_str(text).map_err(|e| e.to_string())
+        }
     }
 }
 
-fn json_entry(name: &str, entry: &Value) -> Result<ServerSpec, String> {
-    entry_spec(name, entry.as_object().ok_or("the entry isn't an object")?)
-}
-
-/// `[mcp_servers.<name>]` tables of `~/.codex/config.toml`.
-pub struct CodexToml(pub PathBuf);
-
-impl ImportSource for CodexToml {
-    fn app(&self) -> App {
-        App::Codex
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-
-    fn entries(&self, text: &str) -> Result<Vec<Entry>, String> {
-        let root: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        let Some(servers) = root.get("mcp_servers").and_then(toml::Value::as_table) else { return Ok(Vec::new()) };
-        let entry = |name: &str, entry: &toml::Value| entry_spec(name, entry.as_table().ok_or("the entry isn't a table")?);
-        Ok(servers.iter().map(|(name, value)| (name.clone(), entry(name, value))).collect())
+fn string(entry: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("`{key}` isn't a string")),
     }
 }
 
-/// One entry in any of the dialects: Claude/Cursor `type`/`headers`/`disabled`,
-/// Codex `http_headers`/`bearer_token`/`enabled`.
-fn entry_spec(name: &str, entry: &dyn ConfigValue) -> Result<ServerSpec, String> {
-    let kind = entry.str("type")?;
+fn strings(entry: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_owned).ok_or_else(|| format!("`{key}` holds a non string"))).collect(),
+        Some(_) => Err(format!("`{key}` isn't a list")),
+    }
+}
+
+/// A map of strings; numbers and booleans are written as text.
+fn strings_map(entry: &Map<String, Value>, key: &str) -> Result<BTreeMap<String, String>, String> {
+    let scalar = |(name, value): (&String, &Value)| match value {
+        Value::String(text) => Ok((name.clone(), text.clone())),
+        Value::Number(_) | Value::Bool(_) => Ok((name.clone(), value.to_string())),
+        _ => Err(format!("`{key}.{name}` isn't a string")),
+    };
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(items)) => items.iter().map(scalar).collect(),
+        Some(_) => Err(format!("`{key}` isn't a map")),
+    }
+}
+
+/// One entry in any of the dialects: Claude/Cursor `type`/`headers`/`disabled`, Codex
+/// `http_headers`/`bearer_token`/`enabled`.
+fn entry_spec(name: &str, entry: &Value) -> Result<ServerSpec, String> {
+    let entry = entry.as_object().ok_or("the entry isn't an object")?;
+    let kind = string(entry, "type")?;
     let http = matches!(kind.as_deref(), Some("http" | "streamable-http" | "streamableHttp"));
     match kind.as_deref() {
         Some("sse") => return Err("SSE servers aren't supported, only streamable HTTP".into()),
         Some(kind) if kind != "stdio" && !http => return Err(format!("transport `{kind}` isn't supported")),
         _ => {}
     }
-    if entry.json("envFile").is_some() {
+    if entry.get("envFile").is_some_and(|v| !v.is_null()) {
         return Err("`envFile` isn't supported".into());
     }
-    if let Some(var) = entry.str("bearer_token_env_var")? {
+    if let Some(var) = string(entry, "bearer_token_env_var")? {
         return Err(format!("the bearer token comes from the environment variable `{var}`, which isn't supported"));
     }
-    if !entry.map("env_http_headers")?.is_empty() {
+    if !strings_map(entry, "env_http_headers")?.is_empty() {
         return Err("headers taken from environment variables (`env_http_headers`) aren't supported".into());
     }
-    let transport = match (entry.str("command")?, entry.str("url")?) {
+    let transport = match (string(entry, "command")?, string(entry, "url")?) {
         (Some(command), _) if !http => {
-            let cwd = entry.str("cwd")?.map(PathBuf::from);
-            Transport::Stdio(StdioSpec { command, args: entry.strings("args")?, env: entry.map("env")?, cwd })
+            let cwd = string(entry, "cwd")?.map(PathBuf::from);
+            Transport::Stdio(StdioSpec { command, args: strings(entry, "args")?, env: strings_map(entry, "env")?, cwd })
         }
         (_, Some(url)) => {
-            let mut headers = entry.map("headers")?;
-            headers.extend(entry.map("http_headers")?);
-            if let Some(token) = entry.str("bearer_token")? {
+            let mut headers = strings_map(entry, "headers")?;
+            headers.extend(strings_map(entry, "http_headers")?);
+            if let Some(token) = string(entry, "bearer_token")? {
                 headers.insert("Authorization".into(), format!("Bearer {token}"));
             }
             Transport::Http(HttpSpec { url, headers })
         }
         _ => return Err("the entry needs a `command` or a `url`".into()),
     };
-    let enabled = entry.flag("enabled").unwrap_or(true) && !entry.flag("disabled").unwrap_or(false);
-    let spec = ServerSpec { name: name.to_owned(), enabled, transport };
-    spec.validate().map_err(|e| e.to_string())?;
+    let flag = |key: &str| entry.get(key).and_then(Value::as_bool);
+    let spec = ServerSpec { name: name.to_owned(), enabled: flag("enabled").unwrap_or(true) && !flag("disabled").unwrap_or(false), transport };
+    spec.validate().map_err(|e| e.msg)?;
     Ok(spec)
 }
 
 /// The usual config locations under a home directory and, optionally, a project directory.
-pub fn defaults(home: &Path, project: Option<&Path>) -> Vec<Box<dyn ImportSource>> {
-    let json = |app, path: PathBuf, project: Option<&Path>| -> Box<dyn ImportSource> {
-        Box::new(JsonServers { app, path, project: project.map(Path::to_path_buf) })
-    };
-    let mut files = vec![json(App::Claude, home.join(".claude.json"), project)];
+pub fn defaults(home: &Path, project: Option<&Path>) -> Vec<Source> {
+    let source = |app, path: PathBuf, project: Option<&Path>| Source { app, path, project: project.map(Path::to_path_buf) };
+    let mut files = vec![source(App::Claude, home.join(".claude.json"), project)];
     if let Some(project) = project {
-        files.push(json(App::Claude, project.join(".mcp.json"), None));
+        files.push(source(App::Claude, project.join(".mcp.json"), None));
     }
-    files.push(json(App::Cursor, home.join(".cursor/mcp.json"), None));
+    files.push(source(App::Cursor, home.join(".cursor/mcp.json"), None));
     if let Some(project) = project {
-        files.push(json(App::Cursor, project.join(".cursor/mcp.json"), None));
+        files.push(source(App::Cursor, project.join(".cursor/mcp.json"), None));
     }
-    files.push(Box::new(CodexToml(home.join(".codex/config.toml"))));
+    files.push(source(App::Codex, home.join(".codex/config.toml"), None));
     files
 }
 
@@ -238,7 +175,6 @@ pub struct FileError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub entries: Vec<ImportEntry>,
-    pub file_errors: Vec<FileError>,
 }
 
 impl ImportReport {
@@ -264,16 +200,16 @@ pub fn plan_found(existing: &[ServerSpec], found: impl IntoIterator<Item = Found
         };
         ImportEntry { app, file, name, outcome }
     });
-    ImportReport { entries: entries.collect(), file_errors: Vec::new() }
+    ImportReport { entries: entries.collect() }
 }
 
 /// Every entry of `files`, for the import list, and the files that failed.
-pub fn scan(files: &[Box<dyn ImportSource>]) -> (Vec<Found>, Vec<FileError>) {
+pub fn scan(files: &[Source]) -> (Vec<Found>, Vec<FileError>) {
     let (mut found, mut errors) = (Vec::new(), Vec::new());
     for file in files {
         match file.read() {
             Ok(entries) => found.extend(entries),
-            Err(message) => errors.push(FileError { file: file.path().to_owned(), message }),
+            Err(message) => errors.push(FileError { file: file.path.clone(), message }),
         }
     }
     (found, errors)

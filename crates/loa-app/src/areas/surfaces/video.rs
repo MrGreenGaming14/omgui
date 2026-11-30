@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use iced::Task;
 use loa_surfaces::{HubConfig, LiveVideo, SurfaceHub};
-use loa_ui_surface::Panel;
-use loa_view::surface::{Encoding, VideoStatus};
+use crate::surface::Panel;
+use crate::view::surface::{Encoding, VideoStatus};
 
 use super::{Message, save};
 use crate::area::Ctx;

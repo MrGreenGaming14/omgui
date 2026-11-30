@@ -1,5 +1,4 @@
-//! `known_hosts` checks: hashed names, wildcard and negated patterns, `[host]:port`,
-//! `@cert-authority` and `@revoked`. Files are re-read on every check; accepted keys are appended.
+//! `known_hosts` checks (hashed, wildcard, negated, `[host]:port`, `@cert-authority`, `@revoked`); accepted keys are appended.
 
 use loa_util::LockExt;
 use std::io::Write;
@@ -15,7 +14,12 @@ use russh::keys::ssh_key::public::KeyData;
 use russh::keys::{Certificate, HashAlg, PublicKey, PublicKeyOrCertificate};
 use sha1::Sha1;
 
-use crate::error::{Error, Result};
+use loa_util::error::{Errc, Error, Result};
+
+use crate::prompts::HostKeyChange;
+
+/// What a check found: `Ok(None)` trusted, `Ok(Some(_))` needs a decision, `Err` revoked.
+type Checked = std::result::Result<Option<HostKeyChange>, KnownKey>;
 
 /// The name `known_hosts` uses for a host: `host` on port 22, else `[host]:port`.
 pub fn host_name(hostname: &str, port: u16) -> String {
@@ -34,17 +38,6 @@ pub struct KnownKey {
     pub line: usize,
     pub key_type: String,
     pub fingerprint: String,
-}
-
-/// Outcome of checking a presented host key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostKeyStatus {
-    Trusted,
-    /// Listed under `@revoked`: never connect, never prompt.
-    Revoked { entry: KnownKey },
-    Unknown,
-    /// Keys are on file for this host but none matches.
-    Changed { previous: Vec<KnownKey> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,48 +86,46 @@ fn hashed_matches(hashed: &str, name: &str) -> Option<bool> {
     Some(mac.verify_slice(&STANDARD.decode(hash).ok()?).is_ok())
 }
 
-/// The `known_hosts` files a connection is checked against.
 #[derive(Debug)]
-pub struct KnownHosts {
+pub(crate) struct KnownHosts {
     files: Vec<PathBuf>,
     write_to: PathBuf,
     write_lock: Mutex<()>,
 }
 
 impl KnownHosts {
-    /// `files` are read in order; accepted keys are appended to `write_to`.
-    pub fn new(files: Vec<PathBuf>, write_to: PathBuf) -> Self {
+    pub(crate) fn new(files: Vec<PathBuf>, write_to: PathBuf) -> Self {
         Self { files, write_to, write_lock: Mutex::new(()) }
     }
 
-    /// Checks the key `hostname:port` presented.
-    pub fn check(&self, hostname: &str, port: u16, presented: &PublicKeyOrCertificate) -> Result<HostKeyStatus> {
+    /// Checks the key `hostname:port` presented; a key listed under `@revoked` is refused without asking.
+    pub(crate) fn check(&self, hostname: &str, port: u16, presented: &PublicKeyOrCertificate) -> Result<Option<HostKeyChange>> {
         let name = host_name(hostname, port).to_ascii_lowercase();
         let entries = self.load()?;
         let entries: Vec<&Entry> = entries.iter().filter(|e| e.matches_host(&name)).collect();
-        Ok(match presented {
+        let checked = match presented {
             PublicKeyOrCertificate::PublicKey { key, .. } => check_key(&entries, key.key_data()),
             PublicKeyOrCertificate::Certificate(cert) => check_certificate(&entries, cert, hostname),
-        })
+        };
+        checked.map_err(|e| Error::new(Errc::Auth, format!("key {} is marked @revoked in {}:{}", e.fingerprint, e.file.display(), e.line)))
     }
 
-    /// Appends `hostname:port key` to the writable file.
-    pub fn add(&self, hostname: &str, port: u16, key: &KeyData) -> Result<()> {
-        let fail = |message: String| Error::KnownHosts { path: self.write_to.clone(), message };
-        let line = PublicKey::new(key.clone(), "").to_openssh().map_err(|e| fail(e.to_string()))?;
+    pub(crate) fn add(&self, hostname: &str, port: u16, key: &KeyData) -> Result<()> {
+        let fail = |e: &dyn std::fmt::Display| Error::new(Errc::Io, format!("known_hosts {}: {e}", self.write_to.display()));
+        let line = PublicKey::new(key.clone(), "").to_openssh().map_err(|e| fail(&e))?;
         let _guard = self.write_lock.locked();
         let path = &self.write_to;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+            std::fs::create_dir_all(parent).map_err(|e| fail(&e))?;
         }
         let needs_newline = match std::fs::read(path) {
             Ok(bytes) => bytes.last().is_some_and(|&b| b != b'\n'),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(fail(e.to_string())),
+            Err(e) => return Err(fail(&e)),
         };
         let text = format!("{}{} {}\n", if needs_newline { "\n" } else { "" }, host_name(hostname, port), line.trim_end());
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| fail(e.to_string()))?;
-        file.write_all(text.as_bytes()).map_err(|e| fail(e.to_string()))
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| fail(&e))?;
+        file.write_all(text.as_bytes()).map_err(|e| fail(&e))
     }
 
     fn load(&self) -> Result<Vec<Entry>> {
@@ -143,7 +134,7 @@ impl KnownHosts {
             match std::fs::read_to_string(path) {
                 Ok(text) => parse_into(&text, path, &mut entries),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => return Err(Error::Io { path: path.clone(), source }),
+                Err(e) => return Err(Error::new(Errc::Io, format!("reading {}: {e}", path.display()))),
             }
         }
         Ok(entries)
@@ -168,35 +159,30 @@ fn parse_into(text: &str, file: &Path, out: &mut Vec<Entry>) {
     }
 }
 
-fn revoked(entries: &[&Entry], key: &KeyData) -> Option<HostKeyStatus> {
-    let entry = entries.iter().find(|e| e.marker == Marker::Revoked && e.key.key_data() == key)?;
-    Some(HostKeyStatus::Revoked { entry: entry.known() })
+fn revoked(entries: &[&Entry], key: &KeyData) -> std::result::Result<(), KnownKey> {
+    entries.iter().find(|e| e.marker == Marker::Revoked && e.key.key_data() == key).map_or(Ok(()), |e| Err(e.known()))
 }
 
-fn check_key(entries: &[&Entry], key: &KeyData) -> HostKeyStatus {
-    if let Some(status) = revoked(entries, key) {
-        return status;
-    }
+fn check_key(entries: &[&Entry], key: &KeyData) -> Checked {
+    revoked(entries, key)?;
     let plain: Vec<&&Entry> = entries.iter().filter(|e| e.marker == Marker::None).collect();
-    if plain.iter().any(|e| e.key.key_data() == key) {
-        HostKeyStatus::Trusted
+    Ok(if plain.iter().any(|e| e.key.key_data() == key) {
+        None
     } else if plain.is_empty() {
-        HostKeyStatus::Unknown
+        Some(HostKeyChange::New)
     } else {
-        HostKeyStatus::Changed { previous: plain.iter().map(|e| e.known()).collect() }
-    }
+        Some(HostKeyChange::Changed { previous: plain.iter().map(|e| e.known()).collect() })
+    })
 }
 
-fn check_certificate(entries: &[&Entry], cert: &Certificate, hostname: &str) -> HostKeyStatus {
+fn check_certificate(entries: &[&Entry], cert: &Certificate, hostname: &str) -> Checked {
     let ca = cert.signature_key();
-    if let Some(status) = revoked(entries, ca) {
-        return status;
-    }
+    revoked(entries, ca)?;
     if entries.iter().any(|e| e.marker == Marker::CertAuthority && e.key.key_data() == ca) {
         let principal_ok = cert.valid_principals().is_empty() || cert.valid_principals().iter().any(|p| p == hostname);
         let valid = cert.validate_at(loa_util::time::now_secs(), [&ca.fingerprint(HashAlg::Sha256)]).is_ok();
         if cert.cert_type() == CertType::Host && principal_ok && valid {
-            return HostKeyStatus::Trusted;
+            return Ok(None);
         }
     }
     // Not vouched for by a CA on file: judge the certified key itself.
@@ -228,7 +214,8 @@ mod tests {
         let text = format!("{hashed} {}\n[box.lan]:2222 {}\n*.lan,!secret.lan {}\n@cert-authority *.ca {}\n", line(&a), line(&b), line(&old), line(&ca));
         std::fs::write(&global, format!("@revoked * {}\n", line(&bad))).unwrap();
         let kh = KnownHosts::new(vec![file.clone(), global], file.clone());
-        assert_eq!(kh.check("10.0.0.5", 2200, &a.public_key().clone().into()).unwrap(), HostKeyStatus::Unknown);
+        let new = Some(HostKeyChange::New);
+        assert_eq!(kh.check("10.0.0.5", 2200, &a.public_key().clone().into()).unwrap(), new);
         kh.add("10.0.0.5", 2200, a.public_key().key_data()).unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("[10.0.0.5]:2200 ssh-ed25519 "));
         std::fs::write(&file, format!("{text}# no newline")).unwrap();
@@ -240,22 +227,22 @@ mod tests {
             builder.valid_principal(principal).unwrap();
             PublicKeyOrCertificate::Certificate(builder.sign(signer).unwrap())
         };
-        let changed = HostKeyStatus::Changed { previous: vec![KnownKey { file: file.clone(), line: 3, key_type: "ssh-ed25519".into(), fingerprint: fingerprint(old.public_key().key_data()) }] };
+        let changed = Some(HostKeyChange::Changed { previous: vec![KnownKey { file: file.clone(), line: 3, key_type: "ssh-ed25519".into(), fingerprint: fingerprint(old.public_key().key_data()) }] });
         let cases = [
-            ("web.example", 22, a.public_key().clone().into(), HostKeyStatus::Trusted),
-            ("other.example", 22, a.public_key().clone().into(), HostKeyStatus::Unknown),
-            ("h", 22, a.public_key().clone().into(), HostKeyStatus::Trusted),
-            ("box.lan", 2222, b.public_key().clone().into(), HostKeyStatus::Trusted),
+            ("web.example", 22, a.public_key().clone().into(), None),
+            ("other.example", 22, a.public_key().clone().into(), new.clone()),
+            ("h", 22, a.public_key().clone().into(), None),
+            ("box.lan", 2222, b.public_key().clone().into(), None),
             ("box.lan", 22, b.public_key().clone().into(), changed.clone()),
             ("db.lan", 22, b.public_key().clone().into(), changed),
-            ("secret.lan", 22, b.public_key().clone().into(), HostKeyStatus::Unknown),
-            ("db.ca", 22, cert(&ca, "db.ca"), HostKeyStatus::Trusted),
-            ("db.ca", 22, cert(&ca, "web.ca"), HostKeyStatus::Unknown),
-            ("db.ca", 22, cert(&rogue, "db.ca"), HostKeyStatus::Unknown),
+            ("secret.lan", 22, b.public_key().clone().into(), new.clone()),
+            ("db.ca", 22, cert(&ca, "db.ca"), None),
+            ("db.ca", 22, cert(&ca, "web.ca"), new.clone()),
+            ("db.ca", 22, cert(&rogue, "db.ca"), new.clone()),
         ];
         for (host, port, presented, want) in cases {
             assert_eq!(kh.check(host, port, &presented).unwrap(), want, "{host}:{port}");
         }
-        assert!(matches!(kh.check("db.lan", 22, &bad.public_key().clone().into()).unwrap(), HostKeyStatus::Revoked { .. }));
+        assert!(kh.check("db.lan", 22, &bad.public_key().clone().into()).unwrap_err().msg.contains("@revoked"));
     }
 }

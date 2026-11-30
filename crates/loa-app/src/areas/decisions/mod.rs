@@ -4,17 +4,17 @@
 
 use iced::widget::{column, container, scrollable};
 use iced::{Element, Fill, Subscription, Task, Theme};
-use loa_view::session::Answer;
-use loa_view::session::decisions::{DeskIntent, UnattendedView};
+use crate::view::session::Answer;
+use crate::view::session::decisions::{DeskIntent, UnattendedView};
 use loa_bus::SessionId;
 use loa_core::{ElementKind, NodeId, Op};
-use loa_ui_session::decisions::{self as decisions, Desk, TIMEOUT_BY, desk, unattended};
-use loa_ui_kit::style::{ButtonKind, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use loa_ui_kit::widgets::{card, label, section_header, text_button};
+use crate::session::decisions::{self as decisions, Desk, TIMEOUT_BY, desk, unattended};
+use crate::kit::style::{ButtonKind, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{card, label, section_header, text_button};
 
 use crate::area::{perform, Area, AreaCommand, AreaMessage, Ctx, Listed, Request};
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 use crate::adapters::notifier::DesktopNotifier;
 
 #[derive(Clone, Debug)]
@@ -106,7 +106,7 @@ impl State {
     }
 
     fn save(policy: UnattendedView, ctx: &mut Ctx) {
-        ctx.edit_config("unattended prompt settings", |config| config.unattended = crate::view::session::unattended_from_view(policy));
+        ctx.edit_config("unattended prompt settings", |config| config.unattended = crate::projection::session::unattended_from_view(policy));
     }
 
     fn set_unattended(&mut self, enabled: bool, ctx: &mut Ctx) -> Task<Message> {
@@ -135,7 +135,7 @@ impl Area for State {
     type Message = Message;
 
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
-        let policy = crate::view::session::unattended_to_view(&ctx.read_config("unattended prompt settings").unwrap_or_default().unattended);
+        let policy = crate::projection::session::unattended_to_view(&ctx.read_config("unattended prompt settings").unwrap_or_default().unattended);
         let theme = ctx.shell.theme();
         let mut desk = Desk::new(ctx.services.node.key.clone(), &theme, policy, DesktopNotifier::new("loa"));
         desk.set_local_name(ctx.services.node.label.clone());

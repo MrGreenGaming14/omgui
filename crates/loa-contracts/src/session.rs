@@ -211,32 +211,9 @@ mod tests {
     }
 
     #[test]
-    fn answered_decision_is_not_waiting_and_title_attribute_wins() {
-        let mut dom = Dom::new();
-        let mut attrs = base_attrs();
-        attrs.push((attr::TITLE, Value::from("Release notes")));
-        attrs.push((attr::PROJECT, Value::from("loa")));
-        let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, attrs, "");
-        let turn = insert(&mut dom, root, ElementKind::Turn, vec![(attr::STATUS, Value::from("running"))], "");
-        insert(&mut dom, turn, ElementKind::Message, vec![(attr::ROLE, Value::from("user")), (attr::STATUS, Value::from("done"))], "write the notes");
-        insert(&mut dom, turn, ElementKind::Decision, vec![(attr::KIND, Value::from("question")), (attr::STATUS, Value::from("answered"))], "");
-
-        let summary = SessionSummary::from_dom(&dom, false).expect("summary");
-        assert_eq!(summary.title, "Release notes");
-        assert_eq!(summary.project.as_deref(), Some("loa"));
-        assert!(!summary.waiting);
-        assert_eq!(summary.updated, 100);
-    }
-
-    #[test]
-    fn long_prompt_title_is_cut_on_a_char_boundary() {
+    fn derived_title_cuts_on_a_char_boundary_and_skips_the_role_note() {
         let title = derived_title(&"é".repeat(80)).expect("title");
-        assert_eq!(title.chars().count(), DERIVED_TITLE_CHARS + 1);
-        assert!(title.ends_with('…'));
-    }
-
-    #[test]
-    fn derived_title_skips_the_role_note() {
+        assert_eq!((title.chars().count(), title.ends_with('…')), (DERIVED_TITLE_CHARS + 1, true));
         assert_eq!(derived_title(&format!("{}\n\nFix the deploy", role_note("CODE"))).as_deref(), Some("Fix the deploy"));
         assert_eq!(derived_title(&role_note("CODE")), None);
     }

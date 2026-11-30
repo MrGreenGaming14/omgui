@@ -1,17 +1,18 @@
-//! SFTP for `remote_file` over `russh-sftp`'s raw session, for `posix-rename@openssh.com` replaces.
+//! SFTP over `russh-sftp`'s raw session (for `posix-rename`); a server status is `Errc::Io`, a broken channel `Errc::Closed`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use russh::client;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::extensions::HardlinkExtension;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use serde::Serialize;
 
-use crate::connection::ClientHandler;
-use crate::error::{Error, Result};
-use crate::limits::split;
+use loa_util::error::{Errc, Error, Result};
+
+use crate::hosts::split;
+use crate::service::MAX_FILE;
+use crate::ssh::{SshHandle, ssh_err};
 
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
 /// Bytes per READ / WRITE request; every SFTP server accepts 32 KiB.
@@ -20,14 +21,11 @@ const CHUNK: usize = 32 * 1024;
 /// How a write reached the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WriteMode {
-    /// Written to a temp file in the same directory, then renamed over the target.
+pub(crate) enum WriteMode {
     Atomic,
-    /// The server refused the temp file or the rename; the target was rewritten.
     InPlace,
 }
 
-/// One SFTP channel on a connection.
 pub(crate) struct Sftp {
     raw: RawSftpSession,
     posix_rename: bool,
@@ -38,9 +36,8 @@ fn is_status(e: &SftpError, code: StatusCode) -> bool {
     matches!(e, SftpError::Status(s) if s.status_code == code)
 }
 
-/// Whether the error is the server answering (the channel still works).
-pub(crate) fn is_server_status(e: &Error) -> bool {
-    matches!(e, Error::Sftp { message, .. } if message.starts_with("status:"))
+pub(crate) fn too_large(path: &str, size: u64) -> Error {
+    Error::new(Errc::InvalidArgument, format!("file {path} is {size} bytes, over the {MAX_FILE} byte limit"))
 }
 
 fn temp_name(path: &str) -> String {
@@ -51,28 +48,28 @@ fn temp_name(path: &str) -> String {
 }
 
 impl Sftp {
-    pub(crate) async fn open(handle: &client::Handle<ClientHandler>, host: &str) -> Result<Self> {
-        let ssh = |source| Error::Ssh { host: host.to_owned(), source };
-        let channel = handle.channel_open_session().await.map_err(ssh)?;
-        channel.request_subsystem(true, "sftp").await.map_err(ssh)?;
+    pub(crate) async fn open(handle: &SshHandle, host: &str) -> Result<Self> {
+        let channel = handle.channel_open_session().await.map_err(|e| ssh_err(host, e))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| ssh_err(host, e))?;
         let raw = RawSftpSession::new(channel.into_stream());
-        let version = raw.init().await.map_err(|e| Error::Sftp { host: host.to_owned(), message: e.to_string() })?;
+        let version = raw.init().await.map_err(|e| Error::new(Errc::Closed, format!("sftp on {host}: {e}")))?;
         let posix_rename = version.extensions.get(POSIX_RENAME).is_some_and(|v| v == "1");
         Ok(Self { raw, posix_rename, host: host.to_owned() })
     }
 
     fn err(&self, what: &str, path: &str, e: SftpError) -> Error {
-        let message = match &e {
-            SftpError::Status(s) => format!("status: {what} {path}: {}", s.status_code),
-            other => format!("{what} {path}: {other}"),
+        let code = if matches!(e, SftpError::Status(_)) { Errc::Io } else { Errc::Closed };
+        let detail = match &e {
+            SftpError::Status(s) => s.status_code.to_string(),
+            other => other.to_string(),
         };
-        Error::Sftp { host: self.host.clone(), message }
+        Error::new(code, format!("sftp on {}: {what} {path}: {detail}", self.host))
     }
 
     /// The server's canonical absolute path, symlinks resolved.
     pub(crate) async fn realpath(&self, path: &str) -> Result<String> {
         let name = self.raw.realpath(path).await.map_err(|e| self.err("realpath", path, e))?;
-        let empty = || Error::Sftp { host: self.host.clone(), message: format!("realpath {path}: empty reply") };
+        let empty = || Error::new(Errc::Closed, format!("sftp on {}: realpath {path}: empty reply", self.host));
         name.files.into_iter().next().map(|f| f.filename).ok_or_else(empty)
     }
 
@@ -86,19 +83,17 @@ impl Sftp {
         }
     }
 
-    /// Reads a whole file, refusing files over `max` bytes.
-    pub(crate) async fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+    pub(crate) async fn read(&self, path: &str) -> Result<Vec<u8>> {
         let handle = self.raw.open(path, OpenFlags::READ, FileAttributes::empty()).await.map_err(|e| self.err("open", path, e))?.handle;
-        let result = self.read_handle(&handle, path, max).await;
+        let result = self.read_handle(&handle, path).await;
         let _ = self.raw.close(handle).await;
         result
     }
 
-    async fn read_handle(&self, handle: &str, path: &str, max: u64) -> Result<Vec<u8>> {
-        let too_large = |size| Error::TooLarge { path: path.to_owned(), size, max };
+    async fn read_handle(&self, handle: &str, path: &str) -> Result<Vec<u8>> {
         let size = self.raw.fstat(handle).await.map_err(|e| self.err("fstat", path, e))?.attrs.size;
-        if let Some(size) = size.filter(|&s| s > max) {
-            return Err(too_large(size));
+        if let Some(size) = size.filter(|&s| s > MAX_FILE) {
+            return Err(too_large(path, size));
         }
         let mut out = Vec::with_capacity(usize::try_from(size.unwrap_or(0)).unwrap_or(0));
         loop {
@@ -108,8 +103,8 @@ impl Sftp {
                 Err(e) if is_status(&e, StatusCode::Eof) => break,
                 Err(e) => return Err(self.err("read", path, e)),
             }
-            if out.len() as u64 > max {
-                return Err(too_large(out.len() as u64));
+            if out.len() as u64 > MAX_FILE {
+                return Err(too_large(path, out.len() as u64));
             }
         }
         Ok(out)
@@ -167,7 +162,7 @@ impl Sftp {
     async fn rename_over(&self, from: &str, to: &str) -> Result<bool> {
         let result = if self.posix_rename {
             let names = HardlinkExtension { oldpath: from.to_owned(), newpath: to.to_owned() };
-            let body = russh_sftp::ser::to_bytes(&names).map_err(|e| Error::Sftp { host: self.host.clone(), message: e.to_string() })?;
+            let body = russh_sftp::ser::to_bytes(&names).map_err(|e| Error::new(Errc::Internal, format!("sftp on {}: {e}", self.host)))?;
             match self.raw.extended(POSIX_RENAME, body.to_vec()).await {
                 Ok(Packet::Status(s)) if s.status_code == StatusCode::Ok => Ok(()),
                 Ok(Packet::Status(s)) => Err(SftpError::Status(s)),

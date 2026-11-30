@@ -11,10 +11,8 @@ default = ["host"]
 host = [
     "dep:loa-core",
     "dep:loa-contracts",
-    "dep:async-trait",
     "dep:schemars",
     "dep:serde_json",
-    "dep:thiserror",
     "dep:tokio",
     "dep:tokio-util",
     "dep:tempfile",
@@ -31,14 +29,13 @@ postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true
 loa-core = { workspace = true, optional = true }
 loa-contracts = { workspace = true, optional = true }
-async-trait = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { version = "0.7", features = ["io-util"], optional = true }
 tempfile = { workspace = true, optional = true }
 tar = { version = "0.4.46", default-features = false, optional = true }
 
 [dev-dependencies]
+async-trait.workspace = true
 tempfile.workspace = true

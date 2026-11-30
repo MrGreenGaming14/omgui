@@ -1,6 +1,6 @@
 [package]
 name = "loa-harness"
-description = "Harness adapters on one protocol kit: omp, claude, codex, opencode, acp"
+description = "Harnesses on one engine: omp, claude, codex, opencode, acp, omp2"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -13,7 +13,7 @@ codex = []
 opencode = ["dep:reqwest"]
 acp = []
 omp2 = ["dep:base64"]
-# Test doubles: FakeProcess, WatchSink, check_dom, replay and round_trip.
+# Test helpers: FakeProcess, WatchSink, round_trip and ScriptedAdapter.
 testing = []
 
 [dependencies]
@@ -40,7 +40,7 @@ windows = { version = "0.62", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 loa-harness = { path = ".", default-features = false, features = ["testing"] }
-loa-models = { path = "../loa-models", features = ["testing"] }
+loa-models = { path = "../loa-models" }
 base64 = "0.23"
 axum = "0.8"
 serde_json = { workspace = true, features = ["preserve_order"] }

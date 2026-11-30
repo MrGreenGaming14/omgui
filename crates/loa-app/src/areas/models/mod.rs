@@ -11,24 +11,24 @@ use iced::{Element, Fill, Subscription, Task};
 use loa_contracts::harness::{AdapterError, HarnessModel, ModelSelection, SessionConfig};
 use loa_bus::SessionId;
 use loa_core::{Dom, Op, PatchSink, attr};
-use loa_view::session::composer;
+use crate::view::session::composer;
 use loa_models::service::{Backend, SettingsLoad};
 use loa_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
 use loa_settings::models::settings::{ModelSettings, ValidationError};
 use loa_settings::models::login::{Credential, ProviderEntry};
 use loa_contracts::harness::LoginUpdate;
-use loa_ui_kit::widgets::{Msg, Screen};
-use loa_ui_settings::models::{self as screen, Page, picker, settings, signin};
-use loa_view::settings::models as view;
+use crate::kit::widgets::{Msg, Screen};
+use crate::settings::models::{self as screen, Page, picker, settings, signin};
+use crate::view::settings::models as view;
 
-use crate::view::settings::models::{
+use crate::projection::settings::models::{
     catalog_to_view, credential_to_view, login_update_to_view, model_ref_from_view, model_ref_to_view, provider_key_from_view, provider_to_view, settings_from_view, settings_to_view,
     validation_error_to_view,
 };
 
 use crate::area::{perform, Area, AreaCommand, AreaMessage, Ctx, Target};
 use session::{role_draft, session_model};
-use loa_runtime::session::{Session, SessionEvent};
+use crate::runtime::session::{Session, SessionEvent};
 
 mod session;
 #[cfg(test)]
@@ -521,7 +521,7 @@ impl State {
             },
             Page::Model => match &self.picker.1 {
                 Load::Ready(picker) => {
-                    container(picker.state.view().map(Message::Picker)).center_x(Fill).padding(loa_ui_kit::theme::pad_y(loa_ui_kit::theme::SpaceRole::Xl)).into()
+                    container(picker.state.view().map(Message::Picker)).center_x(Fill).padding(crate::kit::theme::pad_y(crate::kit::theme::SpaceRole::Xl)).into()
                 }
                 Load::Loading => screen::status("Reading models…"),
                 Load::Failed(error) => screen::status(error.as_str()),

@@ -1,4 +1,4 @@
-//! The Peers panel's view ([`loa_view::settings::peers`]) over a [`Node`]: the snapshot it
+//! The Peers panel's view ([`crate::view::settings::peers`]) over a [`Node`]: the snapshot it
 //! shows and the effects of its intents.
 
 use loa_p2p::{
@@ -7,7 +7,7 @@ use loa_p2p::{
 };
 use loa_core::NodeId as DomNodeId;
 use loa_trust::{Action, GrantId, Resource, Scope};
-use loa_view::settings::peers as panel;
+use crate::view::settings::peers as panel;
 use std::sync::Arc;
 
 /// A grant resource as the panel's picker id.

@@ -1,85 +1,191 @@
-//! OpenCode server events (and export files) onto the session DOM: one
-//! `<turn id=<user message id>>` per user message; text and reasoning parts
-//! as `<message id=<part id>>`; tool parts as `<call>` (the task tool's child
-//! session as `<job kind="subagent">`); assistant message info and every other
-//! part as `<ext>`; permission and question requests as `<decision>`; the todo
-//! list as `<todo>`; a finished summary message as `<compaction>`. Native
-//! fields no attribute holds are kept as JSON in `x-oc` for the export.
+//! OpenCode events (and export files) onto the session DOM: a `<turn id=<user message id>>` per user message, text and reasoning
+//! parts as `<message id=<part id>>`, tool parts as `<call>` (task children as `<job>`), assistant infos and other parts as `<ext>`,
+//! requests as `<decision>`. Native fields no attribute holds stay as JSON in `x-oc`.
 
-use super::event::{Event, Known, PermissionRequest, QuestionRequest, Todo, ToolRef};
-use super::json::{self, int_at, is_true, str_at};
-use crate::kit::{EndEvent, EventMapper, TurnLedger};
-use loa_contracts::harness::{AdapterError, Answer, Result, SessionState};
+use crate::kit::{EndEvent, TurnLedger};
+use loa_contracts::harness::{Answer, SessionConfig, SessionState};
 use loa_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
-    Role, SCHEMA_VERSION, SessionMode, TodoState, TurnStatus, Value, answer, attr,
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
+    SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr,
 };
-use serde_json::{Value as Json, json};
+use loa_util::error::{Errc, Error, Result, fail};
+use serde::Deserialize;
+use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
 /// Harness id written to `<session harness>` and `<ext harness>`.
 pub const HARNESS: &str = "opencode";
+pub(super) const X_OC: &str = "x-oc";
+pub(super) const X_MESSAGE: &str = "x-message";
+pub(super) const X_PART: &str = "x-part";
+const X_NATIVE_SESSION: &str = "x-native-session";
+const X_PRIORITY: &str = "x-priority";
+const X_STATUS: &str = "x-status";
+const X_INDEX: &str = "x-index";
+const X_CUSTOM: &str = "x-custom";
+const X_REVERT: &str = "x-revert";
+const X_REASONING_TOKENS: &str = "x-reasoning-tokens";
+pub(super) const EXT_MESSAGE: &str = "message";
+pub(super) const EXT_PART: &str = "part";
 
-/// Extension attributes this adapter writes.
-pub mod xattr {
-    /// Compact JSON of the native object's fields no other attribute holds.
-    pub const OC: &str = "x-oc";
-    /// Native id of the message an element belongs to.
-    pub const MESSAGE: &str = "x-message";
-    /// Native part id of a `<call>` or `<ext type="part">`.
-    pub const PART: &str = "x-part";
-    /// Native id of a subagent's child session, on its `<job>`.
-    pub const NATIVE_SESSION: &str = "x-native-session";
-    pub const PRIORITY: &str = "x-priority";
-    /// Todo status that isn't one of the schema states.
-    pub const STATUS: &str = "x-status";
-    /// Position of a question within its request.
-    pub const INDEX: &str = "x-index";
-    /// A question that accepts typed answers.
-    pub const CUSTOM: &str = "x-custom";
-    /// JSON of the session's pending revert.
-    pub const REVERT: &str = "x-revert";
-    pub const REASONING_TOKENS: &str = "x-reasoning-tokens";
+const TEXT_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID", "/type", "/text"];
+const EXT_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID"];
+const TOOL_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID", "/type", "/callID", "/tool", "/state/raw", "/state/title", "/state/output", "/state/error"];
+const SESSION_FIELDS: &[&str] = &["/id", "/title", "/directory", "/time/created"];
+const USER_FIELDS: &[&str] = &["/id", "/sessionID", "/role", "/time/created"];
+const ASSISTANT_FIELDS: &[&str] = &["/id", "/sessionID"];
+
+type Attrs<'a> = Vec<(&'a str, Value)>;
+
+pub(super) fn str_at<'a>(v: &'a Json, ptr: &str) -> Option<&'a str> {
+    v.pointer(ptr)?.as_str()
 }
 
-/// `<ext type>` values this adapter writes.
-pub mod ext {
-    pub const MESSAGE: &str = "message";
-    pub const PART: &str = "part";
-    pub const ERROR: &str = "error";
+/// An integer, accepting whole floats (JavaScript numbers).
+pub(super) fn int_at(v: &Json, ptr: &str) -> Option<i64> {
+    let n = v.pointer(ptr)?;
+    n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
 }
 
-/// What goes on the `<session>` root.
-#[derive(Clone, Debug, Default)]
-pub struct RootInfo {
-    pub session_id: String,
-    pub node: String,
-    pub cwd: Option<String>,
-    pub project: Option<String>,
-    pub model: Option<String>,
-    pub model_role: Option<String>,
-    pub effort: Option<String>,
-    pub mode: Option<SessionMode>,
-    /// The native session object.
-    pub native: Json,
+/// A copy of `v` without the leaves at `ptrs`; emptied objects stay, so the export rebuilds the same shape.
+fn without(v: &Json, ptrs: &[&str]) -> Json {
+    let mut copy = v.clone();
+    for (parent, key) in ptrs.iter().filter_map(|p| p.rsplit_once('/')) {
+        if let Some(Json::Object(map)) = copy.pointer_mut(parent) {
+            map.remove(key);
+        }
+    }
+    copy
+}
+
+/// Compact JSON of `v` without `ptrs`; empty for an empty object.
+fn rest(v: &Json, ptrs: &[&str]) -> String {
+    match without(v, ptrs) {
+        Json::Object(map) if map.is_empty() => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Parses `text` as a JSON object; empty text is an empty object.
+pub(super) fn parse_object(text: &str) -> serde_json::Result<Json> {
+    if text.is_empty() { Ok(Json::Object(Map::new())) } else { serde_json::from_str(text) }
+}
+
+/// One `GET /event` payload; types the mapper doesn't model arrive as [`Event::Other`].
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Event {
+    Known(Known),
+    Other { #[serde(rename = "type")] kind: String, #[serde(default)] properties: Json },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "properties")]
+pub enum Known {
+    #[serde(rename = "session.created")] SessionCreated { info: Json },
+    #[serde(rename = "session.updated")] SessionUpdated { info: Json },
+    #[serde(rename = "session.status")] SessionStatus { #[serde(flatten)] at: Ref, status: Json },
+    #[serde(rename = "session.idle")] SessionIdle(Ref),
+    #[serde(rename = "session.error")] SessionError { #[serde(flatten)] at: Ref, error: Option<Json> },
+    #[serde(rename = "message.updated")] MessageUpdated { #[serde(flatten)] at: Ref, info: Json },
+    #[serde(rename = "message.removed")] MessageRemoved(Ref),
+    #[serde(rename = "message.part.updated")] PartUpdated { #[serde(flatten)] at: Ref, part: Json },
+    #[serde(rename = "message.part.delta")] PartDelta { #[serde(flatten)] at: Ref, field: String, delta: String },
+    #[serde(rename = "message.part.removed")] PartRemoved(Ref),
+    #[serde(rename = "todo.updated")] TodoUpdated { #[serde(flatten)] at: Ref, todos: Vec<Todo> },
+    #[serde(rename = "permission.asked")] PermissionAsked(PermissionRequest),
+    #[serde(rename = "permission.replied")] PermissionReplied { #[serde(flatten)] at: Ref, reply: String },
+    #[serde(rename = "question.asked")] QuestionAsked(QuestionRequest),
+    #[serde(rename = "question.replied")] QuestionReplied { #[serde(flatten)] at: Ref, answers: Vec<Vec<String>> },
+    #[serde(rename = "question.rejected")] QuestionRejected(Ref),
+}
+
+/// The ids an event names; absent ones are empty.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Ref {
+    #[serde(rename = "sessionID")] session: String,
+    #[serde(rename = "messageID")] message: String,
+    #[serde(rename = "partID")] part: String,
+    #[serde(rename = "requestID")] request: String,
+}
+
+/// One todo; `status` is `pending`, `in_progress`, `completed` or `cancelled`.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct Todo {
+    content: String,
+    status: String,
+    #[serde(default)] priority: String,
+}
+
+#[derive(Deserialize)]
+pub struct ToolRef {
+    #[serde(rename = "callID")] call_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct PermissionRequest {
+    id: String,
+    #[serde(rename = "sessionID")] session_id: String,
+    permission: String,
+    #[serde(default)] patterns: Vec<String>,
+    #[serde(default)] metadata: Json,
+    #[serde(default)] always: Vec<String>,
+    #[serde(default)] tool: Option<ToolRef>,
+}
+
+#[derive(Deserialize)]
+pub struct QuestionInfo {
+    question: String,
+    #[serde(default)] header: String,
+    #[serde(default)] options: Vec<QuestionOption>,
+    #[serde(default)] multiple: Option<bool>,
+    #[serde(default)] custom: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct QuestionOption {
+    label: String,
+}
+
+#[derive(Deserialize)]
+pub struct QuestionRequest {
+    id: String,
+    #[serde(rename = "sessionID")] session_id: String,
+    questions: Vec<QuestionInfo>,
+    #[serde(default)] tool: Option<ToolRef>,
+}
+
+impl Event {
+    /// The native session the event is about, when it names one.
+    fn session_id(&self) -> Option<&str> {
+        let id: &str = match self {
+            Event::Other { properties, .. } => properties.get("sessionID")?.as_str()?,
+            Event::Known(Known::SessionCreated { info } | Known::SessionUpdated { info }) => info.get("id")?.as_str()?,
+            Event::Known(Known::PermissionAsked(PermissionRequest { session_id, .. }) | Known::QuestionAsked(QuestionRequest { session_id, .. })) => session_id,
+            Event::Known(
+                Known::SessionIdle(at) | Known::MessageRemoved(at) | Known::PartRemoved(at) | Known::QuestionRejected(at) | Known::SessionStatus { at, .. }
+                | Known::SessionError { at, .. } | Known::MessageUpdated { at, .. } | Known::PartUpdated { at, .. } | Known::PartDelta { at, .. }
+                | Known::TodoUpdated { at, .. } | Known::PermissionReplied { at, .. } | Known::QuestionReplied { at, .. },
+            ) => &at.session,
+        };
+        Some(id).filter(|id| !id.is_empty())
+    }
 }
 
 /// The request answering a decision: `POST path` with `body`.
-#[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     pub path: String,
     pub body: Option<Json>,
 }
 
+/// A native message: its turn, its `<ext type="message">` (assistant), the last `x-oc` or ext text written.
 struct Msg {
     turn: NodeId,
     user: bool,
-    /// `<ext type="message">` of an assistant message.
     ext: Option<NodeId>,
-    /// Last `x-oc` (user) or ext text (assistant) written.
     oc: String,
     model: Option<String>,
-    summary: bool,
     compacted: bool,
 }
 
@@ -116,13 +222,6 @@ struct Part {
     kind: PartKind,
 }
 
-/// The message a part belongs to.
-struct Owner {
-    turn: NodeId,
-    user: bool,
-    model: Option<String>,
-}
-
 /// One tool part's state, as the DOM needs it.
 struct ToolState<'a> {
     status: CallStatus,
@@ -137,15 +236,8 @@ struct ToolState<'a> {
     output: Option<(&'a str, bool)>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Usage {
-    input: i64,
-    output: i64,
-    reasoning: i64,
-    cache_read: i64,
-    cache_write: i64,
-    cost: f64,
-}
+/// Input, output, reasoning, cache read and cache write tokens, and cost.
+type Usage = ([i64; 5], f64);
 
 /// What closing the open turn needs.
 #[derive(Default)]
@@ -179,7 +271,7 @@ struct Child {
     turn: Option<NodeId>,
 }
 
-/// Maps one native session (and, through [`ChildSessions`], its subagent children) onto one DOM.
+/// Maps one native session (and its subagent children's requests) onto one DOM.
 pub struct Mapper {
     root: NodeId,
     native_id: String,
@@ -205,17 +297,6 @@ pub struct Mapper {
     model: Option<String>,
 }
 
-const TEXT_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID", "/type", "/text"];
-const EXT_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID"];
-const TOOL_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID", "/type", "/callID", "/tool", "/state/raw", "/state/title", "/state/output", "/state/error"];
-pub(super) const SESSION_FIELDS: &[&str] = &["/id", "/title", "/directory", "/time/created"];
-const USER_FIELDS: &[&str] = &["/id", "/sessionID", "/role", "/time/created"];
-const ASSISTANT_FIELDS: &[&str] = &["/id", "/sessionID"];
-
-fn node_value(node: NodeId) -> Value {
-    Value::Int(i64::try_from(node.0).unwrap_or(i64::MAX))
-}
-
 /// `provider/model` of the provider and model ids at `provider` and `model` in `v`.
 fn model_at(v: &Json, provider: &str, model: &str) -> Option<String> {
     Some(format!("{}/{}", str_at(v, provider)?, str_at(v, model)?))
@@ -237,8 +318,21 @@ fn sync_text(w: &DomWriter, node: NodeId, current: &mut String, full: &str) -> R
     Ok(())
 }
 
+/// Sets `*current` and the node's attribute `name` to `value` when they differ.
+fn sync_attr<T: PartialEq + Clone + Into<Value>>(w: &DomWriter, node: NodeId, name: &str, current: &mut T, value: T) -> Result<()> {
+    if *current != value {
+        w.set(node, name, value.clone())?;
+        *current = value;
+    }
+    Ok(())
+}
+
 fn todo_state(status: &str) -> Option<TodoState> {
     if status == "completed" { Some(TodoState::Done) } else { TodoState::parse(status) }
+}
+
+fn unknown_decision(decision: NodeId) -> Error {
+    Error::new(Errc::NotFound, format!("unknown decision {decision}"))
 }
 
 impl<'a> ToolState<'a> {
@@ -252,11 +346,11 @@ impl<'a> ToolState<'a> {
             _ => CallStatus::Done,
         };
         // Pending tools stream raw arguments; afterwards `input` holds them, so `x-oc` drops it.
-        let mut rest = json::without(part, TOOL_FIELDS);
+        let mut residual = without(part, TOOL_FIELDS);
         let input = if native == "pending" {
             str_at(state, "/raw").unwrap_or_default().to_owned()
         } else {
-            if let Some(Json::Object(state)) = rest.get_mut("state") {
+            if let Some(Json::Object(state)) = residual.get_mut("state") {
                 state.remove("input");
             }
             state.get("input").map_or_else(|| "{}".to_owned(), Json::to_string)
@@ -266,78 +360,38 @@ impl<'a> ToolState<'a> {
             "error" => Some((str_at(state, "/error").unwrap_or_default(), true)),
             _ => None,
         };
-        ToolState {
-            status,
-            tool: str_at(part, "/tool").unwrap_or_default(),
-            call_id: str_at(part, "/callID").unwrap_or_default(),
-            title: str_at(state, "/title"),
-            started: int_at(state, "/time/start"),
-            ended: int_at(state, "/time/end"),
-            input,
-            oc: json::rest(&rest, &[]),
-            output,
-        }
+        let (tool, call_id) = (str_at(part, "/tool").unwrap_or_default(), str_at(part, "/callID").unwrap_or_default());
+        let (title, started, ended) = (str_at(state, "/title"), int_at(state, "/time/start"), int_at(state, "/time/end"));
+        ToolState { status, tool, call_id, title, started, ended, input, oc: rest(&residual, &[]), output }
     }
 }
 
 impl Mapper {
-    fn empty(root: NodeId, model: Option<String>) -> Self {
-        Mapper {
-            root,
-            native_id: String::new(),
-            session_oc: String::new(),
-            title: None,
-            revert: None,
-            ledger: TurnLedger::new(root),
-            current: TurnState::default(),
-            turns: HashMap::new(),
-            turn_seq: Vec::new(),
-            covered: 0,
-            bind: None,
-            messages: HashMap::new(),
-            parts: HashMap::new(),
-            calls: HashMap::new(),
-            decisions: BTreeMap::new(),
-            todos: Vec::new(),
-            children: HashMap::new(),
-            model,
-        }
+    fn new(root: NodeId, model: Option<String>, native_id: String, session_oc: String, title: Option<String>, revert: Option<String>) -> Self {
+        let (turns, messages, parts, calls, children) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        let (current, turn_seq, decisions, todos, ledger) = (TurnState::default(), Vec::new(), BTreeMap::new(), Vec::new(), TurnLedger::new(root));
+        Mapper { root, native_id, session_oc, title, revert, ledger, current, turns, turn_seq, covered: 0, bind: None, messages, parts, calls, decisions, todos, children, model }
     }
 
-    /// Inserts the `<session>` root into an empty DOM.
-    pub fn start(w: &DomWriter, info: RootInfo) -> Result<Self> {
-        let native = &info.native;
-        let native_id = str_at(native, "/id").unwrap_or_default().to_owned();
-        let created = int_at(native, "/time/created").unwrap_or_else(|| w.now());
-        let title = str_at(native, "/title").map(str::to_owned);
-        let cwd = info.cwd.clone().or_else(|| str_at(native, "/directory").map(str::to_owned));
-        let session_oc = json::rest(native, SESSION_FIELDS);
+    /// Inserts the `<session>` root for the native session object `native` into an empty DOM; an empty `config.cwd` takes the native one.
+    pub fn start(w: &DomWriter, config: &SessionConfig, native: Json) -> Result<Self> {
+        let native_id = str_at(&native, "/id").unwrap_or_default().to_owned();
+        let created = int_at(&native, "/time/created").unwrap_or_else(|| w.now());
+        let title = str_at(&native, "/title").map(str::to_owned);
+        let cwd = Some(config.cwd.to_string_lossy().into_owned()).filter(|cwd| !cwd.is_empty()).or_else(|| str_at(&native, "/directory").map(str::to_owned));
+        let session_oc = rest(&native, SESSION_FIELDS);
         let revert = native.get("revert").filter(|r| !r.is_null()).map(Json::to_string);
-        let mut attrs: Vec<(&str, Value)> = vec![
-            (attr::ID, info.session_id.as_str().into()),
-            (attr::HARNESS, HARNESS.into()),
-            (attr::NODE, info.node.as_str().into()),
-            (attr::CREATED, created.into()),
-            (attr::SCHEMA, i64::from(SCHEMA_VERSION).into()),
-        ];
-        let optional = [
-            (attr::CWD, cwd.clone()),
-            (attr::PROJECT, info.project.clone()),
-            (attr::MODEL, info.model.clone()),
-            (attr::MODEL_ROLE, info.model_role.clone()),
-            (attr::EFFORT, info.effort.clone()),
-            (attr::TITLE, title.clone()),
-            (attr::NATIVE_ID, Some(native_id.clone()).filter(|id| !id.is_empty())),
-            (xattr::OC, Some(session_oc.clone()).filter(|oc| !oc.is_empty())),
-            (xattr::REVERT, revert.clone()),
-        ];
-        attrs.extend(optional.into_iter().filter_map(|(k, v)| Some((k, Value::Str(v?)))));
-        attrs.extend(info.mode.map(|mode| (attr::MODE, mode.into())));
+        let mut attrs: Attrs = vec![(attr::ID, config.session_id.as_str().into()), (attr::HARNESS, HARNESS.into()), (attr::NODE, config.node.as_str().into())];
+        attrs.extend([(attr::CREATED, created.into()), (attr::SCHEMA, i64::from(SCHEMA_VERSION).into())]);
+        let (native, oc) = (Some(native_id.clone()).filter(|id| !id.is_empty()), Some(session_oc.clone()).filter(|oc| !oc.is_empty()));
+        let optional = [(attr::CWD, cwd), (attr::PROJECT, config.project.clone()), (attr::MODEL, config.model.clone()), (attr::MODEL_ROLE, config.model_role.clone())];
+        let optional = optional.into_iter().chain([(attr::EFFORT, config.effort.clone()), (attr::TITLE, title.clone()), (attr::NATIVE_ID, native), (X_OC, oc), (X_REVERT, revert.clone())]);
+        attrs.extend(optional.filter_map(|(k, v)| Some((k, Value::Str(v?)))));
+        attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
         let root = w.at(created).insert(NodeId::DOCUMENT, K::Session, attrs, "")?;
-        let mut mapper = Self::empty(root, info.model);
-        (mapper.native_id, mapper.session_oc, mapper.title, mapper.revert) = (native_id, session_oc, title, revert);
-        Ok(mapper)
+        Ok(Self::new(root, config.model.clone(), native_id, session_oc, title, revert))
     }
+
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -350,7 +404,7 @@ impl Mapper {
     /// Points the mapper at another native session (after a native fork).
     pub fn set_native_id(&mut self, w: &DomWriter, native_id: &str) -> Result<()> {
         self.native_id = native_id.to_owned();
-        Ok(w.set(self.root, attr::NATIVE_ID, native_id)?)
+        w.set(self.root, attr::NATIVE_ID, native_id)
     }
 
     /// The model of the latest assistant message or selection, `provider/model`.
@@ -360,7 +414,7 @@ impl Mapper {
 
     pub fn set_model(&mut self, w: &DomWriter, model: &str) -> Result<()> {
         self.model = Some(model.to_owned());
-        Ok(w.set(self.root, attr::MODEL, model)?)
+        w.set(self.root, attr::MODEL, model)
     }
 
     pub fn state(&self) -> SessionState {
@@ -371,36 +425,36 @@ impl Mapper {
         self.ledger.turn().map(|turn| turn.node)
     }
 
+    /// Inserts a running `<turn>` for native user message `id` and makes it the open turn.
+    fn insert_turn(&mut self, w: &DomWriter, id: Option<&str>, started: i64) -> Result<NodeId> {
+        let mut attrs: Attrs = vec![(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, started.into())];
+        attrs.extend(id.map(|id| (attr::ID, id.into())));
+        let turn = w.at(started).insert(self.root, K::Turn, attrs, "")?;
+        if let Some(id) = id {
+            self.turns.insert(id.to_owned(), turn);
+        }
+        self.turn_seq.push(turn);
+        self.current = TurnState { last_ts: started, model: id.and(self.model.clone()), ..TurnState::default() };
+        self.ledger.adopt(turn);
+        Ok(turn)
+    }
+
     /// Inserts the `<turn>` and user `<message>` of a prompt the app sends as native message `message_id`.
     pub fn begin_turn(&mut self, w: &DomWriter, message_id: &str, text: &str, by: &str) -> Result<NodeId> {
         if self.active().is_some() {
-            return Err(AdapterError::Busy);
+            return fail(Errc::Busy, "a turn is already running");
         }
-        let ts = w.now();
-        let attrs: [(&str, Value); 3] = [(attr::ID, message_id.into()), (attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, ts.into())];
-        let turn = w.insert(self.root, K::Turn, attrs, "")?;
-        let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, Role::User.into()), (attr::STATUS, MessageStatus::Done.into()), (xattr::MESSAGE, message_id.into())];
+        let turn = self.insert_turn(w, Some(message_id), w.now())?;
+        let mut attrs: Attrs = vec![(attr::ROLE, Role::User.into()), (attr::STATUS, MessageStatus::Done.into()), (X_MESSAGE, message_id.into())];
         attrs.extend((!by.is_empty()).then(|| (attr::BY, by.into())));
         let message = w.insert(turn, K::Message, attrs, text)?;
-        self.open_turn(message_id, turn, ts);
         self.bind = Some((message_id.to_owned(), message, text.to_owned()));
         Ok(turn)
     }
 
-    fn open_turn(&mut self, message_id: &str, turn: NodeId, ts: i64) {
-        self.turns.insert(message_id.to_owned(), turn);
-        self.adopt(turn, ts, self.model.clone());
-    }
-
-    fn adopt(&mut self, turn: NodeId, ts: i64, model: Option<String>) {
-        self.turn_seq.push(turn);
-        self.current = TurnState { last_ts: ts, model, ..TurnState::default() };
-        self.ledger.adopt(turn);
-    }
-
     /// Ends the open turn as failed (the prompt request failed), keeping `message` in `<ext type="error">`.
     pub fn fail_turn(&mut self, w: &DomWriter, turn: NodeId, message: &str) -> Result<()> {
-        w.ext(turn, HARNESS, ext::ERROR, message)?;
+        w.ext(turn, HARNESS, "error", message)?;
         self.close_active(w, Some(TurnStatus::Error))
     }
 
@@ -414,33 +468,45 @@ impl Mapper {
         self.close_active(&w.at(self.current.last_ts.max(w.now())), None)
     }
 
-    /// Feeds one server event.
+    /// Feeds one server event; of child sessions only their requests are kept.
     pub fn apply_event(&mut self, w: &DomWriter, event: Event) -> Result<()> {
-        let Some(sid) = event.session_id() else { return Ok(()) };
-        if sid != self.native_id {
-            if let Event::Known(Known::SessionCreated { info }) = &event
-                && str_at(info, "/parentID") == Some(self.native_id.as_str())
-            {
-                return self.register_child(info);
-            }
-            if self.children.contains_key(sid) {
-                let sid = sid.to_owned();
-                return self.child_event(w, &sid, event);
-            }
-            return Ok(());
-        }
+        let Some(sid) = event.session_id().map(str::to_owned) else { return Ok(()) };
+        let child = (sid != self.native_id).then_some(sid.as_str());
         let known = match event {
+            Event::Known(Known::SessionCreated { info }) if child.is_some() => {
+                if str_at(&info, "/parentID") == Some(self.native_id.as_str()) {
+                    self.children.entry(sid.clone()).or_default();
+                }
+                return Ok(());
+            }
+            _ if child.is_some_and(|c| !self.children.contains_key(c)) => return Ok(()),
             Event::Known(known) => known,
+            Event::Other { .. } if child.is_some() => return Ok(()),
             // `session.next.*` repeat the classic events; the others derive from messages the DOM holds.
-            Event::Other { kind, .. } if kind.starts_with("session.next.") || matches!(kind.as_str(), "session.diff" | "command.executed" | "session.compacted") => return Ok(()),
-            Event::Other { kind, properties } => return Ok(w.ext(self.root, HARNESS, &kind, properties).map(drop)?),
+            Event::Other { kind, .. } if kind.starts_with("session.next.") || matches!(kind.as_str(), "session.diff" | "command.executed" | "session.compacted") => {
+                return Ok(());
+            }
+            Event::Other { kind, properties } => return w.ext(self.root, HARNESS, &kind, properties).map(drop),
         };
         match known {
+            Known::PermissionAsked(request) => self.permission_asked(w, &request, child),
+            Known::QuestionAsked(request) => self.question_asked(w, &request, child),
+            Known::PermissionReplied { at, reply } => {
+                let value = match reply.as_str() {
+                    "once" => answer::ALLOW_ONCE,
+                    "always" => answer::ALLOW_SESSION,
+                    _ => answer::DENY,
+                };
+                self.replied(w, &at.request, |_| vec![value.to_owned()])
+            }
+            Known::QuestionReplied { at, answers } => self.replied(w, &at.request, |index| answers.get(index).cloned().unwrap_or_default()),
+            Known::QuestionRejected(at) => self.request_closed(w, &at.request),
+            _ if child.is_some() => Ok(()),
             Known::SessionCreated { .. } => Ok(()),
             Known::SessionUpdated { info } => self.session_updated(w, &info),
             Known::SessionStatus { status, .. } => match str_at(&status, "/type") {
                 Some("idle") => self.close_active(w, None),
-                Some("retry") => Ok(w.ext(self.active().unwrap_or(self.root), HARNESS, "session.status", status).map(drop)?),
+                Some("retry") => w.ext(self.active().unwrap_or(self.root), HARNESS, "session.status", status).map(drop),
                 _ => Ok(()),
             },
             Known::SessionIdle(_) => self.close_active(w, None),
@@ -448,17 +514,15 @@ impl Mapper {
             Known::MessageUpdated { info, .. } => self.message_updated(w, &info),
             Known::MessageRemoved(at) => self.message_removed(w, &at.message),
             Known::PartUpdated { part, .. } => self.part_updated(w, &part),
-            Known::PartDelta { at, field, delta } => self.part_delta(w, &at.part, &field, &delta),
-            Known::PartRemoved(at) => match self.parts.remove(&at.part) {
-                Some(part) => Ok(w.remove(part.kind.node())?),
-                None => Ok(()),
+            Known::PartDelta { at, field, delta } => match self.parts.get_mut(&at.part) {
+                Some(Part { kind: PartKind::Text { node, text, .. }, .. }) if field == "text" => {
+                    text.push_str(&delta);
+                    w.append(*node, delta)
+                }
+                _ => Ok(()),
             },
+            Known::PartRemoved(at) => self.parts.remove(&at.part).map_or(Ok(()), |part| w.remove(part.kind.node())),
             Known::TodoUpdated { todos, .. } => self.sync_todos(w, &todos),
-            Known::PermissionAsked(request) => self.permission_asked(w, &request, None),
-            Known::PermissionReplied { at, reply } => self.permission_replied(w, &at.request, &reply),
-            Known::QuestionAsked(request) => self.question_asked(w, &request, None),
-            Known::QuestionReplied { at, answers } => self.question_replied(w, &at.request, &answers),
-            Known::QuestionRejected(at) => self.request_closed(w, &at.request),
         }
     }
 
@@ -470,17 +534,12 @@ impl Mapper {
         let revert = info.get("revert").filter(|r| !r.is_null()).map(Json::to_string);
         if revert != self.revert {
             match &revert {
-                Some(r) => w.set(self.root, xattr::REVERT, r.as_str())?,
-                None => w.clear(self.root, xattr::REVERT)?,
+                Some(r) => w.set(self.root, X_REVERT, r.as_str())?,
+                None => w.clear(self.root, X_REVERT)?,
             }
             self.revert = revert;
         }
-        let oc = json::rest(info, SESSION_FIELDS);
-        if oc != self.session_oc {
-            w.set(self.root, xattr::OC, oc.as_str())?;
-            self.session_oc = oc;
-        }
-        Ok(())
+        sync_attr(w, self.root, X_OC, &mut self.session_oc, rest(info, SESSION_FIELDS))
     }
 
     fn session_error(&mut self, w: &DomWriter, error: Option<Json>) -> Result<()> {
@@ -492,23 +551,19 @@ impl Mapper {
         if aborted {
             return Ok(());
         }
-        Ok(w.ext(self.active().unwrap_or(self.root), HARNESS, "session.error", error).map(drop)?)
+        w.ext(self.active().unwrap_or(self.root), HARNESS, "session.error", error).map(drop)
     }
 
     /// A user or assistant message was created or changed.
     pub(super) fn message_updated(&mut self, w: &DomWriter, info: &Json) -> Result<()> {
-        let id = str_at(info, "/id").ok_or_else(|| AdapterError::Protocol("message without id".into()))?;
+        let Some(id) = str_at(info, "/id") else { return fail(Errc::Protocol, "message without id") };
         if str_at(info, "/role") == Some("user") { self.user_message(w, id, info) } else { self.assistant_message(w, id, info) }
     }
 
     fn user_message(&mut self, w: &DomWriter, id: &str, info: &Json) -> Result<()> {
-        let oc = json::rest(info, USER_FIELDS);
+        let oc = rest(info, USER_FIELDS);
         if let Some(msg) = self.messages.get_mut(id) {
-            if msg.oc != oc {
-                w.set(msg.turn, xattr::OC, oc.as_str())?;
-                msg.oc = oc;
-            }
-            return Ok(());
+            return sync_attr(w, msg.turn, X_OC, &mut msg.oc, oc);
         }
         let created = int_at(info, "/time/created");
         let turn = match self.turns.get(id).copied() {
@@ -522,20 +577,16 @@ impl Mapper {
             None => {
                 // A prompt the app didn't send: the TUI, a command, compaction.
                 self.close_active(&w.at(self.current.last_ts), None)?;
-                let started = created.unwrap_or_else(|| w.now());
-                let attrs: [(&str, Value); 3] = [(attr::ID, id.into()), (attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, started.into())];
-                let turn = w.at(started).insert(self.root, K::Turn, attrs, "")?;
-                self.open_turn(id, turn, started);
-                turn
+                self.insert_turn(w, Some(id), created.unwrap_or_else(|| w.now()))?
             }
         };
         if !oc.is_empty() {
-            w.set(turn, xattr::OC, oc.as_str())?;
+            w.set(turn, X_OC, oc.as_str())?;
         }
         if let Some(model) = model_at(info, "/model/providerID", "/model/modelID").filter(|_| self.active() == Some(turn)) {
             self.current.model = Some(model);
         }
-        self.messages.insert(id.to_owned(), Msg { turn, user: true, ext: None, oc, model: None, summary: false, compacted: false });
+        self.messages.insert(id.to_owned(), Msg { turn, user: true, ext: None, oc, model: None, compacted: false });
         Ok(())
     }
 
@@ -544,17 +595,13 @@ impl Mapper {
         if model.is_some() {
             self.model.clone_from(&model);
         }
-        let text = json::rest(info, ASSISTANT_FIELDS);
-        let summary = is_true(info, "/summary");
+        let text = rest(info, ASSISTANT_FIELDS);
         let turn = match self.messages.get_mut(id) {
             Some(msg) => {
-                if msg.oc != text
-                    && let Some(ext) = msg.ext
-                {
+                if let Some(ext) = msg.ext.filter(|_| msg.oc != text) {
                     w.set_text(ext, text.as_str())?;
                     msg.oc = text;
                 }
-                msg.summary = summary;
                 if model.is_some() {
                     msg.model = model;
                 }
@@ -564,17 +611,12 @@ impl Mapper {
                 let parent = str_at(info, "/parentID").and_then(|p| self.turns.get(p)).copied();
                 let turn = match parent.or(self.active()) {
                     Some(turn) => turn,
-                    None => {
-                        // No prompt in view: the user message was removed or predates a fork.
-                        let attrs: [(&str, Value); 2] = [(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, w.now().into())];
-                        let turn = w.insert(self.root, K::Turn, attrs, "")?;
-                        self.adopt(turn, w.now(), None);
-                        turn
-                    }
+                    // No prompt in view: the user message was removed or predates a fork.
+                    None => self.insert_turn(w, None, w.now())?,
                 };
-                let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, ext::MESSAGE), (xattr::MESSAGE, id)];
-                let ext_node = w.at(int_at(info, "/time/created").unwrap_or_else(|| w.now())).insert(turn, K::Ext, attrs, text.as_str())?;
-                self.messages.insert(id.to_owned(), Msg { turn, user: false, ext: Some(ext_node), oc: text, model, summary, compacted: false });
+                let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, EXT_MESSAGE), (X_MESSAGE, id)];
+                let ext = w.at(int_at(info, "/time/created").unwrap_or_else(|| w.now())).insert(turn, K::Ext, attrs, text.as_str())?;
+                self.messages.insert(id.to_owned(), Msg { turn, user: false, ext: Some(ext), oc: text, model, compacted: false });
                 turn
             }
         };
@@ -591,7 +633,7 @@ impl Mapper {
                 None => {}
             }
         }
-        if summary && completed.is_some() {
+        if info.pointer("/summary").and_then(Json::as_bool) == Some(true) && completed.is_some() {
             self.record_compaction(w, id, turn)?;
         }
         Ok(())
@@ -602,18 +644,17 @@ impl Mapper {
         let Some(msg) = self.messages.get_mut(message_id).filter(|m| !m.compacted) else { return Ok(()) };
         msg.compacted = true;
         let model = msg.model.clone();
-        let mut texts: Vec<(NodeId, &str)> = self.parts.values().filter(|p| p.message == message_id).filter_map(|p| match &p.kind {
-            PartKind::Text { node, text, .. } => Some((*node, text.as_str())),
-            _ => None,
-        }).collect();
+        let mut texts: Vec<(NodeId, &str)> = (self.parts.values().filter(|p| p.message == message_id))
+            .filter_map(|p| if let PartKind::Text { node, text, .. } = &p.kind { Some((*node, text.as_str())) } else { None })
+            .collect();
         texts.sort_by_key(|(node, _)| *node);
         let summary = texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n");
         let at = self.turn_seq.iter().position(|t| *t == turn).unwrap_or(self.turn_seq.len());
-        let covers = self.turn_seq[self.covered.min(at)..at].iter().map(|t| node_value(*t)).collect();
+        let covers = self.turn_seq[self.covered.min(at)..at].iter().map(|t| Value::from(*t)).collect();
         self.covered = at;
         let mut attrs = vec![(attr::COVERS, Value::List(covers)), (attr::CREATED, w.now().into())];
         attrs.extend(model.map(|model| (attr::MODEL, model.into())));
-        Ok(w.insert(self.root, K::Compaction, attrs, summary).map(drop)?)
+        w.insert(self.root, K::Compaction, attrs, summary).map(drop)
     }
 
     fn message_removed(&mut self, w: &DomWriter, message_id: &str) -> Result<()> {
@@ -636,68 +677,62 @@ impl Mapper {
         let ids: Vec<String> = self.parts.iter().filter(|(_, p)| p.message == message_id).map(|(id, _)| id.clone()).collect();
         let mut doomed: Vec<NodeId> = msg.ext.into_iter().chain(ids.iter().filter_map(|id| self.parts.remove(id)).map(|p| p.kind.node())).collect();
         doomed.sort();
-        doomed.into_iter().try_for_each(|node| w.remove(node))?;
-        Ok(())
-    }
-
-    fn part_delta(&mut self, w: &DomWriter, part: &str, field: &str, delta: &str) -> Result<()> {
-        if field == "text"
-            && let Some(Part { kind: PartKind::Text { node, text, .. }, .. }) = self.parts.get_mut(part)
-        {
-            w.append(*node, delta)?;
-            text.push_str(delta);
-        }
-        Ok(())
+        doomed.into_iter().try_for_each(|node| w.remove(node))
     }
 
     /// A part was created or changed (always the full part).
     pub(super) fn part_updated(&mut self, w: &DomWriter, part: &Json) -> Result<()> {
-        let id = str_at(part, "/id").ok_or_else(|| AdapterError::Protocol("part without id".into()))?;
-        let message = str_at(part, "/messageID").ok_or_else(|| AdapterError::Protocol(format!("part {id} has no message")))?;
-        let msg = self.messages.get(message).ok_or_else(|| AdapterError::Protocol(format!("part {id} of unknown message {message}")))?;
-        let owner = Owner { turn: msg.turn, user: msg.user, model: msg.model.clone() };
+        let protocol = |what: String| Error::new(Errc::Protocol, what);
+        let id = str_at(part, "/id").ok_or_else(|| protocol("part without id".into()))?;
+        let message = str_at(part, "/messageID").ok_or_else(|| protocol(format!("part {id} has no message")))?;
+        let msg = self.messages.get(message).ok_or_else(|| protocol(format!("part {id} of unknown message {message}")))?;
+        let (turn, user, model) = (msg.turn, msg.user, msg.model.clone());
         match str_at(part, "/type") {
-            Some("text") if !is_true(part, "/synthetic") => self.text_part(w, id, message, part, owner, false),
-            Some("reasoning") => self.text_part(w, id, message, part, owner, true),
-            Some("tool") => self.tool_part(w, id, message, part, owner.turn),
-            _ => self.ext_part(w, id, message, part, owner.turn),
+            Some("text") if part.pointer("/synthetic").and_then(Json::as_bool) != Some(true) => self.text_part(w, id, message, part, (turn, user, model), false),
+            Some("reasoning") => self.text_part(w, id, message, part, (turn, user, model), true),
+            Some("tool") => self.tool_part(w, id, message, part, turn),
+            _ => self.ext_part(w, id, message, part, turn),
         }
     }
 
-    fn text_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, owner: Owner, thinking: bool) -> Result<()> {
+    /// A text or reasoning part of the message in `turn` (`user`'s, by `model`): the user message `begin_turn` inserted, or a `<message>`.
+    fn text_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, (turn, user, model): (NodeId, bool, Option<String>), thinking: bool) -> Result<()> {
         let full = str_at(part, "/text").unwrap_or_default();
-        let oc = json::rest(part, TEXT_FIELDS);
-        let status = if owner.user || int_at(part, "/time/end").is_some() { MessageStatus::Done } else { MessageStatus::Streaming };
+        let oc = rest(part, TEXT_FIELDS);
+        let status = if user || int_at(part, "/time/end").is_some() { MessageStatus::Done } else { MessageStatus::Streaming };
         match self.parts.get_mut(id) {
-            Some(entry) => update_text(w, entry, full, oc, status),
+            Some(Part { kind: PartKind::Text { node, text, status: current }, oc: old, .. }) => {
+                sync_text(w, *node, text, full)?;
+                sync_attr(w, *node, X_OC, old, oc)?;
+                if *current == MessageStatus::Streaming && status == MessageStatus::Done {
+                    sync_attr(w, *node, attr::STATUS, current, status)?;
+                }
+                return Ok(());
+            }
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        let node = match self.bind.take_if(|bind| user && !thinking && bind.0 == message) {
+            Some((_, node, mut text)) => {
+                w.set(node, attr::ID, id)?;
+                if !oc.is_empty() {
+                    w.set(node, X_OC, oc.as_str())?;
+                }
+                sync_text(w, node, &mut text, full)?;
+                node
+            }
             None => {
-                let node = self.new_text(w, message, part, &oc, &owner, thinking, status)?;
-                let kind = PartKind::Text { node, text: full.to_owned(), status };
-                self.parts.insert(id.to_owned(), Part { turn: owner.turn, message: message.to_owned(), oc, kind });
-                Ok(())
+                let role = if user { Role::User } else { Role::Assistant };
+                let mut attrs: Attrs = vec![(attr::ROLE, role.into()), (attr::ID, id.into()), (attr::STATUS, status.into()), (X_MESSAGE, message.into())];
+                attrs.extend(thinking.then(|| (attr::KIND, MessageKind::Thinking.into())));
+                attrs.extend(model.filter(|_| !user).map(|model| (attr::MODEL, model.into())));
+                attrs.extend((!oc.is_empty()).then(|| (X_OC, oc.as_str().into())));
+                w.at(int_at(part, "/time/start").unwrap_or_else(|| w.now())).insert(turn, K::Message, attrs, full)?
             }
-        }
-    }
-
-    /// The node of a new text part: the user message `begin_turn` inserted, or a new `<message>`.
-    #[allow(clippy::too_many_arguments)]
-    fn new_text(&mut self, w: &DomWriter, message: &str, part: &Json, oc: &str, owner: &Owner, thinking: bool, status: MessageStatus) -> Result<NodeId> {
-        let full = str_at(part, "/text").unwrap_or_default();
-        if owner.user && !thinking && self.bind.as_ref().is_some_and(|(mid, _, _)| mid == message) {
-            let (_, node, mut text) = self.bind.take().expect("checked");
-            w.set(node, attr::ID, str_at(part, "/id").unwrap_or_default())?;
-            if !oc.is_empty() {
-                w.set(node, xattr::OC, oc)?;
-            }
-            sync_text(w, node, &mut text, full)?;
-            return Ok(node);
-        }
-        let role = if owner.user { Role::User } else { Role::Assistant };
-        let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, role.into()), (attr::ID, str_at(part, "/id").unwrap_or_default().into()), (attr::STATUS, status.into()), (xattr::MESSAGE, message.into())];
-        attrs.extend(thinking.then(|| (attr::KIND, MessageKind::Thinking.into())));
-        attrs.extend(owner.model.clone().filter(|_| !owner.user).map(|model| (attr::MODEL, model.into())));
-        attrs.extend((!oc.is_empty()).then(|| (xattr::OC, oc.into())));
-        Ok(w.at(int_at(part, "/time/start").unwrap_or_else(|| w.now())).insert(owner.turn, K::Message, attrs, full)?)
+        };
+        let kind = PartKind::Text { node, text: full.to_owned(), status };
+        self.parts.insert(id.to_owned(), Part { turn, message: message.to_owned(), oc, kind });
+        Ok(())
     }
 
     fn tool_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
@@ -732,13 +767,8 @@ impl Mapper {
             None => {
                 let Some(child) = str_at(state, "/metadata/sessionId") else { return Ok(()) };
                 let started = call.started.unwrap_or_else(|| w.now());
-                let mut attrs: Vec<(&str, Value)> = vec![
-                    (attr::KIND, JobKind::Subagent.into()),
-                    (attr::STATUS, JobStatus::Running.into()),
-                    (attr::CALL, node_value(call.node)),
-                    (attr::STARTED, started.into()),
-                    (xattr::NATIVE_SESSION, child.into()),
-                ];
+                let mut attrs: Attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()), (attr::CALL, call.node.into())];
+                attrs.extend([(attr::STARTED, started.into()), (X_NATIVE_SESSION, child.into())]);
                 attrs.extend(str_at(state, "/title").or_else(|| str_at(state, "/input/description")).map(|title| (attr::TITLE, title.into())));
                 attrs.extend(str_at(state, "/input/subagent_type").map(|agent| (attr::AGENT, agent.into())));
                 let entry = self.children.entry(child.to_owned()).or_default();
@@ -762,19 +792,12 @@ impl Mapper {
         Ok(())
     }
 
+    /// Any other part, as `<ext type="part">`; a step-finish part's usage counts for the turn.
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
-        let text = json::without(part, EXT_FIELDS).to_string();
+        let text = without(part, EXT_FIELDS).to_string();
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
-            let n = |ptr| int_at(part, ptr).unwrap_or(0);
-            let usage = Usage {
-                input: n("/tokens/input"),
-                output: n("/tokens/output"),
-                reasoning: n("/tokens/reasoning"),
-                cache_read: n("/tokens/cache/read"),
-                cache_write: n("/tokens/cache/write"),
-                cost: part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0),
-            };
-            self.current.steps.insert(id.to_owned(), usage);
+            let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
+            self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));
         }
         match self.parts.get_mut(id) {
             Some(Part { kind: PartKind::Ext { node, text: current }, .. }) if *current != text => {
@@ -783,7 +806,7 @@ impl Mapper {
             }
             Some(_) => {}
             None => {
-                let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, ext::PART), (xattr::PART, id), (xattr::MESSAGE, message)];
+                let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, EXT_PART), (X_PART, id), (X_MESSAGE, message)];
                 let node = w.insert(turn, K::Ext, attrs, text.as_str())?;
                 self.parts.insert(id.to_owned(), Part { turn, message: message.to_owned(), oc: String::new(), kind: PartKind::Ext { node, text } });
             }
@@ -795,13 +818,11 @@ impl Mapper {
     fn close_active(&mut self, w: &DomWriter, forced: Option<TurnStatus>) -> Result<()> {
         let Some(turn) = self.active() else { return Ok(()) };
         let st = std::mem::take(&mut self.current);
-        let derived = if st.error { TurnStatus::Error } else if st.aborted { TurnStatus::Cancelled } else { TurnStatus::Done };
-        let status = forced.unwrap_or(derived);
-        let mut ids: Vec<&String> = self.parts.iter().filter(|(_, p)| p.turn == turn).map(|(id, _)| id).collect();
-        ids.sort_by_key(|id| self.parts[*id].kind.node());
-        let ids: Vec<String> = ids.into_iter().cloned().collect();
-        for id in ids {
-            match &mut self.parts.get_mut(&id).expect("listed").kind {
+        let status = forced.unwrap_or(if st.error { TurnStatus::Error } else if st.aborted { TurnStatus::Cancelled } else { TurnStatus::Done });
+        let mut parts: Vec<&mut Part> = self.parts.values_mut().filter(|p| p.turn == turn).collect();
+        parts.sort_by_key(|p| p.kind.node());
+        for part in parts {
+            match &mut part.kind {
                 PartKind::Text { node, status: current, .. } if *current == MessageStatus::Streaming => {
                     *current = if status == TurnStatus::Cancelled { MessageStatus::Cancelled } else { MessageStatus::Done };
                     w.set(*node, attr::STATUS, *current)?;
@@ -831,19 +852,10 @@ impl Mapper {
                 pending.waiting = false;
             }
         })?;
-        let total = st.steps.values().fold(None::<Usage>, |sum, u| {
-            let s = sum.unwrap_or_default();
-            Some(Usage { input: s.input + u.input, output: s.output + u.output, reasoning: s.reasoning + u.reasoning, cache_read: s.cache_read + u.cache_read, cache_write: s.cache_write + u.cache_write, cost: s.cost + u.cost })
-        });
-        if let Some(u) = total {
-            let mut attrs: Vec<(&str, Value)> = vec![
-                (attr::INPUT_TOKENS, u.input.into()),
-                (attr::OUTPUT_TOKENS, u.output.into()),
-                (attr::CACHE_READ_TOKENS, u.cache_read.into()),
-                (attr::CACHE_WRITE_TOKENS, u.cache_write.into()),
-                (attr::COST, u.cost.into()),
-                (xattr::REASONING_TOKENS, u.reasoning.into()),
-            ];
+        if let Some((tokens, cost)) = st.steps.values().copied().reduce(|(a, ac), (b, bc)| (std::array::from_fn(|i| a[i] + b[i]), ac + bc)) {
+            let names = [attr::INPUT_TOKENS, attr::OUTPUT_TOKENS, X_REASONING_TOKENS, attr::CACHE_READ_TOKENS, attr::CACHE_WRITE_TOKENS];
+            let mut attrs: Attrs = names.into_iter().zip(tokens).map(|(name, n)| (name, n.into())).collect();
+            attrs.push((attr::COST, cost.into()));
             attrs.extend(st.model.map(|model| (attr::MODEL, model.into())));
             w.insert(turn, K::Usage, attrs, "")?;
         }
@@ -858,9 +870,9 @@ impl Mapper {
         for (i, todo) in todos.iter().enumerate() {
             let state = todo_state(&todo.status);
             let Some((node, current)) = self.todos.get_mut(i) else {
-                let mut attrs: Vec<(&str, Value)> = vec![(attr::STATE, state.unwrap_or(TodoState::Pending).into())];
-                attrs.extend(state.is_none().then(|| (xattr::STATUS, todo.status.as_str().into())));
-                attrs.extend((!todo.priority.is_empty()).then(|| (xattr::PRIORITY, todo.priority.as_str().into())));
+                let mut attrs: Attrs = vec![(attr::STATE, state.unwrap_or(TodoState::Pending).into())];
+                attrs.extend(state.is_none().then(|| (X_STATUS, todo.status.as_str().into())));
+                attrs.extend((!todo.priority.is_empty()).then(|| (X_PRIORITY, todo.priority.as_str().into())));
                 let node = w.insert(self.root, K::Todo, attrs, todo.content.as_str())?;
                 self.todos.push((node, todo.clone()));
                 continue;
@@ -871,13 +883,13 @@ impl Mapper {
             if current.status != todo.status {
                 w.set(*node, attr::STATE, state.unwrap_or(TodoState::Pending))?;
                 match state {
-                    Some(_) if todo_state(&current.status).is_none() => w.clear(*node, xattr::STATUS)?,
+                    Some(_) if todo_state(&current.status).is_none() => w.clear(*node, X_STATUS)?,
                     Some(_) => {}
-                    None => w.set(*node, xattr::STATUS, todo.status.as_str())?,
+                    None => w.set(*node, X_STATUS, todo.status.as_str())?,
                 }
             }
             if current.priority != todo.priority {
-                w.set(*node, xattr::PRIORITY, todo.priority.as_str())?;
+                w.set(*node, X_PRIORITY, todo.priority.as_str())?;
             }
             *current = todo.clone();
         }
@@ -887,28 +899,23 @@ impl Mapper {
         Ok(())
     }
 
-    /// Where a request about `tool` (of this session or of child `child`) goes: parent node, `<call>`, turn it blocks.
-    fn request_place(&self, tool: Option<&ToolRef>, child: Option<&str>) -> (NodeId, Option<NodeId>, Option<NodeId>) {
-        if let Some(c) = child.and_then(|c| self.children.get(c))
-            && let (Some(call), Some(turn)) = (c.call, c.turn)
-        {
-            return (call, Some(call), Some(turn));
-        }
-        if let Some((call, turn)) = tool.and_then(|t| self.calls.get(&t.call_id)) {
-            return (*call, Some(*call), Some(*turn));
-        }
-        match self.active() {
-            Some(turn) => (turn, None, Some(turn)),
-            None => (self.root, None, None),
-        }
-    }
-
-    /// Records a new waiting decision on the turn it blocks.
-    fn waiting(&mut self, w: &DomWriter, node: NodeId, request_id: &str, kind: RequestKind, turn: Option<NodeId>) -> Result<()> {
+    /// Inserts a waiting decision about request `request_id`: under the `<call>` it concerns (of this session or of child
+    /// `child`), else under the open turn, which it blocks.
+    #[allow(clippy::too_many_arguments)]
+    fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, mut attrs: Attrs, text: &str, kind: RequestKind) -> Result<()> {
+        let running_child = child.and_then(|c| self.children.get(c)).and_then(|c| Some((c.call?, c.turn?)));
+        let (parent, call, turn) = match running_child.or_else(|| tool.and_then(|t| self.calls.get(&t.call_id)).copied()) {
+            Some((call, turn)) => (call, Some(call), Some(turn)),
+            None => self.active().map_or((self.root, None, None), |turn| (turn, None, Some(turn))),
+        };
+        let decision = if matches!(kind, RequestKind::Permission) { DecisionKind::Approval } else { DecisionKind::Question };
+        attrs.extend([(attr::KIND, decision.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request_id.into()), (attr::CREATED, w.now().into())]);
+        attrs.extend(call.map(|call| (attr::CALL, call.into())));
+        let node = w.insert(parent, K::Decision, attrs, text)?;
         self.decisions.insert(node, Pending { request_id: request_id.to_owned(), kind, turn, waiting: true, answer: None });
-        if turn.is_some() && turn == self.active() {
+        if let Some(open) = turn.filter(|t| Some(*t) == self.active()) {
             self.ledger.wait(node);
-            w.set(self.ledger.turn().expect("active").node, attr::STATUS, TurnStatus::Waiting)?;
+            w.set(open, attr::STATUS, TurnStatus::Waiting)?;
         }
         Ok(())
     }
@@ -917,60 +924,40 @@ impl Mapper {
         if self.decisions.values().any(|d| d.request_id == request.id) {
             return Ok(());
         }
-        let (parent, call, turn) = self.request_place(request.tool.as_ref(), child);
         let title = if request.patterns.is_empty() { request.permission.clone() } else { format!("{}: {}", request.permission, request.patterns.join(", ")) };
         let body = ["/command", "/diff", "/filepath"].iter().find_map(|p| str_at(&request.metadata, p)).map_or_else(|| request.patterns.join("\n"), str::to_owned);
         let oc = json!({ "permission": request.permission, "patterns": request.patterns, "always": request.always, "metadata": request.metadata });
-        let mut attrs: Vec<(&str, Value)> = vec![
-            (attr::KIND, DecisionKind::Approval.into()),
-            (attr::STATUS, DecisionStatus::Waiting.into()),
-            (attr::REQUEST_ID, request.id.as_str().into()),
-            (attr::TITLE, title.into()),
-            (attr::OPTIONS, Value::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()])),
-            (attr::CREATED, w.now().into()),
-            (xattr::OC, oc.to_string().into()),
-        ];
-        attrs.extend(call.map(|call| (attr::CALL, node_value(call))));
-        let node = w.insert(parent, K::Decision, attrs, body)?;
-        self.waiting(w, node, &request.id, RequestKind::Permission, turn)
+        let options = Value::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()]);
+        let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, options), (X_OC, oc.to_string().into())];
+        self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &body, RequestKind::Permission)
     }
 
     fn question_asked(&mut self, w: &DomWriter, request: &QuestionRequest, child: Option<&str>) -> Result<()> {
         if self.decisions.values().any(|d| d.request_id == request.id) {
             return Ok(());
         }
-        let (parent, call, turn) = self.request_place(request.tool.as_ref(), child);
         let count = request.questions.len();
         for (index, q) in request.questions.iter().enumerate() {
-            let mut attrs: Vec<(&str, Value)> = vec![
-                (attr::KIND, DecisionKind::Question.into()),
-                (attr::STATUS, DecisionStatus::Waiting.into()),
-                (attr::REQUEST_ID, request.id.as_str().into()),
-                (attr::OPTIONS, Value::List(q.options.iter().map(|o| Value::Str(o.label.clone())).collect())),
-                (attr::MULTI, q.multiple.unwrap_or(false).into()),
-                (attr::CREATED, w.now().into()),
-                (xattr::INDEX, i64::try_from(index).unwrap_or(i64::MAX).into()),
-            ];
+            let options = Value::List(q.options.iter().map(|o| Value::Str(o.label.clone())).collect());
+            let mut attrs: Attrs = vec![(attr::OPTIONS, options), (attr::MULTI, q.multiple.unwrap_or(false).into()), (X_INDEX, i64::try_from(index).unwrap_or(i64::MAX).into())];
             attrs.extend((!q.header.is_empty()).then(|| (attr::TITLE, q.header.as_str().into())));
-            attrs.extend(q.custom.map(|custom| (xattr::CUSTOM, custom.into())));
-            attrs.extend(call.map(|call| (attr::CALL, node_value(call))));
-            let node = w.insert(parent, K::Decision, attrs, q.question.as_str())?;
-            self.waiting(w, node, &request.id, RequestKind::Question { index, count }, turn)?;
+            attrs.extend(q.custom.map(|custom| (X_CUSTOM, custom.into())));
+            self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &q.question, RequestKind::Question { index, count })?;
         }
         Ok(())
     }
 
-    /// The request answering `decision` with `answer`, checked against its kind; `None` while
-    /// other questions of the same request still wait. Doesn't change the DOM.
+    /// The request answering `decision` with `answer`, checked against its kind; `None` while other questions of the same
+    /// request still wait. Doesn't change the DOM.
     pub fn plan_reply(&self, decision: NodeId, answer: &Answer) -> Result<Option<Reply>> {
-        let pending = self.decisions.get(&decision).filter(|d| d.waiting).ok_or(AdapterError::UnknownDecision(decision))?;
+        let pending = self.decisions.get(&decision).filter(|d| d.waiting).ok_or_else(|| unknown_decision(decision))?;
         let id = &pending.request_id;
         let RequestKind::Question { index, count } = pending.kind else {
             let reply = match answer.values.first().map(String::as_str) {
                 Some(answer::ALLOW_ONCE) => "once",
                 Some(answer::ALLOW_SESSION) => "always",
                 Some(answer::DENY) => "reject",
-                other => return Err(AdapterError::Protocol(format!("an approval takes allow_once, allow_session or deny, not {other:?}"))),
+                other => return fail(Errc::InvalidArgument, format!("an approval takes allow_once, allow_session or deny, not {other:?}")),
             };
             let mut body = json!({ "reply": reply });
             if let Some(message) = answer.reason.as_ref().filter(|_| reply == "reject") {
@@ -998,7 +985,7 @@ impl Mapper {
 
     /// Records `answer` on `decision`; the turn runs again once nothing waits.
     pub fn record_answer(&mut self, w: &DomWriter, decision: NodeId, answer: &Answer) -> Result<()> {
-        let pending = self.decisions.get_mut(&decision).filter(|d| d.waiting).ok_or(AdapterError::UnknownDecision(decision))?;
+        let pending = self.decisions.get_mut(&decision).filter(|d| d.waiting).ok_or_else(|| unknown_decision(decision))?;
         let rejected = answer.values.is_empty() && matches!(pending.kind, RequestKind::Question { .. });
         pending.waiting = false;
         pending.answer = Some(answer.values.clone());
@@ -1023,38 +1010,23 @@ impl Mapper {
     }
 
     fn resume_turn(&self, w: &DomWriter, turn: Option<NodeId>) -> Result<()> {
-        if let Some(node) = turn
-            && turn == self.active()
-            && !self.decisions.values().any(|d| d.waiting && d.turn == turn)
-        {
-            w.set(node, attr::STATUS, TurnStatus::Running)?;
+        match turn {
+            Some(node) if turn == self.active() && !self.decisions.values().any(|d| d.waiting && d.turn == turn) => w.set(node, attr::STATUS, TurnStatus::Running),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn waiting_on(&self, request_id: &str) -> Vec<NodeId> {
         self.decisions.iter().filter(|(_, d)| d.waiting && d.request_id == request_id).map(|(n, _)| *n).collect()
     }
 
-    /// A permission reply made by another client.
-    fn permission_replied(&mut self, w: &DomWriter, request_id: &str, reply: &str) -> Result<()> {
-        let value = match reply {
-            "once" => answer::ALLOW_ONCE,
-            "always" => answer::ALLOW_SESSION,
-            _ => answer::DENY,
-        };
+    /// Another client answered request `request_id`: each waiting decision records `values(question index)` unless empty.
+    fn replied(&mut self, w: &DomWriter, request_id: &str, values: impl Fn(usize) -> Vec<String>) -> Result<()> {
         for node in self.waiting_on(request_id) {
-            self.record_answer(w, node, &Answer { values: vec![value.to_owned()], reason: None, by: String::new() })?;
-        }
-        Ok(())
-    }
-
-    fn question_replied(&mut self, w: &DomWriter, request_id: &str, answers: &[Vec<String>]) -> Result<()> {
-        for node in self.waiting_on(request_id) {
-            let RequestKind::Question { index, .. } = self.decisions[&node].kind else { continue };
-            let values = answers.get(index).cloned().unwrap_or_default();
-            if !values.is_empty() {
-                self.record_answer(w, node, &Answer { values, reason: None, by: String::new() })?;
+            let index = if let RequestKind::Question { index, .. } = self.decisions[&node].kind { index } else { 0 };
+            let answer = values(index);
+            if !answer.is_empty() {
+                self.record_answer(w, node, &Answer { values: answer, reason: None, by: String::new() })?;
             }
         }
         Ok(())
@@ -1073,45 +1045,26 @@ impl Mapper {
         turns.into_iter().try_for_each(|turn| self.resume_turn(w, turn))
     }
 
-    fn register_child(&mut self, info: &Json) -> Result<()> {
-        if let Some(id) = str_at(info, "/id") {
-            self.children.entry(id.to_owned()).or_default();
-        }
-        Ok(())
-    }
-
-    fn child_event(&mut self, w: &DomWriter, child: &str, event: Event) -> Result<()> {
-        match event {
-            Event::Known(Known::PermissionAsked(request)) => self.permission_asked(w, &request, Some(child)),
-            Event::Known(Known::QuestionAsked(request)) => self.question_asked(w, &request, Some(child)),
-            Event::Known(Known::PermissionReplied { at, reply }) => self.permission_replied(w, &at.request, &reply),
-            Event::Known(Known::QuestionReplied { at, answers }) => self.question_replied(w, &at.request, &answers),
-            Event::Known(Known::QuestionRejected(at)) => self.request_closed(w, &at.request),
-            _ => Ok(()),
-        }
-    }
-
     /// Rebuilds the mapper's view of a session from its DOM (resume, fork).
     pub fn from_dom(dom: &Dom) -> Result<Self> {
-        let root = dom.root().ok_or_else(|| AdapterError::Format("the session DOM is empty".into()))?;
+        let Some(root) = dom.root() else { return fail(Errc::Parse, "the session DOM is empty") };
         let s = |a: &str| root.str_attr(a).map(str::to_owned);
-        let mut m = Mapper::empty(root.id, s(attr::MODEL));
-        (m.native_id, m.session_oc, m.title, m.revert) = (s(attr::NATIVE_ID).unwrap_or_default(), s(xattr::OC).unwrap_or_default(), s(attr::TITLE), s(xattr::REVERT));
+        let mut m = Mapper::new(root.id, s(attr::MODEL), s(attr::NATIVE_ID).unwrap_or_default(), s(X_OC).unwrap_or_default(), s(attr::TITLE), s(X_REVERT));
         m.ledger = TurnLedger::from_dom(dom);
         for child in dom.children(root.id) {
             match child.kind {
                 K::Turn => m.index_turn(dom, child),
                 K::Todo => {
-                    let status = child.str_attr(xattr::STATUS).map(str::to_owned).unwrap_or_else(|| match child.str_attr(attr::STATE) {
+                    let status = child.str_attr(X_STATUS).map(str::to_owned).unwrap_or_else(|| match child.str_attr(attr::STATE) {
                         Some("done") => "completed".to_owned(),
                         other => other.unwrap_or("pending").to_owned(),
                     });
-                    let priority = child.str_attr(xattr::PRIORITY).unwrap_or_default().to_owned();
+                    let priority = child.str_attr(X_PRIORITY).unwrap_or_default().to_owned();
                     m.todos.push((child.id, Todo { content: child.text.clone(), status, priority }));
                 }
                 K::Compaction => {
                     let last = child.attr(attr::COVERS).and_then(Value::as_list).and_then(|l| l.iter().filter_map(Value::as_int).max());
-                    if let Some(at) = last.and_then(|n| m.turn_seq.iter().position(|t| node_value(*t) == Value::Int(n))) {
+                    if let Some(at) = last.and_then(|n| m.turn_seq.iter().position(|t| Value::from(*t) == Value::Int(n))) {
                         m.covered = at + 1;
                     }
                 }
@@ -1128,23 +1081,22 @@ impl Mapper {
         self.turn_seq.push(turn.id);
         if let Some(id) = turn.str_attr(attr::ID) {
             self.turns.insert(id.to_owned(), turn.id);
-            let oc = turn.str_attr(xattr::OC).unwrap_or_default().to_owned();
-            self.messages.insert(id.to_owned(), Msg { turn: turn.id, user: true, ext: None, oc, model: None, summary: false, compacted: true });
+            let oc = turn.str_attr(X_OC).unwrap_or_default().to_owned();
+            self.messages.insert(id.to_owned(), Msg { turn: turn.id, user: true, ext: None, oc, model: None, compacted: true });
         }
         for node in dom.children(turn.id) {
-            let message = node.str_attr(xattr::MESSAGE).unwrap_or_default().to_owned();
-            let oc = node.str_attr(xattr::OC).unwrap_or_default().to_owned();
-            let kind = match node.kind {
-                K::Ext if node.str_attr(attr::TYPE) == Some(ext::MESSAGE) => {
-                    let info = json::parse_object(&node.text).unwrap_or(Json::Null);
-                    let (model, summary) = (model_at(&info, "/providerID", "/modelID"), is_true(&info, "/summary"));
-                    self.messages.insert(message, Msg { turn: turn.id, user: false, ext: Some(node.id), oc: node.text.clone(), model, summary, compacted: true });
+            let message = node.str_attr(X_MESSAGE).unwrap_or_default().to_owned();
+            let oc = node.str_attr(X_OC).unwrap_or_default().to_owned();
+            let (id, oc, kind) = match node.kind {
+                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_MESSAGE) => {
+                    let model = model_at(&parse_object(&node.text).unwrap_or(Json::Null), "/providerID", "/modelID");
+                    self.messages.insert(message, Msg { turn: turn.id, user: false, ext: Some(node.id), oc: node.text.clone(), model, compacted: true });
                     continue;
                 }
-                K::Ext if node.str_attr(attr::TYPE) == Some(ext::PART) => (node.str_attr(xattr::PART), PartKind::Ext { node: node.id, text: node.text.clone() }),
+                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), String::new(), PartKind::Ext { node: node.id, text: node.text.clone() }),
                 K::Message => {
                     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse).unwrap_or(MessageStatus::Done);
-                    (node.str_attr(attr::ID), PartKind::Text { node: node.id, text: node.text.clone(), status })
+                    (node.str_attr(attr::ID), oc, PartKind::Text { node: node.id, text: node.text.clone(), status })
                 }
                 K::Call => {
                     let Some(input) = dom.children_of_kind(node.id, K::Input).next() else { continue };
@@ -1153,27 +1105,18 @@ impl Mapper {
                         self.calls.insert(call_id.to_owned(), (node.id, turn.id));
                     }
                     if let Some(job) = job
-                        && let Some(child) = job.str_attr(xattr::NATIVE_SESSION)
+                        && let Some(child) = job.str_attr(X_NATIVE_SESSION)
                     {
                         let running = job.str_attr(attr::STATUS) == Some("running");
                         let entry = self.children.entry(child.to_owned()).or_default();
                         (entry.job, entry.call, entry.turn) = (Some(job.id), Some(node.id), running.then_some(turn.id));
                     }
-                    for decision in dom.children_of_kind(node.id, K::Decision) {
-                        self.index_decision(decision, turn.id);
-                    }
-                    let call = Call {
-                        node: node.id,
-                        input: input.id,
-                        input_text: input.text.clone(),
-                        result: dom.children_of_kind(node.id, K::Result).next().map(|r| (r.id, r.text.clone())),
-                        status: node.str_attr(attr::STATUS).and_then(CallStatus::parse).unwrap_or(CallStatus::Done),
-                        title: node.str_attr(attr::TITLE).map(str::to_owned),
-                        started: node.int_attr(attr::STARTED),
-                        ended: node.int_attr(attr::ENDED),
-                        job: job.map(|j| j.id),
-                    };
-                    (node.str_attr(xattr::PART), PartKind::Call(call))
+                    dom.children_of_kind(node.id, K::Decision).for_each(|decision| self.index_decision(decision, turn.id));
+                    let result = dom.children_of_kind(node.id, K::Result).next().map(|r| (r.id, r.text.clone()));
+                    let status = node.str_attr(attr::STATUS).and_then(CallStatus::parse).unwrap_or(CallStatus::Done);
+                    let (title, started, ended) = (node.str_attr(attr::TITLE).map(str::to_owned), node.int_attr(attr::STARTED), node.int_attr(attr::ENDED));
+                    let call = Call { node: node.id, input: input.id, input_text: input.text.clone(), result, status, title, started, ended, job: job.map(|j| j.id) };
+                    (node.str_attr(X_PART), oc, PartKind::Call(call))
                 }
                 K::Decision => {
                     self.index_decision(node, turn.id);
@@ -1181,8 +1124,7 @@ impl Mapper {
                 }
                 _ => continue,
             };
-            if let (Some(id), kind) = kind {
-                let oc = if matches!(kind, PartKind::Ext { .. }) { String::new() } else { oc };
+            if let Some(id) = id {
                 self.parts.insert(id.to_owned(), Part { turn: turn.id, message, oc, kind });
             }
         }
@@ -1191,7 +1133,7 @@ impl Mapper {
     fn index_decision(&mut self, node: &Node, turn: NodeId) {
         let Some(request_id) = node.str_attr(attr::REQUEST_ID) else { return };
         let kind = match node.str_attr(attr::KIND) {
-            Some("question") => RequestKind::Question { index: node.int_attr(xattr::INDEX).and_then(|i| usize::try_from(i).ok()).unwrap_or(0), count: 0 },
+            Some("question") => RequestKind::Question { index: node.int_attr(X_INDEX).and_then(|i| usize::try_from(i).ok()).unwrap_or(0), count: 0 },
             _ => RequestKind::Permission,
         };
         let answer = node.attr(attr::ANSWER).map(|a| a.str_items().map(str::to_owned).collect());
@@ -1206,47 +1148,24 @@ impl Mapper {
     }
 }
 
-fn update_text(w: &DomWriter, entry: &mut Part, full: &str, oc: String, status: MessageStatus) -> Result<()> {
-    let PartKind::Text { node, text, status: current } = &mut entry.kind else { return Ok(()) };
-    sync_text(w, *node, text, full)?;
-    if entry.oc != oc {
-        w.set(*node, xattr::OC, oc.as_str())?;
-        entry.oc = oc;
-    }
-    if *current == MessageStatus::Streaming && status == MessageStatus::Done {
-        w.set(*node, attr::STATUS, status)?;
-        *current = status;
-    }
-    Ok(())
-}
-
 fn new_call(w: &DomWriter, turn: NodeId, id: &str, message: &str, tool: &ToolState) -> Result<Call> {
     let at = tool.started.unwrap_or_else(|| w.now());
-    let mut attrs: Vec<(&str, Value)> = vec![
-        (attr::TOOL, tool.tool.into()),
-        (attr::CALL_ID, tool.call_id.into()),
-        (attr::STATUS, tool.status.into()),
-        (attr::STARTED, at.into()),
-        (xattr::PART, id.into()),
-        (xattr::MESSAGE, message.into()),
-    ];
+    let mut attrs: Attrs = vec![(attr::TOOL, tool.tool.into()), (attr::CALL_ID, tool.call_id.into()), (attr::STATUS, tool.status.into())];
+    attrs.extend([(attr::STARTED, at.into()), (X_PART, id.into()), (X_MESSAGE, message.into())]);
     attrs.extend(tool.title.map(|title| (attr::TITLE, title.into())));
     attrs.extend(tool.ended.map(|ended| (attr::ENDED, ended.into())));
-    attrs.extend((!tool.oc.is_empty()).then(|| (xattr::OC, tool.oc.as_str().into())));
+    attrs.extend((!tool.oc.is_empty()).then(|| (X_OC, tool.oc.as_str().into())));
     let w = w.at(at);
     let node = w.insert(turn, K::Call, attrs, "")?;
-    let input = w.insert(node, K::Input, Vec::<(&str, Value)>::new(), tool.input.as_str())?;
-    let result = match tool.output {
-        Some((text, is_error)) => Some((insert_result(&w.at(tool.ended.unwrap_or(at)), node, text, is_error)?, text.to_owned())),
-        None => None,
-    };
+    let input = w.insert(node, K::Input, Attrs::new(), tool.input.as_str())?;
+    let result = tool.output.map(|(text, is_error)| Ok::<_, Error>((insert_result(&w.at(tool.ended.unwrap_or(at)), node, text, is_error)?, text.to_owned()))).transpose()?;
     let title = tool.title.map(str::to_owned);
     Ok(Call { node, input, input_text: tool.input.clone(), result, status: tool.status, title, started: Some(at), ended: tool.ended, job: None })
 }
 
 fn insert_result(w: &DomWriter, call: NodeId, text: &str, is_error: bool) -> Result<NodeId> {
-    let attrs: Vec<(&str, Value)> = if is_error { vec![(attr::IS_ERROR, Value::Bool(true))] } else { vec![] };
-    Ok(w.insert(call, K::Result, attrs, text)?)
+    let attrs: Attrs = is_error.then(|| (attr::IS_ERROR, Value::Bool(true))).into_iter().collect();
+    w.insert(call, K::Result, attrs, text)
 }
 
 fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState) -> Result<()> {
@@ -1269,36 +1188,12 @@ fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState
         call.ended = Some(ended);
     }
     // A cancelled call stays cancelled: the interrupt decided it.
-    if tool.status != call.status && call.status != CallStatus::Cancelled {
-        w.set(call.node, attr::STATUS, tool.status)?;
-        call.status = tool.status;
+    if call.status != CallStatus::Cancelled {
+        sync_attr(w, call.node, attr::STATUS, &mut call.status, tool.status)?;
     }
     if *oc != tool.oc {
-        w.set(call.node, xattr::OC, tool.oc.as_str())?;
+        w.set(call.node, X_OC, tool.oc.as_str())?;
         oc.clone_from(&tool.oc);
     }
     Ok(())
-}
-
-impl EventMapper for Mapper {
-    type Event = Event;
-    type Reply = Reply;
-
-    fn apply(&mut self, ev: Event, w: &DomWriter) -> Result<Vec<Reply>> {
-        self.apply_event(w, ev).map(|()| Vec::new())
-    }
-
-    fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let reply = self.plan_reply(decision, answer)?;
-        self.record_answer(w, decision, answer)?;
-        Ok(reply)
-    }
-
-    fn ledger(&self) -> &TurnLedger<String> {
-        &self.ledger
-    }
-
-    fn ledger_mut(&mut self) -> &mut TurnLedger<String> {
-        &mut self.ledger
-    }
 }

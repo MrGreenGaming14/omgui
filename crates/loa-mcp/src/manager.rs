@@ -1,27 +1,34 @@
-//! Running registered servers.
+//! Running registered servers: one supervisor task per server keeps its stdio child or HTTP session connected.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use loa_contracts::surface::SurfaceUri;
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result, fail};
+use loa_util::exec::StderrTail;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, JsonObject, ReadResourceRequestParams, Resource,
     ResourceContents, Tool,
 };
-use rmcp::service::NotificationContext;
-use rmcp::{ClientHandler, Peer, RoleClient};
+use rmcp::service::{NotificationContext, RunningService};
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientHandler, Peer, RoleClient, ServiceExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::connect::{self, Connection};
-use crate::spec::ServerSpec;
-use crate::{Error, Result, ToolFilter};
+use crate::Filter;
+use crate::spec::{ServerSpec, Transport};
 
-/// Delay between restarts of a server that keeps failing: doubles per
-/// failure up to `max`; a connection that stayed up `max` resets it.
+/// How long a crashed child may keep stderr open (a grandchild can inherit it) before its last words are given up on.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
+
+/// Restart delay of a failing server: doubles per failure up to `max`; a connection that stayed up `max` resets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backoff {
     pub initial: Duration,
@@ -88,6 +95,18 @@ pub fn surface_uri(resource: &Resource) -> Option<SurfaceUri> {
     resource.uri.parse().ok()
 }
 
+fn unknown(name: &str) -> Error {
+    Error::new(Errc::NotFound, format!("no server named `{name}`"))
+}
+
+fn taken(name: &str) -> Error {
+    Error::new(Errc::AlreadyExists, format!("a server named `{name}` already exists"))
+}
+
+fn service_failed(server: &str) -> impl FnOnce(rmcp::ServiceError) -> Error {
+    move |e| Error::new(Errc::Protocol, format!("server `{server}`: {e}"))
+}
+
 /// Runs the registered MCP servers. Cloning shares the same servers.
 #[derive(Clone)]
 pub struct Manager {
@@ -124,7 +143,7 @@ impl Shared {
     }
 
     fn peer(&self) -> Result<Peer<RoleClient>> {
-        self.peer.locked().clone().ok_or_else(|| Error::NotRunning(self.name.clone()))
+        self.peer.locked().clone().ok_or_else(|| Error::new(Errc::Closed, format!("server `{}` isn't running", self.name)))
     }
 }
 
@@ -151,14 +170,10 @@ impl ClientHandler for Client {
     }
 }
 
-fn unknown(name: &str) -> Error {
-    Error::UnknownServer(name.to_owned())
-}
-
 impl Manager {
     pub fn new(options: Options) -> Result<Self> {
         let (events, _) = broadcast::channel(256);
-        Ok(Self { inner: Arc::new(Inner { servers: Mutex::default(), events, options, http: connect::http_client()? }) })
+        Ok(Self { inner: Arc::new(Inner { servers: Mutex::default(), events, options, http: http_client()? }) })
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
@@ -170,7 +185,7 @@ impl Manager {
         spec.validate()?;
         let mut servers = self.inner.servers.locked();
         if servers.contains_key(&spec.name) {
-            return Err(Error::NameTaken(spec.name));
+            return Err(taken(&spec.name));
         }
         let shared = Arc::new(Shared {
             name: spec.name.clone(),
@@ -199,11 +214,11 @@ impl Manager {
     pub async fn replace(&self, name: &str, spec: ServerSpec) -> Result<()> {
         spec.validate()?;
         if spec.name != name && self.inner.servers.locked().contains_key(&spec.name) {
-            return Err(Error::NameTaken(spec.name));
+            return Err(taken(&spec.name));
         }
         match self.remove(name).await {
-            Ok(_) | Err(Error::UnknownServer(_)) => self.add(spec),
-            Err(e) => Err(e),
+            Err(e) if e.code != Errc::NotFound => Err(e),
+            _ => self.add(spec),
         }
     }
 
@@ -259,30 +274,30 @@ impl Manager {
     }
 
     /// Every server with its status and tools, each marked with what `filter` allows.
-    pub fn view(&self, filter: &dyn ToolFilter) -> Vec<ServerView> {
+    pub fn view(&self, filter: &Filter) -> Vec<ServerView> {
         let servers = self.inner.servers.locked();
         let view = |entry: &Entry| {
             let tools = entry.shared.tools.locked().clone();
-            let tools = tools.iter().map(|tool| ToolView { allowed: filter.allows(&entry.spec.name, &tool.name), tool: tool.clone() });
+            let tools = tools.iter().map(|tool| ToolView { allowed: filter(&entry.spec.name, &*tool.name), tool: tool.clone() });
             ServerView { spec: entry.spec.clone(), status: entry.shared.status.borrow().clone(), tools: tools.collect() }
         };
         servers.values().map(view).collect()
     }
 
     /// The tools of a running server that `filter` allows.
-    pub fn tools(&self, server: &str, filter: &dyn ToolFilter) -> Result<Vec<Tool>> {
+    pub fn tools(&self, server: &str, filter: &Filter) -> Result<Vec<Tool>> {
         let tools = self.shared(server)?.tools.locked().clone();
-        Ok(tools.iter().filter(|tool| filter.allows(server, &tool.name)).cloned().collect())
+        Ok(tools.iter().filter(|tool| filter(server, &*tool.name)).cloned().collect())
     }
 
     /// Calls a tool; refused without contacting the server when `filter` doesn't allow it.
-    pub async fn call_tool(&self, server: &str, tool: &str, arguments: Option<JsonObject>, filter: &dyn ToolFilter) -> Result<CallToolResult> {
-        if !filter.allows(server, tool) {
-            return Err(Error::NotAllowed { server: server.to_owned(), tool: tool.to_owned() });
+    pub async fn call_tool(&self, server: &str, tool: &str, arguments: Option<JsonObject>, filter: &Filter) -> Result<CallToolResult> {
+        if !filter(server, tool) {
+            return fail(Errc::PermissionDenied, format!("tool `{tool}` of server `{server}` isn't allowed here"));
         }
         let mut params = CallToolRequestParams::new(tool.to_owned());
         params.arguments = arguments;
-        self.shared(server)?.peer()?.call_tool(params).await.map_err(Error::service(server))
+        self.shared(server)?.peer()?.call_tool(params).await.map_err(service_failed(server))
     }
 
     /// The resources a running server declares; empty without the resources capability.
@@ -291,12 +306,12 @@ impl Manager {
         if peer.peer_info().is_some_and(|info| info.capabilities.resources.is_none()) {
             return Ok(Vec::new());
         }
-        peer.list_all_resources().await.map_err(Error::service(server))
+        peer.list_all_resources().await.map_err(service_failed(server))
     }
 
     pub async fn read_resource(&self, server: &str, uri: &str) -> Result<Vec<ResourceContents>> {
         let read = self.shared(server)?.peer()?.read_resource(ReadResourceRequestParams::new(uri)).await;
-        Ok(read.map_err(Error::service(server))?.contents)
+        Ok(read.map_err(service_failed(server))?.contents)
     }
 
     /// The `surface://` resources a running server declares.
@@ -308,10 +323,10 @@ impl Manager {
     /// Connects to `spec` once and lists its tools: the check run before a server is saved.
     pub async fn probe(&self, spec: &ServerSpec) -> Result<Vec<Tool>> {
         spec.validate()?;
-        let Connection { mut service, .. } = connect::connect(spec, (), &self.inner.http, self.inner.options.connect_timeout).await?;
+        let (mut service, _) = connect(spec, (), &self.inner.http, self.inner.options.connect_timeout).await?;
         let tools = service.list_all_tools().await;
         let _ = service.close().await;
-        tools.map_err(Error::service(&spec.name))
+        tools.map_err(service_failed(&spec.name))
     }
 
     fn shared(&self, server: &str) -> Result<Arc<Shared>> {
@@ -359,7 +374,7 @@ impl Supervisor {
         let mut attempt = 0;
         loop {
             self.shared.set_status(Status::Starting);
-            let connecting = connect::connect(&self.spec, Client(self.shared.clone()), &self.http, self.options.connect_timeout);
+            let connecting = connect(&self.spec, Client(self.shared.clone()), &self.http, self.options.connect_timeout);
             let connected = tokio::select! {
                 () = self.stop.cancelled() => break,
                 connected = connecting => connected,
@@ -373,7 +388,7 @@ impl Supervisor {
                     }
                     message
                 }
-                Err(e) => e.to_string(),
+                Err(e) => e.msg,
             };
             self.shared.set_status(Status::Error(failure));
             let delay = self.options.backoff.delay(attempt);
@@ -388,7 +403,7 @@ impl Supervisor {
     }
 
     /// Runs one connection until it ends: `None` when stopped, else why it failed.
-    async fn serve(&self, Connection { mut service, stderr }: Connection<Client>) -> Option<String> {
+    async fn serve(&self, (mut service, stderr): Connection<Client>) -> Option<String> {
         let listed = tokio::select! {
             () = self.stop.cancelled() => {
                 let _ = service.close().await;
@@ -423,22 +438,114 @@ impl Supervisor {
         if stopped {
             return None;
         }
-        Some(match connect::last_line(stderr).await {
+        Some(match last_line(stderr).await {
             Some(line) => format!("the server exited: {line}"),
             None => "the server closed the connection".to_owned(),
         })
     }
 }
 
+/// A running client session and, for a stdio child, the tail of its stderr.
+type Connection<H> = (RunningService<RoleClient, H>, Option<StderrTail>);
+
+/// The last non empty line a child wrote to stderr, once the stream closed.
+async fn last_line(stderr: Option<StderrTail>) -> Option<String> {
+    let stderr = stderr?;
+    let _ = tokio::time::timeout(STDERR_DRAIN, stderr.closed()).await;
+    stderr.joined().lines().rev().find(|line| !line.trim().is_empty()).map(str::to_owned)
+}
+
+/// `stderr` passed through unchanged, each line also logged at debug level.
+fn logged(server: &str, stderr: impl AsyncRead + Unpin + Send + 'static) -> impl AsyncRead + Unpin + Send + 'static {
+    let (mut tx, rx) = tokio::io::duplex(8 << 10);
+    let server = server.to_owned();
+    tokio::spawn(async move {
+        let (mut reader, mut line) = (BufReader::new(stderr), Vec::new());
+        while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+            tracing::debug!(server, "stderr: {}", String::from_utf8_lossy(&line).trim_end());
+            if tx.write_all(&line).await.is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+    rx
+}
+
+/// Starts the server (or opens the HTTP session) and runs the MCP handshake.
+async fn connect<H: ClientHandler>(spec: &ServerSpec, handler: H, http: &reqwest::Client, timeout: Duration) -> Result<Connection<H>> {
+    let failed = |message: String| Error::new(Errc::Io, format!("couldn't connect to `{}`: {message}", spec.name));
+    let (serving, stderr) = match &spec.transport {
+        Transport::Stdio(stdio) => {
+            let path_var = stdio.env.iter().find(|(key, _)| loa_util::exec::is_path_var(key)).map(|(_, value)| std::ffi::OsStr::new(value));
+            let mut command = tokio::process::Command::new(loa_util::exec::resolve_in(std::path::Path::new(&stdio.command), path_var));
+            command.args(&stdio.args).envs(&stdio.env);
+            if let Some(cwd) = &stdio.cwd {
+                #[cfg(windows)]
+                command.current_dir(loa_util::fs::simplify(cwd));
+                #[cfg(not(windows))]
+                command.current_dir(cwd);
+            }
+            #[cfg_attr(not(any(unix, windows)), expect(unused_mut))]
+            let mut command = process_wrap::tokio::CommandWrap::from(command);
+            // Its own process group (Windows: job object), so shutdown also reaches what the server spawned (`npx`
+            // runs a grandchild).
+            #[cfg(unix)]
+            command.wrap(process_wrap::tokio::ProcessGroup::leader());
+            #[cfg(windows)]
+            command.wrap(process_wrap::tokio::KillOnDrop).wrap(process_wrap::tokio::JobObject).wrap(process_wrap::tokio::CreationFlags(
+                // `JobObject` sets the creation flags itself; `CreationFlags` is how ours survive it.
+                windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(loa_util::exec::CREATE_NO_WINDOW),
+            ));
+            let (transport, stderr) = TokioChildProcess::builder(command)
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| failed(format!("can't run `{}`: {e}", stdio.command)))?;
+            let stderr = stderr.map(|s| StderrTail::spawn(logged(&spec.name, s), 20));
+            (tokio::time::timeout(timeout, handler.serve(transport)).await, stderr)
+        }
+        Transport::Http(spec) => {
+            let mut headers = HashMap::with_capacity(spec.headers.len());
+            for (name, value) in &spec.headers {
+                let bad = |e: &dyn std::fmt::Display| failed(format!("header `{name}`: {e}"));
+                headers.insert(http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| bad(&e))?, http::HeaderValue::from_str(value).map_err(|e| bad(&e))?);
+            }
+            let config = StreamableHttpClientTransportConfig::with_uri(spec.url.as_str()).custom_headers(headers);
+            let transport = StreamableHttpClientTransport::with_client(http.clone(), config);
+            (tokio::time::timeout(timeout, handler.serve(transport)).await, None)
+        }
+    };
+    match serving {
+        Ok(Ok(service)) => Ok((service, stderr)),
+        Ok(Err(e)) => Err(failed(match last_line(stderr).await {
+            Some(last) => format!("{e}: {last}"),
+            None => e.to_string(),
+        })),
+        Err(_) => fail(Errc::Timeout, format!("couldn't connect to `{}`: no handshake within {timeout:?}", spec.name)),
+    }
+}
+
+/// The client every streamable HTTP server shares: rustls on ring with the Mozilla roots, no redirects (one would
+/// replay the configured headers).
+fn http_client() -> Result<reqwest::Client> {
+    let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Internal, format!("building the HTTP client: {e}"));
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| failed(&e))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let builder = reqwest::Client::builder().tls_backend_preconfigured(tls).pool_max_idle_per_host(0);
+    builder.redirect(reqwest::redirect::Policy::none()).build().map_err(|e| failed(&e))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn backoff_doubles_up_to_the_cap() {
-        let backoff = Backoff { initial: Duration::from_millis(100), max: Duration::from_secs(1) };
-        let delays: Vec<_> = (0..6).map(|attempt| backoff.delay(attempt).as_millis()).collect();
-        assert_eq!(delays, [100, 200, 400, 800, 1000, 1000]);
-        assert_eq!(backoff.delay(u32::MAX), Duration::from_secs(1));
+        let backoff = super::Backoff { initial: std::time::Duration::from_millis(100), max: std::time::Duration::from_secs(1) };
+        let delays: Vec<_> = [0, 1, 2, 3, 4, 5, u32::MAX].map(|attempt| backoff.delay(attempt).as_millis()).to_vec();
+        assert_eq!(delays, [100, 200, 400, 800, 1000, 1000, 1000]);
     }
 }

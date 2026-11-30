@@ -19,10 +19,10 @@ use loa_remote::known_hosts::host_name;
 use loa_remote::ports::{Approval, HostKeyChange, Prompt, PromptQueue, PromptView};
 use loa_remote::resolve::{OpenSshCli, SshResolver};
 use loa_remote::{RemoteService, RemoteServiceConfig};
-use loa_view::panel;
+use crate::view::panel;
 
 use crate::area::Ctx;
-use loa_runtime::session::{Session, dom_turns};
+use crate::runtime::session::{Session, dom_turns};
 
 /// Prefix of the `request_id` of the cards this module raises.
 pub(super) const REQUEST_PREFIX: &str = "remote:";

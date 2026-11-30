@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, rule, scrollable, text};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
-use loa_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use loa_ui_kit::widgets::{NavItem, card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use loa_ui_kit::icons::tinted;
-use loa_ui_settings::models::Page;
-use loa_view::theme::{Icon, ThemeRef};
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{NavItem, card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use crate::kit::icons::tinted;
+use crate::settings::models::Page;
+use crate::view::theme::{Icon, ThemeRef};
 
 use super::{App, Message};
 use crate::area::Area;
@@ -257,7 +257,7 @@ impl App {
                 windows.overlay = None;
                 Task::none()
             }
-            WindowMessage::SetTheme(preference) => self.update(Message::Shell(loa_ui_shell::Message::SetTheme(preference))),
+            WindowMessage::SetTheme(preference) => self.update(Message::Shell(crate::shell::Message::SetTheme(preference))),
             WindowMessage::Detach(tab) => self.detach(Detached::Tab(tab)),
             WindowMessage::Show(tab) => match self.detached_window(&Detached::Tab(tab)) {
                 Some(id) => window::gain_focus(id),
@@ -315,7 +315,7 @@ impl App {
 
     /// Shows a read-only DOM transcript in its own detached window without creating a session.
     pub(super) fn detach_transcript(&mut self, key: String, title: String, dom: loa_core::Dom) -> Task<Message> {
-        let mut chat = loa_ui_session::transcript::State::from_dom(&dom, &self.theme());
+        let mut chat = crate::session::transcript::State::from_dom(&dom, &self.theme());
         chat.set_read_only(true);
         self.sessions.detached_transcripts.insert(key.clone(), super::lifecycle::DetachedTranscript { dom, chat, title });
         self.detach(Detached::Transcript(key))

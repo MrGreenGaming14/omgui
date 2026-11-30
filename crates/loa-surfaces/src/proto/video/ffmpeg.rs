@@ -8,7 +8,7 @@ use super::encode::{
     check_video_size, has_parameter_sets, has_picture, is_keyframe, start_codes,
 };
 use super::video_error;
-use crate::proto::{ProtoError, Result};
+use loa_util::error::{Error, Result};
 use bytes::Bytes;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ impl FfmpegEncoder {
         Ok(Self { binary: config.binary.clone(), name, codec, accel, size, process, pending: Vec::new(), frames: 0 })
     }
 
-    fn error(&self, what: impl std::fmt::Display) -> ProtoError {
+    fn error(&self, what: impl std::fmt::Display) -> Error {
         video_error(format!("{}: {what}", self.name))
     }
 

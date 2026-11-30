@@ -25,14 +25,14 @@ use loa_mcp::bridge::{self, OmpBridgeConfig};
 use loa_remote::RemoteServiceConfig;
 use loa_remote::http::RemoteHttp;
 use loa_remote::tools::SERVER_NAME as REMOTE_SERVER;
-use loa_ui_terminal as terminal;
-use loa_ui_panel::tools;
-use loa_view::panel::{self, ToolsIntent};
+use crate::terminal as terminal;
+use crate::panel::tools;
+use crate::view::panel::{self, ToolsIntent};
 
 use self::remote::{Remote, SshPaths};
 use crate::adapters::ssh_terminal::SshPty;
 use crate::area::{perform, Area, AreaCommand, AreaMessage, Ctx, HostToolSet, Listed, PanelTab, Target};
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 use crate::watch::{PtrKey, watch};
 
 /// Id of the Tools panel tab.
@@ -270,7 +270,7 @@ impl State {
         let Some(entries) = ctx.read_config("Remote hosts").map(|config| config.remote_hosts) else { return };
         let (hosts, failed) = loa_remote::config::load(&entries, &*self.ssh.resolver);
         self.remote.service.hosts().replace_all(hosts);
-        self.panel.set_hosts(entries.iter().map(|(alias, entry)| crate::view::panel::host_to_view(alias, entry)).collect());
+        self.panel.set_hosts(entries.iter().map(|(alias, entry)| crate::projection::panel::host_to_view(alias, entry)).collect());
         if !failed.is_empty() {
             let failed: Vec<String> = failed.iter().map(|(name, error)| format!("{name}: {error}")).collect();
             ctx.notify(format!("Some Remote hosts can't be reached as configured: {}", failed.join("; ")));
@@ -434,7 +434,7 @@ impl State {
                 Task::none()
             }
             ToolsIntent::AddHost(host) => {
-                let (alias, entry) = crate::view::panel::host_from_view(host);
+                let (alias, entry) = crate::projection::panel::host_from_view(host);
                 self.edit_hosts(ctx, |entries| {
                     entries.insert(alias, entry);
                     Ok(None)
@@ -674,7 +674,7 @@ impl Area for State {
     }
 
     fn panel_tabs(&self) -> Vec<PanelTab> {
-        vec![PanelTab::of(&self.panel, true), PanelTab::new(SHELL_TAB, "Remote shell", false).icon(loa_view::theme::Icon::Terminal)]
+        vec![PanelTab::of(&self.panel, true), PanelTab::new(SHELL_TAB, "Remote shell", false).icon(crate::view::theme::Icon::Terminal)]
     }
 
     fn view_tab<'a>(&'a self, id: &str, _: &'a Ctx) -> Option<Element<'a, Message>> {

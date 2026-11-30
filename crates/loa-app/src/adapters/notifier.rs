@@ -1,6 +1,6 @@
 //! Desktop notifications for the decision desk, through `notify-rust` (D-Bus on Linux).
 
-use loa_view::session::port::{Notice, Notifier, NotifyError, NotifyFuture};
+use crate::view::session::port::{Notice, Notifier, NotifyError, NotifyFuture};
 
 #[derive(Clone, Debug)]
 pub struct DesktopNotifier(pub String);

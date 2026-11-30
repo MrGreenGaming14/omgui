@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use loa_core::attr;
-use loa_ui_kit::widgets::Msg;
-use loa_ui_settings::projects::{self as screen, create};
-use loa_ui_shell::sidebar;
-use loa_view::shell::SidebarIntent;
+use crate::kit::widgets::Msg;
+use crate::settings::projects::{self as screen, create};
+use crate::shell::sidebar;
+use crate::view::shell::SidebarIntent;
 
 use super::{Message, Pick, State};
 use crate::app::{App, Message as AppMessage};
@@ -15,7 +15,7 @@ fn area(message: Message) -> AppMessage {
 }
 
 fn sidebar_message(message: sidebar::Message) -> AppMessage {
-    AppMessage::Shell(loa_ui_shell::Message::Sidebar(message))
+    AppMessage::Shell(crate::shell::Message::Sidebar(message))
 }
 
 /// Makes `project` the active one, then starts a session with `text` in it.
@@ -56,7 +56,7 @@ fn create_project(test: &mut TestApp, name: &str, folder: &Path) {
 
 #[test]
 fn project_lists_terminal_history_then_opens_one_independent_copy() {
-    use loa_view::settings::projects::OmpHistory;
+    use crate::view::settings::projects::OmpHistory;
 
     let mut test = TestApp::new();
     let folder = test.dir.path().join("Existing project");
@@ -71,7 +71,7 @@ fn project_lists_terminal_history_then_opens_one_independent_copy() {
     let Some(OmpHistory::Ready(rows)) = screen.omp_history() else { panic!("expected a loaded terminal history") };
     assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["terminal-one"]);
     assert!(test.app.ctx.runtime.library().store().list().unwrap().is_empty(), "listing must not import");
-    let messages = loa_ui_kit::testkit::click_label(screen.view(), "Saved terminal chat");
+    let messages = crate::kit::testkit::click_label(screen.view(), "Saved terminal chat");
     assert!(!messages.is_empty());
     for message in messages { test.send(area(Message::Screen(message))); }
     let id = test.active().expect("the imported conversation is open").to_owned();
@@ -95,7 +95,7 @@ fn project_lists_terminal_history_then_opens_one_independent_copy() {
 
 #[test]
 fn changed_terminal_file_cannot_be_imported_into_the_wrong_project() {
-    use loa_view::settings::projects::Intent;
+    use crate::view::settings::projects::Intent;
 
     let mut test = TestApp::new();
     let (folder, other) = (test.dir.path().join("project"), test.dir.path().join("other"));
@@ -113,7 +113,7 @@ fn changed_terminal_file_cannot_be_imported_into_the_wrong_project() {
 
 #[test]
 fn obsolete_overview_cannot_restore_the_previous_folders_history() {
-    use loa_view::settings::projects::OmpHistory;
+    use crate::view::settings::projects::OmpHistory;
 
     let mut test = TestApp::new();
     let (old, new) = (test.dir.path().join("old"), test.dir.path().join("new"));
@@ -224,7 +224,7 @@ fn the_new_project_screen_makes_a_project_whose_folder_links_its_sessions() {
 
     // The composer's chip moves the shown session out of every project.
     test.send(sidebar_message(sidebar::Message::OpenSession(session.clone())));
-    test.send(AppMessage::Composer(loa_ui_session::composer::Message::Pick(loa_ui_session::composer::PickerId::Project, 0)));
+    test.send(AppMessage::Composer(crate::session::composer::Message::Pick(crate::session::composer::PickerId::Project, 0)));
     assert_eq!(session_project(&test.app, &session), None, "moved out by the composer chip");
     assert!(linked(&moved).is_empty(), "and its link goes with it");
 }
@@ -317,7 +317,7 @@ fn notes_edited_outside_are_never_overwritten_by_an_older_page_edit() {
     test.send(local(Save));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "edited outside", "and the page doesn't overwrite it");
     let view = test.area::<State>().view_screen(&test.app.ctx).unwrap();
-    let reload = loa_ui_kit::testkit::click_label(view, "Reload");
+    let reload = crate::kit::testkit::click_label(view, "Reload");
     assert!(test.area::<State>().screen().unwrap().is_dirty(), "the page edit stays until reloaded");
 
     for message in reload { test.send(area(message)); }
@@ -357,7 +357,7 @@ fn unreadable_notes_leave_the_page_and_the_rest_of_the_context_working() {
 
 /// The ids of the shown project's terminal history, sorted.
 fn listed_history(test: &TestApp) -> Vec<String> {
-    use loa_view::settings::projects::OmpHistory;
+    use crate::view::settings::projects::OmpHistory;
 
     let Some(OmpHistory::Ready(rows)) = test.area::<State>().screen().unwrap().omp_history() else { panic!("expected a loaded terminal history") };
     let mut ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
@@ -367,7 +367,7 @@ fn listed_history(test: &TestApp) -> Vec<String> {
 
 #[test]
 fn deleting_a_terminal_conversation_removes_it_from_omp_storage_only() {
-    use loa_view::settings::projects::Intent;
+    use crate::view::settings::projects::Intent;
 
     let mut test = TestApp::new();
     let (folder, other) = (test.dir.path().join("project"), test.dir.path().join("other"));
@@ -400,7 +400,7 @@ fn deleting_a_terminal_conversation_removes_it_from_omp_storage_only() {
 
 #[test]
 fn a_deletion_finishing_under_the_new_project_form_still_drops_its_row() {
-    use loa_view::settings::projects::CreateIntent;
+    use crate::view::settings::projects::CreateIntent;
 
     let mut test = TestApp::new();
     let folder = test.dir.path().join("project");

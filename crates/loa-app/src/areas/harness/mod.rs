@@ -10,16 +10,16 @@ use iced::widget::{column, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use loa_settings::app::HarnessSettings;
 use loa_contracts::harness::{Availability, AvailabilityStatus};
-use loa_ui_kit::icons::tinted;
-use loa_ui_kit::style::{self, ButtonKind, Tone};
-use loa_ui_kit::theme::{SpaceRole, TextRole, sp};
-use loa_ui_kit::widgets::{card, label, section_header, text_button};
-use loa_view::theme::Icon;
+use crate::kit::icons::tinted;
+use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::theme::{SpaceRole, TextRole, sp};
+use crate::kit::widgets::{card, label, section_header, text_button};
+use crate::view::theme::Icon;
 
 use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Listed, PanelTab, Request};
 use crate::services::harness::{set_executable, set_executables};
-use loa_runtime::harnesses::Harness;
-use loa_runtime::session::SessionEvent;
+use crate::runtime::harnesses::Harness;
+use crate::runtime::session::SessionEvent;
 
 #[cfg(test)]
 pub(crate) mod tests;

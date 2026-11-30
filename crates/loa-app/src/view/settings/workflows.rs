@@ -1,72 +1,71 @@
-//! Projections between stored workflows and their editable views.
+//! Workflows, their editable rules, and intents from the workflows screen.
 
-use loa_settings::models::{error::Result, selector::Selector, workflows::{ManagedFields, RoutingNote, RuleBlock, Rules, Workflow}};
-use loa_view::settings::workflows as view;
-
-pub fn to_view(workflow: &Workflow) -> view::Workflow {
-    view::Workflow {
-        role: workflow.role.clone(),
-        models: workflow.models.iter().map(ToString::to_string).collect(),
-        rules: match &workflow.rules {
-            Rules::Managed { name, allowed, disallowed, notes, fields } => view::Rules::Managed {
-                name: name.clone(), allowed: allowed.clone(), disallowed: disallowed.clone(), notes: notes.clone(),
-                fields: view::ManagedFields {
-                    description: fields.description.clone(),
-                    routing: fields.routing.iter().map(|entry| view::RoutingNote { agent: entry.agent.clone(), note: entry.note.clone() }).collect(),
-                    steps: fields.steps.clone(),
-                    blocks: fields.blocks.iter().map(|block| view::RuleBlock { heading: block.heading.clone(), text: block.text.clone() }).collect(),
-                },
-            },
-            Rules::External { text } => view::Rules::External { text: text.clone() },
-            Rules::HandWritten { text } => view::Rules::HandWritten { text: text.clone() },
-            Rules::None => view::Rules::None,
-        },
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub role: String,
+    pub models: Vec<String>,
+    pub rules: Rules,
 }
 
-pub fn from_view(workflow: view::Workflow) -> Result<Workflow> {
-    Ok(Workflow {
-        role: workflow.role,
-        models: workflow.models.iter().map(|model| Selector::parse(model)).collect::<Result<_>>()?,
-        rules: match workflow.rules {
-            view::Rules::Managed { name, allowed, disallowed, notes, fields } => Rules::Managed {
-                name, allowed, disallowed, notes,
-                fields: ManagedFields {
-                    description: fields.description,
-                    routing: fields.routing.into_iter().map(|entry| RoutingNote { agent: entry.agent, note: entry.note }).collect(),
-                    steps: fields.steps,
-                    blocks: fields.blocks.into_iter().map(|block| RuleBlock { heading: block.heading, text: block.text }).collect(),
-                },
-            },
-            view::Rules::External { text } => Rules::External { text },
-            view::Rules::HandWritten { text } => Rules::HandWritten { text },
-            view::Rules::None => Rules::None,
-        },
-    })
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Rules {
+    Managed { name: String, allowed: Vec<String>, disallowed: Vec<String>, notes: String, fields: ManagedFields },
+    /// A marker-delimited body that cannot be represented by the structured editor.
+    External { text: String },
+    HandWritten { text: String },
+    #[default]
+    None,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManagedFields {
+    pub description: String,
+    pub routing: Vec<RoutingNote>,
+    pub steps: Vec<String>,
+    pub blocks: Vec<RuleBlock>,
+}
 
-    #[test]
-    fn workflow_round_trips_each_rules_kind() {
-        for rules in [
-            Rules::None,
-            Rules::HandWritten { text: "## Mode\nText\n".into() },
-            Rules::External { text: "Outside formatting.\n".into() },
-            Rules::Managed {
-                name: "Review".into(), allowed: vec!["reviewer".into()], disallowed: vec!["writer".into()], notes: "Notes".into(),
-                fields: ManagedFields {
-                    description: "Review changes.".into(),
-                    routing: vec![RoutingNote { agent: "reviewer".into(), note: "Check assumptions.".into() }],
-                    steps: vec!["Read the changes.".into()],
-                    blocks: vec![RuleBlock { heading: "Reporting".into(), text: "List findings.".into() }],
-                },
-            },
-        ] {
-            let workflow = Workflow { role: "REVIEW".into(), models: vec![Selector::parse("provider/model:high").unwrap(), Selector::parse("@default").unwrap()], rules };
-            assert_eq!(from_view(to_view(&workflow)).unwrap(), workflow);
-        }
-    }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoutingNote {
+    pub agent: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleBlock {
+    pub heading: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    pub workflow: Workflow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInfo {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: &'static str,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    ChangedOnDisk,
+    Message(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    Open(String),
+    New,
+    Save { draft: Draft, previous_role: Option<String> },
+    Delete(String),
+    Reload,
+    Close,
 }

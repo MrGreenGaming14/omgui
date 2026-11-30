@@ -10,8 +10,8 @@ use iced::Task;
 use loa_bus::Listing;
 use loa_core::{Dom, ElementKind, NodeId, Role, attr};
 use loa_session::library::Library;
-use loa_ui_panel::session_tree;
-use loa_view::panel::{SessionInfo, TurnInfo};
+use crate::panel::session_tree;
+use crate::view::panel::{SessionInfo, TurnInfo};
 
 use super::Message;
 use crate::area::Ctx;

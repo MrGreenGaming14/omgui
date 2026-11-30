@@ -1,15 +1,12 @@
-//! Ports the app and its services talk through: harnesses, surfaces, tools, summaries.
+//! Shapes the app and its services talk through: harnesses, surfaces, tools, summaries.
 
-pub mod availability;
 pub mod harness;
 pub mod session;
 pub mod surface;
 pub mod tools;
 
-use async_trait::async_trait;
+use futures::future::BoxFuture;
+use std::sync::Arc;
 
-/// Turns `input` into a short text following `instructions` (digests, changelogs, titles).
-#[async_trait]
-pub trait Summarizer: Send + Sync {
-    async fn summarize(&self, instructions: &str, input: &str) -> Result<String, String>;
-}
+/// Turns `input` (2nd) into a short text following `instructions` (1st): digests, changelogs, titles.
+pub type Summarize = Arc<dyn Fn(String, String) -> BoxFuture<'static, loa_util::error::Result<String>> + Send + Sync>;

@@ -1,33 +1,18 @@
-//! Structured reads of a page for the agent: URL and title, readable text,
-//! and an outline of the interactive elements.
+//! Structured reads of a page for the agent: URL and title, readable text, and the interactive elements.
 
-use crate::browser::{BrowserError, Result};
+use crate::OrErr;
+use crate::browser::cdp;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, GetFullAxTreeParams};
 use chromiumoxide::cdp::browser_protocol::dom_snapshot::{CaptureSnapshotParams, DocumentSnapshot};
+use loa_util::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Accessibility roles the agent can act on.
 const INTERACTIVE_ROLES: [&str; 18] = [
-    "button",
-    "checkbox",
-    "combobox",
-    "link",
-    "listbox",
-    "menuitem",
-    "menuitemcheckbox",
-    "menuitemradio",
-    "option",
-    "radio",
-    "searchbox",
-    "slider",
-    "spinbutton",
-    "switch",
-    "tab",
-    "textbox",
-    "treeitem",
-    "MenuListPopup",
+    "button", "checkbox", "combobox", "link", "listbox", "menuitem", "menuitemcheckbox", "menuitemradio", "option",
+    "radio", "searchbox", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem", "MenuListPopup",
 ];
 
 /// The current page location and the title shown in its browser tab.
@@ -37,8 +22,7 @@ pub struct PageInfo {
     pub title: String,
 }
 
-/// A box in surface coordinates (pixels from the top left of the surface).
-/// Parts outside the surface are scrolled out of view.
+/// A box in surface pixels from the top left; parts outside the surface are scrolled out of view.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
     pub x: f32,
@@ -65,37 +49,27 @@ pub struct OutlineNode {
 }
 
 pub(crate) async fn page_info(page: &Page) -> Result<PageInfo> {
-    let (url, title) = futures::try_join!(page.url(), page.get_title())?;
+    let (url, title) = futures::try_join!(page.url(), page.get_title()).map_err(cdp)?;
     Ok(PageInfo { url: url.unwrap_or_default(), title: title.unwrap_or_default() })
 }
 
-/// The rendered text of the page as a reader sees it: no markup, scripts,
-/// styles or hidden elements.
+/// The rendered text of the page as a reader sees it: no markup, scripts, styles or hidden elements.
 pub(crate) async fn page_text(page: &Page) -> Result<String> {
-    let text = page
-        .evaluate_expression("document.body ? document.body.innerText : ''")
-        .await?
-        .into_value::<String>()
-        .map_err(|e| BrowserError::Script(e.to_string()))?;
-    Ok(text)
+    let value = page.evaluate_expression("document.body ? document.body.innerText : ''").await.map_err(cdp)?;
+    value.into_value::<String>().or_err(Errc::Protocol)
 }
 
-/// Interactive elements of the main frame in document order, from Chrome's
-/// accessibility tree, placed with layout boxes from a DOM snapshot.
+/// Interactive elements of the main frame in document order, from the accessibility tree placed with DOM snapshot boxes.
 pub(crate) async fn outline(page: &Page, surface: (u32, u32)) -> Result<Vec<OutlineNode>> {
-    let ax = page.execute(GetFullAxTreeParams::default()).await?.result.nodes;
-    // The generated CDP request omits an empty computedStyles vector, but
-    // Chrome requires the field even when the caller only needs layout boxes.
-    let snapshot = page.execute(CaptureSnapshotParams::new(vec!["display".into()])).await?.result;
-    let Some(document) = snapshot.documents.first() else {
-        return Ok(Vec::new());
-    };
+    let ax = page.execute(GetFullAxTreeParams::default()).await.map_err(cdp)?.result.nodes;
+    // Chrome requires computedStyles even when only layout boxes are needed; an empty vector is omitted.
+    let snapshot = page.execute(CaptureSnapshotParams::new(vec!["display".into()])).await.map_err(cdp)?.result;
+    let Some(document) = snapshot.documents.first() else { return Ok(Vec::new()) };
     let boxes = layout_boxes(document);
     Ok(ax.iter().filter_map(|node| outline_node(node, &boxes, surface)).collect())
 }
 
-/// Layout box of every laid out node by backend node id, in viewport
-/// coordinates.
+/// Layout box of every laid out node by backend node id, in viewport coordinates.
 fn layout_boxes(document: &DocumentSnapshot) -> HashMap<i64, Bounds> {
     let (scroll_x, scroll_y) = (document.scroll_offset_x.unwrap_or(0.0), document.scroll_offset_y.unwrap_or(0.0));
     let Some(backend_ids) = document.nodes.backend_node_id.as_ref() else {

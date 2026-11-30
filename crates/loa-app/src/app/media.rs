@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::Task;
-use loa_ui_session::composer;
+use crate::session::composer;
 
 use super::{App, Message};
 
@@ -65,7 +65,7 @@ fn read_clipboard_image(dir: &Path) -> Result<Option<Pasted>, String> {
     let (width, height) = (u32::try_from(image.width).map_err(|e| e.to_string())?, u32::try_from(image.height).map_err(|e| e.to_string())?);
     let pixels = image::RgbaImage::from_raw(width, height, image.bytes.into_owned()).ok_or("the clipboard image has the wrong size")?;
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let path = dir.join(format!("{}.png", loa_runtime::session::new_session_id()));
+    let path = dir.join(format!("{}.png", crate::runtime::session::new_session_id()));
     pixels.save_with_format(&path, image::ImageFormat::Png).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some(Pasted { path, width, height }))
 }

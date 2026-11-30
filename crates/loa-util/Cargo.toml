@@ -1,12 +1,9 @@
 [package]
 name = "loa-util"
-description = "Domain-free helpers: poison-tolerant locks, atomic files, process probing, time, text, registries and str_enum!"
+description = "Domain-free helpers: errors, poison-tolerant locks, atomic files, processes, ssh config, time, text and str_enum!"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-
-[features]
-testkit = []
 
 [dependencies]
 getrandom = "0.3"
@@ -18,6 +15,3 @@ tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }

@@ -1,6 +1,7 @@
 //! RFB wire format (RFC 6143): the handshake and the client to server messages.
 
-use crate::vnc::{PasswordSource, RfbError};
+use crate::vnc::protocol;
+use loa_util::error::{Errc, Error, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The pixel format the client asks for: 32 bits per pixel, depth 24, little
@@ -26,33 +27,30 @@ pub(crate) struct ServerInit {
     pub name: String,
 }
 
-/// Runs the handshake up to ServerInit, then sends SetPixelFormat,
-/// SetEncodings and a full FramebufferUpdateRequest.
-pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    endpoint: &str,
-    passwords: &dyn PasswordSource,
-    shared: bool,
-) -> Result<ServerInit, RfbError> {
+/// Runs the handshake up to ServerInit (`password` answers VNC Authentication; other viewers stay connected), then
+/// sends SetPixelFormat, SetEncodings and a full FramebufferUpdateRequest.
+pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, endpoint: &str, password: Option<String>) -> Result<ServerInit> {
     let mut banner = [0u8; 12];
     stream.read_exact(&mut banner).await?;
     // The protocol minor version spoken: 3, 7 or 8.
     let version = parse_version(&banner)?;
     stream.write_all(format!("RFB 003.{version:03}\n").as_bytes()).await?;
 
+    let refused = |reason: String| Error::new(Errc::Rejected, format!("the server refused the connection: {reason}"));
+    let unsupported = |types: &[u8]| Error::new(Errc::Unsupported, format!("no supported security type among {types:?}"));
     let security = if version == 3 {
         match stream.read_u32().await? {
-            SEC_INVALID => return Err(RfbError::Refused(read_string(stream).await?)),
-            t => u8::try_from(t).map_err(|_| RfbError::Security(Vec::new()))?,
+            SEC_INVALID => return Err(refused(read_string(stream).await?)),
+            t => u8::try_from(t).map_err(|_| unsupported(&[]))?,
         }
     } else {
         let count = stream.read_u8().await?;
         if count == 0 {
-            return Err(RfbError::Refused(read_string(stream).await?));
+            return Err(refused(read_string(stream).await?));
         }
         let mut types = vec![0u8; usize::from(count)];
         stream.read_exact(&mut types).await?;
-        let chosen = [SEC_NONE, SEC_VNC_AUTH].into_iter().find(|t| types.contains(t)).ok_or(RfbError::Security(types))?;
+        let chosen = [SEC_NONE, SEC_VNC_AUTH].into_iter().find(|t| types.contains(t)).ok_or_else(|| unsupported(&types))?;
         stream.write_all(&[chosen]).await?;
         chosen
     };
@@ -63,16 +61,17 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         SEC_VNC_AUTH => {
             let mut challenge = [0u8; 16];
             stream.read_exact(&mut challenge).await?;
-            let password = passwords.password(endpoint).await.ok_or_else(|| RfbError::NoPassword(endpoint.to_owned()))?;
+            let no_password = || Error::new(Errc::Auth, format!("no password available for endpoint {endpoint}"));
+            let password = password.ok_or_else(no_password)?;
             let response = vnc_response(password.as_bytes(), &challenge);
             drop(password);
             stream.write_all(&response).await?;
             security_result(stream, version).await?;
         }
-        other => return Err(RfbError::Security(vec![other])),
+        other => return Err(unsupported(&[other])),
     }
 
-    stream.write_all(&[u8::from(shared)]).await?;
+    stream.write_all(&[1]).await?;
     let width = stream.read_u16().await?;
     let height = stream.read_u16().await?;
     let mut server_format = [0u8; 16];
@@ -80,8 +79,7 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let name = read_string(stream).await?;
 
     let mut setup = Vec::with_capacity(64);
-    let encodings = crate::vnc::decode::encodings();
-    for msg in [Msg::SetPixelFormat, Msg::SetEncodings(&encodings), Msg::UpdateRequest { incremental: false, width, height }] {
+    for msg in [Msg::SetPixelFormat, Msg::SetEncodings(&crate::vnc::decode::ENCODINGS), Msg::UpdateRequest { incremental: false, width, height }] {
         msg.write(&mut setup);
     }
     stream.write_all(&setup).await?;
@@ -89,8 +87,8 @@ pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// The minor version the client answers a server banner with.
-fn parse_version(banner: &[u8; 12]) -> Result<u32, RfbError> {
-    let bad = || RfbError::Protocol(format!("bad version banner {:?}", String::from_utf8_lossy(banner)));
+fn parse_version(banner: &[u8; 12]) -> Result<u32> {
+    let bad = || protocol(format!("bad version banner {:?}", String::from_utf8_lossy(banner)));
     let text = std::str::from_utf8(banner).map_err(|_| bad())?;
     let rest = text.strip_prefix("RFB ").and_then(|r| r.strip_suffix('\n')).ok_or_else(bad)?;
     let (major, minor) = rest.split_once('.').ok_or_else(bad)?;
@@ -102,19 +100,19 @@ fn parse_version(banner: &[u8; 12]) -> Result<u32, RfbError> {
     }
 }
 
-async fn security_result<S: AsyncRead + Unpin>(stream: &mut S, version: u32) -> Result<(), RfbError> {
+async fn security_result<S: AsyncRead + Unpin>(stream: &mut S, version: u32) -> Result<()> {
     match stream.read_u32().await? {
         0 => Ok(()),
-        _ if version == 8 => Err(RfbError::Auth(read_string(stream).await?)),
-        _ => Err(RfbError::Auth("the server rejected the credentials".to_owned())),
+        _ if version == 8 => Err(Error::new(Errc::Auth, format!("authentication failed: {}", read_string(stream).await?))),
+        _ => Err(Error::new(Errc::Auth, "authentication failed: the server rejected the credentials")),
     }
 }
 
 /// Reads a u32 length prefixed string.
-async fn read_string<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String, RfbError> {
+async fn read_string<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String> {
     let len = stream.read_u32().await?;
     if len > MAX_STRING {
-        return Err(RfbError::Protocol(format!("string of {len} bytes")));
+        return Err(protocol(format!("string of {len} bytes")));
     }
     let mut bytes = vec![0u8; len as usize];
     stream.read_exact(&mut bytes).await?;
@@ -149,8 +147,7 @@ impl Msg<'_> {
         }
     }
 
-    /// The message's bytes.
-    #[cfg(any(test, feature = "testkit"))]
+    #[cfg(test)]
     pub fn bytes(self) -> Vec<u8> {
         let mut buf = Vec::new();
         self.write(&mut buf);

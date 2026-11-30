@@ -55,7 +55,6 @@ pub struct Release {
     pub artifact: Option<Artifact>,
 }
 
-/// Rate limit state a feed reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimit {
     pub remaining: u64,
@@ -87,7 +86,6 @@ pub enum InstalledStatus {
     Missing(String),
 }
 
-/// Result of checking a staged artifact's signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureStatus {
     Verified,
@@ -96,19 +94,17 @@ pub enum SignatureStatus {
     Rejected(String),
 }
 
-/// One product on the Updates screen.
+/// One product on the Updates screen; `source` names the feed, `changelog` the notes since `current`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProductStatus {
     pub id: String,
     pub label: String,
     pub kind: ProductKind,
-    /// The feed, e.g. `GitHub can1357/oh-my-pi`.
     pub source: String,
     pub current: Option<Version>,
     pub installed: InstalledStatus,
     pub offer: Option<Release>,
     pub newest: Option<Version>,
-    /// Release notes between `current` and the offer, oldest first.
     pub changelog: String,
     pub last_check_unix: Option<u64>,
     pub staged: Vec<Version>,
@@ -123,7 +119,6 @@ pub struct ProductStatus {
     pub error: Option<String>,
 }
 
-/// Snapshot of every product for the Updates screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overview {
     pub products: Vec<ProductStatus>,
@@ -184,7 +179,7 @@ impl CheckResult {
         if details.is_empty() { Self::pass(check, details) } else { Self::harmful(check, details) }
     }
 
-    /// The check's port failed; counts as harmful.
+    /// The check could not run; counts as harmful.
     pub fn failed_to_run(check: GateCheck, error: impl fmt::Display) -> Self {
         Self::harmful(check, vec![format!("check could not run: {error}")])
     }
@@ -221,13 +216,11 @@ impl fmt::Display for GateReport {
     }
 }
 
-/// The user's answer to a held update.
+/// The user's answer to a held update: `PinCurrent` stays until unpinned, `Wait` skips to the next newer version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldChoice {
     UpdateAnyway,
-    /// Stay on the current version until unpinned.
     PinCurrent,
-    /// Skip the held version and offer the next newer one.
     Wait,
 }
 
@@ -250,19 +243,16 @@ pub enum Standing {
     Unknown,
 }
 
-/// One protocol family as both sides speak it.
+/// One protocol family: the highest version both sides announce with the same label, and each side's highest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolStatus {
     pub family: String,
-    /// The highest version with an exact label announced by both sides.
     pub shared: Option<u32>,
-    /// The highest version this node announces, if any.
     pub local: Option<u32>,
-    /// The highest version the peer announces, if any.
     pub peer: Option<u32>,
 }
 
-/// One row of the Peers list.
+/// One row of the Peers list; `can_talk` when every family this node speaks, control and session at least, matches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerStanding {
     pub node: String,
@@ -270,7 +260,5 @@ pub struct PeerStanding {
     pub app_version: Option<Version>,
     pub standing: Standing,
     pub protocols: Vec<ProtocolStatus>,
-    /// True when every family this node speaks, and at least control and
-    /// session, has the same label on both sides.
     pub can_talk: bool,
 }

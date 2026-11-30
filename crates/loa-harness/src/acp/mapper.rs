@@ -1,92 +1,97 @@
-//! ACP traffic as session DOM writes: chunks become messages, tool calls
-//! `<call>`s, plans `<todo>`s, permission requests approval `<decision>`s;
-//! anything else is kept as `<ext harness="acp">`.
+//! ACP traffic as DOM writes: chunks become messages, tool calls `<call>`s, plans `<todo>`s, permission
+//! requests approval `<decision>`s; anything else is kept as `<ext harness="acp">`.
 
 use super::HARNESS;
-use super::wire::{CurrentModeUpdate, PermissionOption, PermissionOptionKind, Plan, PlanEntryStatus, PromptResponse, RequestPermissionRequest, SessionInfoUpdate, StopReason, ToolCallFields, ToolCallStatus};
-use crate::kit::{EventMapper, TurnLedger};
-use loa_contracts::harness::{AdapterError, Answer, Prompt, Result};
+use crate::kit::TurnLedger;
+use loa_contracts::harness::{Answer, HarnessModel, Prompt, SessionState};
 use loa_core::schema::TEXT;
-use loa_core::{CallStatus, CommitError, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role, SessionMode, TodoState, TurnStatus, Value, answer, attr};
-use serde::{Deserialize, Deserializer};
+use loa_core::{
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
+    SessionMode, TodoState, TurnStatus, Value, answer, attr,
+};
+use loa_util::error::{Errc, Error, Result};
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
-/// Session attribute holding the agent's own mode id.
-pub const X_MODE: &str = "x-acp-mode";
+const X_MODE: &str = "x-acp-mode";
 /// Session attribute naming the agent program (`agentInfo`).
-pub const X_AGENT: &str = "x-acp-agent";
-/// Decision attributes keeping the offered ACP option ids and kinds.
-pub const X_OPTION_IDS: &str = "x-acp-option-ids";
-pub const X_OPTION_KINDS: &str = "x-acp-option-kinds";
-/// Decision attribute holding the option id that was sent back.
-pub const X_OPTION: &str = "x-acp-option";
-/// Turn attribute holding a stop reason other than `end_turn`.
-pub const X_STOP_REASON: &str = "x-acp-stop-reason";
-/// Todo attribute holding the plan entry priority.
-pub const X_PRIORITY: &str = "x-acp-priority";
+pub(crate) const X_AGENT: &str = "x-acp-agent";
+const X_OPTION_IDS: &str = "x-acp-option-ids";
+const X_OPTION_KINDS: &str = "x-acp-option-kinds";
+const X_OPTION: &str = "x-acp-option";
+const X_STOP_REASON: &str = "x-acp-stop-reason";
+const X_PRIORITY: &str = "x-acp-priority";
 
-type Out<T = ()> = std::result::Result<T, CommitError>;
+loa_util::str_enum! { StopReason { EndTurn => "end_turn", MaxTokens => "max_tokens", MaxTurnRequests => "max_turn_requests", Refusal => "refusal", Cancelled => "cancelled" } }
+loa_util::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed", Failed => "failed" } }
+loa_util::str_enum! { PlanStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed" } }
+loa_util::str_enum! { OptionKind { AllowOnce => "allow_once", AllowAlways => "allow_always", RejectOnce => "reject_once", RejectAlways => "reject_always" } }
 
-/// What the session feeds the [`AcpMapper`].
-#[derive(Debug)]
-pub enum Input {
-    /// The user's prompt, sent as `session/prompt` request `id`; opens the turn.
-    Prompt { id: String, prompt: Prompt },
-    /// The agent's response to request `id`; `Err` holds the failure.
-    Response { id: String, result: std::result::Result<Json, String> },
-    /// `session/load` request `id` replays history the DOM already has.
-    Load { id: String },
-    Interrupt,
-    /// The agent is gone; `shutdown` when the app closed it.
-    Closed { shutdown: bool },
-    /// The params of a `session/update`.
-    Update(Json),
-    /// A `session/request_permission` request.
-    Permission { id: Json, params: Json },
-    /// The answer to the permission request `request`.
-    Answer { request: Json, answer: Answer },
+/// The fields of `tool_call` and `tool_call_update`; an update carries only what changed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolCall {
+    tool_call_id: String,
+    title: Option<String>,
+    name: Option<String>,
+    kind: Option<String>,
+    status: Option<ToolCallStatus>,
+    /// Replaces the whole content collection when present.
+    content: Option<Vec<Json>>,
+    raw_input: Option<Json>,
+    raw_output: Option<Json>,
 }
 
-/// Fixture lines: `{"$":"send"|"result"|"interrupt"|"closed"|"load"|"loaded"|"answer",…}`
-/// or a JSON-RPC message from the agent. The prompt is request `1`, the load `99`.
-impl<'de> Deserialize<'de> for Input {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let mut raw = Json::deserialize(d)?;
-        let text = |raw: &Json, key: &str| raw[key].as_str().map(str::to_owned);
-        Ok(match raw["$"].as_str() {
-            Some("send") => Input::Prompt { id: "1".into(), prompt: Prompt { text: text(&raw, "text").unwrap_or_default(), by: "owner".into(), ..Prompt::default() } },
-            Some("result") => Input::Response { id: "1".into(), result: text(&raw, "error").map_or_else(|| Ok(raw["result"].take()), Err) },
-            Some("interrupt") => Input::Interrupt,
-            Some("closed") => Input::Closed { shutdown: false },
-            Some("load") => Input::Load { id: "99".into() },
-            Some("loaded") => Input::Response { id: "99".into(), result: Ok(Json::Null) },
-            Some("answer") => {
-                let values = raw["values"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-                let answer = Answer { values, reason: text(&raw, "reason"), by: text(&raw, "by").unwrap_or_else(|| "owner".into()) };
-                Input::Answer { request: raw["request"].take(), answer }
-            }
-            _ if raw["method"] == "session/update" => Input::Update(raw["params"].take()),
-            _ => Input::Permission { id: raw["id"].take(), params: raw["params"].take() },
-        })
-    }
+#[derive(Deserialize)]
+struct PlanEntry {
+    content: String,
+    priority: Option<String>,
+    status: PlanStatus,
 }
 
-/// What the mapper has the session send to the agent.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Reply {
-    /// The result of the agent's request `id`.
-    Respond { id: Json, result: Json },
-    /// A JSON-RPC "invalid params" error for the agent's request `id`.
-    Reject { id: Json, message: String },
-    /// `session/cancel`.
-    Cancel,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionOption {
+    option_id: String,
+    name: String,
+    kind: OptionKind,
 }
 
-impl Reply {
-    fn cancelled(id: Json) -> Self {
-        Reply::Respond { id, result: json!({ "outcome": { "outcome": "cancelled" } }) }
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRequest {
+    tool_call: ToolCall,
+    options: Vec<PermissionOption>,
+}
+
+/// One `session/update`, by its `sessionUpdate` tag.
+#[derive(Deserialize)]
+#[serde(tag = "sessionUpdate", rename_all = "snake_case")]
+enum Update {
+    AgentMessageChunk {
+        #[serde(default)]
+        content: Json,
+        #[serde(rename = "messageId")]
+        message_id: Option<String>,
+    },
+    AgentThoughtChunk {
+        #[serde(default)]
+        content: Json,
+        #[serde(rename = "messageId")]
+        message_id: Option<String>,
+    },
+    ToolCall(ToolCall),
+    ToolCallUpdate(ToolCall),
+    Plan {
+        #[serde(default)]
+        entries: Vec<PlanEntry>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CurrentModeUpdate { current_mode_id: String },
+    SessionInfoUpdate { title: Option<String> },
+    #[serde(other)]
+    Other,
 }
 
 /// How a turn ended.
@@ -95,11 +100,6 @@ enum TurnEnd {
     /// `session/prompt` failed with this message.
     Failed(String),
     Closed { shutdown: bool },
-}
-
-struct Pending {
-    rpc_id: Json,
-    options: Vec<PermissionOption>,
 }
 
 #[derive(Default)]
@@ -126,7 +126,16 @@ struct Todo {
     priority: Option<String>,
 }
 
-/// The DOM side of one ACP session.
+/// A JSON-RPC 2.0 result frame.
+fn respond(id: Json, result: Json) -> Json {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn cancelled(id: Json) -> Json {
+    respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
+}
+
+/// The DOM side of one ACP session; methods return the frames to send to the agent.
 pub struct AcpMapper {
     ledger: TurnLedger<String>,
     turn: Turn,
@@ -135,140 +144,66 @@ pub struct AcpMapper {
     /// The agent's session id; updates for other sessions are ignored.
     native: Option<String>,
     mode_id: Option<String>,
+    /// Mode ids the agent offers, and the one it started in.
+    pub(crate) modes: Vec<String>,
+    pub(crate) initial_mode: Option<String>,
+    /// The models the agent offers; `None` when it can't switch.
+    pub(crate) models: Option<Vec<HarnessModel>>,
     todos: Vec<Todo>,
-    decisions: HashMap<NodeId, Pending>,
+    /// Waiting decisions: the request id and the offered options.
+    decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     /// A running `session/load`, whose replayed history is skipped.
     replay: Option<String>,
-}
-
-impl EventMapper for AcpMapper {
-    type Event = Input;
-    type Reply = Reply;
-
-    fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
-        match input {
-            Input::Prompt { id, prompt } => {
-                let turn = self.ledger.begin(w, &prompt)?;
-                w.set(turn, attr::STARTED, w.now())?;
-                self.turn = Turn { prompt: Some(id), ..Turn::default() };
-            }
-            Input::Response { id, result } => {
-                if self.replay.as_ref() == Some(&id) {
-                    self.replay = None;
-                }
-                if self.turn.prompt.as_ref() == Some(&id) && self.ledger.turn().is_some() {
-                    let end = match result.map(serde_json::from_value::<PromptResponse>) {
-                        Ok(Ok(response)) => TurnEnd::Stop(response.stop_reason),
-                        Ok(Err(e)) => TurnEnd::Failed(format!("malformed session/prompt response: {e}")),
-                        Err(message) => TurnEnd::Failed(message),
-                    };
-                    return Ok(self.end_turn(w, end)?);
-                }
-            }
-            Input::Load { id } => self.replay = Some(id),
-            Input::Interrupt if self.ledger.turn().is_some() => {
-                self.turn.interrupted = true;
-                let mut replies = self.cancel_decisions(w)?;
-                replies.push(Reply::Cancel);
-                return Ok(replies);
-            }
-            Input::Interrupt => {}
-            Input::Closed { shutdown } => {
-                let replies = self.end_turn(w, TurnEnd::Closed { shutdown })?;
-                self.ledger.close();
-                return Ok(replies);
-            }
-            Input::Update(params) => {
-                let ours = match (&self.native, params["sessionId"].as_str()) {
-                    (Some(ours), Some(theirs)) => ours == theirs,
-                    _ => true,
-                };
-                if ours && self.replay.is_none() && params.get("update").is_some() {
-                    self.update(w, params["update"].clone())?;
-                }
-            }
-            Input::Permission { id, params } => match serde_json::from_value(params) {
-                Ok(request) => self.permission(w, id, request)?,
-                Err(e) => return Ok(vec![Reply::Reject { id, message: e.to_string() }]),
-            },
-            Input::Answer { request, answer } => {
-                let node = self.decisions.iter().find(|(_, d)| d.rpc_id == request).map(|(node, _)| *node);
-                let node = node.ok_or_else(|| AdapterError::Protocol(format!("no permission request {request}")))?;
-                return Ok(self.answer(node, &answer, w)?.into_iter().collect());
-            }
-        }
-        Ok(Vec::new())
-    }
-
-    fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let pending = self.decisions.get(&decision).ok_or(AdapterError::UnknownDecision(decision))?;
-        let value = answer.values.first().ok_or_else(|| AdapterError::Protocol("the answer is empty".to_owned()))?;
-        let option = pick_option(&pending.options, value).ok_or_else(|| AdapterError::Protocol(format!("`{value}` matches none of the offered options")))?.clone();
-        let Pending { rpc_id, .. } = self.decisions.remove(&decision).ok_or(AdapterError::UnknownDecision(decision))?;
-        let canonical = match option.kind {
-            PermissionOptionKind::AllowOnce => answer::ALLOW_ONCE,
-            PermissionOptionKind::AllowAlways => answer::ALLOW_SESSION,
-            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways => answer::DENY,
-        };
-        w.set(decision, attr::ANSWER, Value::List(vec![canonical.into()]))?;
-        w.set(decision, X_OPTION, option.option_id.as_str())?;
-        if !answer.by.is_empty() {
-            w.set(decision, attr::BY, answer.by.as_str())?;
-        }
-        answer.reason.iter().try_for_each(|reason| w.set(decision, attr::REASON, reason.as_str()))?;
-        w.close(decision, DecisionStatus::Answered)?;
-        self.ledger.answered(decision);
-        if let Some(turn) = self.ledger.turn().filter(|_| self.decisions.is_empty()) {
-            w.set(turn.node, attr::STATUS, TurnStatus::Running)?;
-        }
-        Ok(Some(Reply::Respond { id: rpc_id, result: json!({ "outcome": { "optionId": option.option_id, "outcome": "selected" } }) }))
-    }
-
-    fn ledger(&self) -> &TurnLedger<String> {
-        &self.ledger
-    }
-
-    fn ledger_mut(&mut self) -> &mut TurnLedger<String> {
-        &mut self.ledger
-    }
 }
 
 impl AcpMapper {
     /// Writes under the `<session>` `root`; assistant messages carry `model`.
     pub fn new(root: NodeId, model: Option<String>) -> Self {
         let (ledger, turn, decisions) = (TurnLedger::new(root), Turn::default(), HashMap::new());
-        Self { ledger, turn, model, native: None, mode_id: None, todos: Vec::new(), decisions, replay: None }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, todos: Vec::new(), decisions, replay: None }
     }
 
     /// Takes over the todos and mode a resumed session already has.
-    pub fn adopt(&mut self, dom: &Dom) {
+    pub(crate) fn adopt(&mut self, dom: &Dom) {
         let root = self.root();
-        self.todos = dom.children_of_kind(root, E::Todo).map(|todo| Todo {
-            node: todo.id,
-            text: todo.text.clone(),
-            state: todo.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending),
-            priority: todo.str_attr(X_PRIORITY).map(str::to_owned),
-        }).collect();
+        self.todos = dom
+            .children_of_kind(root, E::Todo)
+            .map(|todo| Todo {
+                node: todo.id,
+                text: todo.text.clone(),
+                state: todo.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending),
+                priority: todo.str_attr(X_PRIORITY).map(str::to_owned),
+            })
+            .collect();
         self.mode_id = dom.get(root).and_then(|r| r.str_attr(X_MODE)).map(str::to_owned);
     }
 
-    pub fn root(&self) -> NodeId {
+    pub(crate) fn root(&self) -> NodeId {
         self.ledger.session
     }
 
+    pub(crate) fn state(&self) -> SessionState {
+        self.ledger.state()
+    }
+
+    pub(crate) fn native(&self) -> &str {
+        self.native.as_deref().unwrap_or_default()
+    }
+
     /// The agent's session id is `id`.
-    pub fn set_native(&mut self, w: &DomWriter, id: &str) -> Out {
+    pub(crate) fn set_native(&mut self, w: &DomWriter, id: &str) -> Result<()> {
         self.native = Some(id.to_owned());
         w.set(self.root(), attr::NATIVE_ID, id)
     }
 
-    /// Tests replay one agent session; this names it.
-    pub fn adopt_native(&mut self, id: &str) {
-        self.native = Some(id.to_owned());
+    /// `session/load` request `request` of session `native` replays history the DOM already has.
+    pub(crate) fn load(&mut self, request: String, native: &str) {
+        self.native = Some(native.to_owned());
+        self.replay = Some(request);
     }
 
     /// The agent switched to `model`: later assistant messages carry it.
-    pub fn model_changed(&mut self, w: &DomWriter, model: &str) -> Out {
+    pub(crate) fn model_changed(&mut self, w: &DomWriter, model: &str) -> Result<()> {
         if self.model.as_deref() == Some(model) {
             return Ok(());
         }
@@ -276,12 +211,12 @@ impl AcpMapper {
         w.set(self.root(), attr::MODEL, model)
     }
 
-    pub fn mode_id(&self) -> Option<&str> {
+    pub(crate) fn mode_id(&self) -> Option<&str> {
         self.mode_id.as_deref()
     }
 
     /// Records the agent's current mode on the session.
-    pub fn mode_changed(&mut self, w: &DomWriter, mode_id: &str) -> Out {
+    pub(crate) fn mode_changed(&mut self, w: &DomWriter, mode_id: &str) -> Result<()> {
         if self.mode_id.as_deref() == Some(mode_id) {
             return Ok(());
         }
@@ -290,12 +225,100 @@ impl AcpMapper {
         w.set(self.root(), attr::MODE, if mode_id == "plan" { SessionMode::Plan } else { SessionMode::Normal })
     }
 
+    /// The agent's mode id for `mode`, among those it offers.
+    pub(crate) fn native_mode(&self, mode: SessionMode) -> Option<String> {
+        let has = |id: &str| self.modes.iter().any(|m| m == id);
+        let not_plan = |m: &&String| m.as_str() != "plan";
+        match mode {
+            SessionMode::Plan => has("plan").then(|| "plan".to_owned()),
+            SessionMode::Normal if has("default") => Some("default".to_owned()),
+            SessionMode::Normal => self.initial_mode.as_ref().filter(not_plan).or_else(|| self.modes.iter().find(not_plan)).cloned(),
+        }
+    }
+
+    /// The user's prompt, sent as `session/prompt` request `id`, opens a turn.
+    pub fn prompt(&mut self, w: &DomWriter, id: String, prompt: &Prompt) -> Result<()> {
+        let turn = self.ledger.begin(w, prompt)?;
+        w.set(turn, attr::STARTED, w.now())?;
+        self.turn = Turn { prompt: Some(id), ..Turn::default() };
+        Ok(())
+    }
+
+    /// The agent's response to request `id`; `Err` holds the failure.
+    pub(crate) fn response(&mut self, w: &DomWriter, id: &str, result: std::result::Result<Json, String>) -> Result<Vec<Json>> {
+        if self.replay.as_deref() == Some(id) {
+            self.replay = None;
+        }
+        if self.turn.prompt.as_deref() != Some(id) || self.ledger.turn().is_none() {
+            return Ok(Vec::new());
+        }
+        let end = match result.map(|r| StopReason::deserialize(&r["stopReason"])) {
+            Ok(Ok(reason)) => TurnEnd::Stop(reason),
+            Ok(Err(e)) => TurnEnd::Failed(format!("malformed session/prompt response: {e}")),
+            Err(message) => TurnEnd::Failed(message),
+        };
+        self.end_turn(w, end)
+    }
+
+    /// Cancels the running turn's decisions and asks the agent to stop.
+    pub(crate) fn interrupt(&mut self, w: &DomWriter) -> Result<Vec<Json>> {
+        if self.ledger.turn().is_none() {
+            return Ok(Vec::new());
+        }
+        self.turn.interrupted = true;
+        let mut frames = self.cancel_decisions(w)?;
+        frames.push(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": self.native() } }));
+        Ok(frames)
+    }
+
+    /// The agent is gone; `shutdown` when the app closed it.
+    pub(crate) fn closed(&mut self, w: &DomWriter, shutdown: bool) -> Result<Vec<Json>> {
+        let frames = self.end_turn(w, TurnEnd::Closed { shutdown })?;
+        self.ledger.close();
+        Ok(frames)
+    }
+
+    /// The params of a `session/update`.
+    pub(crate) fn session_update(&mut self, w: &DomWriter, mut params: Json) -> Result<()> {
+        let ours = match (&self.native, params["sessionId"].as_str()) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => true,
+        };
+        match params.get_mut("update") {
+            Some(update) if ours && self.replay.is_none() => self.update(w, update.take()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Records the answer to a waiting decision; returns the response to its permission request.
+    pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
+        let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let value = answer.values.first().ok_or_else(|| Error::new(Errc::Protocol, "the answer is empty"))?;
+        let option = pick_option(options, value).ok_or_else(|| Error::new(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
+        let (rpc_id, option_id, canonical) = (rpc_id.clone(), option.option_id.clone(), canonical(option.kind));
+        self.decisions.remove(&decision);
+        w.set(decision, attr::ANSWER, Value::List(vec![canonical.into()]))?;
+        w.set(decision, X_OPTION, option_id.as_str())?;
+        if !answer.by.is_empty() {
+            w.set(decision, attr::BY, answer.by.as_str())?;
+        }
+        if let Some(reason) = &answer.reason {
+            w.set(decision, attr::REASON, reason.as_str())?;
+        }
+        w.close(decision, DecisionStatus::Answered)?;
+        self.ledger.answered(decision);
+        if let Some(turn) = self.ledger.turn().filter(|_| self.decisions.is_empty()) {
+            w.set(turn.node, attr::STATUS, TurnStatus::Running)?;
+        }
+        Ok(respond(rpc_id, json!({ "outcome": { "optionId": option_id, "outcome": "selected" } })))
+    }
+
     fn turn_node(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
     }
 
     /// Closes the running turn; the waiting permission requests are answered cancelled.
-    fn end_turn(&mut self, w: &DomWriter, end: TurnEnd) -> Out<Vec<Reply>> {
+    fn end_turn(&mut self, w: &DomWriter, end: TurnEnd) -> Result<Vec<Json>> {
         let Some(node) = self.turn_node() else { return Ok(Vec::new()) };
         let turn = std::mem::take(&mut self.turn);
         let cancelled = turn.interrupted || matches!(end, TurnEnd::Stop(StopReason::Cancelled) | TurnEnd::Closed { shutdown: true });
@@ -312,67 +335,56 @@ impl AcpMapper {
         for call in turn.calls.values().filter(|c| matches!(c.status, CallStatus::Pending | CallStatus::Running)) {
             w.close(call.node, CallStatus::Cancelled)?;
         }
-        let replies = self.cancel_decisions(w)?;
+        let frames = self.cancel_decisions(w)?;
         match end {
             TurnEnd::Stop(StopReason::EndTurn) | TurnEnd::Closed { shutdown: true } => {}
             TurnEnd::Stop(reason) => w.set(node, X_STOP_REASON, reason.as_str())?,
-            TurnEnd::Failed(message) => { w.ext(node, HARNESS, "error", message)?; }
-            TurnEnd::Closed { shutdown: false } => { w.ext(node, HARNESS, "error", "the agent exited")?; }
+            TurnEnd::Failed(message) => w.ext(node, HARNESS, "error", message).map(drop)?,
+            TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
-        Ok(replies)
+        Ok(frames)
     }
 
     /// Cancels every waiting decision and answers their requests cancelled.
-    fn cancel_decisions(&mut self, w: &DomWriter) -> Out<Vec<Reply>> {
-        let mut replies = Vec::with_capacity(self.decisions.len());
-        for (node, pending) in self.decisions.drain() {
+    fn cancel_decisions(&mut self, w: &DomWriter) -> Result<Vec<Json>> {
+        let mut frames = Vec::with_capacity(self.decisions.len());
+        for (node, (rpc_id, _)) in self.decisions.drain() {
             w.close(node, DecisionStatus::Cancelled)?;
             self.ledger.answered(node);
-            replies.push(Reply::cancelled(pending.rpc_id));
+            frames.push(cancelled(rpc_id));
         }
-        if let Some(turn) = self.ledger.turn().filter(|_| !replies.is_empty()) {
+        if let Some(turn) = self.ledger.turn().filter(|_| !frames.is_empty()) {
             w.set(turn.node, attr::STATUS, TurnStatus::Running)?;
         }
-        Ok(replies)
+        Ok(frames)
     }
 
-    fn update(&mut self, w: &DomWriter, mut update: Json) -> Out {
-        let Some(kind) = update.get("sessionUpdate").and_then(Json::as_str).map(str::to_owned) else {
-            return self.ext_here(w, "malformed", &update);
+    fn update(&mut self, w: &DomWriter, mut update: Json) -> Result<()> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or("malformed").to_owned();
+        let parsed = match Update::deserialize(&update) {
+            Ok(parsed) => parsed,
+            Err(e) => return self.ext_here(w, &kind, &format!("{e}: {update}")),
         };
-        let kept = |e: serde_json::Error, update: &Json| format!("{e}: {update}");
-        match kind.as_str() {
-            "agent_message_chunk" => self.chunk(w, MessageKind::Text, &kind, update),
-            "agent_thought_chunk" => self.chunk(w, MessageKind::Thinking, &kind, update),
-            "tool_call" | "tool_call_update" => match ToolCallFields::deserialize(&update) {
-                Ok(fields) if self.turn_node().is_some() => self.tool_call(w, fields).map(drop),
-                // Malformed, or outside any turn: keep it raw.
-                _ => self.ext_here(w, &kind, &update),
-            },
-            "plan" => match Plan::deserialize(&update) {
-                Ok(plan) => self.plan(w, plan),
-                Err(e) => self.ext_here(w, &kind, &kept(e, &update)),
-            },
-            "current_mode_update" => match CurrentModeUpdate::deserialize(&update) {
-                Ok(mode) => self.mode_changed(w, &mode.current_mode_id),
-                Err(e) => self.ext_here(w, &kind, &kept(e, &update)),
-            },
-            "session_info_update" => match SessionInfoUpdate::deserialize(&update) {
-                Ok(SessionInfoUpdate { title: Some(title) }) => w.set(self.root(), attr::TITLE, title),
-                _ => self.ext_here(w, &kind, &update),
-            },
-            _ => {
+        match parsed {
+            Update::AgentMessageChunk { content, message_id } => self.chunk(w, MessageKind::Text, &content, message_id, &update),
+            Update::AgentThoughtChunk { content, message_id } => self.chunk(w, MessageKind::Thinking, &content, message_id, &update),
+            Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
+            Update::Plan { entries } => self.plan(w, entries),
+            Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
+            Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
+            Update::Other => {
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
                 self.ext_here(w, &kind, &update)
             }
+            // Outside any turn, or with nothing to record: keep it raw.
+            _ => self.ext_here(w, &kind, &update),
         }
     }
 
-    fn chunk(&mut self, w: &DomWriter, kind: MessageKind, update_kind: &str, update: Json) -> Out {
-        let message_id = update.get("messageId").and_then(Json::as_str).map(str::to_owned);
-        let content = update.get("content").filter(|c| c["type"] == "text");
-        let Some(text) = content.and_then(|c| c["text"].as_str()) else { return self.ext_here(w, update_kind, &update) };
+    fn chunk(&mut self, w: &DomWriter, kind: MessageKind, content: &Json, message_id: Option<String>, update: &Json) -> Result<()> {
+        let update_kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let Some(text) = content["text"].as_str().filter(|_| content["type"] == "text") else { return self.ext_here(w, update_kind, update) };
         let Some(turn) = self.turn_node() else { return w.ext(self.root(), HARNESS, update_kind, text).map(drop) };
         let open = self.turn.message.as_ref().filter(|(_, k, id)| *k == kind && (message_id.is_none() || id.is_none() || *id == message_id));
         if let Some((node, ..)) = open {
@@ -390,18 +402,20 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// Inserts or updates the `<call>` of a `tool_call` or `tool_call_update`
-    /// inside the running turn.
-    fn tool_call(&mut self, w: &DomWriter, fields: ToolCallFields) -> Out<Option<NodeId>> {
+    /// Inserts or updates the `<call>` of a `tool_call` or `tool_call_update` inside the running turn.
+    fn tool_call(&mut self, w: &DomWriter, fields: ToolCall) -> Result<Option<NodeId>> {
         let Some(turn) = self.turn_node() else { return Ok(None) };
-        let id = fields.tool_call_id.clone();
+        let id = fields.tool_call_id;
         let tool = fields.name.as_deref().or(fields.kind.as_deref());
         let node = match self.turn.calls.get(&id) {
             Some(call) => {
-                let node = call.node;
-                fields.title.iter().try_for_each(|title| w.set(node, attr::TITLE, title.as_str()))?;
-                tool.iter().try_for_each(|tool| w.set(node, attr::TOOL, *tool))?;
-                node
+                if let Some(title) = &fields.title {
+                    w.set(call.node, attr::TITLE, title.as_str())?;
+                }
+                if let Some(tool) = tool {
+                    w.set(call.node, attr::TOOL, tool)?;
+                }
+                call.node
             }
             None => {
                 if let Some((message, ..)) = self.turn.message.take() {
@@ -414,7 +428,7 @@ impl AcpMapper {
                 node
             }
         };
-        let call = self.turn.calls.get_mut(&id).expect("inserted above");
+        let Some(call) = self.turn.calls.get_mut(&id) else { return Ok(Some(node)) };
         if let Some(input) = fields.raw_input.filter(|v| !v.is_null()) {
             match call.input {
                 Some(existing) => w.set(existing, TEXT, input.to_string())?,
@@ -440,20 +454,19 @@ impl AcpMapper {
         if status == CallStatus::Running {
             w.set(node, attr::STATUS, status)?;
         } else {
-            let (content, raw_output) = (std::mem::take(&mut call.content), call.raw_output.take());
-            finish_call(w, node, status, content, raw_output)?;
+            finish_call(w, node, status, std::mem::take(&mut call.content), call.raw_output.take())?;
         }
         Ok(Some(node))
     }
 
     /// Rewrites the `<todo>` list to match the agent's full plan.
-    fn plan(&mut self, w: &DomWriter, plan: Plan) -> Out {
-        let kept = plan.entries.len();
-        for (index, entry) in plan.entries.into_iter().enumerate() {
+    fn plan(&mut self, w: &DomWriter, entries: Vec<PlanEntry>) -> Result<()> {
+        let kept = entries.len();
+        for (index, entry) in entries.into_iter().enumerate() {
             let state = match entry.status {
-                PlanEntryStatus::Pending => TodoState::Pending,
-                PlanEntryStatus::InProgress => TodoState::InProgress,
-                PlanEntryStatus::Completed => TodoState::Done,
+                PlanStatus::Pending => TodoState::Pending,
+                PlanStatus::InProgress => TodoState::InProgress,
+                PlanStatus::Completed => TodoState::Done,
             };
             let Some(todo) = self.todos.get_mut(index) else {
                 let mut attrs = vec![(attr::STATE, Value::from(state))];
@@ -482,8 +495,12 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// Inserts the approval `<decision>` of a `session/request_permission`.
-    fn permission(&mut self, w: &DomWriter, rpc_id: Json, request: RequestPermissionRequest) -> Out {
+    /// Inserts the approval `<decision>` of `session/request_permission` request `rpc_id`.
+    pub fn permission(&mut self, w: &DomWriter, rpc_id: Json, params: Json) -> Result<Vec<Json>> {
+        let request: PermissionRequest = match serde_json::from_value(params) {
+            Ok(request) => request,
+            Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": -32602, "message": e.to_string() } })]),
+        };
         let title = request.tool_call.title.clone();
         let input = request.tool_call.raw_input.as_ref().filter(|v| !v.is_null()).map(Json::to_string);
         let content = request.tool_call.content.clone().unwrap_or_default();
@@ -493,13 +510,15 @@ impl AcpMapper {
             None => self.tool_call(w, request.tool_call)?,
         };
         let parent = call.or(self.turn_node()).unwrap_or(self.root());
-        let list = |f: fn(&PermissionOption) -> String| Value::from(request.options.iter().map(f).collect::<Vec<_>>());
+        let options = &request.options;
+        let list = |f: fn(&PermissionOption) -> String| Value::from(options.iter().map(f).collect::<Vec<_>>());
         let request_id = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_owned);
+        let offered = |a: &&str| options.iter().any(|o| canonical(o.kind) == *a);
+        let canonical = [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY].into_iter().filter(offered).map(Value::from).collect();
         let mut attrs = vec![(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into())];
-        let canonical = Value::List(canonical_options(&request.options).into_iter().map(Value::from).collect());
-        attrs.extend([(attr::OPTIONS, canonical), (X_OPTION_IDS, list(|o| o.option_id.clone())), (X_OPTION_KINDS, list(|o| kind_str(o.kind).to_owned()))]);
+        attrs.extend([(attr::OPTIONS, Value::List(canonical)), (X_OPTION_IDS, list(|o| o.option_id.clone())), (X_OPTION_KINDS, list(|o| o.kind.as_str().to_owned()))]);
         attrs.extend([(attr::REQUEST_ID, request_id.into()), (attr::CREATED, w.now().into())]);
-        attrs.extend(call.map(|call| (attr::CALL, Value::Int(i64::try_from(call.0).unwrap_or(i64::MAX)))));
+        attrs.extend(call.map(|call| (attr::CALL, Value::from(call))));
         attrs.extend(title.map(|title| (attr::TITLE, title.into())));
         let node = w.insert(parent, E::Decision, attrs, input.unwrap_or_default())?;
         for mut item in content {
@@ -510,19 +529,19 @@ impl AcpMapper {
             w.set(turn, attr::STATUS, TurnStatus::Waiting)?;
         }
         self.ledger.wait(node);
-        self.decisions.insert(node, Pending { rpc_id, options: request.options });
-        Ok(())
+        self.decisions.insert(node, (rpc_id, request.options));
+        Ok(Vec::new())
     }
 
-    fn ext_here(&self, w: &DomWriter, kind: &str, raw: &(impl std::fmt::Display + ?Sized)) -> Out {
+    fn ext_here(&self, w: &DomWriter, kind: &str, raw: &(impl std::fmt::Display + ?Sized)) -> Result<()> {
         w.ext(self.turn_node().unwrap_or(self.root()), HARNESS, kind, raw).map(drop)
     }
 }
 
-/// Writes the `<result>` of a finished call; content without a text form
-/// (diffs, terminals, resources) goes to `<ext>` children.
-fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Json>, raw_output: Option<Json>) -> Out {
-    let (texts, other): (Vec<Json>, Vec<Json>) = content.into_iter().partition(|item| item["type"] == "content" && item.pointer("/content/text").is_some_and(Json::is_string));
+/// Writes the `<result>` of a finished call; content without a text form (diffs, terminals, resources) goes to `<ext>` children.
+fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Json>, raw_output: Option<Json>) -> Result<()> {
+    let is_text = |item: &Json| item["type"] == "content" && item.pointer("/content/text").is_some_and(Json::is_string);
+    let (texts, other): (Vec<Json>, Vec<Json>) = content.into_iter().partition(is_text);
     let mut text = texts.iter().filter_map(|item| item.pointer("/content/text").and_then(Json::as_str)).collect::<Vec<_>>().join("\n");
     let mut attrs = vec![(attr::IS_ERROR, Value::Bool(status == CallStatus::Error))];
     match raw_output.filter(|_| text.is_empty()) {
@@ -541,37 +560,23 @@ fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Jso
     w.close(node, status)
 }
 
-/// Canonical approval answers advertised for the offered ACP permission options.
-fn canonical_options(options: &[PermissionOption]) -> Vec<&'static str> {
-    let has = |pred: fn(PermissionOptionKind) -> bool| options.iter().any(|o| pred(o.kind));
-    [
-        has(|k| k == PermissionOptionKind::AllowOnce).then_some(answer::ALLOW_ONCE),
-        has(|k| k == PermissionOptionKind::AllowAlways).then_some(answer::ALLOW_SESSION),
-        has(|k| matches!(k, PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways)).then_some(answer::DENY),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+/// The [`loa_core::answer`] constant an option kind stands for.
+fn canonical(kind: OptionKind) -> &'static str {
+    match kind {
+        OptionKind::AllowOnce => answer::ALLOW_ONCE,
+        OptionKind::AllowAlways => answer::ALLOW_SESSION,
+        OptionKind::RejectOnce | OptionKind::RejectAlways => answer::DENY,
+    }
 }
 
-/// The offered option `value` names: its id, its label, or a
-/// [`loa_core::answer`] constant matched by option kind.
-pub(crate) fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a PermissionOption> {
-    let kinds: &[PermissionOptionKind] = match value {
-        answer::ALLOW_ONCE => &[PermissionOptionKind::AllowOnce],
-        answer::ALLOW_SESSION => &[PermissionOptionKind::AllowAlways],
-        answer::DENY => &[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways],
+/// The offered option `value` names: its id, its label, or a [`loa_core::answer`] constant matched by option kind.
+fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a PermissionOption> {
+    let kinds: &[OptionKind] = match value {
+        answer::ALLOW_ONCE => &[OptionKind::AllowOnce],
+        answer::ALLOW_SESSION => &[OptionKind::AllowAlways],
+        answer::DENY => &[OptionKind::RejectOnce, OptionKind::RejectAlways],
         _ => &[],
     };
     let named = options.iter().find(|o| o.option_id == value).or_else(|| options.iter().find(|o| o.name == value));
     named.or_else(|| kinds.iter().find_map(|kind| options.iter().find(|o| o.kind == *kind)))
-}
-
-fn kind_str(kind: PermissionOptionKind) -> &'static str {
-    match kind {
-        PermissionOptionKind::AllowOnce => "allow_once",
-        PermissionOptionKind::AllowAlways => "allow_always",
-        PermissionOptionKind::RejectOnce => "reject_once",
-        PermissionOptionKind::RejectAlways => "reject_always",
-    }
 }

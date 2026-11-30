@@ -2,11 +2,11 @@
 
 use iced::{Element, Task};
 use loa_models::service::Backend;
-use loa_runtime::session::SessionEvent;
+use crate::runtime::session::SessionEvent;
 use loa_settings::models::{agents, error::Error, workflows::{self, Workflow, WorkflowSnapshot}};
-use loa_ui_kit::widgets::Screen;
-use loa_ui_settings::{models::{self, Page}, workflows as screen};
-use loa_view::{session::composer::{WorkflowKind, WorkflowOption}, settings::workflows::{self as view, Intent}};
+use crate::kit::widgets::Screen;
+use crate::settings::{models::{self, Page}, workflows as screen};
+use crate::view::{session::composer::{WorkflowKind, WorkflowOption}, settings::workflows::{self as view, Intent}};
 use crate::{area::{Area, AreaCommand, AreaMessage, Ctx, Listed, Request}, view::settings::workflows::{from_view, to_view}};
 
 #[cfg(test)]
@@ -146,7 +146,7 @@ impl Area for State {
             Message::Pick(role) => { self.pick(&role, ctx); Task::none() }
             Message::Page(Page::Workflows) => Task::none(),
             Message::Page(page) => { ctx.request(Request::Forward(Box::new(crate::app::Message::area(crate::areas::models::Message::Show(page))))); Task::none() }
-            Message::Screen(loa_ui_kit::widgets::Msg::Emit(Intent::Close)) => self.intent(Intent::Close, ctx),
+            Message::Screen(crate::kit::widgets::Msg::Emit(Intent::Close)) => self.intent(Intent::Close, ctx),
             Message::Screen(_) if self.busy.is_some() => Task::none(),
             Message::Screen(message) => self.screen.update(message).map_or_else(Task::none, |intent| self.intent(intent, ctx)),
             Message::Loaded { load, result } => {
@@ -185,7 +185,7 @@ impl Area for State {
             Some(status) => models::status(status),
             None => self.screen.body().map(Message::Screen),
         };
-        Some(models::frame(Page::Workflows, body, Message::Page, Message::Screen(loa_ui_kit::widgets::Msg::Emit(Intent::Close))))
+        Some(models::frame(Page::Workflows, body, Message::Page, Message::Screen(crate::kit::widgets::Msg::Emit(Intent::Close))))
     }
     fn on_session_event(&mut self, _: &SessionEvent, ctx: &mut Ctx) -> Task<Message> { self.sync(ctx); Task::none() }
 }

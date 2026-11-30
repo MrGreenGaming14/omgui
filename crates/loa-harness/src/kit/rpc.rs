@@ -1,12 +1,10 @@
-//! Line-delimited JSON RPC over a child's stdio. A [`Framing`] strategy maps
-//! the harness's envelope (omp frames, JSON-RPC 2.0, claude control) onto
-//! [`Incoming`]; [`StdioRpc`] correlates responses by id, writes through one
-//! writer task, serves inbound requests through the [`Inbound`] port and
-//! reports the process exit.
+//! Line-delimited JSON RPC over a child's stdio: a [`Framing`] maps the harness's envelope onto [`Incoming`];
+//! [`StdioRpc`] correlates responses, serves inbound requests through [`Inbound`] and reports the exit.
 
 use super::proc;
 use async_trait::async_trait;
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::collections::HashMap;
@@ -56,6 +54,23 @@ impl RpcError {
     }
 }
 
+impl From<RpcError> for Error {
+    fn from(err: RpcError) -> Self {
+        let code = match &err {
+            RpcError::NotFound(_) => Errc::NotFound,
+            RpcError::Io(io) => return Error::from(std::io::Error::new(io.kind(), err.to_string())),
+            RpcError::Exited { .. } | RpcError::Closed => Errc::Closed,
+            RpcError::Version { .. } => Errc::Unsupported,
+            RpcError::Protocol(_) => Errc::Protocol,
+            RpcError::Command { code, .. } if code.as_deref() == Some("session_busy") => Errc::Busy,
+            RpcError::Command { .. } => Errc::Rejected,
+            RpcError::StartTimeout(_) => Errc::Timeout,
+            RpcError::Json(_) => Errc::Parse,
+        };
+        Error::new(code, err.to_string())
+    }
+}
+
 pub type Result<T, E = RpcError> = std::result::Result<T, E>;
 
 /// One decoded line, as the framing classifies it.
@@ -80,6 +95,13 @@ pub trait Framing: Send + Sync + 'static {
     fn classify(&self, msg: Json) -> Option<Incoming>;
 }
 
+impl Framing for &'static dyn Framing {
+    fn request(&self, id: &Json, method: &str, params: Json) -> Json { (**self).request(id, method, params) }
+    fn notification(&self, method: &str, params: Json) -> Json { (**self).notification(method, params) }
+    fn response(&self, id: Json, method: &str, result: Result<Json>) -> Json { (**self).response(id, method, result) }
+    fn classify(&self, msg: Json) -> Option<Incoming> { (**self).classify(msg) }
+}
+
 /// What the harness sends that isn't a response.
 #[async_trait]
 pub trait Inbound: Send + Sync + 'static {
@@ -87,9 +109,7 @@ pub trait Inbound: Send + Sync + 'static {
     /// Called in order; the read loop waits, so a slow consumer backpressures the harness.
     async fn on_notification(&self, method: &str, params: Json);
     async fn on_closed(&self, status: Option<ExitStatus>, stderr: &str);
-    /// True when requests go to [`Inbound::on_deferred`] in read order, to be
-    /// answered later with [`StdioRpc::respond`], instead of being served on
-    /// their own task.
+    /// True when requests go to [`Inbound::on_deferred`] in read order, answered later with [`StdioRpc::respond`].
     fn defers_requests(&self) -> bool {
         false
     }
@@ -128,8 +148,7 @@ struct State {
     exited: Option<Exit>,
 }
 
-/// What the handle, the read loop and inbound tasks share. It holds no
-/// sender clone, so dropping the handle closes the child's stdin.
+/// Shared by the handle, the read loop and inbound tasks; holds no sender clone, so dropping the handle closes stdin.
 struct Core<F> {
     framing: F,
     out: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
@@ -217,8 +236,7 @@ impl<F: Framing> Core<F> {
     }
 }
 
-/// A running harness process spoken to through framing `F`. Dropping it
-/// closes stdin and kills the process.
+/// A running harness process spoken to through framing `F`; dropping it closes stdin and kills the process.
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
@@ -227,8 +245,7 @@ pub struct StdioRpc<F: Framing> {
 }
 
 impl<F: Framing> StdioRpc<F> {
-    /// Starts `cmd` with piped stdio. Everything the harness sends that isn't
-    /// a response goes to `inbound`.
+    /// Starts `cmd` with piped stdio; everything that isn't a response goes to `inbound`.
     pub fn spawn(mut cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         let proc::Piped { child, mut stdin, stdout, stderr } = proc::spawn_piped(&mut cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -259,8 +276,7 @@ impl<F: Framing> StdioRpc<F> {
                 }
             }
             let status = proc::reap(child, (!killed).then_some(kill_rx)).await;
-            // stderr closes with the process; a grandchild holding it open
-            // must not keep the exit report back forever.
+            // A grandchild holding stderr open must not keep the exit report back forever.
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
             let exit = Exit { status, stderr: stderr.joined().trim().to_owned() };
             reader.exited(&exit);
@@ -334,8 +350,7 @@ impl<F: Framing> StdioRpc<F> {
         }
     }
 
-    /// Closes stdin so the harness finishes queued work and exits, waits up
-    /// to `grace`, then kills it. Returns the exit status when known.
+    /// Closes stdin, waits up to `grace` for the exit, then kills; returns the exit status when known.
     pub async fn shutdown(&self, grace: Duration) -> Option<ExitStatus> {
         self.core.out.locked().take();
         let mut exit = self.exit.clone();

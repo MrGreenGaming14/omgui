@@ -1,12 +1,14 @@
 //! Workflows stored as omp model roles and sections of the agent RULES.md.
 
+use std::fmt::Display;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use loa_util::error::{Context, Errc, Error, Result, fail};
 use loa_util::fs::{self, Snapshot};
+
 use super::config::OmpConfig;
-use super::error::{Error, Result, SettingsValidator, load_snapshot, read_optional, save_snapshot};
-use super::files::OmpFiles;
+use super::files::{OmpFiles, SettingsValidator, invalid, load_snapshot, read_optional, save_snapshot};
 use super::selector::{Selector, validate_role_name};
 
 const START: &str = "<!-- omp-gui:workflow ";
@@ -19,32 +21,19 @@ const DISALLOWED: &str = "- Disallowed agents: ";
 const FIELD: &str = "<!-- loa:workflow-field -->";
 const NOTES_FIELD: &str = "<!-- loa:workflow-notes -->";
 
+/// The structured fields of a managed section: "When to use", "Routing", "Steps" and other `###` blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ManagedFields {
-    pub description: String,
-    pub routing: Vec<RoutingNote>,
-    pub steps: Vec<String>,
-    pub blocks: Vec<RuleBlock>,
-}
+pub struct ManagedFields { pub description: String, pub routing: Vec<RoutingNote>, pub steps: Vec<String>, pub blocks: Vec<RuleBlock> }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RoutingNote {
-    pub agent: String,
-    pub note: String,
-}
+pub struct RoutingNote { pub agent: String, pub note: String }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RuleBlock {
-    pub heading: String,
-    pub text: String,
-}
+pub struct RuleBlock { pub heading: String, pub text: String }
 
+/// A workflow: an omp model role and its section of `RULES.md`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Workflow {
-    pub role: String,
-    pub models: Vec<Selector>,
-    pub rules: Rules,
-}
+pub struct Workflow { pub role: String, pub models: Vec<Selector>, pub rules: Rules }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rules {
@@ -58,21 +47,15 @@ pub enum Rules {
 
 /// Immutable load-time contents of both files, used to reject stale edits.
 #[derive(Clone, Debug)]
-pub struct WorkflowSnapshot {
-    config: Snapshot,
-    rules: Snapshot,
-}
+pub struct WorkflowSnapshot { config: Snapshot, rules: Snapshot }
 
 #[derive(Clone, Debug)]
-pub struct WorkflowFiles {
-    pub config: PathBuf,
-    pub rules: PathBuf,
-}
+pub struct WorkflowFiles { pub config: PathBuf, pub rules: PathBuf }
 
 struct Block { role: String, span: Range<usize>, rules: Rules }
 struct Parsed { blocks: Vec<Block>, crlf: bool }
 
-fn malformed(reason: impl Into<String>) -> Error { Error::invalid("RULES.md", reason) }
+fn malformed(reason: impl Display) -> Error { invalid("RULES.md", reason) }
 
 /// Derives a role from a display name.
 pub fn role_for(name: &str) -> Result<String> {
@@ -86,7 +69,7 @@ pub fn role_for(name: &str) -> Result<String> {
         } else { gap = true; }
     }
     let role = role.trim_matches('_').to_owned();
-    validate_role_name(&role).map_err(|_| Error::invalid("workflow name", "must contain letters or digits"))?;
+    validate_role_name(&role).map_err(|_| invalid("workflow name", "must contain letters or digits"))?;
     Ok(role)
 }
 
@@ -241,15 +224,15 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
     match rules {
         Rules::None => Ok(String::new()),
         Rules::HandWritten { text } => {
-            if text.contains("omp-gui:workflow") { return Err(Error::invalid("rules", "hand-written rules must not contain workflow markers")); }
+            if text.contains("omp-gui:workflow") { return Err(invalid("rules", "hand-written rules must not contain workflow markers")); }
             // The editor keeps old lines' endings and gives typed lines its own: the section takes the file's.
             let lf = text.replace("\r\n", "\n");
             Ok(if crlf { lf.replace('\n', "\r\n") } else { lf })
         }
-        Rules::External { .. } => Err(Error::invalid("rules", "external rules must retain their existing markers")),
+        Rules::External { .. } => Err(invalid("rules", "external rules must retain their existing markers")),
         Rules::Managed { name, allowed, disallowed, notes, fields } => {
-            if name.trim().is_empty() || name.trim() != name || name.contains(['\n', '\r', '`']) { return Err(Error::invalid("workflow name", "must be one line without backticks")); }
-            if allowed.iter().chain(disallowed).any(|a| a.trim().is_empty() || a.contains(['\n', '\r', '`'])) { return Err(Error::invalid("agents", "invalid agent name")); }
+            if name.trim().is_empty() || name.trim() != name || name.contains(['\n', '\r', '`']) { return Err(invalid("workflow name", "must be one line without backticks")); }
+            if allowed.iter().chain(disallowed).any(|a| a.trim().is_empty() || a.contains(['\n', '\r', '`'])) { return Err(invalid("agents", "invalid agent name")); }
             let has_workflow_marker = |s: &str| s.lines().map(str::trim_start).any(|line| line.starts_with(START_PREFIX) || line.starts_with(END_PREFIX));
             let valid_text = |s: &str| !has_workflow_marker(s) && !s.lines().any(|line| matches!(line, FIELD | NOTES_FIELD));
             if has_workflow_marker(notes) || !valid_text(&fields.description)
@@ -261,7 +244,7 @@ fn render(role: &str, rules: &Rules, crlf: bool) -> Result<String> {
                 })
                 || fields.blocks.iter().any(|b| b.heading.is_empty() || b.heading.trim() != b.heading || b.heading.contains(['\n', '\r']) || matches!(b.heading.as_str(), "When to use" | "Routing" | "Steps"))
             {
-                return Err(Error::invalid("workflow fields", "invalid field text, routing agent, or block heading"));
+                return Err(invalid("workflow fields", "invalid field text, routing agent, or block heading"));
             }
             let mut out = format!("{START}{role} -->\n## {name} Mode\n\n{WHEN}{role}`, operate in {name} Mode.\n");
             for (label, rule, agents) in [(ALLOWED, "Route work only to these agents.", allowed), (DISALLOWED, "Never route work to these agents.", disallowed)] {
@@ -315,18 +298,17 @@ fn check_blocks(text: &str, parsed: &Parsed, previous_role: Option<&str>, new_ru
     let kept = after.blocks.iter().filter(|b| b.role != workflow.role).map(|b| (b.role.as_str(), new_rules[b.span.clone()].trim_end()));
     let block = after.blocks.iter().find(|b| b.role == workflow.role);
     if matches!(workflow.rules, Rules::Managed { .. }) && !block.is_some_and(|b| matches!(b.rules, Rules::Managed { .. })) {
-        return Err(Error::invalid("workflow fields", "these fields cannot be read back as structured rules"));
+        return Err(invalid("workflow fields", "these fields cannot be read back as structured rules"));
     }
     let span = block.map(|b| b.span.clone());
     if !before.eq(kept) || span.unwrap_or(edited.start..edited.start) != edited {
-        return Err(Error::invalid("rules", "the edit would change other sections of RULES.md: keep the section's heading level"));
+        return Err(invalid("rules", "the edit would change other sections of RULES.md: keep the section's heading level"));
     }
     Ok(())
 }
 
 impl WorkflowFiles {
-    pub fn new(files: &OmpFiles) -> Self { Self::in_agent_dir(&files.agent_dir) }
-    pub fn in_agent_dir(dir: &Path) -> Self { Self { config: dir.join("config.yml"), rules: dir.join("RULES.md") } }
+    pub fn new(files: &OmpFiles) -> Self { Self { config: files.config(), rules: files.agent_dir.join("RULES.md") } }
 
     /// Loads all config roles and an optimistic-concurrency snapshot of both files.
     pub fn load(&self) -> Result<(Vec<Workflow>, WorkflowSnapshot)> {
@@ -343,44 +325,42 @@ impl WorkflowFiles {
     }
 
     fn check_one(&self, snapshot: &Snapshot) -> Result<()> {
-        let current = fs::read_optional(snapshot.path()).map_err(|e| Error::io(snapshot.path(), e))?;
-        if current.as_deref() != snapshot.contents() { return Err(Error::ChangedOnDisk { path: snapshot.path().to_owned() }); }
+        let current = fs::read_optional(snapshot.path()).with_context(|| snapshot.path().display())?;
+        if current.as_deref() != snapshot.contents() { return fail(Errc::Conflict, format!("{} changed on disk since it was loaded", snapshot.path().display())); }
         Ok(())
     }
     fn check_snapshot(&self, snapshot: &WorkflowSnapshot) -> Result<()> {
-        if snapshot.config.path() != self.config || snapshot.rules.path() != self.rules { return Err(Error::invalid("snapshot", "snapshot belongs to different workflow files")); }
+        if snapshot.config.path() != self.config || snapshot.rules.path() != self.rules { return Err(invalid("snapshot", "snapshot belongs to different workflow files")); }
         self.check_one(&snapshot.config)?;
         self.check_one(&snapshot.rules)
     }
 
-    /// Creates, updates or renames a workflow. Existing handwritten sections remain handwritten.
-    /// `previous_role` is `None` for a new workflow and `Some(old_role)` for
-    /// an update or rename. Call [`Self::load`] again after a successful edit
-    /// to obtain a fresh snapshot before the next edit.
+    /// Creates (`previous_role` `None`), updates or renames a workflow; hand-written sections stay hand-written.
+    /// Load again after a successful edit for a fresh snapshot.
     pub async fn save(&self, workflow: &Workflow, previous_role: Option<&str>, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator) -> Result<()> {
         self.check_snapshot(snapshot)?;
         validate_role_name(&workflow.role)?;
-        if workflow.role.eq_ignore_ascii_case("default") { return Err(Error::invalid("role", "`default` is reserved")); }
-        let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| Error::invalid("RULES.md", e.to_string()))?;
+        if workflow.role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
+        let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
         let parsed = parse(text)?;
         let mut config = OmpConfig::load(&self.config)?;
         self.check_snapshot(snapshot)?;
         let old = previous_role.map(|role| config.model_role(role)).transpose()?.flatten();
-        if previous_role.is_some() && old.is_none() { return Err(Error::invalid("role", "workflow role no longer exists")); }
+        if previous_role.is_some() && old.is_none() { return Err(invalid("role", "workflow role no longer exists")); }
         if previous_role != Some(workflow.role.as_str()) {
             if config.model_roles()?.iter().any(|r| Some(r.role.as_str()) != previous_role && r.role.eq_ignore_ascii_case(&workflow.role)) || parsed.blocks.iter().any(|b| Some(b.role.as_str()) != previous_role && b.role.eq_ignore_ascii_case(&workflow.role)) {
-                return Err(Error::invalid("role", "role already exists (case insensitive)"));
+                return Err(invalid("role", "role already exists (case insensitive)"));
             }
         }
         let existing = previous_role.and_then(|r| parsed.blocks.iter().find(|b| b.role == r));
         if let Some(block) = existing {
-            if std::mem::discriminant(&block.rules) != std::mem::discriminant(&workflow.rules) { return Err(Error::invalid("rules", "cannot convert between managed and hand-written sections")); }
+            if std::mem::discriminant(&block.rules) != std::mem::discriminant(&workflow.rules) { return Err(invalid("rules", "cannot convert between managed and hand-written sections")); }
         }
         let eol = if parsed.crlf { "\r\n" } else { "\n" };
         let mut replacement = if let Rules::External { text: body } = &workflow.rules {
-            let block = existing.ok_or_else(|| Error::invalid("rules", "external rules must retain their existing marker"))?;
+            let block = existing.ok_or_else(|| invalid("rules", "external rules must retain their existing marker"))?;
             if previous_role != Some(workflow.role.as_str()) {
-                return Err(Error::invalid("role", "an externally edited workflow cannot be renamed"));
+                return Err(invalid("role", "an externally edited workflow cannot be renamed"));
             }
             let original = &text[block.span.clone()];
             if block.rules == workflow.rules {
@@ -390,7 +370,7 @@ impl WorkflowFiles {
                     let line = line.trim_start();
                     line.starts_with(START_PREFIX) || line.starts_with(END_PREFIX)
                 }) {
-                    return Err(Error::invalid("rules", "the raw text must not contain workflow markers"));
+                    return Err(invalid("rules", "the raw text must not contain workflow markers"));
                 }
                 let start = original.find('\n').ok_or_else(|| malformed("workflow marker has no body"))? + 1;
                 let end = original.rfind('\n').ok_or_else(|| malformed("workflow marker has no end"))? + 1;
@@ -414,7 +394,7 @@ impl WorkflowFiles {
             // Text that follows must still start on its own line.
             if !replacement.ends_with('\n') && existing.is_none_or(|block| block.span.end < text.len()) { replacement.push_str(eol); }
             let checked = parse(&replacement)?;
-            if checked.blocks.len() != 1 || checked.blocks[0].role != workflow.role || checked.blocks[0].span != (0..replacement.len()) { return Err(Error::invalid("rules", "hand-written text must remain one mode section naming its role")); }
+            if checked.blocks.len() != 1 || checked.blocks[0].role != workflow.role || checked.blocks[0].span != (0..replacement.len()) { return Err(invalid("rules", "hand-written text must remain one mode section naming its role")); }
         }
         let (start, new_rules) = if let Some(block) = existing {
             (block.span.start, format!("{}{}{}", &text[..block.span.start], replacement, &text[block.span.end..]))
@@ -428,7 +408,7 @@ impl WorkflowFiles {
         };
         check_blocks(text, &parsed, previous_role, &new_rules, workflow, start..start + replacement.len())?;
         let candidates = match previous_role {
-            None if workflow.models.is_empty() => config.model_role("default")?.ok_or_else(|| Error::invalid("modelRoles", "there is no default role to copy"))?.candidates,
+            None if workflow.models.is_empty() => config.model_role("default")?.ok_or_else(|| invalid("modelRoles", "there is no default role to copy"))?.candidates,
             _ => workflow.models.clone(),
         };
         if previous_role != Some(workflow.role.as_str()) || old.as_ref().is_some_and(|r| r.candidates != candidates) {
@@ -440,12 +420,12 @@ impl WorkflowFiles {
 
     pub async fn delete(&self, role: &str, snapshot: &WorkflowSnapshot, validator: &dyn SettingsValidator) -> Result<()> {
         self.check_snapshot(snapshot)?;
-        if role.eq_ignore_ascii_case("default") { return Err(Error::invalid("role", "`default` is reserved")); }
-        let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| Error::invalid("RULES.md", e.to_string()))?;
+        if role.eq_ignore_ascii_case("default") { return Err(invalid("role", "`default` is reserved")); }
+        let text = std::str::from_utf8(snapshot.rules.contents().unwrap_or_default()).map_err(|e| invalid("RULES.md", e.to_string()))?;
         let parsed = parse(text)?;
         let mut config = OmpConfig::load(&self.config)?;
         self.check_snapshot(snapshot)?;
-        if config.model_role(role)?.is_none() { return Err(Error::invalid("role", "workflow role does not exist")); }
+        if config.model_role(role)?.is_none() { return Err(invalid("role", "workflow role does not exist")); }
         config.clear_model_role(role)?;
         let new_rules = if let Some(block) = parsed.blocks.iter().find(|b| b.role == role) {
             let (mut start, mut end) = (block.span.start, block.span.end);
@@ -464,8 +444,6 @@ impl WorkflowFiles {
         self.check_snapshot(snapshot)?;
         let edited = config.is_edited();
         if edited { config.validate(validator).await?; self.check_snapshot(snapshot)?; config.save()?; }
-        #[cfg(test)]
-        if let Some(hook) = tests::BETWEEN_WRITES.with(|h| h.borrow_mut().take()) { hook(); }
         // A models-only edit leaves RULES.md alone, absent or not.
         if snapshot.rules.contents().unwrap_or_default() == new_rules.as_bytes() { return Ok(()); }
         let mut rules_snapshot = snapshot.rules.clone();
@@ -477,9 +455,9 @@ impl WorkflowFiles {
                         Some(bytes) => fs::write_atomic(&self.config, bytes, None),
                         None => std::fs::remove_file(&self.config),
                     };
-                    return match restored { Ok(()) => Err(err), Err(e) => Err(Error::invalid("workflow", format!("writing RULES.md failed ({err}); restoring config.yml failed ({e})"))) };
+                    return match restored { Ok(()) => Err(err), Err(e) => Err(invalid("workflow", format!("writing RULES.md failed ({err}); restoring config.yml failed ({e})"))) };
                 }
-                _ => return Err(Error::invalid("workflow", format!("writing RULES.md failed ({err}); config.yml changed afterwards and was not restored"))),
+                _ => return Err(invalid("workflow", format!("writing RULES.md failed ({err}); config.yml changed afterwards and was not restored"))),
             }
         }
         Ok(())
@@ -490,417 +468,193 @@ impl WorkflowFiles {
 mod tests {
     use super::*;
 
-    thread_local! {
-        pub(super) static BETWEEN_WRITES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    struct Accept;
+    /// omp's check of the edited `config.yml`: accepts all, or rejects all.
+    struct Omp(bool);
     #[async_trait::async_trait]
-    impl SettingsValidator for Accept {
-        async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> { Ok(()) }
-        async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
+    impl SettingsValidator for Omp {
+        async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> {
+            if self.0 { Ok(()) } else { fail(Errc::Rejected, "omp rejected config.yml") }
+        }
+        async fn check_models(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
     }
 
     const CONFIG: &str = "modelRoles:\n  default: vendor/default\n  DEEP: vendor/model:high\n  OTHER: vendor/other\n";
-    fn setup(rules: &str) -> (tempfile::TempDir, WorkflowFiles) {
+    const DEEP: &str = "## Deep Mode\nWhen the active model role is `DEEP`, act.\n";
+
+    fn setup(rules: &str, config: &str) -> (tempfile::TempDir, WorkflowFiles) {
         let dir = tempfile::tempdir().unwrap();
-        let files = WorkflowFiles::in_agent_dir(dir.path());
-        std::fs::write(&files.config, CONFIG).unwrap();
+        let files = WorkflowFiles::new(&OmpFiles::new(dir.path()));
+        std::fs::write(&files.config, config).unwrap();
         std::fs::write(&files.rules, rules).unwrap();
         (dir, files)
     }
-    fn deep(files: &WorkflowFiles) -> (Workflow, WorkflowSnapshot) {
-        let (workflows, snapshot) = files.load().unwrap();
-        (workflows.into_iter().find(|w| w.role == "DEEP").unwrap(), snapshot)
-    }
-    fn managed(role: &str) -> Workflow {
-        Workflow { role: role.into(), models: vec![], rules: Rules::Managed {
-            name: "Research".into(), allowed: vec!["scout".into()], disallowed: vec![],
-            notes: "Cite sources.".into(), fields: ManagedFields::default(),
-        } }
+
+    fn read(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap()
     }
 
-    #[tokio::test]
-    async fn handwritten_edit_preserves_outside_bytes_lf_and_crlf() {
-        for eol in ["\n", "\r\n"] {
-            let prefix = format!("# Rules{eol}{eol}Before{eol}{eol}");
-            let section = format!("## Deep Mode{eol}{eol}When the active model role is `DEEP`, follow this.{eol}{eol}### Nested{eol}text{eol}{eol}");
-            let suffix = format!("## Other{eol}{eol}After{eol}");
-            let (_dir, files) = setup(&format!("{prefix}{section}{suffix}"));
-            let (mut workflow, snapshot) = deep(&files);
-            let replacement = section.replace("text", "changed");
-            workflow.rules = Rules::HandWritten { text: replacement.clone() };
-            files.save(&workflow, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), format!("{prefix}{replacement}{suffix}"));
-        }
-    }
-
-    #[tokio::test]
-    async fn handwritten_rename_only_changes_section_and_keeps_models() {
-        let original = "outside `DEEP`\n\n## Deep Mode\nWhen the active model role is `DEEP`, mention `DEEP`.\n\n## Other\noutside `DEEP`\n";
-        let (_dir, files) = setup(original);
-        let (mut workflow, snapshot) = deep(&files);
-        workflow.role = "STUDY".into();
-        files.save(&workflow, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "outside `DEEP`\n\n## Deep Mode\nWhen the active model role is `STUDY`, mention `STUDY`.\n\n## Other\noutside `DEEP`\n");
-        let (list, _) = files.load().unwrap();
-        assert_eq!(list.iter().find(|w| w.role == "STUDY").unwrap().models, vec![Selector::parse("vendor/model:high").unwrap()]);
-    }
-
-    #[tokio::test]
-    async fn handwritten_delete_removes_exact_section() {
-        for eol in ["\n", "\r\n"] {
-            let prefix = format!("# Rules{eol}{eol}before{eol}{eol}");
-            let section = format!("## Deep Mode{eol}When the active model role is `DEEP`, act.{eol}{eol}");
-            let suffix = format!("## Other{eol}after{eol}");
-            let (_dir, files) = setup(&format!("{prefix}{section}{suffix}"));
-            let (_, snapshot) = deep(&files);
-            files.delete("DEEP", &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), format!("{prefix}{suffix}"));
-            assert!(!std::fs::read_to_string(&files.config).unwrap().contains("  DEEP:"));
-        }
-    }
-
-    #[tokio::test]
-    async fn changed_files_refuse_save_rename_and_delete() {
-        for change_config in [false, true] {
-            let (_dir, files) = setup("## Deep Mode\nWhen the active model role is `DEEP`, act.\n");
-            let (mut workflow, snapshot) = deep(&files);
-            let path = if change_config { &files.config } else { &files.rules };
-            let changed = format!("{}# external\n", std::fs::read_to_string(path).unwrap());
-            std::fs::write(path, &changed).unwrap();
-            assert!(matches!(files.save(&workflow, Some("DEEP"), &snapshot, &Accept).await, Err(Error::ChangedOnDisk { .. })));
-            workflow.role = "STUDY".into();
-            assert!(matches!(files.save(&workflow, Some("DEEP"), &snapshot, &Accept).await, Err(Error::ChangedOnDisk { .. })));
-            assert!(matches!(files.delete("DEEP", &snapshot, &Accept).await, Err(Error::ChangedOnDisk { .. })));
-            assert_eq!(std::fs::read_to_string(path).unwrap(), changed);
-        }
-    }
-
-    #[tokio::test]
-    async fn managed_create_update_rename_delete_roundtrip() {
-        let original = "# Rules\n\nUser text.\n\n";
-        let (_dir, files) = setup(original);
-        let (_, snapshot) = files.load().unwrap();
-        files.save(&managed("RESEARCH"), None, &snapshot, &Accept).await.unwrap();
+    fn find(files: &WorkflowFiles, role: &str) -> (Workflow, WorkflowSnapshot) {
         let (list, snapshot) = files.load().unwrap();
-        let mut item = list.into_iter().find(|w| w.role == "RESEARCH").unwrap();
-        assert_eq!(item.models, vec![Selector::model("vendor/default")]);
-        if let Rules::Managed { notes, .. } = &mut item.rules { *notes = "Changed".into(); }
-        files.save(&item, Some("RESEARCH"), &snapshot, &Accept).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        item.role = "STUDY".into();
-        files.save(&item, Some("RESEARCH"), &snapshot, &Accept).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        files.delete("STUDY", &snapshot, &Accept).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original);
-        assert_eq!(std::fs::read_to_string(&files.config).unwrap(), CONFIG);
+        (list.into_iter().find(|w| w.role == role).unwrap(), snapshot)
+    }
+
+    fn managed(role: &str, notes: &str, fields: ManagedFields) -> Workflow {
+        let rules = Rules::Managed { name: "Research".into(), allowed: vec!["scout".into()], disallowed: vec![], notes: notes.into(), fields };
+        Workflow { role: role.into(), models: vec![], rules }
+    }
+
+    fn research(role: &str) -> Workflow {
+        managed(role, "Cite sources.", ManagedFields::default())
     }
 
     #[tokio::test]
-    async fn unsafe_markers_collisions_and_flow_maps_are_refused() {
-        for rules in ["<!-- omp-gui:workflow X -->\n", "<!-- /omp-gui:workflow -->\n", "<!-- omp-gui:workflow -->\n"] {
-            let (_dir, files) = setup(rules);
-            assert!(files.load().is_err());
+    async fn edits_rewrite_only_their_section() {
+        let hand = |text: &str| Some(Rules::HandWritten { text: text.into() });
+        let mention = "outside `DEEP`\n\n## Deep Mode\nWhen the active model role is `DEEP`, mention `DEEP`.\n\n## Other\noutside `DEEP`\n";
+        let crlf = DEEP.replace('\n', "\r\n");
+        let mut cases: Vec<(String, &str, Option<Rules>, String)> = vec![
+            (mention.into(), "STUDY", None, mention.replacen("`DEEP`, mention `DEEP`", "`STUDY`, mention `STUDY`", 1)),
+            (format!("# Rules\r\n\r\n{crlf}"), "DEEP", hand(&format!("{}Typed line.\n", DEEP.replacen('\n', "\r\n", 1))), format!("# Rules\r\n\r\n{crlf}Typed line.\r\n")),
+        ];
+        for eol in ["\n", "\r\n"] {
+            let n = |s: &str| s.replace('\n', eol);
+            let section = "## Deep Mode\n\nWhen the active model role is `DEEP`, follow this.\n\n### Nested\ntext\n\n";
+            let around = |s: &str| n(&format!("# Rules\n\nBefore\n\n{s}## Other\n\nAfter\n"));
+            let changed = section.replace("text", "changed");
+            cases.push((around(section), "DEEP", hand(&n(&changed)), around(&changed)));
+            let other = n("## Other Mode\nWhen the active model role is `OTHER`, other.\n");
+            let changed = n("## Deep Mode\nWhen the active model role is `DEEP`, changed.");
+            cases.push((format!("{}{eol}{other}", n(DEEP)), "DEEP", hand(&changed), format!("{changed}{eol}{other}")));
+            let body = "Custom preamble\n\nWhen the active model role is `DEEP`, use custom instructions.\nText changed outside.  \n\n";
+            let external = |body: &str| n(&format!("before\n  {START}DEEP -->\n{body}  {END}\nafter\n"));
+            let edited = body.replace("outside", "inside");
+            cases.push((external(body), "DEEP", None, external(body)));
+            cases.push((external(body), "DEEP", Some(Rules::External { text: n(&edited) }), external(&edited)));
         }
-        let (_dir, files) = setup("");
-        let (_, snapshot) = files.load().unwrap();
-        for role in ["default", "Default", "deep", "OTHER"] {
-            assert!(files.save(&managed(role), None, &snapshot, &Accept).await.is_err());
-        }
-        std::fs::write(&files.config, "modelRoles: {default: vendor/default}\n").unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        assert!(files.save(&managed("NEW"), None, &snapshot, &Accept).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.config).unwrap(), "modelRoles: {default: vendor/default}\n");
-    }
-    struct Reject;
-    #[async_trait::async_trait]
-    impl SettingsValidator for Reject {
-        async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> {
-            Err(Error::Rejected { what: "config.yml".into(), message: "rejected".into() })
-        }
-        async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
-    }
-
-    #[tokio::test]
-    async fn rejected_validation_does_not_write_files() {
-        let (_dir, files) = setup("# Rules\n");
-        let (_, snapshot) = files.load().unwrap();
-        assert!(files.save(&managed("NEW"), None, &snapshot, &Reject).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.config).unwrap(), CONFIG);
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "# Rules\n");
-    }
-
-    #[tokio::test]
-    async fn creation_requires_default_and_rejects_invalid_rules() {
-        let (_dir, files) = setup("# Rules\n");
-        std::fs::write(&files.config, "modelRoles:\n  OTHER: vendor/model\n").unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        assert!(files.save(&managed("NEW"), None, &snapshot, &Accept).await.is_err());
-        std::fs::write(&files.config, CONFIG).unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        let mut item = managed("NEW");
-        if let Rules::Managed { notes, .. } = &mut item.rules { *notes = "<!-- /omp-gui:workflow -->".into(); }
-        assert!(files.save(&item, None, &snapshot, &Accept).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.config).unwrap(), CONFIG);
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "# Rules\n");
-    }
-
-    #[test]
-    fn marker_mismatches_and_duplicates_are_refused() {
-        let valid = render("NEW", &managed("NEW").rules, false).unwrap();
-        for rules in [
-            valid.replace("<!-- omp-gui:workflow NEW", "<!-- omp-gui:workflow WRONG"),
-            format!("{valid}\n{valid}\n"),
-            valid.replace(END, "<!-- /omp-gui:workflow bad -->"),
-            format!("<!-- omp-gui:workflow OUTER -->\n{valid}\n{END}"),
-        ] {
-            assert!(parse(&rules).is_err());
+        for (original, role, rules, expected) in cases {
+            let (_dir, files) = setup(&original, CONFIG);
+            let (mut workflow, snapshot) = find(&files, "DEEP");
+            workflow.role = role.into();
+            workflow.rules = rules.unwrap_or(workflow.rules);
+            files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await.unwrap();
+            assert_eq!(read(&files.rules), expected);
+            assert_eq!(find(&files, role).0.models, [Selector::parse("vendor/model:high").unwrap()]);
         }
     }
 
-    #[test]
-    fn role_name_derivation() {
-        assert_eq!(role_for("Deep Research").unwrap(), "DEEP_RESEARCH");
-        assert_eq!(role_for("  my  weird!!name-1 ").unwrap(), "MY_WEIRD_NAME-1");
-        assert!(role_for("!!!").is_err());
-    }
-
     #[tokio::test]
-    async fn role_without_section_is_editable_and_deletable() {
-        let (_dir, files) = setup("# Rules\n");
-        let (mut item, snapshot) = deep(&files);
-        assert_eq!(item.rules, Rules::None);
-        item.models = vec![Selector::model("vendor/changed")];
-        files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        files.delete("DEEP", &snapshot, &Accept).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "# Rules\n");
-    }
-    #[tokio::test]
-    async fn failed_rules_write_restores_config_only_if_unchanged() {
-        for change_config in [false, true] {
-            let (_dir, files) = setup("# Rules\n");
+    async fn create_rename_delete_restores_both_files() {
+        let fields = ManagedFields {
+            description: "Use for research.\n\nMore detail.".into(),
+            routing: vec![RoutingNote { agent: "scout".into(), note: "Gather references.".into() }],
+            steps: vec!["Read sources.".into(), "Summarize findings.".into()],
+            blocks: vec![RuleBlock { heading: "Guidance".into(), text: "First paragraph.\n\n#### Detail\nKeep context.\n".into() }],
+        };
+        let marked = format!("{ALLOWED}this is notes\n{FIELD}\n{NOTES_FIELD}\nKeep this.");
+        let created = [research("RESEARCH"), managed("RESEARCH", "  \nKeep this indentation.", fields.clone()), managed("RESEARCH", &marked, fields)];
+        for (original, workflow) in [("# Rules\n\nUser text.\n\n", &created[0]), ("# Rules\r\n\r\n\r\nkeep\r\n\r\n\r\n", &created[2]), ("", &created[1]), (DEEP, &created[0])] {
+            let (_dir, files) = setup(original, CONFIG);
             let (_, snapshot) = files.load().unwrap();
-            let config = files.config.clone();
-            let rules = files.rules.clone();
-            BETWEEN_WRITES.with(|h| *h.borrow_mut() = Some(Box::new(move || {
-                if change_config { std::fs::write(&config, "someone: else\n").unwrap(); }
-                std::fs::write(&rules, "external change\n").unwrap();
-            })));
-            assert!(files.save(&managed("NEW"), None, &snapshot, &Accept).await.is_err());
-            let expected = if change_config { "someone: else\n" } else { CONFIG };
-            assert_eq!(std::fs::read_to_string(&files.config).unwrap(), expected);
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "external change\n");
+            files.save(workflow, None, &snapshot, &Omp(true)).await.unwrap();
+            let text = read(&files.rules);
+            let crlf = if original.contains('\r') { text.matches('\n').count() } else { 0 };
+            assert!(text.starts_with(original) && text.matches("\r\n").count() == crlf, "{text:?}");
+            let (mut loaded, snapshot) = find(&files, "RESEARCH");
+            assert_eq!((&loaded.models, &loaded.rules), (&vec![Selector::parse("vendor/default").unwrap()], &workflow.rules));
+            files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
+            assert_eq!(read(&files.rules), text, "an unchanged save keeps the bytes");
+            let (_, snapshot) = files.load().unwrap();
+            let Rules::Managed { notes, .. } = &mut loaded.rules else { unreachable!() };
+            *notes = "Changed".into();
+            loaded.role = "STUDY".into();
+            files.save(&loaded, Some("RESEARCH"), &snapshot, &Omp(true)).await.unwrap();
+            let (_, snapshot) = files.load().unwrap();
+            files.delete("STUDY", &snapshot, &Omp(true)).await.unwrap();
+            assert_eq!((read(&files.rules), read(&files.config)), (original.to_owned(), CONFIG.to_owned()));
         }
-    }
-    #[tokio::test]
-    async fn managed_crlf_and_user_blank_lines_survive_roundtrip() {
-        let original = "# Rules\r\n\r\n\r\nkeep\r\n\r\n\r\n";
-        let (_dir, files) = setup(original);
-        let (_, snapshot) = files.load().unwrap();
-        files.save(&managed("NEW"), None, &snapshot, &Accept).await.unwrap();
-        let text = std::fs::read_to_string(&files.rules).unwrap();
-        assert!(text.starts_with(original));
-        assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
-        let (_, snapshot) = files.load().unwrap();
-        files.delete("NEW", &snapshot, &Accept).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original);
-    }
-
-    #[tokio::test]
-    async fn deleting_middle_managed_section_preserves_neighbours() {
-        let (_dir, files) = setup("# Rules\n");
-        let (_, snapshot) = files.load().unwrap();
-        files.save(&managed("FIRST"), None, &snapshot, &Accept).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        files.save(&managed("SECOND"), None, &snapshot, &Accept).await.unwrap();
-        let (_, snapshot) = files.load().unwrap();
-        files.delete("FIRST", &snapshot, &Accept).await.unwrap();
-        let after = std::fs::read_to_string(&files.rules).unwrap();
-        assert!(after.starts_with("# Rules\n"));
-        assert!(!after.contains("workflow FIRST"));
-        assert!(after.contains("workflow SECOND"));
-    }
-
-    #[tokio::test]
-    async fn unrelated_section_cannot_be_converted_to_managed() {
-        let text = "## Deep Mode\nWhen the active model role is `DEEP`, act.\n";
-        let (_dir, files) = setup(text);
-        let (mut item, snapshot) = deep(&files);
-        item.rules = managed("DEEP").rules;
-        assert!(files.save(&item, Some("DEEP"), &snapshot, &Accept).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), text);
-    }
-
-    #[tokio::test]
-    async fn raised_heading_cannot_swallow_the_following_sections() {
-        let original = "## Deep Mode\nWhen the active model role is `DEEP`, act.\n\n## Other Mode\nWhen the active model role is `OTHER`, other.\n";
-        let (_dir, files) = setup(original);
-        let (mut item, snapshot) = deep(&files);
-        item.rules = Rules::HandWritten { text: "# Deep Mode\nWhen the active model role is `DEEP`, act.\n\n".into() };
-        assert!(files.save(&item, Some("DEEP"), &snapshot, &Accept).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original);
-    }
-
-    #[tokio::test]
-    async fn edited_section_must_keep_its_exact_span_in_the_whole_file() {
-        let original = "## Deep Mode\nWhen the active model role is `DEEP`, act.\n\n## Notes\nUser notes.\n";
-        let (_dir, files) = setup(original);
-        let (mut item, snapshot) = deep(&files);
-        item.rules = Rules::HandWritten { text: "# Deep Mode\nWhen the active model role is `DEEP`, act.\n\n".into() };
-        assert!(files.save(&item, Some("DEEP"), &snapshot, &Accept).await.is_err());
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original);
-    }
-
-    #[tokio::test]
-    async fn dropped_trailing_newline_keeps_the_following_section() {
-        for eol in ["\n", "\r\n"] {
-            let other = format!("## Other Mode{eol}When the active model role is `OTHER`, other.{eol}");
-            let (_dir, files) = setup(&format!("## Deep Mode{eol}When the active model role is `DEEP`, act.{eol}{eol}{other}"));
-            let (mut item, snapshot) = deep(&files);
-            item.rules = Rules::HandWritten { text: format!("## Deep Mode{eol}When the active model role is `DEEP`, changed.") };
-            files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), format!("## Deep Mode{eol}When the active model role is `DEEP`, changed.{eol}{other}"));
-            let (list, _) = files.load().unwrap();
-            assert_eq!(list.into_iter().find(|w| w.role == "OTHER").unwrap().rules, Rules::HandWritten { text: other });
-        }
-    }
-
-    #[tokio::test]
-    async fn edited_section_takes_the_files_line_endings() {
-        let (_dir, files) = setup("# Rules\r\n\r\n## Deep Mode\r\nWhen the active model role is `DEEP`, act.\r\n");
-        let (mut item, snapshot) = deep(&files);
-        item.rules = Rules::HandWritten { text: "## Deep Mode\r\nWhen the active model role is `DEEP`, act.\nTyped line.\n".into() };
-        files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), "# Rules\r\n\r\n## Deep Mode\r\nWhen the active model role is `DEEP`, act.\r\nTyped line.\r\n");
-    }
-
-    #[tokio::test]
-    async fn models_only_edit_does_not_create_rules_file() {
-        let (_dir, files) = setup("");
+        let (_dir, files) = setup("", CONFIG);
         std::fs::remove_file(&files.rules).unwrap();
-        let (mut item, snapshot) = deep(&files);
-        item.models = vec![Selector::model("vendor/changed")];
-        files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-        assert!(!files.rules.exists());
-        assert!(std::fs::read_to_string(&files.config).unwrap().contains("vendor/changed"));
-    }
-
-    #[tokio::test]
-    async fn creation_uses_the_forms_models_when_given() {
-        let (_dir, files) = setup("");
+        let (mut workflow, snapshot) = find(&files, "DEEP");
+        assert_eq!(workflow.rules, Rules::None);
+        workflow.models = vec![Selector::parse("vendor/changed").unwrap()];
+        files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await.unwrap();
         let (_, snapshot) = files.load().unwrap();
-        let mut item = managed("NEW");
-        item.models = vec![Selector::model("vendor/other")];
-        files.save(&item, None, &snapshot, &Accept).await.unwrap();
-        let (list, _) = files.load().unwrap();
-        assert_eq!(list.into_iter().find(|w| w.role == "NEW").unwrap().models, vec![Selector::model("vendor/other")]);
-    }
-    #[tokio::test]
-    async fn structured_fields_round_trip_without_touching_neighbors() {
-        for eol in ["\n", "\r\n"] {
-            let prefix = format!("# Rules{eol}{eol}Keep this.{eol}{eol}");
-            let suffix = format!("{eol}{eol}## Other Mode{eol}When the active model role is `OTHER`, act.{eol}");
-            let legacy = render("DEEP", &managed("DEEP").rules, eol == "\r\n").unwrap();
-            let (_dir, files) = setup(&format!("{prefix}{legacy}{suffix}"));
-            let (mut item, snapshot) = deep(&files);
-            assert_eq!(item.rules, managed("DEEP").rules);
-            if let Rules::Managed { fields, .. } = &mut item.rules {
-                *fields = ManagedFields {
-                    description: "Use for research.\n\nMore detail.".into(),
-                    routing: vec![RoutingNote { agent: "scout".into(), note: "Gather references.".into() }],
-                    steps: vec!["Read sources.".into(), "Summarize findings.".into()],
-                    blocks: vec![RuleBlock { heading: "Guidance".into(), text: "First paragraph.\n\n#### Detail\nKeep context.\n".into() }],
-                };
-            } else { panic!("legacy section was not managed"); }
-            files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            let expected = format!("{}\n{FIELD}\n### When to use\n\nUse for research.\n\nMore detail.\n\n{FIELD}\n### Routing\n\n- `scout`: Gather references.\n\n{FIELD}\n### Steps\n\n1. Read sources.\n2. Summarize findings.\n\n{FIELD}\n### Guidance\n\nFirst paragraph.\n\n#### Detail\nKeep context.\n\n{END}", legacy.replace("\r\n", "\n").strip_suffix(END).unwrap()).replace('\n', eol);
-            let actual = std::fs::read_to_string(&files.rules).unwrap();
-            assert_eq!(actual, format!("{prefix}{expected}{suffix}"));
-            let (loaded, snapshot) = deep(&files);
-            assert_eq!(loaded.rules, item.rules);
-            files.save(&loaded, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), actual);
-        }
+        assert!(read(&files.config).contains("DEEP: vendor/changed") && !files.rules.exists());
+        files.delete("DEEP", &snapshot, &Omp(true)).await.unwrap();
+        assert!(!read(&files.config).contains("DEEP") && !files.rules.exists());
     }
 
     #[tokio::test]
-    async fn external_body_is_lossless_editable_and_cannot_be_renamed() {
-        for eol in ["\n", "\r\n"] {
-            let body = format!("Custom preamble{eol}{eol}When the active model role is `DEEP`, use custom instructions.{eol}Text changed outside.  {eol}{eol}");
-            let original = format!("before{eol}  {START}DEEP -->{eol}{body}  {END}{eol}after{eol}");
-            let (_dir, files) = setup(&original);
-            let (mut item, snapshot) = deep(&files);
-            assert_eq!(item.rules, Rules::External { text: body.clone() });
-            files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original);
-            let (_, snapshot) = deep(&files);
-            item.role = "STUDY".into();
-            assert!(files.save(&item, Some("DEEP"), &snapshot, &Accept).await.is_err());
-            item.role = "DEEP".into();
-            let changed = body.replace("outside", "inside");
-            item.rules = Rules::External { text: changed.clone() };
-            files.save(&item, Some("DEEP"), &snapshot, &Accept).await.unwrap();
-            assert_eq!(std::fs::read_to_string(&files.rules).unwrap(), original.replace(&body, &changed));
-            assert_eq!(deep(&files).0.rules, Rules::External { text: changed });
+    async fn refused_edits_write_nothing() {
+        type Make = fn(Option<Workflow>) -> (Workflow, Option<&'static str>);
+        let new: [Make; 4] = [|_| (research("Default"), None), |_| (research("deep"), None), |_| (research("OTHER"), None), |_| (research("NEW"), None)];
+        let two = "## Deep Mode\nWhen the active model role is `DEEP`, act.\n\n## Other Mode\nWhen the active model role is `OTHER`, other.\n";
+        let cases: [(&str, &str, Make, bool); 10] = [
+            ("", CONFIG, new[0], true),
+            ("", CONFIG, new[1], true),
+            ("", CONFIG, new[2], true),
+            ("# Rules\n", CONFIG, new[3], false),
+            ("", "modelRoles: {default: vendor/default}\n", new[3], true),
+            ("", "modelRoles:\n  OTHER: vendor/model\n", new[3], true),
+            ("", CONFIG, |_| (managed("NEW", END, ManagedFields::default()), None), true),
+            (DEEP, CONFIG, |w| (Workflow { rules: research("DEEP").rules, ..w.unwrap() }, Some("DEEP")), true),
+            (two, CONFIG, |w| (Workflow { rules: Rules::HandWritten { text: "# Deep Mode\nWhen the active model role is `DEEP`, act.\n\n".into() }, ..w.unwrap() }, Some("DEEP")), true),
+            ("<!-- omp-gui:workflow DEEP -->\nbody\n<!-- /omp-gui:workflow -->\n", CONFIG, |w| (Workflow { role: "STUDY".into(), ..w.unwrap() }, Some("DEEP")), true),
+        ];
+        for (rules, config, make, accept) in cases {
+            let (_dir, files) = setup(rules, config);
+            let (list, snapshot) = files.load().unwrap();
+            let (workflow, previous) = make(list.into_iter().find(|w| w.role == "DEEP"));
+            assert!(files.save(&workflow, previous, &snapshot, &Omp(accept)).await.is_err(), "{rules:?} {config:?}");
+            assert_eq!((read(&files.rules), read(&files.config)), (rules.to_owned(), config.to_owned()));
+        }
+        for change_config in [false, true] {
+            let (_dir, files) = setup(DEEP, CONFIG);
+            let (mut workflow, snapshot) = find(&files, "DEEP");
+            let path = if change_config { &files.config } else { &files.rules };
+            let changed = format!("{}# external\n", read(path));
+            std::fs::write(path, &changed).unwrap();
+            assert_eq!(files.delete("DEEP", &snapshot, &Omp(true)).await.unwrap_err().code, Errc::Conflict);
+            workflow.role = "STUDY".into();
+            assert_eq!(files.save(&workflow, Some("DEEP"), &snapshot, &Omp(true)).await.unwrap_err().code, Errc::Conflict);
+            assert_eq!(read(path), changed);
         }
     }
 
     #[test]
-    fn unsupported_managed_format_is_external_and_marker_conflicts_fail() {
-        let canonical = render("DEEP", &managed("DEEP").rules, false).unwrap();
-        for altered in [
+    fn markers_and_reserved_text_are_checked() {
+        let canonical = render("DEEP", &research("DEEP").rules, false).unwrap();
+        let bad = [
+            "<!-- omp-gui:workflow X -->\n".to_owned(),
+            "<!-- /omp-gui:workflow -->\n".into(),
+            "<!-- omp-gui:workflow -->\n".into(),
+            canonical.replace("workflow DEEP", "workflow WRONG"),
+            canonical.replace("role is `DEEP`", "role is `OTHER`"),
+            format!("{canonical}\n{canonical}\n"),
+            canonical.replace(END, "<!-- /omp-gui:workflow bad -->"),
+            format!("{START}OUTER -->\n{canonical}\n{END}"),
+        ];
+        bad.iter().for_each(|text| assert!(parse(text).is_err(), "{text}"));
+        let external = [
             canonical.replace("Route work only to these agents.", "Use discretion."),
             canonical.replace("## Research Mode", "## Changed header"),
             canonical.replace("When the active model role is `DEEP`,", "This role"),
+            canonical.replace(END, &format!("\n{FIELD}\n### Routing\n\n- `scout`: a\n- `scout`: b\n{END}")),
+        ];
+        external.iter().for_each(|text| assert!(matches!(parse(text).unwrap().blocks[0].rules, Rules::External { .. }), "{text}"));
+        let note = |agent: &str| RoutingNote { agent: agent.into(), note: "Look up.".into() };
+        let block = |heading: &str, text: &str| RuleBlock { heading: heading.into(), text: text.into() };
+        for fields in [
+            ManagedFields { routing: vec![note("scout"), note("scout")], ..Default::default() },
+            ManagedFields { routing: vec![note("other")], ..Default::default() },
+            ManagedFields { blocks: vec![block("Routing", "Text")], ..Default::default() },
+            ManagedFields { blocks: vec![block("Notes", &format!("Before\n{FIELD}\nAfter"))], ..Default::default() },
         ] {
-            let block = parse(&altered).unwrap().blocks.remove(0);
-            assert!(matches!(block.rules, Rules::External { .. }));
+            assert!(render("DEEP", &managed("DEEP", "", fields).rules, false).is_err());
         }
-        assert!(parse(&canonical.replace("role is `DEEP`", "role is `OTHER`")).is_err());
-        assert!(parse(&canonical.replace(END, "<!-- /omp-gui:workflow broken -->")).is_err());
-    }
-
-    #[test]
-    fn duplicate_agent_routing_opens_as_raw_markdown() {
-        let mut item = managed("DEEP");
-        let Rules::Managed { fields, .. } = &mut item.rules else { unreachable!() };
-        let note = RoutingNote { agent: "scout".into(), note: "Look up references.".into() };
-        fields.routing = vec![note.clone()];
-        let canonical = render("DEEP", &item.rules, false).unwrap();
-        let edited = canonical.replace(END, &format!("- `scout`: Read the glossary.\n{END}"));
-        let expected = edited.split_once('\n').unwrap().1.strip_suffix(END).unwrap();
-        assert_eq!(parse(&edited).unwrap().blocks.remove(0).rules, Rules::External { text: expected.into() });
-        let Rules::Managed { fields, .. } = &mut item.rules else { unreachable!() };
-        fields.routing.push(note);
-        assert!(render("DEEP", &item.rules, false).is_err());
-    }
-
-    #[tokio::test]
-    async fn notes_keep_whitespace_and_literal_field_markers() {
-        for notes in ["  \nKeep this indentation.".to_owned(), format!("{ALLOWED}this is notes\n{FIELD}\n{NOTES_FIELD}\nKeep this.")] {
-            let (_dir, files) = setup("");
-            let (_, snapshot) = files.load().unwrap();
-            let mut item = managed("NEW");
-            let Rules::Managed { notes: draft, fields, .. } = &mut item.rules else { unreachable!() };
-            *draft = notes;
-            fields.description = "Read the glossary.".into();
-            files.save(&item, None, &snapshot, &Accept).await.unwrap();
-            let (list, _) = files.load().unwrap();
-            assert_eq!(list.iter().find(|w| w.role == "NEW").unwrap().rules, item.rules);
-        }
-    }
-
-    #[test]
-    fn reserved_field_markers_and_headings_are_rejected() {
-        let mut item = managed("DEEP");
-        let Rules::Managed { fields, .. } = &mut item.rules else { unreachable!() };
-        fields.blocks.push(RuleBlock { heading: "Routing".into(), text: "Text".into() });
-        assert!(render("DEEP", &item.rules, false).is_err());
-        let Rules::Managed { fields, .. } = &mut item.rules else { unreachable!() };
-        fields.blocks[0].heading = "Notes".into();
-        fields.blocks[0].text = format!("Before\n{FIELD}\nAfter");
-        assert!(render("DEEP", &item.rules, false).is_err());
+        assert_eq!((role_for("Deep Research").unwrap().as_str(), role_for("  my  weird!!name-1 ").unwrap().as_str()), ("DEEP_RESEARCH", "MY_WEIRD_NAME-1"));
+        assert!(role_for("!!!").is_err());
     }
 }

@@ -1,11 +1,10 @@
-//! Typed agent tools: a [`Tool`] is registered in a [`ToolSet`], served as host tools or over MCP.
+//! Agent tools: one [`ToolSpec`] value per tool, served as host tools or over MCP.
 
-use crate::harness::{HostToolSpec, HostTools};
-use async_trait::async_trait;
 use bytes::Bytes;
+use futures::future::{BoxFuture, FutureExt};
+use loa_util::error::{Errc, Error, Result, fail};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// One block of a tool result; image `data` is raw bytes, not base64.
@@ -37,94 +36,69 @@ impl ToolOutput {
     }
 }
 
-/// MCP-style hints about what a tool does.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ToolAnnotations {
-    pub title: Option<String>,
-    pub read_only: bool,
-    pub destructive: bool,
-}
-
 /// Who is calling.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallCtx {
     pub session_id: String,
 }
 
-/// A tool with typed arguments; its JSON Schema comes from `Args`.
-#[async_trait]
-pub trait Tool: Send + Sync + 'static {
-    type Args: DeserializeOwned + schemars::JsonSchema + Send;
-    const NAME: &'static str;
-    fn description(&self) -> &str;
-    fn annotations(&self) -> ToolAnnotations { ToolAnnotations::default() }
-    async fn run(&self, ctx: &CallCtx, args: Self::Args) -> Result<ToolOutput, String>;
+/// Runs a tool on JSON arguments.
+pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;
+
+/// A tool: what the model sees (`name`, `description`, JSON Schema `input_schema`, hints) plus `run`.
+#[derive(Clone)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Json,
+    pub read_only: bool,
+    pub destructive: bool,
+    pub run: ToolRun,
 }
 
-/// Object-safe form of [`Tool`], taking JSON arguments.
-#[async_trait]
-pub trait DynTool: Send + Sync {
-    fn spec(&self) -> HostToolSpec;
-    fn annotations(&self) -> ToolAnnotations;
-    async fn call(&self, ctx: &CallCtx, args: Json) -> Result<ToolOutput, String>;
-}
-
-#[async_trait]
-impl<T: Tool> DynTool for T {
-    fn spec(&self) -> HostToolSpec {
-        let schema = serde_json::to_string(&schemars::schema_for!(T::Args)).unwrap_or_else(|_| "{}".into());
-        HostToolSpec { name: T::NAME.into(), description: self.description().into(), input_schema: schema }
-    }
-
-    fn annotations(&self) -> ToolAnnotations { Tool::annotations(self) }
-
-    async fn call(&self, ctx: &CallCtx, args: Json) -> Result<ToolOutput, String> {
-        let args = serde_json::from_value(args).map_err(|e| format!("invalid arguments for `{}`: {e}", T::NAME))?;
-        self.run(ctx, args).await
+impl std::fmt::Debug for ToolSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolSpec").field("name", &self.name).finish_non_exhaustive()
     }
 }
 
-/// Tools by name.
-#[derive(Clone, Default)]
-pub struct ToolSet {
-    tools: BTreeMap<String, Arc<dyn DynTool>>,
+impl ToolSpec {
+    /// Schema from `A`; JSON arguments parse into `A`, failures are `Errc::InvalidArgument`.
+    pub fn typed<A, F, Fut>(name: impl Into<String>, description: impl Into<String>, run: F) -> Self
+    where
+        A: DeserializeOwned + schemars::JsonSchema + Send + 'static,
+        F: Fn(CallCtx, A) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ToolOutput>> + Send + 'static,
+    {
+        let name = name.into();
+        let tool = name.clone();
+        let parse_and_run: ToolRun = Arc::new(move |ctx: CallCtx, args: Json| -> BoxFuture<'static, Result<ToolOutput>> {
+            match serde_json::from_value::<A>(args) {
+                Ok(args) => run(ctx, args).boxed(),
+                Err(e) => {
+                    let err = Error::new(Errc::InvalidArgument, format!("invalid arguments for `{tool}`: {e}"));
+                    futures::future::ready(Err(err)).boxed()
+                }
+            }
+        });
+        let input_schema = schemars::schema_for!(A).to_value();
+        Self { name, description: description.into(), input_schema, read_only: false, destructive: false, run: parse_and_run }
+    }
+
+    pub fn read_only(self) -> Self { Self { read_only: true, ..self } }
+
+    pub fn destructive(self) -> Self { Self { destructive: true, ..self } }
 }
 
-impl ToolSet {
-    pub fn new() -> Self { Self::default() }
-
-    /// Adds `tool`, replacing one with the same name.
-    pub fn register<T: Tool>(&mut self, tool: T) -> &mut Self {
-        self.add(Arc::new(tool))
-    }
-
-    /// Adds a tool whose name and schema are only known at runtime.
-    pub fn add(&mut self, tool: Arc<dyn DynTool>) -> &mut Self {
-        self.tools.insert(tool.spec().name, tool);
-        self
-    }
-
-    pub fn get(&self, name: &str) -> Option<&Arc<dyn DynTool>> { self.tools.get(name) }
-
-    pub fn specs(&self) -> Vec<HostToolSpec> { self.tools.values().map(|t| t.spec()).collect() }
-
-    pub async fn call(&self, ctx: &CallCtx, name: &str, args: Json) -> Result<ToolOutput, String> {
-        self.get(name).ok_or_else(|| format!("unknown tool `{name}`"))?.call(ctx, args).await
-    }
-}
-
-#[async_trait]
-impl HostTools for ToolSet {
-    async fn call(&self, session_id: &str, tool: &str, args: &str) -> Result<String, String> {
-        self.call_content(session_id, tool, args).await.map(|blocks| ToolOutput { blocks, is_error: false }.joined_text())
-    }
-
-    async fn call_content(&self, session_id: &str, tool: &str, args: &str) -> Result<Vec<OutputBlock>, String> {
-        // Blank args mean "no arguments": an empty object, so all-optional argument structs still parse.
-        let args = if args.trim().is_empty() { Json::Object(Default::default()) } else { serde_json::from_str(args).map_err(|e| e.to_string())? };
-        let out = ToolSet::call(self, &CallCtx { session_id: session_id.into() }, tool, args).await?;
-        if out.is_error { Err(out.joined_text()) } else { Ok(out.blocks) }
-    }
+/// Runs tool `name` from `tools`; unknown names are `Errc::NotFound`, null or blank `args` mean `{}`.
+pub async fn call(tools: &[ToolSpec], ctx: CallCtx, name: &str, args: Json) -> Result<ToolOutput> {
+    let Some(tool) = tools.iter().find(|t| t.name == name) else { return fail(Errc::NotFound, format!("unknown tool `{name}`")) };
+    let args = match args {
+        Json::Null => Json::Object(Default::default()),
+        Json::String(s) if s.trim().is_empty() => Json::Object(Default::default()),
+        args => args,
+    };
+    (tool.run)(ctx, args).await
 }
 
 #[cfg(test)]
@@ -136,36 +110,27 @@ mod tests {
         word: String,
     }
 
-    struct Shout;
-
-    #[async_trait]
-    impl Tool for Shout {
-        type Args = Args;
-        const NAME: &'static str = "shout";
-        fn description(&self) -> &str { "uppercases" }
-        async fn run(&self, ctx: &CallCtx, args: Args) -> Result<ToolOutput, String> {
-            match args.word.as_str() {
-                "" => Ok(ToolOutput::error("empty")),
-                w => Ok(ToolOutput::text(format!("{}:{}", ctx.session_id, w.to_uppercase()))),
-            }
-        }
-    }
-
     #[tokio::test]
-    async fn tool_set_serves_specs_and_host_tool_calls() {
-        let mut set = ToolSet::new();
-        set.register(Shout);
-        let spec = &set.specs()[0];
-        assert_eq!((spec.name.as_str(), spec.description.as_str()), ("shout", "uppercases"));
-        assert!(spec.input_schema.contains("\"word\""), "{}", spec.input_schema);
+    async fn typed_tools_expose_schemas_and_dispatch_calls() {
+        let shout = ToolSpec::typed("shout", "uppercases", |ctx: CallCtx, args: Args| async move {
+            Ok(match args.word.as_str() {
+                "" => ToolOutput::error("empty"),
+                w => ToolOutput::text(format!("{}:{}", ctx.session_id, w.to_uppercase())),
+            })
+        })
+        .read_only();
+        assert_eq!((shout.read_only, shout.destructive), (true, false));
+        assert!(shout.input_schema["properties"]["word"].is_object(), "{}", shout.input_schema);
+        let tools = [shout];
+        let missing = "invalid arguments for `shout`: missing field `word`";
         for (tool, args, want) in [
-            ("shout", r#"{"word":"hi"}"#, Ok("s:HI")),
-            ("shout", r#"{"word":""}"#, Err("empty")),
-            ("shout", "{}", Err("invalid arguments for `shout`: missing field `word`")),
-            ("shout", " ", Err("invalid arguments for `shout`: missing field `word`")),
-            ("nope", "{}", Err("unknown tool `nope`")),
+            ("shout", serde_json::json!({"word": "hi"}), Ok(ToolOutput::text("s:HI"))),
+            ("shout", serde_json::json!({"word": ""}), Ok(ToolOutput::error("empty"))),
+            ("shout", Json::Null, Err(Error::new(Errc::InvalidArgument, missing))),
+            ("shout", Json::String(" ".into()), Err(Error::new(Errc::InvalidArgument, missing))),
+            ("nope", Json::Null, Err(Error::new(Errc::NotFound, "unknown tool `nope`"))),
         ] {
-            assert_eq!(HostTools::call(&set, "s", tool, args).await.as_deref(), want.map_err(String::from).as_deref());
+            assert_eq!(call(&tools, CallCtx { session_id: "s".into() }, tool, args).await, want);
         }
     }
 }

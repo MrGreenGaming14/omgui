@@ -1,55 +1,43 @@
-//! Driving a harness CLI login without a terminal.
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
-use loa_contracts::harness::{LoginControl, LoginStrategy, LoginUpdate};
-use std::sync::Arc;
-use super::process::{CommandSpec, ProcessReader, ProcessRunner, RunningProcess};
+//! Driving a harness CLI login without a terminal: URLs, prompts and progress go to the sign-in screen, typed
+//! input to the CLI's stdin.
 
-/// Starts a CLI login when its strategy is run.
-pub struct CliLoginCommand {
-    pub runner: Arc<dyn ProcessRunner>,
+use super::process;
+use loa_contracts::harness::{CommandSpec, LoginControl, LoginStrategy, LoginUpdate};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
+
+/// A CLI login, started when run.
+pub struct CliLogin {
     pub command: CommandSpec,
 }
 
 #[async_trait::async_trait]
-impl LoginStrategy for CliLoginCommand {
-    async fn run(self: Box<Self>, controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
-        match self.runner.spawn(&self.command).await {
-            Ok(process) => Box::new(CliLogin { process }).run(controls, updates).await,
-            Err(err) => { let _ = updates.send(LoginUpdate::Failed(err.to_string())).await; }
-        }
-    }
-}
-
-/// A started CLI login process.
-pub struct CliLogin { pub process: Box<dyn RunningProcess> }
-
-#[async_trait::async_trait]
 impl LoginStrategy for CliLogin {
-    async fn run(mut self: Box<Self>, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
-        let mut stdin = self.process.take_stdin();
+    async fn run(self: Box<Self>, mut controls: mpsc::Receiver<LoginControl>, updates: mpsc::Sender<LoginUpdate>) {
+        let mut child = match process::spawn(&self.command) {
+            Ok(child) => child,
+            Err(err) => return drop(updates.send(LoginUpdate::Failed(err.to_string())).await),
+        };
+        let mut stdin = child.stdin.take();
         let (text_tx, mut text_rx) = unbounded_channel::<String>();
-        for reader in [self.process.take_stdout(), self.process.take_stderr()].into_iter().flatten() {
-            tokio::spawn(pump(reader, text_tx.clone()));
+        if let Some(out) = child.stdout.take() {
+            tokio::spawn(pump(out, text_tx.clone()));
+        }
+        if let Some(err) = child.stderr.take() {
+            tokio::spawn(pump(err, text_tx.clone()));
         }
         drop(text_tx);
-        let mut lines = LineSplitter::default();
-        let mut url_sent = false;
-        let mut controls_open = true;
-        let mut last = None;
+        let (mut lines, mut url_sent, mut controls_open, mut last) = (LineSplitter::default(), false, true, None);
         loop {
             tokio::select! {
-                chunk = text_rx.recv() => match chunk {
-                    Some(chunk) => for line in lines.push(&chunk) {
+                chunk = text_rx.recv() => {
+                    let done = chunk.is_none();
+                    let batch = match chunk { Some(chunk) => lines.push(&chunk), None => lines.finish() };
+                    for line in batch {
                         if !publish(&updates, line, &mut url_sent, &mut last).await { return; }
-                    },
-                    None => {
-                        for line in lines.finish() {
-                            if !publish(&updates, line, &mut url_sent, &mut last).await { return; }
-                        }
-                        break;
                     }
-                },
+                    if done { break; }
+                }
                 control = controls.recv(), if controls_open => match control {
                     Some(LoginControl::SubmitInput(text)) => {
                         if let Some(pipe) = stdin.as_mut() {
@@ -58,19 +46,18 @@ impl LoginStrategy for CliLogin {
                         }
                     }
                     Some(LoginControl::Cancel) => {
-                        let update = match self.process.kill().await {
+                        let update = match child.kill().await {
                             Ok(()) => LoginUpdate::Cancelled,
                             Err(err) => LoginUpdate::Failed(err.to_string()),
                         };
-                        let _ = updates.send(update).await;
-                        return;
+                        return drop(updates.send(update).await);
                     }
                     None => controls_open = false,
                 }
             }
         }
         drop(stdin);
-        let update = match self.process.wait().await {
+        let update = match child.wait().await.map(|status| status.code()) {
             Ok(Some(0)) => LoginUpdate::Succeeded { account: None },
             Ok(Some(code)) => LoginUpdate::Failed(match last {
                 Some(line) => format!("login exited with code {code}: {line}"),
@@ -90,23 +77,21 @@ async fn publish(updates: &mpsc::Sender<LoginUpdate>, line: Line, url_sent: &mut
                 *url_sent = true;
                 LoginUpdate::Url { url: url.to_owned(), launch_url: None, instructions: None }
             }
-            _ => { *last = Some(text.clone()); LoginUpdate::Progress(text) }
+            _ => {
+                *last = Some(text.clone());
+                LoginUpdate::Progress(text)
+            }
         },
         Line::Prompt(message) => LoginUpdate::Prompt { message, placeholder: None },
     };
     updates.send(update).await.is_ok()
 }
 
-async fn pump(mut reader: ProcessReader, out: UnboundedSender<String>) {
+async fn pump(mut reader: impl AsyncRead + Unpin, out: UnboundedSender<String>) {
     let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if out.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
-                    break;
-                }
-            }
+    while let Ok(n @ 1..) = reader.read(&mut buf).await {
+        if out.send(String::from_utf8_lossy(&buf[..n]).into_owned()).is_err() {
+            break;
         }
     }
 }
@@ -115,9 +100,7 @@ async fn pump(mut reader: ProcessReader, out: UnboundedSender<String>) {
 fn first_url(text: &str) -> Option<&str> {
     let start = text.find("https://").or_else(|| text.find("http://"))?;
     let rest = &text[start..];
-    let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']')).unwrap_or(rest.len());
     Some(rest[..end].trim_end_matches(['.', ',', ';']))
 }
 
@@ -127,8 +110,7 @@ enum Line {
     Prompt(String),
 }
 
-/// Splits output into lines, dropping terminal escape sequences, and reports
-/// an unterminated last line that ends like a question as a prompt.
+/// Splits output into lines without terminal escapes; an unterminated last line ending like a question is a prompt.
 #[derive(Default)]
 struct LineSplitter {
     partial: String,
@@ -139,8 +121,8 @@ impl LineSplitter {
         self.partial.push_str(chunk);
         let mut out = Vec::new();
         while let Some(end) = self.partial.find('\n') {
-            let line: String = self.partial.drain(..=end).collect();
-            let line = clean(&line);
+            let line = clean(&self.partial[..=end]);
+            self.partial.drain(..=end);
             if !line.is_empty() {
                 out.push(Line::Text(line));
             }
@@ -159,36 +141,31 @@ impl LineSplitter {
     }
 }
 
-/// Removes ANSI escape sequences and carriage returns, then trims.
+/// Removes ANSI escape sequences, carriage returns and control characters, then trims.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' => match chars.peek() {
+            '\u{1b}' => match chars.next() {
                 Some('[') => {
-                    chars.next();
                     for c in chars.by_ref() {
                         if c.is_ascii_alphabetic() || c == '~' {
                             break;
                         }
                     }
                 }
+                // Operating system command: ends at BEL or ESC \.
                 Some(']') => {
-                    // Operating system command: ends at BEL or ESC \.
                     while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.peek() == Some(&'\\')) {
-                            chars.next_if_eq(&'\\');
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
                 }
-                _ => {
-                    chars.next();
-                }
+                _ => {}
             },
-            '\r' => {}
-            c if c.is_control() && c != '\t' && c != '\n' => {}
+            c if c.is_control() && c != '\t' => {}
             c => out.push(c),
         }
     }
@@ -198,8 +175,7 @@ fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_support::process::testutil::fake_program;
-    use crate::account_support::process::{CommandSpec, ProcessRunner, TokioProcessRunner};
+    use crate::account_support::fake_program;
 
     #[test]
     fn splits_lines_strips_escapes_and_spots_prompts() {
@@ -209,35 +185,34 @@ mod tests {
         assert_eq!(first_url("Opening https://auth.example/x?y=1."), Some("https://auth.example/x?y=1"));
     }
 
-    #[tokio::test]
-    async fn relays_url_prompt_and_input() {
+    async fn login(script: &str, inputs: Vec<LoginControl>) -> Vec<LoginUpdate> {
         let dir = tempfile::tempdir().unwrap();
-        let program = fake_program(dir.path(), "claude", "echo 'Visit https://claude.example/oauth?code=abc to sign in'\nprintf 'Paste code here: '\nread code\necho \"Logged in with $code\"\nexit 0");
-        let process = TokioProcessRunner.spawn(&CommandSpec::new(&program, ["auth", "login"])).await.unwrap();
+        let program = fake_program(dir.path(), "cli", script);
         let (control_tx, control_rx) = mpsc::channel(16);
         let (update_tx, mut update_rx) = mpsc::channel(16);
-        let run = tokio::spawn(Box::new(CliLogin { process }).run(control_rx, update_tx));
-        assert_eq!(update_rx.recv().await, Some(LoginUpdate::Url { url: "https://claude.example/oauth?code=abc".into(), launch_url: None, instructions: None }));
-        assert_eq!(update_rx.recv().await, Some(LoginUpdate::Prompt { message: "Paste code here:".into(), placeholder: None }));
-        control_tx.send(LoginControl::SubmitInput("XYZ".into())).await.unwrap();
-        assert_eq!(update_rx.recv().await, Some(LoginUpdate::Progress("Logged in with XYZ".into())));
-        assert_eq!(update_rx.recv().await, Some(LoginUpdate::Succeeded { account: None }));
+        let run = tokio::spawn(Box::new(CliLogin { command: CommandSpec::new(&program, ["login"]) }).run(control_rx, update_tx));
+        let mut seen = Vec::new();
+        let mut inputs = inputs.into_iter();
+        while let Some(update) = update_rx.recv().await {
+            if matches!(update, LoginUpdate::Prompt { .. }) && let Some(input) = inputs.next() {
+                control_tx.send(input).await.unwrap();
+            }
+            seen.push(update);
+        }
         run.await.unwrap();
+        seen
     }
 
     #[tokio::test]
-    async fn cancel_kills_the_login_command() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = fake_program(dir.path(), "codex", "printf 'Code: '\nread code\nexit 0");
-        let process = TokioProcessRunner.spawn(&CommandSpec::new(&program, ["login"])).await.unwrap();
-        let (control_tx, control_rx) = mpsc::channel(16);
-        let (update_tx, mut update_rx) = mpsc::channel(16);
-        let run = tokio::spawn(Box::new(CliLogin { process }).run(control_rx, update_tx));
-        assert!(matches!(update_rx.recv().await, Some(LoginUpdate::Prompt { .. })));
-        control_tx.send(LoginControl::Cancel).await.unwrap();
-        assert_eq!(update_rx.recv().await, Some(LoginUpdate::Cancelled));
-        run.await.unwrap();
+    async fn relays_url_prompt_input_and_cancel() {
+        let script = "echo 'Visit https://claude.example/oauth?code=abc to sign in'\nprintf 'Paste code here: '\nread code\necho \"Logged in with $code\"";
+        assert_eq!(login(script, vec![LoginControl::SubmitInput("XYZ".into())]).await, [
+            LoginUpdate::Url { url: "https://claude.example/oauth?code=abc".into(), launch_url: None, instructions: None },
+            LoginUpdate::Prompt { message: "Paste code here:".into(), placeholder: None },
+            LoginUpdate::Progress("Logged in with XYZ".into()),
+            LoginUpdate::Succeeded { account: None },
+        ]);
+        let cancelled = login("printf 'Code: '\nread code", vec![LoginControl::Cancel]).await;
+        assert_eq!(cancelled.last(), Some(&LoginUpdate::Cancelled));
     }
 }
-
-

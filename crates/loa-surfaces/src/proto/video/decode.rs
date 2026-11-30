@@ -1,9 +1,9 @@
-//! Rebuilding a surface picture from its frames: stills and in-process H.264
-//! (one picture per access unit). HEVC is left to viewers that decode it.
+//! Rebuilding a surface picture from its frames: stills and in-process H.264 (one picture per access unit).
+//! HEVC is left to viewers that decode it.
 
 use super::video_error;
 use crate::pixels::{self, RgbaImage};
-use crate::proto::Result;
+use loa_util::error::Result;
 use loa_contracts::surface::{Encoding, Frame, Rect};
 
 /// Stateful H.264 decoder: references persist until [`reset`](Self::reset).
@@ -11,12 +11,8 @@ use loa_contracts::surface::{Encoding, Frame, Rect};
 pub struct VideoDecoder(rusty_h264::Decoder);
 
 impl VideoDecoder {
-    pub fn supports(&self, encoding: Encoding) -> bool {
-        encoding == Encoding::H264
-    }
-
-    /// Decodes one whole-picture access unit into `out` (tight RGBA of the
-    /// frame's size). `Ok(false)` when the unit carried no picture.
+    /// Decodes one whole-picture access unit into `out` (tight RGBA of the frame's size); `Ok(false)` when the
+    /// unit carried no picture.
     pub fn decode(&mut self, frame: &Frame, out: &mut [u8]) -> Result<bool> {
         let (w, h) = (frame.width as usize, frame.height as usize);
         if frame.region != (Rect { x: 0, y: 0, width: frame.width, height: frame.height }) || out.len() != w * h * 4 {

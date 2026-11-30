@@ -1,14 +1,13 @@
-//! What a grant covers and what a peer asks for. [`KINDS`] describes every
-//! resource kind once; scope checks and the token Datalog are generated from it.
+//! What a grant covers and what a peer asks for; [`KINDS`] describes each resource kind once.
 
-use crate::{Result, TrustError};
 use biscuit_auth::builder::{Term, int, string};
 use loa_core::{Dom, ElementKind, NodeId, attr};
+use loa_util::error::{Errc, Result, fail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 loa_util::str_enum! {
-    /// One permission; [`ResourceKind::actions`] says which a kind takes.
+    /// One permission; each resource kind takes some of them.
     pub Action {
         /// Read the session or watch the surface.
         View => "view",
@@ -59,15 +58,15 @@ pub enum Resource {
 }
 
 /// One kind of [`Resource`]: its name, the actions it takes and its Datalog.
-pub struct ResourceKind {
+pub(crate) struct ResourceKind {
     pub name: &'static str,
     pub actions: &'static [Action],
     /// Predicate of the right fact in the authority block: `right(values.., action)`.
     pub right: &'static str,
     /// The request facts a right covers; `#i` stands for the right's i-th value.
-    pub covers: &'static str,
+    covers: &'static str,
     /// The resource from its right's values; `None` when they don't fit.
-    build: fn(&[Term]) -> Option<Resource>,
+    pub build: fn(&[Term]) -> Option<Resource>,
 }
 
 const SESSION: &[Action] = &[Action::View, Action::Suggest, Action::Drive, Action::Fork];
@@ -75,10 +74,9 @@ const SESSION: &[Action] = &[Action::View, Action::Suggest, Action::Drive, Actio
 /// The one value sandbox facts carry: the issuing node's sandbox.
 pub(crate) const SANDBOX: &str = "node";
 
-/// Every resource kind, in [`Resource`] variant order. The fact names are the
-/// token format: existing grants verify only while they stay the same.
+/// Every resource kind, in [`Resource`] variant order. The fact names are the token format: never change them.
 #[rustfmt::skip]
-pub static KINDS: [ResourceKind; 8] = [
+pub(crate) static KINDS: [ResourceKind; 8] = [
     ResourceKind { name: "session", actions: SESSION, right: "session_right", covers: "session(#0)",
         build: |v| Some(Resource::Session { id: text(v, 0)? }) },
     ResourceKind { name: "prompt", actions: SESSION, right: "prompt_right", covers: "session(#0), turn(#1)",
@@ -110,8 +108,6 @@ impl ResourceKind {
     pub(crate) fn covers_with(&self, value: impl Fn(usize) -> String) -> String {
         (0..self.arity()).fold(self.covers.to_owned(), |body, i| body.replace(&format!("#{i}"), &value(i)))
     }
-
-    pub(crate) fn build(&self, values: &[Term]) -> Option<Resource> { (self.build)(values) }
 }
 
 impl Resource {
@@ -130,7 +126,7 @@ impl Resource {
         }
     }
 
-    pub fn kind(&self) -> &'static ResourceKind { self.parts().0 }
+    pub(crate) fn kind(&self) -> &'static ResourceKind { self.parts().0 }
 }
 
 /// A resource and the actions granted on it, implied actions included.
@@ -158,21 +154,22 @@ impl Scope {
     pub(crate) fn validate(&self) -> Result<()> {
         let kind = self.resource.kind();
         if self.actions.is_empty() {
-            return Err(TrustError::NoActions);
+            return fail(Errc::InvalidArgument, "a scope needs at least one action");
         }
-        if let Some(&action) = self.actions.iter().find(|a| !kind.actions.contains(a)) {
-            return Err(TrustError::Action { resource: kind.name, action });
+        if let Some(action) = self.actions.iter().find(|a| !kind.actions.contains(a)) {
+            return fail(Errc::InvalidArgument, format!("{} grants don't support `{action}`", kind.name));
         }
         match &self.resource {
-            Resource::Prompt { turn, .. } if i64::try_from(turn.0).is_err() => Err(TrustError::NodeId(*turn)),
-            Resource::Folder { path } if !folder_ancestors(path).is_some_and(|a| a.last() == Some(path)) => Err(TrustError::FolderPath(path.clone())),
+            Resource::Prompt { turn, .. } if i64::try_from(turn.0).is_err() => fail(Errc::InvalidArgument, format!("node id {turn} doesn't fit a grant")),
+            Resource::Folder { path } if !folder_ancestors(path).is_some_and(|a| a.last() == Some(path)) => {
+                fail(Errc::InvalidArgument, format!("a folder grant needs a normalized absolute path, got {path:?}"))
+            }
             _ => Ok(()),
         }
     }
 }
 
-/// Every folder from the root down to `path` (`/`, `/a`, `/a/b`); `None` when
-/// `path` isn't absolute or has `.`/`..`.
+/// Every folder from the root down to `path` (`/`, `/a`, `/a/b`); `None` unless absolute without `.`/`..`.
 pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     use std::path::{Component, Path, PathBuf};
     let path = Path::new(path);
@@ -192,8 +189,7 @@ pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     path.is_absolute().then_some(out)
 }
 
-/// The facts about a session grant checks need, read by the owner from its
-/// own DOM so a peer can't forge them.
+/// The facts session grant checks need, read by the owner from its own DOM so a peer can't forge them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionFacts {
     pub id: String,

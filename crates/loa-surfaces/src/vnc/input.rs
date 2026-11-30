@@ -1,7 +1,7 @@
 //! Surface input to RFB PointerEvent and KeyEvent messages.
 
 use crate::vnc::keysym::{self, ALT_L, CONTROL_L, SHIFT_L, SUPER_L};
-use crate::vnc::RfbError;
+use loa_util::error::{Errc, Error, Result, fail};
 use crate::vnc::proto::Msg;
 use loa_contracts::surface::{Input, Modifiers, MouseButton};
 
@@ -35,7 +35,7 @@ impl InputState {
     /// Appends the messages for `input` to `buf`. `width` and `height` are the
     /// framebuffer size, `scroll_step` the pixels per wheel click. On error
     /// `buf` may hold a partial encoding and must not be sent.
-    pub fn encode(&mut self, input: &Input, width: u32, height: u32, scroll_step: f32, buf: &mut Vec<u8>) -> Result<(), RfbError> {
+    pub fn encode(&mut self, input: &Input, width: u32, height: u32, scroll_step: f32, buf: &mut Vec<u8>) -> Result<()> {
         // Modifiers the event asks for that are not held are pressed around it, released in reverse.
         let wanted = match input {
             Input::MouseButton { modifiers, .. } | Input::Scroll { modifiers, .. } => Some(modifiers),
@@ -54,7 +54,7 @@ impl InputState {
                     MouseButton::Middle => 1 << 1,
                     MouseButton::Right => 1 << 2,
                     MouseButton::Back => 1 << 7,
-                    MouseButton::Forward => return Err(RfbError::ForwardButton),
+                    MouseButton::Forward => return fail(Errc::Unsupported, "RFB pointer events have no forward button"),
                 };
                 if *pressed { self.buttons |= bit } else { self.buttons &= !bit }
                 self.pointer(buf, *x, *y, width, height);
@@ -67,7 +67,8 @@ impl InputState {
                 self.wheel(buf, clicks_x, WHEEL_RIGHT, WHEEL_LEFT);
             }
             Input::Key { key, code, pressed, .. } => {
-                let sym = keysym::keysym(key, code).ok_or_else(|| RfbError::Key(key.clone()))?;
+                let no_key = || Error::new(Errc::Unsupported, format!("no X11 keysym for key {key:?}"));
+                let sym = keysym::keysym(key, code).ok_or_else(no_key)?;
                 let held = &mut self.held;
                 match key.as_str() {
                     "Shift" => held.shift = *pressed,
@@ -84,7 +85,7 @@ impl InputState {
                     if c == '\r' && chars.peek() == Some(&'\n') {
                         continue;
                     }
-                    let sym = keysym::char_keysym(c).ok_or_else(|| RfbError::Key(c.to_string()))?;
+                    let sym = keysym::char_keysym(c).ok_or_else(|| Error::new(Errc::Unsupported, format!("no X11 keysym for key {c:?}")))?;
                     Msg::Key { down: true, keysym: sym }.write(buf);
                     Msg::Key { down: false, keysym: sym }.write(buf);
                 }
@@ -204,8 +205,7 @@ mod tests {
         }
         let dead = Input::Key { key: "Dead".into(), code: "Quote".into(), pressed: true, modifiers: none };
         for input in [dead, Input::Text { text: "\u{7}".into() }, button(MouseButton::Forward, true, none)] {
-            let error = state.encode(&input, 10, 10, 40.0, &mut Vec::new()).unwrap_err();
-            assert!(matches!(error, RfbError::Key(_) | RfbError::ForwardButton), "{error}");
+            assert_eq!(state.encode(&input, 10, 10, 40.0, &mut Vec::new()).unwrap_err().code, Errc::Unsupported);
         }
     }
 }

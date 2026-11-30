@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use loa_ui_settings::agents::Local;
+use crate::settings::agents::Local;
 
 use super::tests::{fill, omp_app, open, save_new};
 use super::*;

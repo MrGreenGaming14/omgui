@@ -2,7 +2,7 @@
 //! software H.264 encoder and [`LiveEncoder`].
 
 use super::{ffmpeg, video_error};
-use crate::proto::Result;
+use loa_util::error::Result;
 use bytes::Bytes;
 use loa_contracts::surface::{Encoding, Frame, Rect};
 use rusty_h264::{Encoder, EncoderConfig, YuvPlanes};

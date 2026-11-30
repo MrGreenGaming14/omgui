@@ -9,7 +9,7 @@ use prost::encoding::encoded_len_varint;
 use std::collections::VecDeque;
 
 use crate::proto::wire::{Datagram, DatagramKind, Fragment, FrameHeader, is_video};
-use crate::proto::{ProtoError, Result};
+use loa_util::error::{Errc, Error, Result, fail};
 
 /// Most fragments one frame may have, about 75 MiB at a 1200 byte limit.
 pub const MAX_FRAGMENTS: u32 = 65_536;
@@ -32,14 +32,12 @@ pub fn fragment(frame: &Frame, max_datagram: usize, mut emit: impl FnMut(Bytes) 
     };
     let (first_room, rest_room) = (room(Some(&header)), room(None));
     if first_room == 0 || rest_room == 0 {
-        return Err(ProtoError::DatagramTooSmall(max_datagram));
+        return fail(Errc::Unsupported, format!("a {max_datagram} byte datagram limit leaves no room for frame data"));
     }
     let len = frame.data.len();
     let count = if len <= first_room { 1 } else { 1 + (len - first_room).div_ceil(rest_room) };
-    let count = u32::try_from(count)
-        .ok()
-        .filter(|&c| c <= MAX_FRAGMENTS)
-        .ok_or(ProtoError::FrameTooLarge { len, max_datagram })?;
+    let too_large = || Error::new(Errc::Unsupported, format!("a {len} byte frame needs more than {MAX_FRAGMENTS} fragments of {max_datagram} bytes"));
+    let count = u32::try_from(count).ok().filter(|&c| c <= MAX_FRAGMENTS).ok_or_else(too_large)?;
     let (mut header, mut start) = (Some(header), 0);
     for index in 0..count {
         let end = (start + if index == 0 { first_room } else { rest_room }).min(len);
@@ -189,7 +187,7 @@ mod tests {
         let mut r = Reassembler::new();
         let delivered: Vec<_> = parts.into_iter().filter_map(|d| r.push_datagram(d).frame).collect();
         assert_eq!(delivered, vec![original]);
-        assert!(matches!(fragment(&frame(1, Encoding::Png, true, 10), 20, |_| Ok(())), Err(ProtoError::DatagramTooSmall(20))));
+        assert_eq!(fragment(&frame(1, Encoding::Png, true, 10), 20, |_| Ok(())).unwrap_err().code, Errc::Unsupported);
         let bogus = datagram(9, 3, 2, None, Bytes::new()).encode_to_vec();
         for junk in [bogus.into(), Bytes::from_static(&[0xff, 0xff, 0xff])] {
             assert_eq!(r.push_datagram(junk), Pushed::default());

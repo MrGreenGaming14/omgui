@@ -8,11 +8,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use iced::widget::{column, container, row, rule, scrollable};
 use iced::{Alignment, Element, Fill, Task};
-use loa_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use loa_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use loa_ui_kit::widgets::{card, collapsible, icon_button, label, meter, section_header, text_button};
-use loa_view::shell::UsageMeter;
-use loa_view::theme::Icon;
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{card, collapsible, icon_button, label, meter, section_header, text_button};
+use crate::view::shell::UsageMeter;
+use crate::view::theme::Icon;
 use serde_json::Value;
 
 /// Where usage comes from and where saved resets are spent.

@@ -1,6 +1,7 @@
 //! Launcher for an Xvfb virtual display.
 
-use crate::browser::{BrowserError, Result};
+use crate::browser::display_error;
+use loa_util::error::Result;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,6 +10,8 @@ use tokio::process::{Child, Command};
 
 /// How long Xvfb may take to report its display number.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Directory holding the X server sockets (`X<n>`).
+const SOCKET_DIR: &str = "/tmp/.X11-unix";
 
 /// A running Xvfb server. Dropping it kills the server.
 pub struct VirtualDisplay {
@@ -18,10 +21,8 @@ pub struct VirtualDisplay {
 }
 
 impl VirtualDisplay {
-    /// Starts `xvfb` with one `width` x `height` 24 bit screen. Xvfb picks a
-    /// free display number and reports it on stdout (`-displayfd 1`) once it
-    /// accepts connections; its socket is `socket_dir/X<n>`.
-    pub async fn start(xvfb: &Path, socket_dir: &Path, width: u32, height: u32) -> Result<Self> {
+    /// Starts `xvfb` with one `width` x `height` 24 bit screen on a free display it reports once it accepts connections.
+    pub async fn start(xvfb: &Path, width: u32, height: u32) -> Result<Self> {
         let mut child = Command::new(xvfb)
             .args(["-displayfd", "1", "-screen", "0"])
             .arg(format!("{width}x{height}x24"))
@@ -31,9 +32,9 @@ impl VirtualDisplay {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| BrowserError::Display(format!("cannot run {}: {e}", xvfb.display())))?;
+            .map_err(|e| display_error(format!("cannot run {}: {e}", xvfb.display())))?;
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            return Err(BrowserError::Display("Xvfb pipes missing".into()));
+            return Err(display_error("Xvfb pipes missing"));
         };
 
         let mut line = String::new();
@@ -47,7 +48,7 @@ impl VirtualDisplay {
             let _ = child.wait().await;
             let mut log = String::new();
             let _ = stderr.read_to_string(&mut log).await;
-            return Err(BrowserError::Display(format!("Xvfb did not report a display: {}", log.trim())));
+            return Err(display_error(format!("Xvfb did not report a display: {}", log.trim())));
         };
         // Keep draining stderr so a chatty server never blocks on a full pipe.
         tokio::spawn(async move {
@@ -56,7 +57,7 @@ impl VirtualDisplay {
                 tracing::debug!(target: "xvfb", "{line}");
             }
         });
-        Ok(Self { child, number, socket: socket_dir.join(format!("X{number}")) })
+        Ok(Self { child, number, socket: Path::new(SOCKET_DIR).join(format!("X{number}")) })
     }
 
     /// Value for `DISPLAY`, e.g. `:99`.

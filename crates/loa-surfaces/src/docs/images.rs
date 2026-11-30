@@ -1,6 +1,6 @@
 //! Images: PNG, JPEG, GIF (first frame), WebP and BMP, one page at their pixel size.
 
-use crate::docs::{DocsError, Fonts, Format, PageSize, Paged, RenderOpts, Result, Rgba, Sniff};
+use crate::docs::{Fonts, Format, PageSize, Paged, RenderOpts, Result, Rgba, Sniff, invalid, page_at};
 
 /// A decoded image.
 struct ImageDoc {
@@ -9,10 +9,8 @@ struct ImageDoc {
 
 /// Decodes `bytes` as `format`. An animated GIF yields its first frame.
 pub(crate) fn open(format: Format, bytes: &[u8]) -> Result<Box<dyn Paged>> {
-    let Sniff::Image(image_format) = format.spec().sniff else {
-        return Err(DocsError::Unsupported(format!("{format} is not an image format")));
-    };
-    let image = ::image::load_from_memory_with_format(bytes, image_format).map_err(|e| DocsError::invalid(format, e))?;
+    let Sniff::Image(image_format) = format.spec().sniff else { return Err(invalid(format, "not an image format")) };
+    let image = ::image::load_from_memory_with_format(bytes, image_format).map_err(|e| invalid(format, e))?;
     Ok(Box::new(ImageDoc { pixels: image.into_rgba8() }))
 }
 
@@ -22,8 +20,8 @@ impl Paged for ImageDoc {
     }
 
     fn page_size(&self, index: usize) -> Result<PageSize> {
-        let (width, height) = (self.pixels.width() as f32, self.pixels.height() as f32);
-        (index == 0).then_some(PageSize { width, height }).ok_or(DocsError::PageRange { index, count: 1 })
+        page_at(&[()], index)?;
+        Ok(PageSize { width: self.pixels.width() as f32, height: self.pixels.height() as f32 })
     }
 
     fn render(&self, index: usize, scale: f32, _: &Fonts, _: &RenderOpts) -> Result<Rgba> {
@@ -58,7 +56,7 @@ mod tests {
             assert_eq!((page.width, page.height), (8, 4));
             let [r, _, b, a] = page.pixel(0, 0).unwrap();
             assert!(r > 150 && b < 120 && a == 255, "{format}");
-            assert!(matches!(open(format, &bytes[..20]), Err(DocsError::Invalid { .. })), "{format}");
+            assert_eq!(open(format, &bytes[..20]).err().map(|e| e.code), Some(loa_util::error::Errc::Parse), "{format}");
         }
     }
 }
