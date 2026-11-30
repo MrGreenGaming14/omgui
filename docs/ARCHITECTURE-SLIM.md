@@ -64,33 +64,56 @@ Rust code is.
 loa-util → loa-core → loa-contracts → loa-bus → loa-settings → loa-session
 loa-settings → loa-models → loa-harness → loa-mcp → (loa-remote, loa-surfaces)
 loa-trust → loa-p2p ; loa-projects ; loa-updater ; loa-sandbox (+ loa-sandbox-stub)
-loa-app (iced GUI + headless session runtime) → every lib
+loa-app (iced GUI) → every lib
 ```
 
-- **GUI = one crate `loa-app`.** `loa-ui-kit`, `loa-ui-shell`, `loa-ui-session`, `loa-ui-panel`, `loa-ui-settings`,
-  `loa-ui-surface`, `loa-ui-terminal`, `loa-view` and `loa-runtime` merge into it as modules:
-  `kit/` (theme, widgets, text, icons), `shell/` (frame, sidebar, palette + command table, topbar),
-  `session/` (session runtime, session list, composer, transcript, decisions), `panel/` (diff, session tree,
-  agents, tools), `settings/` (models, projects, peers, updates, workflows, agents), `surface/`, `terminal/`,
-  `sandbox/`, and `app/` (App, routing, windows, workspace, lifecycle). `loa-view`'s view models are deleted:
-  features render domain types directly.
+- **GUI = one crate `loa-app`**, rewritten (as `loa-gui` until cutover) with the same end-to-end interactions as
+  commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`.
 - No library crate depends on `iced`.
 
-### 4.1 GUI composition contract (`loa-app`)
+### 4.1 GUI design (`loa-app`)
 
-- **Areas.** `area::Area` stays: it is the one trait every feature controller implements (12 impls). Its
-  signatures stay as they are, except that `host_tools` returns `Vec<ToolSpec>` (`HostToolSet` is deleted)
-  and `contribute` receives tools the same way. `Ctx` keeps its public methods.
-- **No type erasure.** `AreaMsg`, `AreaDyn`, `Erased` and `Typed` are replaced by one `enum` of area messages
-  (one variant per area) inside `app`. `Message::area(m)` keeps its name and signature, so features build
-  cross-area messages exactly as today.
-- **No view-model layer.** `view/` and `projection/` are deleted. A feature's UI widgets render domain types
-  (or the area's own state) directly; what a view model carried becomes fields of the area state or plain
-  function arguments. Exception kept only while needed: `view::panel::ToolInfo` (used by `Ctx`).
-- **Commands.** Each area's commands stay rows (`CommandSpec`) in a `static` table.
-- **Feature folders.** Area controller (`areas/<x>`), its widgets (`session/`, `settings/<x>`, `panel/<x>`,
-  `surface/`, `terminal/`) and adapters (`adapters/<x>.rs`) together form one feature; merge them where a
-  file only forwards to another.
+1. **One state tree, one message enum, free functions.** `App` (`src/app.rs`) owns `services: Services`
+   (library handles built at boot), `live: Live` (open sessions), `shell: Shell` (layout, sidebar, tabs,
+   overlays, notice, theme, windows, workspace) and one field per feature holding its `State`. Each feature
+   module exposes `State`, `Msg`, `update(app: &mut App, msg) -> Task<Message>`, `view(app: &App)` (plus
+   `view_tab`/`view_screen`), optional `subscription(app)`, and `COMMANDS: &[Command]`. Features call each other
+   directly (`sessions::start(app, None)`). No trait, context object, request queue, intent enum, forwarding
+   message or outbox. `Message` has one variant per feature plus `Key`, `Window`, `Tick`, `Run(String)`,
+   `Live(live::Msg)` and `Notice(String)`.
+2. **Sessions: the DOM is the state.** `live.rs` holds `HashMap<SessionId, Session { writer, dom, harness,
+   starting }>`, `active`, `project`, `cwd`, `access`. Busy state, waiting decisions, turn status and summaries
+   are computed from the DOM when read. Operations (`start`, `open`, `send`, `interrupt`, `close`, `spawn`,
+   `set_access`) return `Task<Message>`; results return as `live::Msg::{Started, Sent, Interrupted, ShutDown,
+   Feed}`. `live::update` applies a feed batch (`FRAME` 16 ms, `FEED_CAPACITY` 4096) and calls the 11 reactors
+   by name (`sessions`, `decisions`, `projects`, `tools`, `surfaces`, `models`, `peers`, `updater`, `sandbox`,
+   `harness`, `workflows`) with `&[Change]` (`Activated`, `Loaded`, `Patch`, `TurnStarted`, `TurnEnded`,
+   `DecisionWaiting`, `DecisionAnswered`, `Compaction`, `Closed`).
+3. **Session config is one function.** `live::config(app, &Target) -> SessionConfig` calls the contributors
+   (`sessions`, `tools`, `surfaces`, `models`, `projects`, `updater`, `workflows`) and host-tool providers
+   (`tools`, `surfaces`, `projects`, `sandbox`) by name. `live::send` calls `sessions::before_send` and
+   `updater::before_send` first.
+4. **Commands are one table.** `commands.rs` `Command { id, title, section, keys, slash, shown, each, run }`;
+   `ALL: &[&[Command]]` lists every feature's `COMMANDS`; palette, `/` popup and keymap read it. An id ending
+   in `.` takes the rest as its argument.
+5. **Views pull.** Every `view(app: &App)` reads the owning data directly; no `set_*` setters, no mirror structs.
+6. **Async has one helper:** `app::task(fut, ok)`; errors become `Message::Notice(String)`.
+7. **Kit.** `kit/{theme,style,widgets,text,icons}`; `scripts/lint-ui-literals.sh` holds outside `kit/theme`.
+8. **Tests.** `App::test()` on temp dirs with `loa_harness::testing::ScriptedAdapter`, driving `app.update(msg)`;
+   a few table-driven cases per feature.
+
+| Path | Budget (lines, tests included) |
+|---|---|
+| `main.rs`, `app.rs`, `commands.rs` | 900 |
+| `kit/` | 1,200 |
+| `shell/` (layout, sidebar, palette, windows/detach, workspace, keys) | 1,300 |
+| `live.rs` | 900 |
+| `sessions/` (composer, transcript, tree, agents pane, subagents, plan, branch, transfer, hooks) | 2,900 |
+| `decisions/` | 700 |
+| `settings/` (models, agents, workflows, projects, peers, updates, harness) | 2,400 |
+| `tools/`, `sandbox.rs`, `surfaces/`, `terminal/` | 1,400 |
+| `panels/` (files, diff), `usage.rs` | 300 |
+| **Total** | **12,000** |
 
 ## 5. Per-crate direction (budgets in `scripts/budgets.txt`)
 

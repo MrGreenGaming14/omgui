@@ -21,6 +21,7 @@ budget loa-p2p          3300
 budget loa-projects     1700
 budget loa-updater      2100
 budget loa-app         19000
+budget loa-gui         12000
 
 # Merged into the GUI crate.
 map loa-runtime      loa-app
