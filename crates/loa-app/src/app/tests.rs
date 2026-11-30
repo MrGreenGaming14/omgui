@@ -24,7 +24,7 @@ use tokio::runtime::Runtime;
 
 use super::*;
 use crate::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
-use crate::sessions::composer;
+use crate::chat::composer;
 use crate::shell::palette::{CommandId, Platform};
 use crate::shell::windows::{self, Overlay, SettingsTab};
 
@@ -77,8 +77,8 @@ impl TestApp {
         let (app, startup) = App::build(services);
         drop((startup, entered));
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        let (summaries, problems, empty) = crate::live::recents(&test.app.services.library);
-        test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::Recents { summaries, problems, empty })));
+        let (rows, problems, empty) = crate::sessions::scan(&test.app.services.library);
+        test.send(Message::Sessions(sessions::Msg::Stored { rows, problems, empty }));
         test
     }
 
@@ -124,13 +124,13 @@ impl TestApp {
 
     fn type_text(&mut self, text: &str) {
         for c in text.chars() {
-            self.send(Message::Sessions(sessions::Msg::Composer(composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
+            self.send(Message::Chat(chat::Msg::Composer(composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
         }
     }
 
     pub(crate) fn prompt(&mut self, text: &str) {
         self.type_text(text);
-        self.send(Message::Sessions(sessions::Msg::Composer(composer::Message::Submit)));
+        self.send(Message::Chat(chat::Msg::Composer(composer::Message::Submit)));
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
@@ -163,13 +163,13 @@ impl TestApp {
     /// Starts a session with `text` and waits for its turn to end.
     pub(crate) fn session(&mut self, text: &str) -> String {
         self.prompt(text);
-        self.until("the session ran", |app| !app.sessions.composer.sending && app.live.active().is_some_and(|s| s.harness.is_some() && crate::live::turns(&s.dom).next().is_some() && !s.busy()));
+        self.until("the session ran", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && crate::sessions::turns(&s.dom).next().is_some() && !s.busy()));
         self.active().expect("an active session").to_owned()
     }
 
-    fn active(&self) -> Option<&str> { self.app.live.active.as_ref().map(|id| id.as_str()) }
+    fn active(&self) -> Option<&str> { self.app.sessions.active.as_ref().map(|id| id.as_str()) }
     fn notice(&self) -> &str { self.app.shell.notice.as_deref().unwrap_or_default() }
-    fn composer(&self) -> String { self.app.sessions.composer.text() }
+    fn composer(&self) -> String { self.app.chat.composer.text() }
 }
 
 struct NoBrowser;
@@ -257,12 +257,12 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     let first = test.session("hello");
     assert_eq!(test.harness.seen().prompts, ["hello"]);
     test.prompt("ask");
-    test.until("the approval waits", |app| app.live.active().and_then(|s| crate::live::turn_status(&s.dom)) == Some("Waiting"));
+    test.until("the approval waits", |app| app.sessions.active().and_then(|s| crate::sessions::turn_status(&s.dom)) == Some("Waiting"));
     test.prompt("queued");
     test.type_text("typed");
 
     test.command("session.new");
-    test.until("the new session is active", |app| app.live.active.as_ref().is_some_and(|id| id.as_str() != first));
+    test.until("the new session is active", |app| app.sessions.active.as_ref().is_some_and(|id| id.as_str() != first));
     let second = test.active().unwrap().to_owned();
     assert_eq!(test.composer(), "", "a new session starts empty");
     test.type_text("second");
@@ -276,12 +276,12 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert_eq!(test.composer(), "second");
     let delete = crate::sessions::delete(&mut test.app, &second);
     test.run(delete);
-    assert!(!test.app.sessions.composer.drafts.contains_key(&Some(loa_bus::SessionId::from(second.as_str()))), "a deleted session's draft is dropped");
+    assert!(test.app.sessions.get(&second).is_none_or(|s| s.draft.is_none()), "a deleted session's draft is dropped");
 
     let test = test.reopen();
-    let recents: Vec<_> = test.app.shell.sidebar.recents().iter().map(|s| s.id.clone()).collect();
+    let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
-    assert!(!test.app.live.running(&first), "disk recents are never marked running");
+    assert!(!test.app.sessions.running(&first), "disk recents are never marked running");
 }
 
 #[test]

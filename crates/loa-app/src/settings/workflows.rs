@@ -16,8 +16,8 @@ use crate::commands::Command;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use crate::live::{Change, Target};
-use crate::sessions::composer::{Choice, picker, tip};
+use crate::sessions::{Change, Target};
+use crate::chat::composer::{Choice, picker, tip};
 
 const OMP_ONLY: &str = "Available with OMP sessions";
 
@@ -108,7 +108,7 @@ fn reload(app: &mut App, load: Load) -> Task<Message> {
     read(app, load)
 }
 
-fn omp(app: &App) -> bool { app.live.active().and_then(|s| s.harness_id()).or(app.live.harness.as_deref()) == Some("omp") }
+fn omp(app: &App) -> bool { super::harness::current(app) == Some("omp") }
 
 /// Uses the workflow's role for the session.
 fn pick(app: &mut App, role: String) -> Task<Message> {
@@ -121,7 +121,7 @@ fn pick(app: &mut App, role: String) -> Task<Message> {
 
 /// The role the session follows: recorded on its `<session>`, else the next session's pick.
 fn current_role(app: &App) -> Option<String> {
-    match app.live.active() {
+    match app.sessions.active() {
         Some(session) => session.dom.root().and_then(|root| root.str_attr(loa_core::attr::MODEL_ROLE)).map(str::to_owned),
         None => models::current(app).role,
     }
@@ -163,7 +163,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
         return;
     }
     // A resumed session keeps the role its `<session>` records.
-    let recorded = || app.live.get(&config.session_id)?.dom.root()?.str_attr(loa_core::attr::MODEL_ROLE).map(str::to_owned);
+    let recorded = || app.sessions.get(&config.session_id)?.dom.root()?.str_attr(loa_core::attr::MODEL_ROLE).map(str::to_owned);
     if let Some(role) = config.model_role.clone().or_else(|| if target.resume { recorded() } else { None }) {
         config.instructions = Some(format!("The active model role is `{role}`. Follow the RULES.md section for that role."));
     }

@@ -1,12 +1,11 @@
 //! Configs, Settings and Usage, each a window over the app, and detached OS windows: a panel tab or
 //! a read-only transcript in a window of its own.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, rule, scrollable, space};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
-use loa_core::Dom;
+use loa_bus::SessionId;
 use loa_settings::app::ThemeRef;
 
 use crate::app::{App, Message};
@@ -14,7 +13,7 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use crate::sessions::transcript;
+use crate::chat::transcript;
 use crate::{settings, tools, usage};
 
 /// A section of Configs.
@@ -104,15 +103,8 @@ pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab) }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detached {
     Tab(String),
-    /// A read-only transcript, by key.
-    Transcript(String),
-}
-
-/// A read-only transcript shown in its own window.
-pub struct DetachedTranscript {
-    pub dom: Dom,
-    pub chat: transcript::State,
-    pub title: String,
+    /// A read-only transcript of an open session; its view is the session's.
+    Transcript(SessionId),
 }
 
 #[derive(Default)]
@@ -121,7 +113,6 @@ pub struct Windows {
     pub docs: Docs,
     pub main: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
-    pub transcripts: HashMap<String, DetachedTranscript>,
 }
 
 impl Windows {
@@ -141,7 +132,7 @@ pub enum Msg {
     Show(String),
     ReattachTab(String),
     Reattach(window::Id),
-    DetachedChat(String, transcript::Message),
+    DetachedChat(SessionId, transcript::Message),
 }
 
 fn settings_for(size: Size) -> window::Settings {
@@ -169,7 +160,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::OpenConfigs(tab) => {
             windows.overlay = Some(Overlay::Configs(tab));
-            windows.docs = Docs { files: scan(tab, &app.live.cwd, loa_util::fs::home().as_deref()), selected: 0, full: false };
+            windows.docs = Docs { files: scan(tab, &app.shell.workspace.cwd, loa_util::fs::home().as_deref()), selected: 0, full: false };
             let load = match tab {
                 ConfigsTab::Models => settings::models::open_configs(app),
                 ConfigsTab::Agents => settings::agents::open(app),
@@ -208,22 +199,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             None => Task::none(),
         },
         Msg::Reattach(id) => {
-            let Some(what) = forget(app, id) else { return Task::none() };
+            let (what, closed) = forget(app, id);
+            let Some(what) = what else { return Task::none() };
             let show = if let Detached::Tab(tab) = what { tab } else { "agents".to_owned() };
-            Task::batch([window::close(id), crate::shell::open_tab(app, &show)])
+            Task::batch([closed, window::close(id), crate::shell::open_tab(app, &show)])
         }
         Msg::DetachedChat(key, msg) => {
-            let Some(entry) = windows.transcripts.get_mut(&key) else { return Task::none() };
-            let (task, intent) = entry.chat.update(msg);
+            let Some(chat) = app.sessions.get_mut(key.as_str()).and_then(|s| s.view.as_mut()) else { return Task::none() };
+            let (task, intent) = chat.update(msg);
             let task = task.map(move |m| own(Msg::DetachedChat(key.clone(), m)));
             // Rewinds act on the active session, so only links pass on.
-            match intent {
-                Some(transcript::Intent::OpenLink(link)) => {
-                    crate::sessions::open_link(app, &link);
-                    task
-                }
-                _ => task,
-            }
+            if let Some(transcript::Intent::OpenLink(link)) = intent { crate::chat::open_link(app, &link) }
+            task
         }
     }
 }
@@ -232,13 +219,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
     match event {
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
-        window::Event::Closed => {
-            forget(app, id);
-            Task::none()
-        }
-        window::Event::FileDropped(path) => crate::sessions::composer::file_dropped(app, path),
+        window::Event::Closed => forget(app, id).1,
+        window::Event::FileDropped(path) => crate::chat::composer::file_dropped(app, path),
         window::Event::Focused | window::Event::Unfocused if app.shell.windows.main.is_none_or(|main| main == id) => {
-            app.sessions.composer.blurred = matches!(event, window::Event::Unfocused);
+            app.chat.composer.blurred = matches!(event, window::Event::Unfocused);
             Task::none()
         }
         _ => Task::none(),
@@ -259,28 +243,33 @@ pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
     open.discard()
 }
 
-fn forget(app: &mut App, id: window::Id) -> Option<Detached> {
+/// Drops window `id`; a transcript window's session closes with it unless the chat shows it.
+fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     let windows = &mut app.shell.windows;
-    let index = windows.detached.iter().position(|(window, _)| *window == id)?;
+    let Some(index) = windows.detached.iter().position(|(window, _)| *window == id) else { return (None, Task::none()) };
     let (_, what) = windows.detached.remove(index);
-    if let Detached::Transcript(key) = &what {
-        windows.transcripts.remove(key);
-    }
-    Some(what)
+    let closed = match &what {
+        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) => crate::sessions::close(app, key.as_str(), false),
+        _ => Task::none(),
+    };
+    (Some(what), closed)
 }
 
-/// Shows a read-only DOM transcript in its own window without opening a session.
-pub fn detach_transcript(app: &mut App, key: String, title: String, dom: Dom) -> Task<Message> {
-    let mut chat = transcript::State::from_dom(&dom, &app.shell.theme);
-    chat.set_read_only(true);
-    app.shell.windows.transcripts.insert(key.clone(), DetachedTranscript { dom, chat, title });
-    detach(app, Detached::Transcript(key))
+/// Shows open session `id` read-only in its own window.
+pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> {
+    let theme = app.shell.theme.clone();
+    if let Some(session) = app.sessions.get_mut(id.as_str()) { session.view = Some(transcript::State::of(&session.dom, &theme, true)) }
+    detach(app, Detached::Transcript(id))
 }
 
 fn detached_title(app: &App, what: &Detached) -> String {
     match what {
         Detached::Tab(tab) => app.shell.tabs.iter().find(|shown| shown.id == *tab).map_or(tab.clone(), |shown| shown.title.clone()),
-        Detached::Transcript(key) => app.shell.windows.transcripts.get(key).map_or_else(|| "Subagent".to_owned(), |entry| entry.title.clone()),
+        Detached::Transcript(key) => {
+            let session = app.sessions.get(key.as_str());
+            let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
+            named.cloned().or_else(|| session.and_then(|s| Some(s.summary()?.title.clone()))).unwrap_or_else(|| "Subagent transcript".to_owned())
+        }
     }
 }
 
@@ -296,10 +285,10 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return crate::shell::view(app) };
     let body = match what {
         Detached::Tab(tab) => crate::shell::view_tab(app, tab),
-        Detached::Transcript(key) => match app.shell.windows.transcripts.get(key) {
-            Some(entry) => {
+        Detached::Transcript(key) => match app.sessions.get(key.as_str()).and_then(|s| Some((&s.dom, s.view.as_ref()?))) {
+            Some((dom, chat)) => {
                 let key = key.clone();
-                entry.chat.view(&entry.dom, move |m| own(Msg::DetachedChat(key.clone(), m)), |_| container(label("Decision", TextRole::Caption, Tone::Muted)).into())
+                chat.view(dom, move |m| own(Msg::DetachedChat(key.clone(), m)), |_| container(label("Decision", TextRole::Caption, Tone::Muted)).into())
             }
             None => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
         },

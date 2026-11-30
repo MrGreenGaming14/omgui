@@ -1,18 +1,17 @@
 //! Plan mode: the harness's own, or for harnesses without one the app's read-only gate until the user approves a plan.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use iced::Task;
 use loa_bus::SessionId;
 use loa_contracts::harness::{Answer, Feature, Prompt, SessionConfig};
-use loa_core::{Dom, Draft, NodeId, PatchSink, SessionMode, TurnStatus, answer, attr};
-use loa_session::plan::{self as plan_mode, Outcome, Permit, PlanGate, Verdict};
+use loa_core::{Dom, Draft, NodeId, PatchSink, SessionMode, answer, attr};
+use loa_session::plan::{self as plan_mode, Outcome, Permit, Verdict};
 use loa_util::LockExt;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
-use crate::live::{self, Change, Target};
+use super::Target;
 
 /// A plan permit carried by a message.
 #[derive(Clone)]
@@ -30,13 +29,7 @@ pub enum Msg {
 }
 
 /// A session in app plan mode: its permit keeps the gate on; `step` is open while no plan waits for review.
-struct Plan { permit: Permit, step: Option<NodeId> }
-
-pub struct State { gate: Arc<PlanGate>, plans: HashMap<String, Plan> }
-
-impl Default for State {
-    fn default() -> Self { Self { gate: PlanGate::new(), plans: HashMap::new() } }
-}
+pub struct Plan { permit: Permit, step: Option<NodeId> }
 
 fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Plan(msg)) }
 
@@ -46,7 +39,7 @@ pub const COMMANDS: &[Command] = &[
         let next = if in_plan(app) { SessionMode::Normal } else { SessionMode::Plan };
         pick_mode(app, next)
     })
-    .each(|app| match app.live.active() {
+    .each(|app| match app.sessions.active() {
         Some(s) => vec![(String::new(), (if in_plan(app) || s.mode() == SessionMode::Plan { "Leave plan mode" } else { "Enter plan mode" }).to_owned())],
         None => Vec::new(),
     }),
@@ -59,7 +52,7 @@ fn asks_first(app: &App, harness: &str) -> bool { !app.services.harnesses.traits
 
 fn native(app: &App, harness: &str) -> bool { app.services.harnesses.adapter(harness).is_some_and(|a| a.capabilities().has(Feature::PlanMode)) }
 
-fn in_plan(app: &App) -> bool { app.live.active.as_ref().is_some_and(|id| app.sessions.plan.plans.contains_key(id.as_str())) }
+fn in_plan(app: &App) -> bool { app.sessions.active().is_some_and(|s| s.plan.is_some()) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
@@ -70,8 +63,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Ok((prompt, revise)) => {
                     if let Some((held, step)) = revise
                         && let Some(permit) = held.0.locked().take()
+                        && let Some(open) = app.sessions.get_mut(session.as_str())
                     {
-                        app.sessions.plan.plans.insert(session.to_string(), Plan { permit, step: Some(step) });
+                        open.plan = Some(Plan { permit, step: Some(step) });
                     }
                     prompt
                 }
@@ -81,8 +75,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     return Task::none();
                 }
             };
-            if app.live.is_active(session.as_str()) {
-                return live::send(app, session, Prompt { text: prompt, by: app.services.node.key.clone(), ..Prompt::default() });
+            if app.sessions.is_active(session.as_str()) {
+                return super::send(app, session, Prompt { text: prompt, by: app.services.node.key.clone(), ..Prompt::default() });
             }
         }
     }
@@ -90,66 +84,55 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 /// Takes a reopened session that is in app plan mode back into it.
-fn restore(app: &mut App) {
-    let Some(session) = app.live.active() else { return };
-    let id = app.live.active.as_ref().map(ToString::to_string).unwrap_or_default();
+pub(super) fn restore(app: &mut App) {
+    let Some(session) = app.sessions.active() else { return };
+    let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
     let harness = session.harness_id().unwrap_or_default();
-    let plan = &app.sessions.plan;
-    if asks_first(app, harness) {
-        plan.gate.enforce_through_approvals(&id);
-    }
-    if session.mode() != SessionMode::Plan || plan.plans.contains_key(&id) || native(app, harness) {
-        return;
-    }
+    let gate = &app.sessions.gate;
+    if asks_first(app, harness) { gate.enforce_through_approvals(&id) }
+    if session.mode() != SessionMode::Plan || session.plan.is_some() || native(app, harness) { return }
     let step = plan_mode::open_step(&session.dom);
-    match plan.gate.permit(&id) {
-        Ok(permit) => drop(app.sessions.plan.plans.insert(id, Plan { permit, step })),
+    match gate.permit(&id) {
+        Ok(permit) => {
+            if let Some(session) = app.sessions.active_mut() { session.plan = Some(Plan { permit, step }) }
+        }
         Err(error) => app.notify(format!("Plan mode can't be enforced here: {error}")),
     }
 }
 
-pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    match change {
-        Change::Activated(Some(_)) => restore(app),
-        Change::Loaded(id) if app.live.is_active(id.as_str()) => restore(app),
-        // The gate answers the tool approvals it blocks.
-        Change::DecisionWaiting { session, decision } => {
-            let Some(open) = app.live.get(session.as_str()) else { return Task::none() };
-            let (Some(node), Some(harness)) = (open.dom.get(*decision), open.harness.clone()) else { return Task::none() };
-            let Some(answer) = app.sessions.plan.gate.verdict(session.as_str(), node) else { return Task::none() };
-            let decision = *decision;
-            return Task::perform(async move { harness.answer(decision, answer).await.map_err(|e| e.msg) }, |r| own(Msg::Done(r)));
-        }
-        // At the end of a turn in plan mode, the plan the agent wrote goes up for review.
-        Change::TurnEnded { session, turn, status: TurnStatus::Done } if app.sessions.plan.gate.active(session.as_str()) => {
-            let Some(open) = app.live.get(session.as_str()) else { return Task::none() };
-            let Some(step) = app.sessions.plan.plans.get(session.as_str()).and_then(|p| p.step) else { return Task::none() };
-            let (Some(root), Some(text)) = (open.dom.root().map(|r| r.id), plan_mode::plan_text(&open.dom, *turn)) else { return Task::none() };
-            let submitted = plan_mode::submit(open.writer.as_ref(), root, step, text);
-            if app.report("Can't raise the plan review", submitted).is_some()
-                && let Some(plan) = app.sessions.plan.plans.get_mut(session.as_str())
-            {
-                plan.step = None;
-            }
-        }
-        Change::Closed(id) => drop(app.sessions.plan.plans.remove(id.as_str())),
-        _ => {}
+/// The gate answers the tool approvals it blocks.
+pub(super) fn gate(app: &App, session: &SessionId, decision: NodeId) -> Task<Message> {
+    let Some(open) = app.sessions.get(session.as_str()) else { return Task::none() };
+    let (Some(node), Some(harness)) = (open.dom.get(decision), open.harness.clone()) else { return Task::none() };
+    let Some(answer) = app.sessions.gate.verdict(session.as_str(), node) else { return Task::none() };
+    Task::perform(async move { harness.answer(decision, answer).await.map_err(|e| e.msg) }, |r| own(Msg::Done(r)))
+}
+
+/// At the end of a turn in plan mode, the plan the agent wrote goes up for review.
+pub(super) fn review(app: &mut App, session: &SessionId, turn: NodeId) -> Task<Message> {
+    if !app.sessions.gate.active(session.as_str()) { return Task::none() }
+    let Some(open) = app.sessions.get(session.as_str()) else { return Task::none() };
+    let Some(step) = open.plan.as_ref().and_then(|p| p.step) else { return Task::none() };
+    let (Some(root), Some(text), Some(writer)) = (open.dom.root().map(|r| r.id), plan_mode::plan_text(&open.dom, turn), open.writer.as_ref()) else { return Task::none() };
+    let submitted = plan_mode::submit(writer.as_ref(), root, step, text);
+    if app.report("Can't raise the plan review", submitted).is_some()
+        && let Some(plan) = app.sessions.get_mut(session.as_str()).and_then(|s| s.plan.as_mut())
+    {
+        plan.step = None;
     }
     Task::none()
 }
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if asks_first(app, target.harness) {
-        app.sessions.plan.gate.enforce_through_approvals(&config.session_id);
-    }
+    if asks_first(app, target.harness) { app.sessions.gate.enforce_through_approvals(&config.session_id) }
 }
 
 /// Switches the active session to `mode`, typed or picked; the composer's picker shows the DOM's mode.
 pub fn pick_mode(app: &mut App, mode: SessionMode) -> Task<Message> {
-    let Some(session) = app.live.active() else { return Task::none() };
-    let id = app.live.active.as_ref().map(ToString::to_string).unwrap_or_default();
+    let Some(session) = app.sessions.active() else { return Task::none() };
+    let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
     let harness_id = session.harness_id().unwrap_or_default().to_owned();
-    let writer = Arc::clone(&session.writer);
+    let Some(writer) = session.writer.clone() else { return Task::none() };
     if native(app, &harness_id) {
         let Some(harness) = session.harness.clone() else {
             app.notify("The mode changes once the session runs: send a message first");
@@ -158,29 +141,27 @@ pub fn pick_mode(app: &mut App, mode: SessionMode) -> Task<Message> {
         return Task::perform(async move { harness.set_mode(mode).await.map_err(|e| e.msg) }, |r| own(Msg::Done(r)));
     }
     let root = session.dom.root().map(|root| root.id);
-    let busy = session.busy();
+    let (busy, planning) = (session.turn_busy(), session.plan.is_some());
     match mode {
-        SessionMode::Plan if !app.sessions.plan.plans.contains_key(&id) => {
+        SessionMode::Plan if !planning => {
             if busy {
                 app.notify("Plan mode starts between turns: wait for this one to end");
                 return Task::none();
             }
-            let plan = &app.sessions.plan;
-            if asks_first(app, &harness_id) {
-                plan.gate.enforce_through_approvals(&id);
-            }
+            let gate = &app.sessions.gate;
+            if asks_first(app, &harness_id) { gate.enforce_through_approvals(&id) }
             // `begin` commits through the writer, so it reads a copy: committing under `with_dom` would deadlock.
-            let entered = plan.gate.permit(&id).and_then(|permit| Ok((permit, plan_mode::begin(&writer.with_dom(Dom::clone), writer.as_ref())?)));
+            let entered = gate.permit(&id).and_then(|permit| Ok((permit, plan_mode::begin(&writer.with_dom(Dom::clone), writer.as_ref())?)));
             match entered {
                 Ok((permit, step)) => {
-                    app.sessions.plan.plans.insert(id, Plan { permit, step: Some(step) });
+                    if let Some(session) = app.sessions.active_mut() { session.plan = Some(Plan { permit, step: Some(step) }) }
                     app.notify("Plan mode: tools that change files or run commands are blocked until you approve a plan");
                 }
                 Err(error) => app.notify(format!("Can't enter plan mode on {}: {error}", app.services.harnesses.label(&harness_id))),
             }
         }
         SessionMode::Normal => {
-            if app.sessions.plan.plans.remove(&id).is_some()
+            if app.sessions.active_mut().and_then(|s| s.plan.take()).is_some()
                 && let Some(root) = root
                 && let Err(error) = writer.commit(Draft::set(root, attr::MODE, SessionMode::Normal))
             {
@@ -194,21 +175,20 @@ pub fn pick_mode(app: &mut App, mode: SessionMode) -> Task<Message> {
 
 /// The prompt of a session under the gate carries the plan-step instructions.
 pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
-    if app.sessions.plan.gate.active(session.as_str()) && !prompt.text.contains(plan_mode::PLAN_STEP) {
-        prompt.text = plan_mode::wrap_prompt(&prompt.text);
-    }
+    if app.sessions.gate.active(session.as_str()) && !prompt.text.contains(plan_mode::PLAN_STEP) { prompt.text = plan_mode::wrap_prompt(&prompt.text) }
 }
 
 /// Answers a plan review the app raised: approve to execute, edit or reject to revise.
 pub fn answer_plan(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
-    let Some(open) = app.live.get(session.as_str()) else { return Task::none() };
+    let Some(open) = app.sessions.get(session.as_str()) else { return Task::none() };
     let failed = |app: &mut App, error: &str| crate::decisions::answer_failed(app, session.as_str(), decision, Some(error.to_owned()));
     let Some(harness) = open.harness.clone() else {
         failed(app, "The session isn't running: send a message to resume it, then answer the plan");
         return Task::none();
     };
-    let (dom, writer) = (open.dom.clone(), Arc::clone(&open.writer));
-    let Some(plan) = app.sessions.plan.plans.remove(session.as_str()) else {
+    let Some(writer) = open.writer.clone() else { return Task::none() };
+    let dom = open.dom.clone();
+    let Some(plan) = app.sessions.get_mut(session.as_str()).and_then(|s| s.plan.take()) else {
         failed(app, "This session isn't in plan mode anymore");
         return Task::none();
     };

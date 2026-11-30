@@ -1,26 +1,24 @@
 //! Subagent tabs over a parent conversation: live transcript polling and messaging; read-only transcript windows.
+//! Each tab's transcript is a session of its own in `app.sessions`; the tabs are a field of their parent session.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::{button, column, container, row, rule, scrollable, space, text_input};
 use iced::{Alignment, Element, Fill, Subscription, Task};
-use loa_bus::Listing;
+use loa_bus::SessionId;
 use loa_contracts::harness::{Feature, HarnessSession, SubagentTranscript};
-use loa_contracts::session::SessionSummary;
-use loa_core::{Dom, ElementKind, JobKind, JobStatus, MemorySink, attr};
+use loa_core::{ElementKind, JobKind, JobStatus, attr};
 use loa_util::error::Errc;
 
 use super::agents::{job_label, job_status, subagent};
-use super::transcript;
 use crate::app::{App, Message};
+use crate::chat::transcript;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 use crate::kit::widgets::{Tab, badge, card, label, tab_strip, text_button};
-use crate::live::Change;
+use crate::sessions::{self, Change, Session};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -34,7 +32,7 @@ pub enum Msg {
 /// One open subagent tab of a parent conversation. `generation` tells it from a closed tab of the same subagent, so late
 /// results are dropped; `addressable_stale`: a send result arrived while a read was in flight, so that read's `addressable` is stale.
 struct Child {
-    id: String, generation: u64, title: String, tab_label: String, status: Option<JobStatus>, dom: Option<Dom>, chat: transcript::State,
+    id: String, generation: u64, title: String, tab_label: String, status: Option<JobStatus>,
     addressable: bool, addressable_stale: bool, loading: bool, refetch: bool, fetch_error: Option<String>, draft: String, sending: bool, send_error: Option<String>,
 }
 
@@ -47,27 +45,36 @@ impl Child {
     fn live(&self) -> bool { self.addressable || self.status == Some(JobStatus::Running) }
 }
 
-/// The open tabs of one parent session and the selected one (`None`: the conversation).
+/// The open subagent tabs of a session and the selected one (`None`: the conversation).
 #[derive(Default)]
-struct Parent { tabs: Vec<Child>, selected: Option<String> }
+pub struct Tabs { tabs: Vec<Child>, selected: Option<String> }
 
+/// Numbers tabs as they open.
 #[derive(Default)]
-pub struct State { parents: HashMap<String, Parent>, next_generation: u64 }
+pub struct State { next_generation: u64 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Subagents(msg)) }
+fn own(msg: Msg) -> Message { Message::Subagents(msg) }
 
-fn active(app: &App) -> Option<String> { app.live.active.as_ref().map(ToString::to_string) }
+fn active(app: &App) -> Option<String> { app.sessions.active.as_ref().map(ToString::to_string) }
 
-fn child<'a>(app: &'a mut App, parent: &str, child: &str) -> Option<&'a mut Child> { app.sessions.subagents.parents.get_mut(parent)?.tabs.iter_mut().find(|t| t.id == child) }
+/// The session holding subagent `child`'s transcript.
+fn key(parent: &str, child: &str) -> SessionId { SessionId::from(format!("subagent:{parent}:{child}")) }
+
+fn tabs_mut<'a>(app: &'a mut App, parent: &str) -> Option<&'a mut Tabs> { app.sessions.get_mut(parent).map(|s| &mut s.subagents) }
+
+fn child<'a>(app: &'a mut App, parent: &str, child: &str) -> Option<&'a mut Child> { tabs_mut(app, parent)?.tabs.iter_mut().find(|t| t.id == child) }
 
 fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {
-    let p = app.sessions.subagents.parents.get(parent)?;
+    let p = &app.sessions.get(parent)?.subagents;
     p.tabs.iter().find(|t| Some(&t.id) == p.selected.as_ref())
 }
 
+/// The read transcript of tab `child`, if any.
+fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> { app.sessions.get(key(parent, child).as_str()) }
+
 /// The harness of session `parent` when it can message its subagents.
 fn messaging(app: &App, parent: &str) -> Option<Arc<dyn HarnessSession>> {
-    let harness = app.live.get(parent)?.harness.clone()?;
+    let harness = app.sessions.get(parent)?.harness.clone()?;
     app.services.harnesses.adapter(harness.harness()).is_some_and(|a| a.capabilities().has(Feature::SubagentMessages)).then_some(harness)
 }
 
@@ -88,7 +95,7 @@ fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
 /// Reads the active session's selected tab again when it is live, or (unless `poll`) not read yet.
 fn refresh_selected(app: &mut App, poll: bool) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
-    let due = selected(app, &parent).filter(|t| t.live() || (!poll && t.dom.is_none())).map(|t| t.id.clone());
+    let due = selected(app, &parent).filter(|t| t.live() || (!poll && transcript(app, &parent, &t.id).is_none())).map(|t| t.id.clone());
     due.map_or_else(Task::none, |id| fetch(app, &parent, &id))
 }
 
@@ -97,20 +104,17 @@ pub fn open_child(app: &mut App, id: String) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
     let job = subagent(app, |n| n.str_attr(attr::ID) == Some(id.as_str()));
     let (title, status) = job.map_or_else(|| (id.clone(), None), |job| (job_label(job).to_owned(), Some(job_status(job))));
-    let theme = app.shell.theme.clone();
-    let state = &mut app.sessions.subagents;
-    let tabs = state.parents.entry(parent.clone()).or_default();
+    app.subagents.next_generation += 1;
+    let generation = app.subagents.next_generation;
+    let Some(tabs) = tabs_mut(app, &parent) else { return Task::none() };
     match tabs.tabs.iter_mut().find(|t| t.id == id) {
         Some(tab) => {
             tab.set_title(title);
             tab.status = status.or(tab.status);
         }
         None => {
-            state.next_generation += 1;
-            let mut chat = transcript::State::new(&theme);
-            chat.set_read_only(true);
             let mut tab = Child {
-                id: id.clone(), generation: state.next_generation, title: String::new(), tab_label: String::new(), status, dom: None, chat,
+                id: id.clone(), generation, title: String::new(), tab_label: String::new(), status,
                 addressable: false, addressable_stale: false, loading: false, refetch: false, fetch_error: None, draft: String::new(), sending: false, send_error: None,
             };
             tab.set_title(title);
@@ -125,24 +129,21 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Poll => refresh_selected(app, true),
         Msg::Select(id) => {
-            if let Some(tabs) = active(app).and_then(|p| app.sessions.subagents.parents.get_mut(&p)) {
-                tabs.selected = id.filter(|id| tabs.tabs.iter().any(|t| t.id == *id));
-            }
+            if let Some(tabs) = active(app).and_then(|p| tabs_mut(app, &p)) { tabs.selected = id.filter(|id| tabs.tabs.iter().any(|t| t.id == *id)) }
             refresh_selected(app, false)
         }
         Msg::Close(id) => {
-            if let Some(tabs) = active(app).and_then(|p| app.sessions.subagents.parents.get_mut(&p)) {
+            let Some(parent) = active(app) else { return Task::none() };
+            if let Some(tabs) = tabs_mut(app, &parent) {
                 tabs.tabs.retain(|t| t.id != id);
                 tabs.selected = tabs.selected.take().filter(|s| *s != id);
             }
-            Task::none()
+            sessions::close(app, key(&parent, &id).as_str(), false)
         }
         Msg::Chat(parent, id, message) => {
-            let Some(tab) = child(app, &parent, &id) else { return Task::none() };
-            let (task, intent) = tab.chat.update(message);
-            if let Some(transcript::Intent::OpenLink(link)) = intent {
-                super::open_link(app, &link);
-            }
+            let Some(chat) = app.sessions.get_mut(key(&parent, &id).as_str()).and_then(|s| s.view.as_mut()) else { return Task::none() };
+            let (task, intent) = chat.update(message);
+            if let Some(transcript::Intent::OpenLink(link)) = intent { crate::chat::open_link(app, &link) }
             task.map(move |m| own(Msg::Chat(parent.clone(), id.clone(), m)))
         }
         Msg::Draft(parent, id, text) => {
@@ -166,20 +167,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Loaded { parent, child: id, generation, result } => {
             let Some(tab) = child(app, &parent, &id).filter(|t| t.generation == generation) else { return Task::none() };
             tab.loading = false;
+            let refetch = std::mem::take(&mut tab.refetch);
             match result {
-                Ok(transcript) => {
+                Ok(read) => {
                     tab.fetch_error = None;
-                    if !std::mem::take(&mut tab.addressable_stale) {
-                        tab.addressable = transcript.addressable;
-                    }
-                    if tab.dom.as_ref() != Some(&transcript.dom) {
-                        tab.chat.load(&transcript.dom);
-                        tab.dom = Some(transcript.dom);
-                    }
+                    if !std::mem::take(&mut tab.addressable_stale) { tab.addressable = read.addressable }
+                    let key = key(&parent, &id);
+                    if transcript(app, &parent, &id).is_none_or(|s| s.dom != read.dom) { sessions::load_child(app, &key, &SessionId::from(parent.as_str()), read.dom) }
                 }
                 Err(error) => tab.fetch_error = Some(error),
             }
-            if std::mem::take(&mut tab.refetch) { fetch(app, &parent, &id) } else { Task::none() }
+            if refetch { fetch(app, &parent, &id) } else { Task::none() }
         }
         Msg::Sent { parent, child: id, generation, text, result } => {
             let Some(tab) = child(app, &parent, &id).filter(|t| t.generation == generation) else { return Task::none() };
@@ -198,13 +196,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(_) => refresh_selected(app, false),
-        Change::TurnStarted { session, .. } if app.live.is_active(session.as_str()) => refresh_selected(app, false),
-        Change::Closed(id) => {
-            app.sessions.subagents.parents.remove(id.as_str());
-            Task::none()
-        }
+        Change::TurnStarted { session, .. } if app.sessions.is_active(session.as_str()) => refresh_selected(app, false),
         Change::Patch(session, patch) => {
-            let Some(node) = app.live.get(session.as_str()).and_then(|s| s.dom.get(patch.node)) else { return Task::none() };
+            let Some(node) = app.sessions.get(session.as_str()).and_then(|s| s.dom.get(patch.node)) else { return Task::none() };
             if node.kind != ElementKind::Job || node.str_attr(attr::KIND).and_then(JobKind::parse) != Some(JobKind::Subagent) {
                 return Task::none();
             }
@@ -232,39 +226,22 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 /// Opens a read-only copy of a subagent's transcript in its own window: its library session, else its native file read into memory.
 pub fn detach(app: &mut App, reference: String) -> Task<Message> {
-    let library = &app.services.library;
-    let known = library.store().list().is_ok_and(|list| list.iter().any(|l| matches!(l, Listing::Session(info) if info.id == reference)));
-    let dom = if known {
-        library.load(&reference).map_err(|error| format!("Can't open the subagent's transcript: {error}"))
-    } else if !PathBuf::from(&reference).is_file() {
-        Err(format!("The subagent's session {reference} isn't on this machine"))
-    } else {
-        match app.live.active().and_then(|s| s.harness_id()).and_then(|h| app.services.harnesses.adapter(h)) {
-            None => Err("The parent session's harness isn't supported here".to_owned()),
-            Some(adapter) => {
-                let sink = MemorySink::new();
-                adapter.import(&PathBuf::from(&reference), &sink).map(|()| sink.dom()).map_err(|error| format!("Can't open the subagent's transcript: {error}"))
-            }
-        }
-    };
-    let dom = match dom {
-        Ok(dom) => dom,
+    let job = subagent(app, |n| n.str_attr(attr::SESSION) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
+    match sessions::open_copy(app, &reference, job) {
+        Ok(id) => crate::shell::windows::detach_transcript(app, id),
         Err(error) => {
             app.notify(error);
-            return Task::none();
+            Task::none()
         }
-    };
-    let job = subagent(app, |n| n.str_attr(attr::SESSION) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
-    let title = job.or_else(|| SessionSummary::from_dom(&dom, false).map(|s| s.title)).unwrap_or_else(|| "Subagent transcript".to_owned());
-    crate::shell::windows::detach_transcript(app, reference, title, dom)
+    }
 }
 
 /// The tab strip over the active conversation and the selected subagent tab, while any is open.
 pub fn view_child_center(app: &App) -> Option<(Element<'_, Message>, Option<Element<'_, Message>>)> {
-    let parent_id = app.live.active.as_ref()?.as_str();
-    let parent = app.live.get(parent_id)?;
-    let tabs = app.sessions.subagents.parents.get(parent_id).filter(|t| !t.tabs.is_empty())?;
-    let title = app.shell.sidebar.session(parent_id).map_or("Conversation", |s| s.title.as_str());
+    let parent_id = app.sessions.active.as_ref()?.as_str();
+    let parent = app.sessions.get(parent_id)?;
+    let tabs = Some(&parent.subagents).filter(|t| !t.tabs.is_empty())?;
+    let title = parent.summary().map_or("Conversation", |s| s.title.as_str());
     let select = |id: Option<String>| own(Msg::Select(id));
     let conversation = Tab { label: title, icon: Some(Icon::Bot), active: tabs.selected.is_none(), on: select(None), id: None, trailing: None };
     let children = tabs.tabs.iter().map(|c| {
@@ -279,7 +256,7 @@ pub fn view_child_center(app: &App) -> Option<(Element<'_, Message>, Option<Elem
     Some((strip, body))
 }
 
-fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a crate::live::Session, c: &'a Child) -> Element<'a, Message> {
+fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
     let messaging = messaging(app, parent_id).is_some();
     let can_message = messaging && c.addressable && !c.sending;
     let tone = match c.status {
@@ -303,16 +280,17 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a crate::live::Ses
     };
     let error_box = |error: &'a str| container(label(error, T::Caption, Tone::Danger)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::container(Surface::ErrorBox)).width(Fill);
     let empty = |text: &'a str| -> Element<'a, Message> { container(label(text, T::Label, Tone::Muted)).center(Fill).into() };
-    let transcript: Element<'a, Message> = match &c.dom {
-        Some(dom) if dom.root().is_some_and(|root| dom.children(root.id).next().is_some()) => {
+    let read = transcript(app, parent_id, &c.id);
+    let transcript: Element<'a, Message> = match read.map(|s| (&s.dom, s.view.as_ref())) {
+        Some((dom, Some(chat))) if dom.root().is_some_and(|root| dom.children(root.id).next().is_some()) => {
             let (p, id) = (parent_id.to_owned(), c.id.clone());
-            c.chat.view(dom, move |m| own(Msg::Chat(p.clone(), id.clone(), m)), |_| space().into())
+            chat.view(dom, move |m| own(Msg::Chat(p.clone(), id.clone(), m)), |_| space().into())
         }
         Some(_) if messaging => empty("No transcript messages yet"),
         None if messaging => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         _ => space().height(Fill).into(),
     };
-    let read_only = (messaging && !c.addressable && c.dom.is_some() && !c.loading).then(|| {
+    let read_only = (messaging && !c.addressable && read.is_some() && !c.loading).then(|| {
         let note = match c.status {
             Some(JobStatus::Done | JobStatus::Error | JobStatus::Cancelled) => format!("{} has finished, so OMP no longer accepts messages for it. Its conversation stays readable here.", c.id),
             _ => format!("{} isn't accepting messages right now. Its conversation stays readable here.", c.id),

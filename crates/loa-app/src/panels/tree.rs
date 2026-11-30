@@ -1,42 +1,25 @@
 //! The Session tree tab: the active session's fork family from the `parent_session` / `forked_at` links and
-//! the journals' turn rows (read off the UI thread), forks under the turn they started after.
+//! the sessions' turn rows (read off the UI thread by `sessions`), forks under the turn they started after.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use iced::font::{self, Font};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Task};
-use loa_bus::{Listing, SessionId};
-use loa_core::{Dom, ElementKind, NodeId, Op, Role, attr};
-use loa_session::library::Library;
+use loa_bus::SessionId;
+use loa_core::{NodeId, attr};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
 use crate::kit::widgets::{icon_button, label, text_button};
-use crate::live::Change;
+use crate::sessions::{self, Change};
 
 /// Every `usize` is an index into the layout.
 #[derive(Clone, Debug)]
-pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize), Loaded(Box<Loaded>) }
-
-/// Where a session branched off.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Link { parent: Option<String>, forked_at: Option<u64> }
-
-impl Link {
-    fn of(dom: &Dom) -> Self {
-        let root = dom.root();
-        Self { parent: root.and_then(|r| r.str_attr(attr::PARENT_SESSION)).map(str::to_owned), forked_at: root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|s| u64::try_from(s).ok()) }
-    }
-}
-
-/// What one background read found: links of every stored session (when scanned) and turn rows with, for closed sessions, their first lines.
-#[derive(Clone, Debug, Default)]
-pub struct Loaded { scanned: bool, links: HashMap<String, Link>, turns: HashMap<String, (Vec<(NodeId, u64)>, Option<HashMap<NodeId, String>>)> }
+pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize) }
 
 /// A family member: id, parent, fork sequence, title, turns as (node, seq, first line).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,24 +29,17 @@ struct Info { id: String, parent: Option<String>, forked_at: Option<u64>, title:
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot { Session(usize), ForkPoint { session: usize, seq: u64, turn: Option<usize> }, Turn { session: usize, turn: usize } }
 
-/// `pending`: turns recorded while a read was in flight, merged into its result.
+/// `loading`: a turn read is in flight.
 #[derive(Default)]
 pub struct State {
-    links: HashMap<String, Link>, scanned: bool, seqs: HashMap<String, Vec<(NodeId, u64)>>, closed_lines: HashMap<String, HashMap<NodeId, String>>,
-    pending: HashMap<String, Vec<(NodeId, u64)>>, loading: bool, family: Vec<Info>, current: Option<usize>, on_path: Vec<bool>,
+    loading: bool, family: Vec<Info>, current: Option<usize>, on_path: Vec<bool>,
     layout: Vec<(u16, Slot)>, visible: Vec<usize>, collapsed: HashSet<String>, selected: Option<usize>,
 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Tree(msg)) }
-
-/// First line of the user's prompt in `turn`.
-fn first_line(dom: &Dom, turn: NodeId) -> String {
-    dom.children_of_kind(turn, ElementKind::Message).find(|m| m.str_attr(attr::ROLE) == Some(Role::User.as_str()))
-        .and_then(|m| m.text.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or_default().to_owned()
-}
+fn own(msg: Msg) -> Message { Message::Tree(msg) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let t = &mut app.sessions.tree;
+    let t = &mut app.tree;
     let turn = |t: &State, i: usize| match t.layout.get(i) {
         Some(&(_, Slot::Turn { session, turn })) if t.current == Some(session) => Some((t.family[session].id.clone(), t.family[session].turns[turn].0)),
         _ => None,
@@ -83,22 +59,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 && t.current != Some(s)
             {
                 let id = SessionId::from(t.family[s].id.as_str());
-                return crate::live::open(app, id);
+                return sessions::open(app, id);
             }
         }
         Msg::Fork(i) => {
-            if let Some((session, node)) = turn(t, i) {
-                return super::branch::fork_at(app, &session, node);
-            }
+            if let Some((session, node)) = turn(t, i) { return sessions::branch::fork_at(app, &session, node) }
         }
         Msg::Rewind(i) => {
-            if let Some((session, node)) = turn(t, i) {
-                return super::branch::rewind(app, &SessionId::from(session.as_str()), node);
-            }
-        }
-        Msg::Loaded(loaded) => {
-            t.merge(*loaded);
-            return refresh(app);
+            if let Some((session, node)) = turn(t, i) { return sessions::branch::rewind(app, &SessionId::from(session.as_str()), node) }
         }
     }
     Task::none()
@@ -106,62 +74,43 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Activated(_) => refresh(app),
-        Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.live.is_active(id.as_str()) => refresh(app),
-        Change::Patch(id, patch) => {
-            // Notes a turn the session just gained, so the tab shows it before the next journal read.
-            if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
-                && app.live.get(id.as_str()).and_then(|s| s.dom.root()).is_some_and(|root| root.id == *parent)
-            {
-                let t = &mut app.sessions.tree;
-                t.closed_lines.remove(id.as_str());
-                if let Some(seqs) = t.seqs.get_mut(id.as_str()).filter(|s| !s.iter().any(|(n, _)| *n == patch.node)) {
-                    seqs.push((patch.node, patch.seq));
-                }
-                if t.loading {
-                    t.pending.entry(id.to_string()).or_default().push((patch.node, patch.seq));
-                }
-            }
-            Task::none()
-        }
+        Change::Activated(_) | Change::Closed(_) => refresh(app),
+        Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions.is_active(id.as_str()) => refresh(app),
         _ => Task::none(),
     }
 }
 
-/// Session `id` was deleted.
-pub fn forget(app: &mut App, id: &str) -> Task<Message> {
-    let t = &mut app.sessions.tree;
-    t.links.remove(id);
-    (t.seqs.remove(id), t.closed_lines.remove(id), t.pending.remove(id));
+/// The turn read finished.
+pub fn turns_read(app: &mut App) -> Task<Message> {
+    app.tree.loading = false;
     refresh(app)
 }
 
-/// Rebuilds the tab for the active session's family; reads the journals it lacks in the background.
-fn refresh(app: &mut App) -> Task<Message> {
-    let Some(current) = app.live.active.as_ref().map(ToString::to_string) else {
-        app.sessions.tree.set_family(Vec::new(), "");
+/// Rebuilds the tab for the active session's family; asks `sessions` for the turn rows it lacks.
+pub fn refresh(app: &mut App) -> Task<Message> {
+    let Some(current) = app.sessions.active.as_ref().map(ToString::to_string) else {
+        app.tree.set_family(Vec::new(), "");
         return Task::none();
     };
-    let t = &mut app.sessions.tree;
-    for (id, session) in &app.live.sessions {
-        t.links.insert(id.to_string(), Link::of(&session.dom));
+    let s = &app.sessions;
+    let mut links: HashMap<&str, (Option<&str>, Option<u64>)> = s.stored.iter().map(|(id, row)| (id.as_str(), (row.parent.as_deref(), row.forked_at))).collect();
+    for (id, session) in s.open.iter().filter(|(_, session)| session.is_local()) {
+        let root = session.dom.root();
+        let forked_at = root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|seq| u64::try_from(seq).ok());
+        links.insert(id.as_str(), (root.and_then(|r| r.str_attr(attr::PARENT_SESSION)), forked_at));
     }
     // The family's root: the oldest ancestor still stored.
-    let mut top = current.clone();
-    let mut seen = HashSet::from([top.clone()]);
-    while let Some(parent) = t.links.get(&top).and_then(|l| l.parent.clone()) {
-        if !t.links.contains_key(&parent) || !seen.insert(parent.clone()) {
-            break;
-        }
+    let mut top = current.as_str();
+    let mut seen = HashSet::from([top]);
+    while let Some(parent) = links.get(top).and_then(|l| l.0) {
+        if !links.contains_key(parent) || !seen.insert(parent) { break }
         top = parent;
     }
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (id, link) in &t.links {
-        if let Some(parent) = &link.parent {
-            children.entry(parent.as_str()).or_default().push(id.as_str());
-        }
+    for (id, link) in &links {
+        if let Some(parent) = link.0 { children.entry(parent).or_default().push(id) }
     }
-    let (mut family, mut queue, mut visited) = (Vec::new(), vec![top.as_str()], HashSet::new());
+    let (mut family, mut queue, mut visited) = (Vec::new(), vec![top], HashSet::new());
     while let Some(id) = queue.pop() {
         if visited.insert(id) {
             family.push(id);
@@ -170,88 +119,29 @@ fn refresh(app: &mut App) -> Task<Message> {
     }
     let mut missing = Vec::new();
     let infos = family.iter().map(|&id| {
-        let link = t.links.get(id).cloned().unwrap_or_default();
-        let open = app.live.get(id);
+        let (parent, forked_at) = links.get(id).copied().unwrap_or_default();
         let turns = if id == current || children.contains_key(id) {
-            if !t.seqs.contains_key(id) || (open.is_none() && !t.closed_lines.contains_key(id)) {
-                missing.push(id.to_owned());
-            }
-            let seqs = t.seqs.get(id).map(Vec::as_slice).unwrap_or_default();
-            match open {
-                Some(s) => seqs.iter().filter(|(n, _)| s.dom.contains(*n)).map(|&(n, seq)| (n, seq, first_line(&s.dom, n))).collect(),
-                None => seqs.iter().map(|&(n, seq)| (n, seq, t.closed_lines.get(id).and_then(|l| l.get(&n)).cloned().unwrap_or_default())).collect(),
-            }
+            let read = match s.get(id).filter(|session| session.is_local()) {
+                Some(open) => open.turns.as_ref().map(|seqs| seqs.iter().filter(|(n, _)| open.dom.contains(*n)).map(|&(n, seq)| (n, seq, sessions::first_line(&open.dom, n))).collect()),
+                None => s.stored.get(id).and_then(|row| row.turns.clone()),
+            };
+            read.unwrap_or_else(|| {
+                missing.push(SessionId::from(id));
+                Vec::new()
+            })
         } else {
             Vec::new()
         };
-        let title = app.shell.sidebar.session(id).map(|s| s.title.clone()).unwrap_or_default();
-        Info { id: id.to_owned(), parent: link.parent, forked_at: link.forked_at, title, turns }
+        let title = s.summary(id).map(|summary| summary.title.clone()).unwrap_or_default();
+        Info { id: id.to_owned(), parent: parent.map(str::to_owned), forked_at, title, turns }
     }).collect();
-    let t = &mut app.sessions.tree;
-    t.set_family(infos, &current);
-    if (t.scanned && missing.is_empty()) || t.loading {
-        return Task::none();
-    }
-    t.loading = true;
-    let (library, scan) = (Arc::clone(&app.services.library), !t.scanned);
-    let open: HashSet<String> = app.live.sessions.keys().map(ToString::to_string).collect();
-    Task::perform(async move { tokio::task::spawn_blocking(move || read(&library, scan, &missing, &open)).await.expect("the session tree read panicked") }, |l| own(Msg::Loaded(Box::new(l))))
-}
-
-/// Journal reads for [`refresh`]: links of every stored session when `scan`, and the turn rows of `missing`.
-fn read(library: &Library, scan: bool, missing: &[String], open: &HashSet<String>) -> Loaded {
-    let mut loaded = Loaded { scanned: scan, ..Loaded::default() };
-    if scan {
-        for listing in library.store().list().unwrap_or_default() {
-            let Listing::Session(info) = listing else { continue };
-            if !open.contains(&info.id)
-                && let Ok(dom) = library.load(&info.id)
-            {
-                loaded.links.insert(info.id, Link::of(&dom));
-            }
-        }
-    }
-    for id in missing {
-        let seqs = library.turn_seqs(id).unwrap_or_default();
-        let lines = (!open.contains(id)).then(|| {
-            let dom = library.load(id).ok();
-            seqs.iter().filter_map(|&(node, _)| Some((node, first_line(dom.as_ref()?, node)))).collect()
-        });
-        loaded.turns.insert(id.clone(), (seqs, lines));
-    }
-    loaded
+    app.tree.set_family(infos, &current);
+    if missing.is_empty() || app.tree.loading { return Task::none() }
+    app.tree.loading = true;
+    sessions::read_turns(app, missing)
 }
 
 impl State {
-    fn merge(&mut self, loaded: Loaded) {
-        self.loading = false;
-        if loaded.scanned {
-            self.scanned = true;
-            for (id, link) in loaded.links {
-                self.links.entry(id).or_insert(link);
-            }
-        }
-        let mut pending = std::mem::take(&mut self.pending);
-        for (id, (mut seqs, mut lines)) in loaded.turns {
-            if !self.links.contains_key(&id) {
-                continue;
-            }
-            if let Some(recorded) = pending.remove(&id) {
-                let mut known = HashSet::new();
-                seqs.extend(recorded);
-                seqs.retain(|(node, _)| known.insert(*node));
-                seqs.sort_by_key(|(_, seq)| *seq);
-                // The lines were read before these turns existed; a later read repairs them.
-                lines = None;
-            }
-            match lines {
-                Some(lines) => drop(self.closed_lines.insert(id.clone(), lines)),
-                None => drop(self.closed_lines.remove(&id)),
-            }
-            self.seqs.insert(id, seqs);
-        }
-    }
-
     /// Replaces the family; `current` is the session open in the chat. Cycles become roots.
     fn set_family(&mut self, sessions: Vec<Info>, current: &str) {
         let n = sessions.len();
@@ -324,7 +214,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != "session" {
         return None;
     }
-    let t = &app.sessions.tree;
+    let t = &app.tree;
     let indent = sp(Sp::Xl);
     let rows = t.visible.iter().map(|&i| -> Element<'a, Message> {
         let (depth, slot) = t.layout[i];
@@ -345,9 +235,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
                     (true, false) => icon_button(Icon::ChevronDown, "Collapse", Some(own(Msg::Toggle(i)))),
                 };
                 let mut name = text(if info.title.is_empty() { &info.id } else { &info.title });
-                if current {
-                    name = name.font(Font { weight: font::Weight::Bold, ..Font::DEFAULT });
-                }
+                if current { name = name.font(Font { weight: font::Weight::Bold, ..Font::DEFAULT }) }
                 if t.on_path[s] {
                     name = name.style(kit::text(Tone::Accent));
                 }

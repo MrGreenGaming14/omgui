@@ -14,12 +14,21 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
 use crate::kit::widgets::{card, label, section_header, text_button};
-use crate::live::{self, Change};
+use crate::chat::composer::{Choice, picker};
 use crate::services::Harness;
-use crate::sessions::composer::{Choice, picker};
+use crate::sessions::{self, Change, Session};
 
 /// Id of the Harnesses panel tab.
 pub const TAB: &str = "harnesses";
+
+/// The permission picker's choices: omp's approval modes, as id, label and detail.
+pub const ACCESS: [(&str, &str, &str); 4] = [
+    ("always-ask", "Ask first", "Reads run; edits and commands ask"),
+    ("always-ask-cached", "Ask and remember", "Asks before file reads and writes, remembers answers"),
+    ("write", "Auto-edit", "Reads and edits run; commands ask"),
+    ("yolo", "Full access", "Everything runs without asking"),
+];
+pub const ACCESS_DEFAULT: &str = "always-ask";
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -37,10 +46,21 @@ pub enum Msg {
 
 fn own(msg: Msg) -> Message { Message::Harness(msg) }
 
-/// `probes` numbers each harness's latest probe (older answers are dropped); `probing` the ones that haven't answered;
-/// `drafts` the executable fields. `[harness] default`, the harness new sessions start on, is read from the config.
+/// `default` and `access`: the harness and approval mode new sessions start on. `probes` numbers each harness's latest
+/// probe (older answers are dropped); `probing` the ones that haven't answered; `drafts` the executable fields.
 #[derive(Default)]
-pub struct State { probes: HashMap<String, u64>, probing: Vec<String>, next_probe: u64, drafts: HashMap<String, String> }
+pub struct State {
+    pub default: Option<String>,
+    pub access: Option<String>,
+    probes: HashMap<String, u64>,
+    probing: Vec<String>,
+    next_probe: u64,
+    drafts: HashMap<String, String>,
+}
+
+impl State {
+    pub fn new(default: Option<String>, access: Option<String>) -> Self { Self { default, access, ..Self::default() } }
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("harness.", "", "Harness", |app, id| switch(app, id.to_owned()))
@@ -59,9 +79,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
         for id in app.services.harnesses.set_executables(&settings.executables, &node, &omp) {
             app.harness.drafts.insert(id.to_owned(), settings.executables[id].display().to_string());
         }
-        if app.live.active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) {
-            app.live.harness = Some(settings.default);
-        }
+        if app.sessions.active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) { app.harness.default = Some(settings.default) }
     }
     probe_all(app)
 }
@@ -84,8 +102,26 @@ fn probe(app: &mut App, id: String) -> Task<Message> {
     Task::perform(async move { adapter.availability().await }, move |availability| own(Msg::Probed { id: id.clone(), probe, availability }))
 }
 
-/// Saves approval mode `mode` for new sessions: the `[harness]` table's writer, with `default` and `executables` below.
-pub fn save_access(app: &mut App, mode: &str) { app.edit_config("settings", |config| config.harness.approval_mode = Some(mode.to_owned())); }
+/// A permission level was picked: saved (the `[harness]` table's writer, with `default` and `executables` below), new
+/// sessions start on it, the open one restarts on it.
+pub fn set_access(app: &mut App, id: String) -> Task<Message> {
+    if id == app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT) { return Task::none() }
+    app.edit_config("settings", |config| config.harness.approval_mode = Some(id.clone()));
+    let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
+    app.harness.access = Some(id);
+    let (now, restart) = sessions::restart_for_access(app);
+    app.notify(if now { format!("{label}: applies from your next message") } else { format!("{label}: applies once this turn ends") });
+    restart
+}
+
+/// The harness the composer shows: the active session's, else the one new sessions start on.
+pub fn current(app: &App) -> Option<&str> { app.sessions.active().and_then(Session::harness_id).or(app.harness.default.as_deref()) }
+
+/// The access levels the active (or next) session's harness offers, and the current one.
+pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, &str) {
+    let modes = current(app).map_or(&[][..], |h| app.services.harnesses.traits(h).approval_modes);
+    (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT))
+}
 
 /// Routes new sessions to harness `id` and makes it the default; an empty idle session gives way to a new one.
 fn switch(app: &mut App, id: String) -> Task<Message> {
@@ -94,30 +130,28 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
         app.notify(format!("{label} is unavailable"));
         return Task::none();
     }
-    if app.live.starting.is_some() {
+    if app.sessions.starting.is_some() {
         app.notify("A session is already starting");
         show_active(app);
         return Task::none();
     }
-    app.live.harness = Some(id.clone());
+    app.harness.default = Some(id.clone());
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
-    let Some(session) = app.live.active() else { return live::start(app, None) };
+    let Some(session) = app.sessions.active() else { return sessions::start(app, None) };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
     }
-    let empty = !session.busy() && live::turns(&session.dom).next().is_none();
-    let replace = match app.live.active.clone() {
-        Some(active) if empty => live::replace(app, active.as_str(), None, true),
+    let empty = !session.turn_busy() && sessions::turns(&session.dom).next().is_none();
+    let replace = match app.sessions.active.clone() {
+        Some(active) if empty => sessions::replace(app, active.as_str(), None, true),
         _ => Task::none(),
     };
-    Task::batch([replace, live::start(app, None)])
+    Task::batch([replace, sessions::start(app, None)])
 }
 
 /// The picker and new sessions follow the active session's harness.
 fn show_active(app: &mut App) {
-    if let Some(id) = app.live.active().and_then(|s| s.harness_id()).map(str::to_owned) {
-        app.live.harness = Some(id);
-    }
+    if let Some(id) = app.sessions.active().and_then(|s| s.harness_id()).map(str::to_owned) { app.harness.default = Some(id) }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -132,9 +166,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.services.harnesses.set_availability(&id, availability);
             let harnesses = &app.services.harnesses;
             let runnable = |id: &str| harnesses.get(id).is_some_and(|h| h.available);
-            if app.live.active.is_none() && app.live.starting.is_none() && !app.live.harness.as_deref().is_some_and(runnable) {
+            if app.sessions.active.is_none() && app.sessions.starting.is_none() && !app.harness.default.as_deref().is_some_and(runnable) {
                 let default = app.services.config.load().ok().map(|config| config.harness.default);
-                app.live.harness = default.filter(|default| runnable(default)).or_else(|| harnesses.default_id());
+                app.harness.default = default.filter(|default| runnable(default)).or_else(|| harnesses.default_id());
             }
             Task::none()
         }
@@ -173,7 +207,7 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     if list.len() < 2 {
         return None;
     }
-    let selected = app.live.active().and_then(|s| s.harness_id()).or(app.live.harness.as_deref());
+    let selected = current(app);
     let shown = selected.map_or_else(|| "Harness".to_owned(), |id| app.services.harnesses.label(id).to_owned());
     let choices = list.iter().map(|h| Choice { label: h.label.clone(), detail: h.detail.clone(), current: selected == Some(h.id.as_str()), on: h.available.then(|| own(Msg::Pick(h.id.clone()))) });
     Some(picker(app, "harness", Icon::Bot, shown, false, false, choices.collect()))
@@ -199,7 +233,7 @@ fn harness_row<'a>(app: &'a App, harness: &'a Harness) -> Element<'a, Message> {
         None | Some(AvailabilityStatus::Unknown) => (Icon::CircleDot, Tone::Muted),
         Some(_) => (Icon::TriangleAlert, Tone::Danger),
     };
-    let action = if app.live.harness.as_deref() == Some(id) {
+    let action = if app.harness.default.as_deref() == Some(id) {
         Some(label("New sessions", TextRole::Label, Tone::Accent).into())
     } else {
         harness.available.then(|| text_button("Use", ButtonKind::Secondary, Some(own(Msg::Pick(id.to_owned())))))
@@ -242,7 +276,7 @@ mod tests {
         // (starting session, harness, notice)
         let cases = [(false, "nope", "nope is unavailable"), (true, "omp", "A session is already starting")];
         for (starting, id, notice) in cases {
-            test.app.live.starting = starting.then(|| loa_bus::SessionId::from("s".to_owned()));
+            test.app.sessions.starting = starting.then(|| loa_bus::SessionId::from("s".to_owned()));
             drop(update(&mut test.app, Msg::Pick(id.to_owned())));
             assert_eq!(test.app.shell.notice.as_deref(), Some(notice));
         }

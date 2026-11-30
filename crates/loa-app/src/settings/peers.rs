@@ -5,15 +5,13 @@ mod panel;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, scrollable, text_editor, text_input};
+use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
-use loa_bus::{Event, Policy, SessionId, SessionWriter};
+use loa_bus::SessionId;
 use loa_contracts::harness::{Answer, Prompt};
-use loa_contracts::session::SessionSummary;
-use loa_core::{Dom, NodeId as DomNode, attr};
 use loa_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RelayConfig, RemoteView};
 use loa_settings::app::Relay;
-use loa_trust::{Action, GrantId, Resource};
+use loa_trust::{GrantId, Resource};
 use loa_util::error::{Errc, Error, Result};
 
 use crate::app::{App, Message};
@@ -21,20 +19,16 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::text::format_bytes;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size as ts, width};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
-use crate::live::{Change, Feed, PtrKey, Source, watch};
-use crate::sessions::transcript;
-use crate::shell::{self, sidebar, sidebar::NodeStatus};
+use crate::sessions::{self, Change};
+use crate::shell::{self, sidebar::NodeStatus};
+use crate::watch::watch;
 use crate::decisions;
 use panel::{Confirm, Edit, Panel};
 
 const TAB: &str = "peers";
 const SCREEN: &str = "peers";
-/// Recents ids of peers' sessions: `peer:<node key>:<session id>`.
-const RECENT_PREFIX: &str = "peer:";
-/// Patches the mirror's feed may hold before it resubscribes.
-const FEED_CAPACITY: usize = 4096;
 
 type Answered<T> = std::result::Result<T, String>;
 
@@ -59,15 +53,6 @@ pub enum Msg {
     OpenRemote { peer: String, session: String },
     ForkRemote { peer: String, session: String },
     Browse { peer: String, folder: String },
-    // The open peer session.
-    Feed(Feed),
-    Chat(transcript::Message),
-    Answered(DomNode, Answered<()>),
-    Input(String),
-    Send,
-    Sent(Answered<()>),
-    Fork,
-    CloseRemote,
     // The shared folder browser.
     Enter(String),
     /// Go to the folder `depth` levels below the shared folder (0 is the shared folder).
@@ -100,28 +85,7 @@ pub struct State {
     node: Option<Node>,
     /// Bumped each time the node is opened again, so its event feed restarts.
     generation: u64,
-    remote: Option<Remote>,
     folder: Option<Browser>,
-    /// Recents ids of the peers' sessions listed in the sidebar.
-    listed: Vec<String>,
-}
-
-/// A live mirror of a peer's session over `omp/session/1`.
-struct Remote {
-    view: Arc<RemoteView>,
-    peer_name: String,
-    dom: Dom,
-    chat: transcript::State,
-    input: String,
-    sending: bool,
-    /// Why the view stopped following the owner.
-    ended: Option<String>,
-}
-
-impl Remote {
-    fn is(&self, peer: &str, session: &str) -> bool { self.view.peer().to_string() == peer && self.view.session() == session }
-    fn can_drive(&self) -> bool { self.ended.is_none() && self.view.can(Action::Drive) }
-    fn view_only(&self) -> bool { !self.can_drive() }
 }
 
 enum Preview {
@@ -162,7 +126,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("peers.restart", "Restart the peer endpoint with the network settings", "Peers", |app, _| restart(app)),
 ];
 
-pub fn is_remote(id: &str) -> bool { id.starts_with(RECENT_PREFIX) }
+pub fn is_remote(id: &str) -> bool { sessions::remote::is_remote(id) }
 
 pub fn boot(app: &mut App) -> Task<Message> { open_node(app) }
 
@@ -222,21 +186,9 @@ fn sync(app: &mut App) {
     if let Some(node) = &app.peers.node {
         app.peers.panel.refresh(node, loa_core::now_ms());
     }
-    let data = &app.peers.panel.data;
-    let ids: Vec<String> = data.remote.iter().map(|s| format!("{RECENT_PREFIX}{}:{}", s.peer, s.id)).collect();
-    let summaries: Vec<SessionSummary> = data.remote.iter().zip(&ids).map(|(session, id)| {
-        let title = if session.title.is_empty() { format!("Session {}", session.id) } else { session.title.clone() };
-        SessionSummary { id: id.clone(), title, project: None, node: session.peer.to_string(), pinned: false, waiting: false, updated: session.created_ms }
-    }).collect();
-    let stale: Vec<String> = app.peers.listed.iter().filter(|id| !ids.contains(id)).cloned().collect();
-    for id in stale {
-        sidebar::remove(app, &id);
-    }
-    for summary in summaries {
-        sidebar::upsert(app, summary);
-    }
-    app.peers.listed = ids;
-    sidebar::reorder(app);
+    let shared = std::mem::take(&mut app.peers.panel.data.remote);
+    sessions::remote::list(app, &shared);
+    app.peers.panel.data.remote = shared;
 }
 
 /// Looks up the SSH hosts and running MCP servers' surfaces that grants can name.
@@ -274,22 +226,17 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
         Outcome::Notice(notice) => app.notify(notice),
         Outcome::Opened(view) => {
             let name = app.peers.panel.data.peer_name(view.peer());
-            let dom = view.writer().with_dom(Dom::clone);
-            let mut chat = transcript::State::new(&app.shell.theme);
-            chat.load(&dom);
-            let remote = Remote { view, peer_name: name, dom, chat, input: String::new(), sending: false, ended: None };
-            decisions::sync_remote(app, &remote.dom, remote.view_only());
-            (app.peers.remote, app.peers.folder) = (Some(remote), None);
-            shell::show_screen(app, SCREEN);
+            app.peers.folder = None;
+            task = sessions::remote::opened(app, view, name);
         }
         Outcome::Forked(id) => {
-            task = sidebar::open_session(app, id);
+            task = crate::shell::sidebar::open_session(app, id);
             app.notify("Forked into a session on this node; it runs on this node's harness and keys");
         }
         Outcome::Folder { peer, folder, entries, can_write } => {
             let peer_name = Node::parse_key(&peer).map_or_else(|_| peer.clone(), |key| app.peers.panel.data.peer_name(key));
             app.peers.folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
-            app.peers.remote = None;
+            task = sessions::remote::close(app);
             shell::show_screen(app, SCREEN);
         }
     }
@@ -305,9 +252,9 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
             Task::none()
         }
         NodeEvent::PromptRequested { peer, session, text } => {
-            let opened = sidebar::open_session(app, session.clone());
+            let opened = crate::shell::sidebar::open_session(app, session.clone());
             let notice = format!("{} sent a prompt to this session", app.peers.panel.data.peer_name(peer));
-            let sent = crate::live::send(app, SessionId::from(session), Prompt { text, attachments: Vec::new(), by: peer.to_string() });
+            let sent = sessions::send(app, SessionId::from(session), Prompt { text, attachments: Vec::new(), by: peer.to_string() });
             app.notify(notice);
             Task::batch([opened, sent])
         }
@@ -318,12 +265,14 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 }
 
 fn restart(app: &mut App) -> Task<Message> {
-    (app.peers.remote, app.peers.folder) = (None, None);
+    app.peers.folder = None;
+    let closed = sessions::remote::close(app);
     close_screen(app);
-    match app.peers.node.take() {
+    let stopped = match app.peers.node.take() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
         None => Task::done(own(Msg::Stopped)),
-    }
+    };
+    Task::batch([closed, stopped])
 }
 
 fn close_screen(app: &mut App) {
@@ -337,10 +286,9 @@ fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
 }
 
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
-    let Some((peer, session)) = id.strip_prefix(RECENT_PREFIX).and_then(|rest| rest.split_once(':')) else { return Task::none() };
-    if app.peers.remote.as_ref().is_some_and(|r| r.is(peer, session) && r.ended.is_none()) {
+    let Some((peer, session)) = id.strip_prefix(sessions::remote::PREFIX).and_then(|rest| rest.split_once(':')) else { return Task::none() };
+    if sessions::remote::show(app, &id) {
         app.peers.folder = None;
-        shell::show_screen(app, SCREEN);
         return Task::none();
     }
     open_remote(app, peer.to_owned(), session.to_owned())
@@ -355,12 +303,6 @@ pub fn open(app: &mut App) -> Task<Message> {
 pub fn refresh(app: &mut App) -> Task<Message> {
     sync(app);
     resources(app)
-}
-
-/// Answers decision `decision` of the open peer session, as its card asked.
-pub fn answer_remote(app: &mut App, decision: DomNode, answer: Answer) -> Task<Message> {
-    let Some(view) = app.peers.remote.as_ref().map(|r| Arc::clone(&r.view)) else { return Task::none() };
-    Task::perform(async move { view.answer(decision, answer.values, answer.reason).await.map_err(|e| e.to_string()) }, move |r| own(Msg::Answered(decision, r)))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -429,94 +371,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let can_write = node.shared_folders().iter().any(|f| f.peer.to_string() == peer && f.path == folder && f.can_write);
             Ok(Outcome::Folder { peer, folder, entries, can_write })
         }),
-        M::Feed(_) | M::Chat(_) | M::Answered(..) | M::Input(_) | M::Send | M::Sent(_) | M::Fork | M::CloseRemote => return remote_update(app, msg),
         msg => return folder_update(app, msg),
-    }
-    Task::none()
-}
-
-/// Applies `feed` to the mirror: a fresh DOM, patches, or the end of following.
-fn feed(app: &mut App, feed: Feed) {
-    let Some(mut remote) = app.peers.remote.take() else { return };
-    let reload = |remote: &mut Remote, dom: Dom| {
-        remote.dom = dom;
-        remote.chat.load(&remote.dom);
-    };
-    match feed {
-        Feed::Synced(dom) if dom.seq() != remote.dom.seq() => reload(&mut remote, Arc::unwrap_or_clone(dom)),
-        Feed::Synced(_) => {}
-        Feed::Events(events) => {
-            for event in events {
-                match event {
-                    Event::Patch(patch) if patch.seq <= remote.dom.seq() => {}
-                    Event::Patch(patch) if remote.dom.apply(&patch).is_ok() => remote.chat.apply(&patch, &remote.dom),
-                    // Recover from a missed patch or a coalesced append.
-                    _ => {
-                        let dom = remote.view.writer().with_dom(Dom::clone);
-                        reload(&mut remote, dom);
-                    }
-                }
-            }
-        }
-        Feed::Ended => remote.ended = Some(remote.view.ended().unwrap_or_else(|| "the owner closed the session".to_owned())),
-    }
-    decisions::sync_remote(app, &remote.dom, remote.view_only());
-    app.peers.remote = Some(remote);
-}
-
-fn remote_update(app: &mut App, msg: Msg) -> Task<Message> {
-    if let Msg::Feed(f) = msg {
-        feed(app, f);
-        return Task::none();
-    }
-    let Some(remote) = &mut app.peers.remote else { return Task::none() };
-    match msg {
-        Msg::Chat(message) => {
-            let (task, intent) = remote.chat.update(message);
-            match intent {
-                Some(transcript::Intent::Rewind(_)) => app.notify("Only the owner rewinds this session; fork it to rewind a copy on this node"),
-                Some(transcript::Intent::OpenLink(url)) => {
-                    if let Err(error) = app.services.opener.open_url(&url) {
-                        app.notify(error.to_string());
-                    }
-                }
-                None => {}
-            }
-            return task.map(|m| own(Msg::Chat(m)));
-        }
-        Msg::Answered(_, Err(error)) => {
-            let notice = format!("{} didn't take the answer: {error}", remote.peer_name);
-            app.notify(notice);
-        }
-        Msg::Input(input) => remote.input = input,
-        Msg::Send => {
-            let text = remote.input.trim();
-            if text.is_empty() || remote.sending || !remote.can_drive() {
-                return Task::none();
-            }
-            let (text, view) = (text.to_owned(), Arc::clone(&remote.view));
-            remote.sending = true;
-            return Task::perform(async move { view.prompt(&text).await.map_err(|e| e.to_string()) }, |r| own(Msg::Sent(r)));
-        }
-        Msg::Sent(result) => {
-            remote.sending = false;
-            match result {
-                Ok(()) => remote.input.clear(),
-                Err(error) => {
-                    let notice = format!("{} didn't take the prompt: {error}", remote.peer_name);
-                    app.notify(notice);
-                }
-            }
-        }
-        Msg::Fork => {
-            let (peer, session) = (remote.view.peer().to_string(), remote.view.session().to_owned());
-            return update(app, Msg::ForkRemote { peer, session });
-        }
-        Msg::CloseRemote => {
-            app.peers.remote = None;
-            close_screen(app);
-        }
-        _ => {}
     }
     Task::none()
 }
@@ -623,83 +478,21 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-/// The open mirror's DOM, then each patch; resubscribes after falling behind and reports the end.
-struct MirrorFeed {
-    writer: Arc<SessionWriter>,
-    subscription: Option<loa_bus::Subscription>,
-    ended: bool,
-}
-
-impl Source for MirrorFeed {
-    type Item = Feed;
-
-    async fn next(&mut self) -> Option<Feed> {
-        loop {
-            if self.ended {
-                return None;
-            }
-            let Some(subscription) = &mut self.subscription else {
-                let (dom, subscription) = self.writer.subscribe(Policy::every_patch(FEED_CAPACITY));
-                self.subscription = Some(subscription);
-                return Some(Feed::Synced(Arc::new(dom)));
-            };
-            match subscription.recv().await {
-                None => {
-                    self.ended = true;
-                    return Some(Feed::Ended);
-                }
-                Some(Event::Lagged { .. }) => self.subscription = None,
-                Some(event) => return Some(Feed::Events(vec![event])),
-            }
-        }
-    }
-}
-
-/// The node's events (a feed that fell behind reports a change) and the open remote session's feed.
+/// The node's events; a feed that fell behind reports a change.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let events = app.peers.node.as_ref().map_or_else(Subscription::none, |node| {
+    app.peers.node.as_ref().map_or_else(Subscription::none, |node| {
         let opened = node.clone();
         watch((node.key(), app.peers.generation), move || opened.events(), |event| Some(own(Msg::Node(event.unwrap_or(NodeEvent::Changed)))))
-    });
-    let remote = app.peers.remote.as_ref().map_or_else(Subscription::none, |remote| {
-        let writer = Arc::clone(remote.view.writer());
-        watch(PtrKey(remote.view.writer()), move || MirrorFeed { writer, subscription: None, ended: false }, |feed| Some(own(Msg::Feed(feed))))
-    });
-    Subscription::batch([events, remote])
+    })
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (id == TAB).then(|| app.peers.panel.view().map(own)) }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    match (&app.peers.folder, &app.peers.remote) {
-        (Some(browser), _) => browser_view(browser).map(own),
-        (None, Some(remote)) => remote_view(app, remote),
-        (None, None) => iced::widget::Space::new().into(),
+    match &app.peers.folder {
+        Some(browser) => browser_view(browser).map(own),
+        None => sessions::remote::view(app).unwrap_or_else(|| iced::widget::Space::new().into()),
     }
-}
-
-fn remote_view<'a>(app: &'a App, remote: &'a Remote) -> Element<'a, Message> {
-    let access: Vec<&str> = remote.view.actions().iter().map(|action| action.as_str()).collect();
-    let harness = remote.dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or("harness");
-    let subtitle = format!("{} · {harness} · {}", remote.peer_name, if access.is_empty() { "some prompts".to_owned() } else { access.join(", ") });
-    let title = SessionSummary::from_dom(&remote.dom, false).map_or_else(|| format!("Session {}", remote.view.session()), |s| s.title);
-    let fork = remote.view.can(Action::Fork).then(|| text_button("Fork to this node", ButtonKind::Secondary, Some(own(Msg::Fork))));
-    let title = column![label(title, TextRole::Title, Tone::Normal), label(subtitle, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
-    let header = row![title].push(fork).push(icon_button(Icon::X, "Close", Some(own(Msg::CloseRemote)))).spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
-    let view_only = remote.view_only();
-    let chat = remote.chat.view(&remote.dom, |m| own(Msg::Chat(m)), move |slot| decisions::remote_card(app, &remote.dom, slot.node, view_only));
-    let footer: Element<'_, Message> = if let Some(reason) = &remote.ended {
-        label(format!("No longer following {}: {reason}", remote.peer_name), TextRole::Caption, Tone::Muted).into()
-    } else if remote.can_drive() {
-        let ready = !remote.sending && !remote.input.trim().is_empty();
-        let input = text_input(&format!("Prompt {}'s harness", remote.peer_name), &remote.input).on_input(|s| own(Msg::Input(s))).on_submit_maybe(ready.then_some(own(Msg::Send)));
-        let send = button(tinted(Icon::ArrowUp, TextRole::Heading, Tone::OnAccent)).style(style::button(ButtonKind::Primary)).padding(sp(SpaceRole::S)).on_press_maybe(ready.then_some(own(Msg::Send)));
-        row![input.style(style::input).padding(sp(SpaceRole::S)).size(ts(TextRole::Body)), send].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
-    } else {
-        label(format!("View only: {}'s grant doesn't let this node prompt or answer", remote.peer_name), TextRole::Caption, Tone::Muted).into()
-    };
-    let footer = container(container(footer).width(Fill).max_width(width(LayoutRole::ComposerWidth))).center_x(Fill).padding(pad_x(SpaceRole::Xl).top(sp(SpaceRole::S)).bottom(sp(SpaceRole::L)));
-    column![container(header).padding([sp(SpaceRole::L), sp(SpaceRole::Xl)]), container(chat).height(Fill), footer].into()
 }
 
 fn browser_view(b: &Browser) -> Element<'_, Msg> {
@@ -765,7 +558,7 @@ mod tests {
         }
         let mut test = App::test("omp");
         assert!(nodes(&test.app).iter().any(|n| n.local && n.key == test.app.services.node.key), "this machine is listed");
-        test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::Delete("peer:node:session".into()))));
+        test.send(Message::Shell(shell::Msg::Sidebar(crate::shell::sidebar::Msg::Delete("peer:node:session".into()))));
         assert!(test.app.shell.notice.as_deref().unwrap_or_default().starts_with("A peer's session is deleted on its own node"));
     }
 }

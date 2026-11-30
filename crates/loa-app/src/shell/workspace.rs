@@ -1,21 +1,23 @@
 //! The folder and project the app works in: recent folders, project tabs, the composer's folder
 //! chip, git and the desktop folder dialog.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use iced::Task;
 use loa_core::attr;
 
 use crate::app::{App, Message};
-use crate::{live, panels, settings, terminal};
+use crate::{panels, sessions, settings, terminal};
 
-/// Folders worked in this run and the sessions already offered a project tab.
+/// Where new sessions start: the active project and folder; and the folders worked in this run.
 #[derive(Default)]
 pub struct Workspace {
+    /// The active project new sessions join.
+    pub project: Option<String>,
+    /// The folder new sessions, files and terminals work in.
+    pub cwd: PathBuf,
     /// Most recent first, for the folder menu.
     pub recent: Vec<PathBuf>,
-    tabbed: HashSet<String>,
 }
 
 /// A folder as the composer's chip shows it: home shortened to `~`, `full` on hover, the git branch.
@@ -101,7 +103,7 @@ pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
 
 /// Asks for a folder with the desktop's folder dialog.
 pub fn browse(app: &App) -> Task<Message> {
-    Task::perform(pick_folder(app.live.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
+    Task::perform(pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
 }
 
 /// Works in `path` from now on; an open session is replaced by a fresh one there.
@@ -111,17 +113,17 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
         app.notify(format!("{} isn't a folder", path.display()));
         return Task::none();
     }
-    if path == app.live.cwd {
+    if path == app.shell.workspace.cwd {
         return Task::none();
     }
     let moved = set_folder(app, path);
-    let start = if app.live.active.is_some() { live::start(app, None) } else { Task::none() };
+    let start = if app.sessions.active.is_some() { sessions::start(app, None) } else { Task::none() };
     Task::batch([moved, start])
 }
 
 /// Points Files, Diff, terminals and new sessions at `path`; the active project stays.
 pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
-    app.live.cwd = path.clone();
+    app.shell.workspace.cwd = path.clone();
     remember(app, &path);
     app.notify(format!("Working in {}", chip(&path).path));
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path)])
@@ -139,12 +141,12 @@ pub fn remember(app: &mut App, path: &Path) {
 pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message> {
     app.shell.sidebar.active_project = Some(project.clone());
     add_project_tab(app, &project);
-    let cwd = cwd.unwrap_or_else(|| app.live.cwd.clone());
-    if app.live.project.as_deref() == Some(project.as_str()) && app.live.cwd == cwd {
+    let cwd = cwd.unwrap_or_else(|| app.shell.workspace.cwd.clone());
+    if app.shell.workspace.project.as_deref() == Some(project.as_str()) && app.shell.workspace.cwd == cwd {
         return Task::none();
     }
-    app.live.project = Some(project.clone());
-    app.live.cwd = cwd.clone();
+    app.shell.workspace.project = Some(project.clone());
+    app.shell.workspace.cwd = cwd.clone();
     remember(app, &cwd);
     crate::tools::project_activated(app, &project);
     let saved = loa_settings::app::ActiveProject { name: project, cwd: cwd.clone() };
@@ -154,7 +156,7 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
 
 /// No project is active: new sessions join none.
 pub fn clear_project(app: &mut App) {
-    app.live.project = None;
+    app.shell.workspace.project = None;
     app.shell.sidebar.active_project = None;
     app.edit_config("settings", |config| config.active_project = None);
 }
@@ -163,7 +165,7 @@ pub fn clear_project(app: &mut App) {
 pub fn forget_project(app: &mut App, project: &str) {
     app.shell.open_projects.retain(|open| open != project);
     crate::shell::sidebar::save_pin(app, true, project, false);
-    if app.live.project.as_deref() == Some(project) {
+    if app.shell.workspace.project.as_deref() == Some(project) {
         clear_project(app);
     }
 }
@@ -176,18 +178,14 @@ fn add_project_tab(app: &mut App, project: &str) {
 
 /// Gives a tab to the project of every session opened since the last call.
 pub fn sync_project_tabs(app: &mut App) {
-    let fresh: Vec<(String, Option<String>)> = app
-        .live
-        .sessions
-        .iter()
-        .filter(|(id, _)| !app.shell.workspace.tabbed.contains(id.as_str()))
-        .filter_map(|(id, session)| session.dom.root().map(|root| (id.to_string(), root.str_attr(attr::PROJECT).map(str::to_owned))))
-        .collect();
-    for (id, project) in fresh {
-        app.shell.workspace.tabbed.insert(id);
-        if let Some(project) = project.filter(|project| !project.is_empty()) {
-            add_project_tab(app, &project);
-        }
+    let mut fresh = Vec::new();
+    for session in app.sessions.open.values_mut().filter(|s| !s.tabbed) {
+        let Some(root) = session.dom.root() else { continue };
+        fresh.extend(root.str_attr(attr::PROJECT).filter(|project| !project.is_empty()).map(str::to_owned));
+        session.tabbed = true;
+    }
+    for project in fresh {
+        add_project_tab(app, &project);
     }
 }
 
@@ -202,7 +200,7 @@ pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
         app.notify("No project tabs are open");
         return Task::none();
     };
-    let index = match (tabs.iter().position(|open| app.live.project.as_deref() == Some(open.as_str())), forward) {
+    let index = match (tabs.iter().position(|open| app.shell.workspace.project.as_deref() == Some(open.as_str())), forward) {
         (Some(i), true) => if i == last { 0 } else { i + 1 },
         (Some(i), false) => i.checked_sub(1).unwrap_or(last),
         (None, true) => 0,

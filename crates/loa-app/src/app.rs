@@ -10,17 +10,19 @@ use loa_core::SessionMode;
 use loa_util::error::Result;
 
 use crate::commands::Command;
-use crate::live::{self, Live};
 use crate::services::Services;
 use crate::shell::palette::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::{self, Shell};
-use crate::{decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
+use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
 
 #[derive(Clone, Debug)]
 pub enum Message {
     Shell(shell::Msg),
-    Live(live::Msg),
     Sessions(sessions::Msg),
+    Chat(chat::Msg),
+    Jobs(panels::agents::Msg),
+    Subagents(panels::subagents::Msg),
+    Tree(panels::tree::Msg),
     Decisions(decisions::Msg),
     Harness(settings::harness::Msg),
     Models(settings::models::Msg),
@@ -49,9 +51,12 @@ pub enum Message {
 
 pub struct App {
     pub services: Services,
-    pub live: Live,
     pub shell: Shell,
     pub sessions: sessions::State,
+    pub chat: chat::State,
+    pub jobs: panels::agents::State,
+    pub subagents: panels::subagents::State,
+    pub tree: panels::tree::State,
     pub decisions: decisions::State,
     pub harness: settings::harness::State,
     pub models: settings::models::State,
@@ -86,7 +91,7 @@ pub fn sync_config(app: &mut App) {
     let Some(config) = app.read_config("settings") else { return };
     app.shell.apply(&config);
     shell::sidebar::reorder(app);
-    app.live.access = config.harness.approval_mode;
+    app.harness.access = config.harness.approval_mode;
     app.decisions.policy = config.unattended;
 }
 
@@ -107,15 +112,19 @@ impl App {
         let saved = services.config.load().unwrap_or_default();
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
-        let live = Live::new(cwd, project, saved.harness.approval_mode.clone(), services.harnesses.default_id());
-        let (shell, setup) = Shell::new(&saved);
+        let (mut shell, setup) = Shell::new(&saved);
+        (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
+        let harness = settings::harness::State::new(services.harnesses.default_id(), saved.harness.approval_mode.clone());
         let mut app = Self {
             services,
-            live,
             shell,
             sessions: sessions::State::default(),
+            chat: chat::State::default(),
+            jobs: Default::default(),
+            subagents: Default::default(),
+            tree: Default::default(),
             decisions: decisions::State::default(),
-            harness: Default::default(),
+            harness,
             models: Default::default(),
             agents: Default::default(),
             workflows: Default::default(),
@@ -131,9 +140,11 @@ impl App {
             usage: Default::default(),
             config_stamp: None,
         };
+        chat::boot(&mut app);
         let boots = [
             settings::harness::boot(&mut app),
             sessions::boot(&mut app),
+            panels::agents::boot(&mut app),
             tools::boot(&mut app),
             surfaces::boot(&mut app),
             settings::models::boot(&mut app),
@@ -178,8 +189,11 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Shell(msg) => shell::update(self, msg),
-            Message::Live(msg) => live::update(self, msg),
             Message::Sessions(msg) => sessions::update(self, msg),
+            Message::Chat(msg) => chat::update(self, msg),
+            Message::Jobs(msg) => panels::agents::update(self, msg),
+            Message::Subagents(msg) => panels::subagents::update(self, msg),
+            Message::Tree(msg) => panels::tree::update(self, msg),
             Message::Decisions(msg) => decisions::update(self, msg),
             Message::Harness(msg) => settings::harness::update(self, msg),
             Message::Models(msg) => settings::models::update(self, msg),
@@ -215,8 +229,10 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             shell::subscription(self),
-            live::subscription(self),
             sessions::subscription(self),
+            chat::subscription(self),
+            panels::agents::subscription(self),
+            panels::subagents::subscription(self),
             decisions::subscription(self),
             settings::harness::subscription(self),
             settings::models::subscription(self),
@@ -232,7 +248,7 @@ impl App {
     }
 
     /// The folder new sessions, files and terminals work in.
-    pub fn cwd(&self) -> &PathBuf { &self.live.cwd }
+    pub fn cwd(&self) -> &PathBuf { &self.shell.workspace.cwd }
 }
 
 /// `Unknown command {prefix}{arg}`.
@@ -247,14 +263,14 @@ const CTRL: Modifiers = Modifiers::CTRL;
 
 /// The app's own commands, in palette order.
 pub const COMMANDS: &[Command] = &[
-    Command::new("session.new", "New session", "Commands", |app, _| live::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
+    Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
     Command::new("panel.toggle", "Toggle right panel", "Commands", |app, _| {
         app.shell.set_panel_open(!app.shell.panel_open);
         Task::none()
     })
     .keys(&[(C('b'), PRIMARY)]),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
-    Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| sessions::composer::stop(app)).keys(&[(N(Named::Escape), NONE)]),
+    Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| chat::composer::stop(app)).keys(&[(N(Named::Escape), NONE)]),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| {
         let enabled = !app.shell.project_tabs;
         app.shell.project_tabs = enabled;
@@ -278,11 +294,11 @@ pub const COMMANDS: &[Command] = &[
     Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
     Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
         app.shell.screen = None;
-        if app.live.active.is_none() {
+        if app.sessions.active.is_none() {
             app.notify("Start or open a session to type a prompt");
             return Task::none();
         }
-        operation::focus(sessions::composer::EDITOR_ID)
+        operation::focus(chat::composer::EDITOR_ID)
     })
     .keys(&[(C('l'), PRIMARY)]),
     Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
@@ -302,11 +318,10 @@ pub const COMMANDS: &[Command] = &[
         Err(_) => unknown(app, "session.goto.", n),
     })
     .each(|app| {
-        let sidebar = &app.shell.sidebar;
-        let title = |id: &str| sidebar.session(id).map_or(id.to_owned(), |s| s.title.clone());
+        let title = |id: &str| app.sessions.summary(id).map_or(id.to_owned(), |s| s.title.clone());
         shell::sidebar::order(app).iter().enumerate().map(|(i, id)| ((i + 1).to_string(), format!("Go to session: {}", title(id)))).collect()
     }),
-    Command::new("sidebar.pin", "", "Session", |app, _| match app.live.active.clone() {
+    Command::new("sidebar.pin", "", "Session", |app, _| match app.sessions.active.clone() {
         Some(id) => shell::sidebar::update(app, shell::sidebar::Msg::TogglePin(id.to_string())),
         None => {
             app.notify("Open a session to pin it");
@@ -314,14 +329,14 @@ pub const COMMANDS: &[Command] = &[
         }
     })
     .each(|app| {
-        let summary = app.live.active.as_ref().and_then(|id| app.shell.sidebar.session(id.as_str()));
-        summary.map(|s| (String::new(), (if s.pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
+        let pinned = app.sessions.active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
+        pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
     }),
     Command::new("composer.mode.", "", "Composer", |app, mode| match SessionMode::parse(mode) {
         Some(mode) => sessions::plan::pick_mode(app, mode),
         None => unknown(app, "composer.mode.", mode),
     })
-    .each(|app| match app.live.active {
+    .each(|app| match app.sessions.active {
         Some(_) => SessionMode::ALL.iter().map(|mode| (mode.as_str().to_owned(), format!("Mode: {}", mode.as_str()))).collect(),
         None => Vec::new(),
     }),
@@ -331,7 +346,7 @@ pub const COMMANDS: &[Command] = &[
         }
         settings::models::pick_effort(app, effort)
     })
-    .each(|app| match app.live.active {
+    .each(|app| match app.sessions.active {
         Some(_) => settings::models::efforts(app).into_iter().map(|effort| (effort.clone(), format!("Effort: {effort}"))).collect(),
         None => Vec::new(),
     }),
@@ -339,7 +354,7 @@ pub const COMMANDS: &[Command] = &[
         Ok(i) if i < settings::models::models(app).len() => settings::models::pick_model(app, i),
         _ => unknown(app, "composer.model.", index),
     })
-    .each(|app| match app.live.active {
+    .each(|app| match app.sessions.active {
         Some(_) => settings::models::models(app).into_iter().enumerate().map(|(i, model)| (i.to_string(), format!("Model: {model}"))).collect(),
         None => Vec::new(),
     }),

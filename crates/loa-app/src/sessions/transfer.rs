@@ -14,7 +14,7 @@ use crate::commands::Command;
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{badge, card, label, section_header, text_button};
-use crate::live;
+
 
 /// Discovered sessions listed at once; older ones are picked by path.
 const LISTED: usize = 200;
@@ -70,13 +70,13 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
         .ok_or_else(|| format!("{} isn't a session file of a known harness", path.display()))
         .and_then(|harness| s.harnesses.adapter(harness).filter(|a| a.capabilities().import).ok_or_else(|| format!("This app can't import {harness} sessions")))
         .and_then(|adapter| {
-            let id = live::new_session_id();
+            let id = super::new_session_id();
             s.library.import(adapter.as_ref(), path, &id, &s.node.key).map(|_| id).map_err(|error| error.to_string())
         });
     match result {
         Ok(id) => {
             app.sessions.transfer.status = Some(format!("Imported {}", path.display()));
-            live::open(app, SessionId::from(id))
+            super::open(app, SessionId::from(id))
         }
         Err(error) => {
             app.sessions.transfer.status = Some(format!("Can't import: {error}"));
@@ -88,11 +88,11 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
 
 /// Writes the active session to `path` (default: the exports folder) natively or as XML.
 fn export(app: &mut App, xml: bool, path: Option<PathBuf>) -> Task<Message> {
-    let Some(session) = app.live.active() else {
+    let Some(session) = app.sessions.active() else {
         app.notify("Open a session to export it");
         return Task::none();
     };
-    let (id, harness) = (app.live.active.as_ref().map(ToString::to_string).unwrap_or_default(), session.harness_id().unwrap_or_default().to_owned());
+    let (id, harness) = (app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default(), session.harness_id().unwrap_or_default().to_owned());
     let extension = if xml { "xml" } else if harness == native::OPENCODE { "json" } else { "jsonl" };
     let s = &app.services;
     let path = path.unwrap_or_else(|| s.dirs.data.join("exports").join(format!("{id}.{extension}")));
@@ -133,7 +133,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let more = state.found.len().saturating_sub(LISTED);
     let more = (more > 0).then(|| hint(format!("{more} older sessions are not listed; import them by path.")));
     let found = column![label(found_title, TextRole::Heading, Tone::Normal), scrollable(list).height(Length::Fixed(width(LayoutRole::ListWidth)))].push(more);
-    let active = app.live.active().map(|s| (app.live.active.as_ref().map_or("", SessionId::as_str), s.harness_id().unwrap_or("unknown")));
+    let active = app.sessions.active().map(|s| (app.sessions.active.as_ref().map_or("", SessionId::as_str), s.harness_id().unwrap_or("unknown")));
     let export: Element<'_, Message> = match active {
         Some((id, harness)) => {
             let buttons = [text_button(format!("Export {harness} file"), ButtonKind::Secondary, Some(own(Msg::Export { xml: false }))), text_button("Export XML (debug)", ButtonKind::Secondary, Some(own(Msg::Export { xml: true })))];

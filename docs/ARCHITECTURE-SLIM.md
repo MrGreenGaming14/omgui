@@ -74,25 +74,35 @@ loa-app (iced GUI) → every lib
 ### 4.1 GUI design (`loa-app`)
 
 1. **One state tree, one message enum, free functions.** `App` (`src/app.rs`) owns `services: Services`
-   (library handles built at boot), `live: Live` (open sessions), `shell: Shell` (layout, sidebar, tabs,
-   overlays, notice, theme, windows, workspace) and one field per feature holding its `State`. Each feature
-   module exposes `State`, `Msg`, `update(app: &mut App, msg) -> Task<Message>`, `view(app: &App)` (plus
+   (library handles built at boot), `sessions: sessions::State` (every session), `shell: Shell` (layout,
+   sidebar, tabs, overlays, notice, theme, windows, workspace) and one field per feature holding its `State`. Each
+   feature module exposes `State`, `Msg`, `update(app: &mut App, msg) -> Task<Message>`, `view(app: &App)` (plus
    `view_tab`/`view_screen`), optional `subscription(app)`, and `COMMANDS: &[Command]`. Features call each other
    directly (`sessions::start(app, None)`). No trait, context object, request queue, intent enum, forwarding
-   message or outbox. `Message` has one variant per feature plus `Key`, `Window`, `Tick`, `Run(String)`,
-   `Live(live::Msg)` and `Notice(String)`.
-2. **Sessions: the DOM is the state.** `live.rs` holds `HashMap<SessionId, Session { writer, dom, harness,
-   starting }>`, `active`, `project`, `cwd`, `access`. Busy state, waiting decisions, turn status and summaries
-   are computed from the DOM when read. Operations (`start`, `open`, `send`, `interrupt`, `close`, `spawn`,
-   `set_access`) return `Task<Message>`; results return as `live::Msg::{Started, Sent, Interrupted, ShutDown,
-   Feed}`. `live::update` applies a feed batch (`FRAME` 16 ms, `FEED_CAPACITY` 4096) and calls the 11 reactors
-   by name (`sessions`, `decisions`, `projects`, `tools`, `surfaces`, `models`, `peers`, `updater`, `sandbox`,
-   `harness`, `workflows`) with `&[Change]` (`Activated`, `Loaded`, `Patch`, `TurnStarted`, `TurnEnded`,
-   `DecisionWaiting`, `DecisionAnswered`, `Compaction`, `Closed`).
-3. **Session config is one function.** `live::config(app, &Target) -> SessionConfig` calls the contributors
-   (`sessions`, `tools`, `surfaces`, `models`, `projects`, `updater`, `workflows`) and host-tool providers
-   (`tools`, `surfaces`, `projects`, `sandbox`) by name. `live::send` calls `sessions::before_send` and
-   `updater::before_send` first.
+   message or outbox. `Message` has one variant per feature plus `Key`, `Window`, `Tick`, `Run(String)` and
+   `Notice(String)`.
+2. **Sessions: one purpose, one owner, one place.** `src/sessions/` holds every session the app knows (local, on
+   disk, a peer's mirror, a subagent's transcript, a read-only copy, a sandbox worker), runs its lifecycle and
+   answers every question about it; `app.sessions` is the only place a `Dom`, a `SessionWriter`, a feed, a
+   `SessionSummary` list or a map keyed by session id lives. `State { open: HashMap<SessionId, Session>, active,
+   starting, stored }` (`stored`: sessions on disk and peers' shared sessions, as sidebar rows and fork links).
+   `Session { source, writer, dom, harness, sent, summary, … }` holds one field per feature's per-session type
+   (composer draft, decision cards, plan, role switch, turn hooks, subagent tabs, tree turn rows, model pick,
+   recorded surfaces); closing a session drops all of it, so no feature keeps `forget`/`closed` cleanup. Busy
+   (`dom busy || sent`), status, waiting decisions, mode, cwd and harness are read from the DOM. Other modules read
+   `app.sessions` and call `sessions::*` (`ops`: `start`, `open`, `send`, `interrupt`, `close`, `replace`,
+   `delete`, `spawn`, restart on access change; `branch`: fork, rewind, compact; `transfer`: import, export;
+   `plan`, `roles`, `hooks`, `remote`); they never copy session facts. `feed.rs` is the one feed reader for every
+   session with a writer (`FRAME` 16 ms, `FEED_CAPACITY` 4096); `react` hands each `Change` (`Activated`,
+   `Loaded`, `Patch`, `TurnStarted`, `TurnEnded`, `DecisionWaiting`, `DecisionAnswered`, `Compaction`, `Closed`)
+   to the reactors by name; appended text goes only to the transcripts and subagent tabs, a session not run here
+   only to its transcript and cards. New-session defaults live with their owners: project and cwd in
+   `shell::workspace`, harness and approval mode in `settings::harness`. `chat/` (composer, transcript) and
+   `panels/` (agents, subagents, tree, files, diff) are views over `app.sessions` with UI state only.
+3. **Session config is one function.** `sessions::config(app, &Target, dom) -> SessionConfig` calls the
+   contributors (`plan`, `tools`, `surfaces`, `models`, `projects`, `updater`, `workflows`) and host-tool providers
+   (`tools`, `surfaces`, `projects`, `sandbox`) by name. `sessions::send` rewrites the prompt with the role note,
+   rules and advisor note, plan mode and `updater::before_send` first.
 4. **Commands are one table.** `commands.rs` `Command { id, title, section, keys, slash, shown, each, run }`;
    `ALL: &[&[Command]]` lists every feature's `COMMANDS`; palette, `/` popup and keymap read it. An id ending
    in `.` takes the rest as its argument.
@@ -108,8 +118,8 @@ loa-app (iced GUI) → every lib
 | `main.rs`, `app.rs`, `commands.rs` | 900 |
 | `kit/` | 1,200 |
 | `shell/` (layout, sidebar, palette, windows/detach, workspace, keys) | 1,300 |
-| `live.rs` | 900 |
-| `sessions/` (composer, transcript, tree, agents pane, subagents, plan, branch, transfer, hooks) | 2,900 |
+| `sessions/` (state, ops, feed, branch, plan, roles, hooks, remote, transfer) | 900 |
+| `chat/` (composer, transcript), `panels/` (agents, subagents, tree) | 2,900 |
 | `decisions/` | 700 |
 | `settings/` (models, agents, workflows, projects, peers, updates, harness) | 2,400 |
 | `tools/`, `sandbox.rs`, `surfaces/`, `terminal/` | 1,400 |

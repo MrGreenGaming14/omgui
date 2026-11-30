@@ -74,7 +74,7 @@ pub const COMMANDS: &[Command] = &[
     }),
 ];
 
-fn omp_active(app: &App) -> bool { app.live.active().and_then(|s| s.harness_id()).or(app.live.harness.as_deref()) == Some(OMP) }
+fn omp_active(app: &App) -> bool { super::harness::current(app) == Some(OMP) }
 
 /// The palette lists the agents it can edit.
 pub fn boot(app: &mut App) -> Task<Message> { if app.services.harnesses.runnable(OMP).is_some() { read(app, Load::Refresh) } else { Task::none() } }
@@ -110,7 +110,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let is_edit = matches!(msg, Msg::Name(_) | Msg::Description(_) | Msg::Model(_) | Msg::Thinking(_) | Msg::Tool(..) | Msg::Spawn(..) | Msg::Body(_));
-    let cwd = app.live.cwd.clone();
+    let cwd = app.shell.workspace.cwd.clone();
     let s = &mut app.agents;
     let notice = match msg {
         Msg::Loaded { load, result: Ok(data) } => loaded(app, load, data),

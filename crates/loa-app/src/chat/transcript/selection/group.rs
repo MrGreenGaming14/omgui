@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, Default)]
-pub(in crate::sessions::transcript) struct Group(Rc<Shared>);
+pub(in crate::chat::transcript) struct Group(Rc<Shared>);
 
 // The tree owns gestures across rebuilds; Group shares them with the current view's blocks.
 #[derive(Default)]
@@ -50,13 +50,13 @@ impl Gesture {
 }
 
 impl Group {
-    pub(in crate::sessions::transcript) fn text<'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font) -> Element<'a, Message> {
+    pub(in crate::chat::transcript) fn text<'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font) -> Element<'a, Message> {
         let block = self.0.next.get();
         self.0.next.set(block + 1);
         Element::new(Selectable { spans, size, line_height, font, block, group: self.clone() })
     }
 
-    pub(in crate::sessions::transcript) fn wrap<'a>(self, body: Element<'a, Message>) -> Element<'a, Message> {
+    pub(in crate::chat::transcript) fn wrap<'a>(self, body: Element<'a, Message>) -> Element<'a, Message> {
         Element::new(SelectionArea { body, group: self })
     }
 

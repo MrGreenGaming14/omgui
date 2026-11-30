@@ -119,7 +119,7 @@ impl State {
 /// The harness's and the app's built in tools: group key, title and the shown tools (or a note).
 fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>)> {
     let (t, harnesses) = (&app.tools, &app.services.harnesses);
-    let harness = super::harness_id(app);
+    let harness = crate::settings::harness::current(app);
     let title = harness.map_or_else(|| "Harness tools".into(), |id| format!("Harness tools · {}", harnesses.label(id)));
     let harness: Result<Vec<ToolInfo>, String> = match harness {
         None => Err("No harness is available".to_owned()),

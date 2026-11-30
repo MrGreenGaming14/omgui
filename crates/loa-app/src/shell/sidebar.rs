@@ -51,19 +51,16 @@ pub struct NodeStatus {
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// The sessions on disk and open, newest summary each.
-    sessions: Vec<SessionSummary>,
     pub pins: BTreeSet<String>,
     pub pinned_projects: BTreeSet<String>,
     query: String,
-    pub active: Option<String>,
     pub active_project: Option<String>,
     /// `None` lists this computer.
     machine: Option<NodeFilter>,
     filter: NodeFilter,
-    /// Indices into `sessions` of the listed pinned and unpinned sessions, newest first.
-    pinned_order: Vec<usize>,
-    recent_order: Vec<usize>,
+    /// Ids of the listed pinned and unpinned sessions, newest first.
+    pinned_order: Vec<String>,
+    recent_order: Vec<String>,
     recents_pages: usize,
     machines_open: bool,
     move_menu: Option<String>,
@@ -86,16 +83,15 @@ pub enum Msg {
     NewProject,
     NewChatIn(String),
     AskDeleteProject(String),
-    /// Sessions read from disk at startup; `empty` lists sessions with no turns.
-    Recents { summaries: Vec<SessionSummary>, problems: Vec<String>, empty: Vec<String> },
 }
 
+/// The listed sessions of `ids`, as `app.sessions` has them.
+fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions.summary(id)) }
+
+/// Listed unpinned sessions, newest first.
+pub fn recents(app: &App) -> Vec<&SessionSummary> { listed(app, &app.shell.sidebar.recent_order).collect() }
+
 impl State {
-    pub fn session(&self, id: &str) -> Option<&SessionSummary> { self.sessions.iter().find(|s| s.id == id) }
-    /// Listed pinned sessions, newest first.
-    pub fn pinned(&self) -> Vec<&SessionSummary> { self.pinned_order.iter().map(|&i| &self.sessions[i]).collect() }
-    /// Listed unpinned sessions, newest first.
-    pub fn recents(&self) -> Vec<&SessionSummary> { self.recent_order.iter().map(|&i| &self.sessions[i]).collect() }
     fn recents_limit(&self) -> usize { RECENTS_PAGE * (self.recents_pages + 1) }
 
     /// The node `key`, or an offline stand-in named by its first eight characters.
@@ -128,42 +124,23 @@ pub fn reorder(app: &mut App) {
     let query = s.query.to_lowercase();
     let terms: Vec<&str> = query.split_whitespace().collect();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
-    for (i, summary) in s.sessions.iter_mut().enumerate() {
-        summary.pinned = s.pins.contains(&summary.id);
+    for summary in app.sessions.rows() {
         let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&name_of(&nodes, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
         if s.filter.matches(&summary.node) && terms.iter().all(|t| hay.contains(t)) {
-            if summary.pinned { pinned.push(i) } else { recent.push(i) }
+            if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
         }
     }
-    let sessions = &s.sessions;
-    let newest = |a: &usize, b: &usize| sessions[*b].updated.cmp(&sessions[*a].updated).then_with(|| sessions[*a].id.cmp(&sessions[*b].id));
+    let newest = |a: &&SessionSummary, b: &&SessionSummary| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id));
     pinned.sort_by(newest);
     recent.sort_by(newest);
-    (s.pinned_order, s.recent_order) = (pinned, recent);
-}
-
-/// Adds or replaces a session's entry.
-pub fn upsert(app: &mut App, summary: SessionSummary) {
-    let s = &mut app.shell.sidebar;
-    if summary.pinned {
-        s.pins.insert(summary.id.clone());
-    }
-    match s.sessions.iter_mut().find(|each| each.id == summary.id) {
-        Some(each) => *each = summary,
-        None => s.sessions.push(summary),
-    }
-    reorder(app);
-}
-
-pub fn remove(app: &mut App, id: &str) {
-    app.shell.sidebar.sessions.retain(|s| s.id != id);
-    reorder(app);
+    let ids = |rows: Vec<&SessionSummary>| rows.into_iter().map(|summary| summary.id.clone()).collect();
+    (s.pinned_order, s.recent_order) = (ids(pinned), ids(recent));
 }
 
 /// Session ids in the sidebar's order: Pinned, then Recents, as searched.
 pub fn order(app: &App) -> Vec<String> {
     let s = &app.shell.sidebar;
-    s.pinned().into_iter().chain(s.recents()).map(|summary| summary.id.clone()).collect()
+    s.pinned_order.iter().chain(&s.recent_order).cloned().collect()
 }
 
 /// Shows the next (or previous) session after the highlighted one, wrapping.
@@ -173,7 +150,7 @@ pub fn step(app: &mut App, forward: bool) -> Task<Message> {
         app.notify("No sessions yet");
         return Task::none();
     }
-    let current = app.shell.sidebar.active.as_deref().and_then(|active| order.iter().position(|id| id == active));
+    let current = app.sessions.active.as_ref().and_then(|active| order.iter().position(|id| id == active.as_str()));
     let len = order.len();
     let index = match (current, forward) {
         (Some(i), true) => (i + 1) % len,
@@ -198,9 +175,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return crate::shell::windows::update(app, Window::OpenSettings(SettingsTab::Peers));
         }
         Msg::OpenSession(id) => {
-            s.active = Some(id.clone());
             app.shell.windows.overlay = None;
-            return if settings::peers::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::live::open(app, loa_bus::SessionId::from(id)) };
+            return if settings::peers::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::sessions::open(app, loa_bus::SessionId::from(id)) };
         }
         Msg::TogglePin(id) => {
             let on = !s.pins.contains(&id);
@@ -232,26 +208,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::NewProject => return settings::projects::new(app),
         Msg::NewChatIn(project) => return settings::projects::new_chat_in(app, project),
         Msg::AskDeleteProject(project) => return settings::projects::ask_delete(app, project),
-        Msg::Recents { mut summaries, mut problems, empty } => {
-            let closed = empty.into_iter().filter(|id| app.live.get(id).is_none());
-            problems.extend(closed.filter_map(|id| app.services.library.delete(&id).err().map(|error| format!("Can't delete empty session {id}: {error}"))));
-            for summary in app.live.sessions.values().filter_map(crate::live::Session::summary) {
-                match summaries.iter_mut().find(|each| each.id == summary.id) {
-                    Some(each) => *each = summary,
-                    None => summaries.push(summary),
-                }
-            }
-            for summary in summaries {
-                let s = &mut app.shell.sidebar;
-                match s.sessions.iter_mut().find(|each| each.id == summary.id) {
-                    Some(each) => *each = summary,
-                    None => s.sessions.push(summary),
-                }
-            }
-            if !problems.is_empty() {
-                app.notify(problems.join("; "));
-            }
-        }
     }
     reorder(app);
     Task::none()
@@ -275,21 +231,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let top = column![machine_switcher(s, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
-    let mut lists = Column::new().push(s.machines_open.then(|| machine_list(s, &nodes))).push(header);
-    let active_session = s.active.as_deref().and_then(|id| s.session(id));
+    let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
+    let active_session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
     let shown = settings::projects::shown(app).map(str::to_owned);
     let highlighted = shown.clone().or_else(|| s.active_project.clone()).or_else(|| active_session.and_then(|a| a.project.clone()));
     let query = s.query.to_lowercase();
     let terms: Vec<&str> = query.split_whitespace().collect();
     let mut visible: Vec<&String> = projects.iter().filter(|p| terms.iter().all(|t| p.to_lowercase().contains(t))).collect();
     visible.sort_by_key(|p| !s.pinned_projects.contains(*p));
-    if visible.is_empty() {
-        lists = lists.push(hint(if projects.is_empty() { "No projects yet" } else { "No match" }));
-    }
+    if visible.is_empty() { lists = lists.push(hint(if projects.is_empty() { "No projects yet" } else { "No match" })) }
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-        let running = s.sessions.iter().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
+        let running = app.sessions.rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
         let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
@@ -297,16 +251,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
             lists = project_sessions(app, lists, project, &projects, shown.is_some());
         }
     }
-    let row = |i: usize| session_row(app, &s.sessions[i], &projects, shown.is_some());
-    if !s.pinned_order.is_empty() {
-        lists = lists.push(header_row("Pinned")).extend(s.pinned_order.iter().map(|&i| row(i)));
-    }
+    let row = |summary| session_row(app, summary, &projects, shown.is_some());
+    if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
     lists = lists.push(header_row("Recents"));
-    if s.recent_order.is_empty() {
-        lists = lists.push(hint(if s.query.is_empty() { "No sessions on this machine" } else { "No match" }));
-    }
+    if s.recent_order.is_empty() { lists = lists.push(hint(if s.query.is_empty() { "No sessions on this machine" } else { "No match" })) }
     let limit = s.recents_limit();
-    lists = lists.extend(s.recent_order.iter().take(limit).map(|&i| row(i)));
+    lists = lists.extend(listed(app, &s.recent_order).take(limit).map(row));
     let hidden = s.recent_order.len().saturating_sub(limit);
     if hidden > 0 {
         lists = lists.push(row_button(label(format!("Show {} more", hidden.min(RECENTS_PAGE)), T::Label, Tone::Muted), false, own(Msg::ShowMoreRecents)));
@@ -316,11 +266,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(column![top, list, footer(app)].spacing(sp(Sp::Xs)).padding(sp(Sp::S))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
 }
 
-fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && app.live.running(&s.id) }
+fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && app.sessions.running(&s.id) }
 
 fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool) -> Column<'a, Message> {
     let s = &app.shell.sidebar;
-    let mut sessions = s.pinned_order.iter().chain(&s.recent_order).map(|&i| &s.sessions[i]).filter(|each| each.project.as_deref() == Some(project));
+    let mut sessions = listed(app, &s.pinned_order).chain(listed(app, &s.recent_order)).filter(|each| each.project.as_deref() == Some(project));
     let indent = |e: Element<'a, Message>| container(e).padding(Padding::ZERO.left(sp(Sp::M)));
     let mut shown = 0;
     for session in sessions.by_ref().take(PROJECT_SESSIONS) {
@@ -356,11 +306,12 @@ fn machine_switcher<'a>(s: &'a State, nodes: &[NodeStatus]) -> Element<'a, Messa
     row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines))
 }
 
-fn machine_list<'a>(s: &'a State, nodes: &[NodeStatus]) -> Element<'a, Message> {
+fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> {
+    let s = &app.shell.sidebar;
     let filters = std::iter::once(NodeFilter::All).chain(nodes.iter().map(|n| NodeFilter::Node(n.key.clone())));
     let rows = filters.map(|filter| {
         let (name, sub, online) = describe(nodes, &filter);
-        let (count, waiting) = s.sessions.iter().filter(|each| filter.matches(&each.node)).fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
+        let (count, waiting) = app.sessions.rows().filter(|each| filter.matches(&each.node)).fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
         let selected = filter == s.filter;
@@ -389,7 +340,8 @@ fn footer(app: &App) -> Element<'_, Message> {
 /// A session row with its hover actions and, while open, its "Move to project" list.
 fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
-    let selected = !on_page && sidebar.active.as_deref() == Some(s.id.as_str());
+    let shown = app.sessions.is_active(&s.id) || (app.shell.screen == Some("peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
+    let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let node = (sidebar.filter == NodeFilter::All).then(|| label(sidebar.node(app, &s.node).name, T::Caption, Tone::Faint));
     let actions = [row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone()))), row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone()))), row_action(Icon::X, own(Msg::Delete(s.id.clone())))];

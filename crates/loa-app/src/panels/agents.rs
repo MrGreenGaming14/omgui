@@ -15,7 +15,7 @@ use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::format_duration;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 use crate::kit::widgets::{badge, label, text_button};
-use crate::live::{self, Change};
+use crate::sessions::{self, Change};
 
 /// Output lines a job shows while not in full.
 const TAIL_LINES: usize = 200;
@@ -27,10 +27,10 @@ pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Deta
 #[derive(Default)]
 pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Agents(msg)) }
+fn own(msg: Msg) -> Message { Message::Jobs(msg) }
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    app.sessions.agents.now = loa_util::time::now_ms();
+    app.jobs.now = loa_util::time::now_ms();
     Task::none()
 }
 
@@ -48,16 +48,16 @@ fn waiting(dom: &Dom) -> bool {
 }
 
 /// The active session's first subagent job matching `f`.
-pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.live.active()?.dom, JobKind::Subagent).find(|n| f(n)) }
+pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions.active()?.dom, JobKind::Subagent).find(|n| f(n)) }
 pub fn job_status(node: &Node) -> JobStatus { status(node) }
 
-fn node(app: &App, n: NodeId) -> Option<&Node> { app.live.active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
+fn node(app: &App, n: NodeId) -> Option<&Node> { app.sessions.active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Tick(now) => app.sessions.agents.now = now,
-        Msg::Toggle(n) => toggle(&mut app.sessions.agents.expanded, n),
-        Msg::ToggleFull(n) => toggle(&mut app.sessions.agents.full, n),
+        Msg::Tick(now) => app.jobs.now = now,
+        Msg::Toggle(n) => toggle(&mut app.jobs.expanded, n),
+        Msg::ToggleFull(n) => toggle(&mut app.jobs.full, n),
         Msg::Open(n) => {
             if let Some(id) = node(app, n).and_then(|n| attr_of(n, attr::ID)).map(str::to_owned) {
                 return super::subagents::open_child(app, id);
@@ -70,9 +70,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         // Harnesses stop jobs only with the turn that runs them.
         Msg::Cancel(n) => {
-            if node(app, n).is_some_and(|n| status(n) == JobStatus::Running) && app.live.active().is_some_and(|s| s.harness.is_some()) {
+            if node(app, n).is_some_and(|n| status(n) == JobStatus::Running) && app.sessions.active().is_some_and(|s| s.harness.is_some()) {
                 app.notify("Interrupting the turn that runs this job");
-                return live::interrupt(app);
+                return sessions::interrupt(app);
             }
         }
     }
@@ -88,10 +88,10 @@ fn toggle(set: &mut HashSet<NodeId>, n: NodeId) {
 /// A new job reveals its tab.
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let Change::Patch(id, patch) = change else { return Task::none() };
-    if !matches!(patch.op, Op::Insert { kind: ElementKind::Job, .. }) || !app.live.is_active(id.as_str()) {
+    if !matches!(patch.op, Op::Insert { kind: ElementKind::Job, .. }) || !app.sessions.is_active(id.as_str()) {
         return Task::none();
     }
-    match app.live.get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
+    match app.sessions.get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
         Some(JobKind::Shell) => crate::shell::reveal_tab(app, "jobs"),
         Some(JobKind::Subagent) => crate::shell::reveal_tab(app, "agents"),
         None => Task::none(),
@@ -100,7 +100,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 
 /// A 1 s clock while a job of the active session runs.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let running = app.live.active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && status(n) == JobStatus::Running));
+    let running = app.sessions.active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && status(n) == JobStatus::Running));
     if running { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Tick(loa_util::time::now_ms()))) } else { Subscription::none() }
 }
 
@@ -110,8 +110,8 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         "jobs" => (JobKind::Shell, "No background jobs"),
         _ => return None,
     };
-    let Some(dom) = app.live.active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
-    let state = &app.sessions.agents;
+    let Some(dom) = app.sessions.active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
+    let state = &app.jobs;
     let wait = waiting(dom);
     let running = jobs(dom, kind).filter(|n| status(n) == JobStatus::Running).count();
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));

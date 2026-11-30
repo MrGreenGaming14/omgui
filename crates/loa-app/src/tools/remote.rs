@@ -9,11 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use loa_bus::SessionId;
 use loa_contracts::harness::Answer;
 use loa_contracts::tools::ToolSpec;
-use loa_core::{DecisionKind, DecisionStatus, Draft, ElementKind, NodeId, PatchSink, Value, answer, attr, now_ms};
+use loa_core::{DecisionKind, DecisionStatus, Draft, ElementKind, NodeId, Value, answer, attr, now_ms};
 use loa_remote::{Action, Approval, Audit, AuditRecord, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteHttp, RemoteService, RemoteServiceConfig, host_name};
 
 use crate::app::App;
-use crate::live;
+use crate::sessions;
 
 /// Prefix of the `request_id` of the cards this module raises.
 const REQUEST_PREFIX: &str = "remote:";
@@ -121,7 +121,7 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
 
 /// Cancels waiting remote cards of `session` this run didn't raise: leftovers of an earlier run.
 pub fn cancel_stale(app: &mut App, session: &SessionId) {
-    let Some(open) = app.live.get(session.as_str()) else { return };
+    let Some(open) = app.sessions.get(session.as_str()) else { return };
     let cards = &app.tools.remote.cards;
     let waiting = Some(DecisionStatus::Waiting.as_str());
     let stale: Vec<NodeId> = open.dom.iter().filter(|node| is_card(node) && node.str_attr(attr::STATUS) == waiting).map(|node| node.id)
@@ -133,15 +133,15 @@ pub fn is_card(node: &loa_core::Node) -> bool { node.kind == ElementKind::Decisi
 /// Writes a waiting card for `prompt` into its session (an approval's own; for a host key, the active session's,
 /// else any session's running turn), under its latest turn.
 fn raise(prompt: &PromptView, app: &App) -> Option<(SessionId, NodeId)> {
-    let live = &app.live;
+    let live = &app.sessions;
     let (id, session) = match &prompt.prompt {
-        Prompt::Approval(request) => live.sessions.get_key_value(request.session_id.as_str())?,
+        Prompt::Approval(request) => live.open.get_key_value(request.session_id.as_str())?,
         Prompt::HostKey(_) => {
-            let active = live.active.as_ref().and_then(|id| live.sessions.get_key_value(id.as_str())).filter(|(_, s)| s.busy());
-            active.or_else(|| live.sessions.iter().find(|(_, s)| s.busy()))?
+            let active = live.active.as_ref().and_then(|id| live.open.get_key_value(id.as_str())).filter(|(_, s)| s.busy());
+            active.or_else(|| live.open.iter().find(|(_, s)| s.busy()))?
         }
     };
-    let parent = live::turns(&session.dom).last().map(|turn| turn.id).or_else(|| session.dom.root().map(|root| root.id))?;
+    let parent = sessions::turns(&session.dom).last().map(|turn| turn.id).or_else(|| session.dom.root().map(|root| root.id))?;
     let (kind, options) = decision_options(&prompt.prompt);
     let attrs: Vec<(&str, Value)> = vec![
         (attr::KIND, kind.into()),
@@ -151,7 +151,7 @@ fn raise(prompt: &PromptView, app: &App) -> Option<(SessionId, NodeId)> {
         (attr::REQUEST_ID, format!("{REQUEST_PREFIX}{}", prompt.id).into()),
         (attr::CREATED, Value::Int(now_ms())),
     ];
-    let committed = session.writer.commit(Draft::insert(parent, ElementKind::Decision, attrs, body(&prompt.prompt))).ok()?;
+    let committed = session.commit(Draft::insert(parent, ElementKind::Decision, attrs, body(&prompt.prompt))).ok()?;
     Some((id.clone(), committed.node))
 }
 
@@ -163,9 +163,8 @@ pub fn decision_options(prompt: &Prompt) -> (DecisionKind, &'static [&'static st
 }
 
 fn finish(app: &App, (session, decision): &(SessionId, NodeId), status: DecisionStatus, answer: Option<&Answer>) {
-    let Some(session) = app.live.get(session.as_str()) else { return };
-    let writer = &session.writer;
-    if !writer.with_dom(|dom| dom.get(*decision).is_some_and(|node| node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()))) { return; }
+    let Some(session) = app.sessions.get(session.as_str()) else { return };
+    if !session.with_journal(|dom| dom.get(*decision).is_some_and(|node| node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()))) { return; }
     let mut drafts = Vec::new();
     if let Some(answer) = answer {
         drafts.push(Draft::set(*decision, attr::ANSWER, Value::List(answer.values.iter().map(|value| value.as_str().into()).collect())));
@@ -174,7 +173,7 @@ fn finish(app: &App, (session, decision): &(SessionId, NodeId), status: Decision
     }
     drafts.push(Draft::set(*decision, attr::ENDED, Value::Int(now_ms())));
     drafts.push(Draft::set(*decision, attr::STATUS, status));
-    for draft in drafts { if writer.commit(draft).is_err() { return } }
+    for draft in drafts { if session.commit(draft).is_err() { return } }
 }
 
 pub fn title(prompt: &Prompt) -> String {

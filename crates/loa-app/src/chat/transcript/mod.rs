@@ -147,14 +147,14 @@ impl State {
         }
     }
 
-    pub fn from_dom(dom: &Dom, theme: &Theme) -> Self {
-        let mut state = Self::new(theme);
+    /// A transcript of `dom` shown outside the center; `read_only` offers no rewind.
+    pub fn of(dom: &Dom, theme: &Theme, read_only: bool) -> Self {
+        let mut state = Self { read_only, ..Self::new(theme) };
         state.load(dom);
         state
     }
 
     pub fn set_bottom_inset(&mut self, inset: f32) { self.bottom_inset = inset }
-    pub fn set_read_only(&mut self, read_only: bool) { self.read_only = read_only }
 
     /// The look of the active token generation, rebuilt after a theme change.
     fn look(&self) -> prose::Look {

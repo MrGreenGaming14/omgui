@@ -19,7 +19,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::live::{Change, Target};
+use crate::sessions::{Change, Target};
 
 /// Detail lines shown per gate check before the rest is folded.
 const DETAIL_LINES: usize = 12;
@@ -219,7 +219,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if matches!(change, Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_) | Change::Loaded(_)) {
-        let running = app.live.sessions.values().filter(|s| s.busy()).count();
+        let running = app.sessions.open.values().filter(|s| s.busy()).count();
         set_running(app, running);
     }
     Task::none()
@@ -252,7 +252,7 @@ pub fn open(app: &mut App) -> Task<Message> {
 
 /// The turn starts now; a swap must not slip in before its patch.
 pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
-    let others = app.live.sessions.iter().filter(|(id, s)| s.busy() && *id != session).count();
+    let others = app.sessions.open.iter().filter(|(id, s)| s.busy() && *id != session).count();
     set_running(app, others + 1);
 }
 

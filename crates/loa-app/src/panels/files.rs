@@ -104,7 +104,7 @@ impl State {
     fn visible(&self) -> impl Iterator<Item = &Path> { self.rows.iter().filter_map(|r| if let Row::Node(i) = *r { Some(self.nodes[i].rel.as_path()) } else { None }) }
 }
 pub const COMMANDS: &[Command] = &[];
-pub fn boot(app: &mut App) -> Task<Message> { let cwd = app.live.cwd.clone(); set_root(app, cwd) }
+pub fn boot(app: &mut App) -> Task<Message> { let cwd = app.shell.workspace.cwd.clone(); set_root(app, cwd) }
 pub fn refresh(app: &mut App) -> Task<Message> { app.files.relist(); Task::none() }
 /// Re-roots the tree, forgetting nodes and selection.
 pub fn set_root(app: &mut App, root: PathBuf) -> Task<Message> { app.files = State::new(root); Task::none() }

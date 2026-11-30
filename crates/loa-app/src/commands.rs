@@ -35,7 +35,7 @@ impl Command {
     /// Run by id, key or `/` name only.
     pub const fn hidden(self) -> Self { Self { shown: |_| false, ..self } }
     /// Listed while a session is active.
-    pub const fn session(self) -> Self { Self { shown: |app| app.live.active.is_some(), ..self } }
+    pub const fn session(self) -> Self { Self { shown: |app| app.sessions.active.is_some(), ..self } }
     pub const fn each(self, each: fn(&App) -> Vec<(String, String)>) -> Self { Self { each: Some(each), ..self } }
 
     /// The argument when `id` names this command.

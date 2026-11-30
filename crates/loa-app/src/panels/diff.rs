@@ -152,7 +152,7 @@ fn on(m: Msg) -> Message { Message::Diff(m) }
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 /// Rereads the working tree diff of the current folder; a new folder shows "Reading changes…" meanwhile.
 pub fn refresh(app: &mut App) -> Task<Message> {
-    let cwd = app.live.cwd.clone();
+    let cwd = app.shell.workspace.cwd.clone();
     let s = &mut app.diff;
     if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some("Reading changes…".into()), Vec::new(), Vec::new()) }
     let read = async move {

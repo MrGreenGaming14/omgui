@@ -28,7 +28,8 @@ use self::page::Draft;
 use self::remote::Remote;
 use crate::app::{App, Message, notice, task};
 use crate::commands::Command;
-use crate::live::{Change, PtrKey, Target, watch};
+use crate::sessions::{Change, Target};
+use crate::watch::{PtrKey, watch};
 use crate::shell;
 
 const TAB: &str = "tools";
@@ -170,7 +171,6 @@ impl State {
 }
 
 /// The harness the Built in section describes: the active session's, else the one new sessions start on.
-fn harness_id(app: &App) -> Option<&str> { app.live.active().and_then(|session| session.harness_id()).or(app.live.harness.as_deref()) }
 fn omp(app: &App) -> Option<PathBuf> {
     let harnesses = &app.services.harnesses;
     harnesses.runnable(OMP)?;
@@ -184,7 +184,7 @@ fn app_tools(app: &App) -> Vec<ToolInfo> {
 
 fn load_omp_tools(app: &mut App) -> Task<Message> {
     let tools = &app.tools;
-    if tools.omp_loading || tools.omp_tools.is_some() || harness_id(app) != Some(OMP) { return Task::none() }
+    if tools.omp_loading || tools.omp_tools.is_some() || crate::settings::harness::current(app) != Some(OMP) { return Task::none() }
     let Some(program) = omp(app) else { return Task::none() };
     app.tools.omp_loading = true;
     let mut config = OmpBridgeConfig::new(app.cwd().clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
@@ -239,7 +239,7 @@ fn refresh_servers(app: &mut App) {
 fn refresh_projects(app: &mut App) {
     let config = app.read_config("tool settings").unwrap_or_default();
     let mut ids: BTreeSet<String> = config.projects.keys().cloned().collect();
-    ids.extend(app.live.project.clone());
+    ids.extend(app.shell.workspace.project.clone());
     ids.remove("");
     let tools = &mut app.tools;
     tools.project = tools.project.take().filter(|id| ids.contains(id));
@@ -378,7 +378,7 @@ pub const COMMANDS: &[Command] = &[
 pub fn boot(app: &mut App) -> Task<Message> {
     let (state, warning) = State::new(&app.services.home, Some(&app.services.dirs.data));
     app.tools = state;
-    app.tools.project = app.live.project.clone();
+    app.tools.project = app.shell.workspace.project.clone();
     if let Some(warning) = warning { app.notify(warning) }
     reload_hosts(app);
     refresh_projects(app);
@@ -562,7 +562,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 /// Answers a Remote host card of a session; `None` when `decision` isn't one. A failure is also a notice.
 pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    app.live.get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
+    app.sessions.get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
     let result = remote::answer_card(app, session, decision, answer);
     if let Err(error) = &result { app.notify(error.clone()) }
     Some(result)
@@ -580,9 +580,9 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
-/// The project's tool settings; when `config.toml` doesn't read, the defaults (`live::session_config` reported it).
+/// The project's tool settings; when `config.toml` doesn't read, the defaults (`sessions::config` reported it).
 fn session_settings(app: &App, config: &SessionConfig) -> ProjectSettings {
-    let project = config.project.as_deref().or(app.live.project.as_deref()).unwrap_or_default();
+    let project = config.project.as_deref().or(app.shell.workspace.project.as_deref()).unwrap_or_default();
     app.services.config.load().unwrap_or_default().project(project)
 }
 
@@ -611,7 +611,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> {
     // Harnesses with MCP support reach the same tools as servers.
     if !target.capabilities.host_tools || target.capabilities.mcp_servers { return Vec::new() }
-    let config = SessionConfig { session_id: target.session.to_string(), project: app.live.get(target.session.as_str()).and_then(|s| s.dom.root()?.str_attr(loa_core::attr::PROJECT).map(str::to_owned)), ..SessionConfig::default() };
+    let config = SessionConfig { session_id: target.session.to_string(), project: app.sessions.get(target.session.as_str()).and_then(|s| s.dom.root()?.str_attr(loa_core::attr::PROJECT).map(str::to_owned)), ..SessionConfig::default() };
     let settings = session_settings(app, &config);
     let filter: Arc<loa_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = loa_mcp::host_tools(&app.services.node.mcp, filter.clone());

@@ -1,6 +1,5 @@
 //! Branching a session into a new one: fork, rewind and compaction share one spawn.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use iced::Task;
@@ -13,7 +12,7 @@ use loa_session::library::Library;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
-use crate::live::{self, Change, Spawn, SpawnStart};
+use super::{Spawn, SpawnStart};
 
 /// Model or omp role of the compaction summary.
 const SMALL_MODEL: &str = "@smol";
@@ -23,13 +22,8 @@ pub enum Msg {
     Done(Result<(), String>),
 }
 
-#[derive(Default)]
-pub struct State {
-    /// Compacted successor id -> the session it replaces.
-    compacted: HashMap<String, String>,
-    /// The fork or rewind being started, to show the Session tree tab once it is active.
-    branching: Option<String>,
-}
+/// A branch being started: a fork or rewind shows the Session tree tab once active, a compacted successor replaces its source.
+pub enum Branching { Tree, Compacts(SessionId) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.compact", "", "", compact).hidden().slash("compact", "Summarize the session and continue with the summary"),
@@ -93,21 +87,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 /// A compacted successor replaces its source once active; a fork or rewind shows the Session tree tab.
-pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    let Change::Activated(Some(id)) = change else { return Task::none() };
-    let mut tasks = Vec::new();
-    if let Some(old) = app.sessions.branch.compacted.remove(id.as_str()) {
-        // The compacted session's harness already stopped: closing must not stop it again.
-        if let Some(session) = app.live.sessions.get_mut(old.as_str()) {
-            session.harness = None;
+pub(super) fn activated(app: &mut App, id: &SessionId) -> Task<Message> {
+    let Some((_, branching)) = app.sessions.branching.take_if(|(new, _)| new == id) else { return Task::none() };
+    match branching {
+        Branching::Tree => crate::shell::reveal_tab(app, "session"),
+        Branching::Compacts(old) => {
+            // The compacted session's harness already stopped: closing must not stop it again.
+            if let Some(session) = app.sessions.get_mut(old.as_str()) { session.harness = None }
+            super::replace(app, old.as_str(), Some(id.clone()), false)
         }
-        tasks.push(live::replace(app, &old, Some(id.clone()), false));
     }
-    if app.sessions.branch.branching.as_deref() == Some(id.as_str()) {
-        app.sessions.branch.branching = None;
-        tasks.push(crate::shell::reveal_tab(app, "session"));
-    }
-    Task::batch(tasks)
 }
 
 /// Starts the session `branch` makes of session `source`; it becomes the active one.
@@ -121,16 +110,19 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
         app.notify(format!("Can't {verb}: {} is unavailable", app.services.harnesses.label(&harness)));
         return Task::none();
     };
-    let id = live::new_session_id();
-    if let Branch::Compact { .. } = branch {
-        app.sessions.branch.compacted.insert(id.clone(), source.to_owned());
-        app.notify("Summarizing the session with the small model…");
-    } else {
-        if app.live.get(source).is_some_and(live::Session::busy) {
-            app.notify("The earlier branch keeps running; stop it from its own session if it should end");
-        }
-        app.sessions.branch.branching = Some(id.clone());
+    if app.sessions.starting.is_some() {
+        app.notify("A session is already starting");
+        return Task::none();
     }
+    let id = super::new_session_id();
+    let branching = if let Branch::Compact { .. } = branch {
+        app.notify("Summarizing the session with the small model…");
+        Branching::Compacts(SessionId::from(source))
+    } else {
+        if app.sessions.get(source).is_some_and(super::Session::busy) { app.notify("The earlier branch keeps running; stop it from its own session if it should end") }
+        Branching::Tree
+    };
+    app.sessions.branching = Some((SessionId::from(id.as_str()), branching));
     let (title, library, branch, new_id) = (branch.title(), Arc::clone(&app.services.library), Arc::new(branch), id.clone());
     let start: SpawnStart = Arc::new(move |config: SessionConfig| {
         let (adapter, library, branch, title, id) = (Arc::clone(&adapter), Arc::clone(&library), Arc::clone(&branch), title.clone(), new_id.clone());
@@ -140,7 +132,7 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
             Ok(Arc::from(running))
         })
     });
-    live::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None })
+    super::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None })
 }
 
 /// Titles the new session `id`.
@@ -151,7 +143,7 @@ fn name(library: &Library, id: &str, title: &str) -> Result<(), String> {
 }
 
 fn fork_active(app: &mut App) -> Task<Message> {
-    let Some(id) = app.live.active.as_ref().map(ToString::to_string) else {
+    let Some(id) = app.sessions.active.as_ref().map(ToString::to_string) else {
         app.notify("Open a session to fork it");
         return Task::none();
     };
@@ -186,11 +178,9 @@ pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message>
 /// Compacts the active session: natively when its harness can, else into a summarized new session.
 fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let instructions = (!instructions.is_empty()).then(|| instructions.to_owned());
-    let Some(session) = app.live.active() else { return notice(app, "Open a session to compact it".to_owned()) };
+    let Some(session) = app.sessions.active() else { return notice(app, "Open a session to compact it".to_owned()) };
     let Some(running) = session.harness.clone() else { return notice(app, "Compaction needs the session running: send a message to resume it first".to_owned()) };
-    if session.busy() {
-        return notice(app, "Wait for the turn to end before compacting".to_owned());
-    }
+    if session.turn_busy() { return notice(app, "Wait for the turn to end before compacting".to_owned()) }
     if app.services.harnesses.adapter(running.harness()).is_some_and(|a| a.capabilities().has(Feature::Compaction)) {
         app.notify("Compacting…");
         return Task::perform(async move { running.compact(instructions).await.map_err(|e| e.msg) }, |r| Message::Sessions(super::Msg::Branch(Msg::Done(r))));
@@ -199,8 +189,9 @@ fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     if cfg!(test) || loa_util::exec::which("omp").is_none() {
         return notice(app, "Compaction needs a small model call through omp, and omp isn't installed".to_owned());
     }
-    let (source, writer) = (session.writer.with_dom(Dom::clone), Arc::clone(&session.writer));
-    let id = app.live.active.as_ref().map(ToString::to_string).unwrap_or_default();
+    let Some(writer) = session.writer.clone() else { return Task::none() };
+    let source = writer.with_dom(Dom::clone);
+    let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
     let small = Arc::clone(&app.services.summarizer);
     spawn(app, &id, Branch::Compact { running, source, writer, small, instructions })
 }

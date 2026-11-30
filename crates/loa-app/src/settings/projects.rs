@@ -27,8 +27,9 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{action, check, editor, field, label, list_editor, scroll, section};
-use crate::live::{self, Change, PtrKey, Target, watch};
-use crate::sessions::composer::{Choice, picker};
+use crate::sessions::{self, Change, Target};
+use crate::watch::{PtrKey, watch};
+use crate::chat::composer::{Choice, picker};
 use crate::shell::{self, sidebar, workspace};
 
 /// Palette command id prefixes that open a project and toggle its sidebar pin, followed by its name.
@@ -142,7 +143,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let s = &mut app.projects;
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
     *s.outcomes.locked() = Some(outcomes);
-    let context = app.live.project.clone().map_or_else(Task::none, |project| refresh_context(app, project));
+    let context = app.shell.workspace.project.clone().map_or_else(Task::none, |project| refresh_context(app, project));
     Task::batch([list(app), context])
 }
 
@@ -212,7 +213,7 @@ fn show(app: &mut App, project: String) -> Task<Message> {
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
-    app.projects.creating = Some(NewProject::new(app.live.cwd.display().to_string()));
+    app.projects.creating = Some(NewProject::new(app.shell.workspace.cwd.display().to_string()));
     shell::show_screen(app, "projects");
     iced::widget::operation::focus(NAME_ID)
 }
@@ -220,7 +221,7 @@ pub fn new(app: &mut App) -> Task<Message> {
 pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
     let cwd = folder(app, &project);
     app.projects.new_chat = Some((project, cwd));
-    let started = live::start(app, None);
+    let started = sessions::start(app, None);
     app.projects.new_chat = None;
     started
 }
@@ -321,7 +322,7 @@ fn open_history(app: &mut App, id: &str) -> Task<Message> {
         }
         tokio::task::spawn_blocking(move || -> Result<String> {
             let cwd = loa_util::fs::canonicalize(&folder)?;
-            let id = live::new_session_id();
+            let id = sessions::new_session_id();
             library.import_staged(&id, &owner, &project, |staged, target, sink| {
                 let name = "terminal-history.jsonl";
                 let copy = staged.join(name);
@@ -346,9 +347,9 @@ fn close_screen(app: &mut App) { app.shell.screen = None }
 
 /// The current project: the shown session's, else the active one.
 fn current(app: &App) -> Option<String> {
-    match app.live.active() {
-        Some(session) => session.summary().and_then(|summary| summary.project),
-        None => app.live.project.clone(),
+    match app.sessions.active() {
+        Some(session) => session.summary().and_then(|summary| summary.project.clone()),
+        None => app.shell.workspace.project.clone(),
     }
 }
 
@@ -413,7 +414,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return workspace::activate_project(app, project, cwd);
         }
         Picked(project) => {
-            if let Some(session) = app.live.active.clone() {
+            if let Some(session) = app.sessions.active.clone() {
                 return move_session(app, session.to_string(), project);
             }
             match project {
@@ -422,7 +423,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         ChangeFolder => if let Some(page) = &app.projects.page {
-            let start = page.overview.as_ref().and_then(|o| o.cwd.as_deref()).map_or_else(|| app.live.cwd.clone(), PathBuf::from);
+            let start = page.overview.as_ref().and_then(|o| o.cwd.as_deref()).map_or_else(|| app.shell.workspace.cwd.clone(), PathBuf::from);
             return choose_folder(start, Some(page.project.clone()));
         },
         ConfirmDelete => {
@@ -488,7 +489,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         FolderSet(project, result) => {
             app.projects.busy.remove(&project);
             let Some(folder) = app.report(&format!("Can't change the folder of {project}"), result) else { return Task::none() };
-            let activated = if app.live.project.as_deref() == Some(project.as_str()) { workspace::activate_project(app, project.clone(), Some(folder)) } else { Task::none() };
+            let activated = if app.shell.workspace.project.as_deref() == Some(project.as_str()) { workspace::activate_project(app, project.clone(), Some(folder)) } else { Task::none() };
             if shown(app) == Some(project.as_str()) {
                 set_history(app, None, None);
             }
@@ -1015,10 +1016,10 @@ mod tests {
         let mut test = App::test("omp");
         test.send(own(Msg::Activate("demo".into())));
         assert_eq!(test.app.shell.sidebar.active_project.as_deref(), Some("demo"));
-        assert_eq!(test.app.live.project.as_deref(), Some("demo"));
+        assert_eq!(test.app.shell.workspace.project.as_deref(), Some("demo"));
         assert!(test.app.shell.open_projects.iter().any(|p| p == "demo"), "the project gets a tab");
         test.send(Message::Run("session.new".into()));
-        test.until("the session started", |app| app.live.active.is_some());
+        test.until("the session started", |app| app.sessions.active.is_some());
         let config = test.harness.seen().configs.remove(0);
         assert_eq!(config.project.as_deref(), Some("demo"));
         for tool in [loa_projects::PROJECT_SEARCH, loa_projects::PROJECT_READ] {

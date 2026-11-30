@@ -14,7 +14,7 @@ use iced::widget::{Column, Space, button, column, container, row, rule, scrollab
 use iced::{Alignment, Background, Border, Color, Element, Fill, Subscription, Task, Theme};
 use loa_bus::SessionId;
 use loa_contracts::harness::{HarnessModel, LoginUpdate, ModelSelection, SessionConfig};
-use loa_core::{Dom, Draft, ElementKind, NodeId, Op, PatchSink, attr};
+use loa_core::{Dom, Draft, ElementKind, NodeId, Op, attr};
 use loa_models::service::SettingsLoad;
 use loa_settings::models::login::{Credential, ProviderEntry, ProviderKey};
 use loa_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
@@ -28,8 +28,8 @@ use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
 use crate::kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
-use crate::live::{Change, Target};
-use crate::sessions::composer::{self, Choice, capitalized, picker, picker_with};
+use crate::sessions::{Change, Target};
+use crate::chat::composer::{self, Choice, capitalized, picker, picker_with};
 use crate::shell;
 
 /// The composer lists every model of a harness offering at most this many; otherwise the current model and the ones serving a role.
@@ -94,14 +94,14 @@ struct Picker { catalog: Catalog, ids: HashMap<ModelRef, String>, current: Optio
 
 /// A model (harness model id and the role it was picked through) or effort chosen while the session's harness wasn't running.
 #[derive(Clone, Debug, Default)]
-struct Pending { harness: String, model: Option<(String, Option<String>)>, effort: Option<String> }
+pub struct Pending { harness: String, model: Option<(String, Option<String>)>, effort: Option<String> }
 
 /// The session's model selector and the role it follows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Current { pub model: Option<String>, pub role: Option<String> }
 
 /// `picker` is the harness whose models the picker shows; `listed` the models each harness listed; `roles` omp's
-/// role assignments once read; `pending` the picks keyed by session id (`None`: the next new session).
+/// role assignments once read; `next` the pick for the next new session (a session's own is a field of it).
 #[derive(Default)]
 pub struct State {
     page: Page,
@@ -110,7 +110,7 @@ pub struct State {
     settings: Load<settings::State>,
     listed: HashMap<String, Vec<HarnessModel>>,
     roles: Option<Vec<RoleAssignment>>,
-    pending: Mutex<HashMap<Option<String>, Pending>>,
+    next: Mutex<Option<Pending>>,
     effort_drag: Option<u8>,
 }
 
@@ -134,11 +134,19 @@ fn read_providers(app: &App) -> Task<Message> {
 
 /// The harness model changes go to: the active session's, else the one new sessions start on.
 fn harness_id(app: &App) -> &str {
-    app.live.active().and_then(|s| s.harness_id()).or(app.live.harness.as_deref()).unwrap_or_else(|| app.services.harnesses.roles_id())
+    super::harness::current(app).unwrap_or_else(|| app.services.harnesses.roles_id())
 }
 
 fn has_roles(app: &App, harness: &str) -> bool { app.services.harnesses.traits(harness).has_roles }
-fn active_key(app: &App) -> Option<String> { app.live.active().and(app.live.active.as_ref()).map(ToString::to_string) }
+fn active_key(app: &App) -> Option<String> { app.sessions.active().and(app.sessions.active.as_ref()).map(ToString::to_string) }
+
+/// Runs `f` on the pick waiting for session `session` (`None`: the next new session); `None` when it isn't open.
+fn pending<R>(app: &App, session: Option<&str>, f: impl FnOnce(&mut Option<Pending>) -> R) -> Option<R> {
+    match session {
+        None => Some(f(&mut app.models.next.locked())),
+        Some(id) => app.sessions.get(id).map(|s| f(&mut s.model_pick.borrow_mut())),
+    }
+}
 /// The picker's name for a harness model: its `provider/id` selector when the id is one, else the provider and the bare id.
 fn model_ref(model: &HarnessModel) -> ModelRef { ModelRef::parse(&model.id).filter(|parsed| parsed.provider == model.provider).unwrap_or_else(|| ModelRef::new(&model.provider, &model.id)) }
 fn short_model_name(name: &str) -> String { name.strip_prefix("Claude ").filter(|rest| !rest.trim().is_empty()).unwrap_or(name).to_owned() }
@@ -152,10 +160,10 @@ fn recorded(dom: &Dom) -> Option<(NodeId, Current)> {
 
 /// The active session's model and role, with a pending pick on top; with no session, the next one's.
 pub fn current(app: &App) -> Current {
-    if let Some((model, role)) = app.models.pending.locked().get(&active_key(app)).and_then(|p| p.model.clone()) {
+    if let Some((model, role)) = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.model.clone())).flatten() {
         return Current { model: Some(model), role };
     }
-    match app.live.active() {
+    match app.sessions.active() {
         Some(session) => recorded(&session.dom).map(|(_, current)| current).unwrap_or_default(),
         // A new omp session runs on the default role's model.
         None if has_roles(app, harness_id(app)) => {
@@ -172,9 +180,9 @@ struct ModelChoice { id: String, name: String, provider: String, role: Option<St
 /// The composer's model choices, the current model id, the effort levels and the current effort.
 fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, Option<String>) {
     let current = current(app);
-    let session = app.live.active();
+    let session = app.sessions.active();
     let harness = harness_id(app);
-    let pending_effort = app.models.pending.locked().get(&active_key(app)).and_then(|p| p.effort.clone());
+    let pending_effort = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.effort.clone())).flatten();
     let effort = pending_effort.or_else(|| session.and_then(|s| s.dom.root()?.str_attr(attr::EFFORT).map(str::to_owned)));
     let has_roles = has_roles(app, harness);
     let roles = if has_roles { app.models.roles.as_deref().unwrap_or_default() } else { &[] };
@@ -213,7 +221,7 @@ pub fn model_label(app: &App) -> String {
 
 pub fn model_chip(app: &App) -> Option<Element<'_, Message>> {
     let (options, current, ..) = composer_state(app);
-    let actions = if app.live.active().is_some() { &ACTIONS[..] } else { &[] };
+    let actions = if app.sessions.active().is_some() { &ACTIONS[..] } else { &[] };
     if options.is_empty() && actions.is_empty() {
         return None;
     }
@@ -239,7 +247,7 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
     let dot = sp(SpaceRole::Xs) + 2.0;
     let mut heading = column![text(title).size(text_size(TextRole::Heading)).style(style::text(Tone::Accent))].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
     let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), crate::kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
-    let toggle = Message::Sessions(crate::sessions::Msg::Composer(composer::Message::Toggle("model")));
+    let toggle = Message::Chat(crate::chat::Msg::Composer(composer::Message::Toggle("model")));
     heading = heading.push(button(name).padding(pad_x(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press(toggle));
     let header = row![crate::kit::icons::muted(Icon::Brain, text_size(TextRole::Body)), heading, Space::new().width(text_size(TextRole::Body))].align_y(Alignment::Center);
     let value = u8::try_from(shown.unwrap_or(0)).unwrap_or(u8::MAX);
@@ -270,7 +278,7 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
 
 /// Records a pick for when the session (or the next one, for `None`) starts or resumes.
 fn defer(app: &App, session: Option<String>, harness: String, change: impl FnOnce(&mut Pending)) {
-    change(app.models.pending.locked().entry(session).or_insert_with(|| Pending { harness, ..Pending::default() }));
+    pending(app, session.as_deref(), |p| change(p.get_or_insert_with(|| Pending { harness, ..Pending::default() })));
 }
 
 pub fn pick_model(app: &mut App, index: usize) -> Task<Message> {
@@ -285,9 +293,9 @@ pub fn set_model(app: &mut App, model: &str) -> Task<Message> { choose(app, mode
 /// Switches the active session to `model` (a harness model id), picked through `role` when set.
 fn choose(app: &mut App, model: String, role: Option<String>) -> Task<Message> {
     let harness = harness_id(app).to_owned();
-    let (Some(id), Some(session)) = (app.live.active.clone(), app.live.active()) else {
+    let (Some(id), Some(session)) = (app.sessions.active.clone(), app.sessions.active()) else {
         app.notify(format!("The next session starts on {model}"));
-        app.models.pending.locked().insert(None, Pending { harness, model: Some((model, role)), effort: None });
+        *app.models.next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
         return Task::none();
     };
     let Some(running) = session.harness.clone() else {
@@ -301,7 +309,7 @@ fn choose(app: &mut App, model: String, role: Option<String>) -> Task<Message> {
 
 pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
     let (harness, effort) = (harness_id(app).to_owned(), effort.to_owned());
-    let (Some(id), Some(session)) = (app.live.active.clone(), app.live.active()) else {
+    let (Some(id), Some(session)) = (app.sessions.active.clone(), app.sessions.active()) else {
         defer(app, None, harness, |p| p.effort = Some(effort));
         return Task::none();
     };
@@ -317,7 +325,7 @@ pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
 /// Picks omp model role `role` as `/role` does for a running session; with none, the next session starts on the
 /// role's first model and thinking level, read from `config.yml`.
 pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
-    if app.live.active().is_some_and(|s| s.harness.is_some()) {
+    if app.sessions.active().is_some_and(|s| s.harness.is_some()) {
         return crate::commands::run(app, &format!("sessions.role.{role}"));
     }
     let (session, harness, backend, picked) = (active_key(app), harness_id(app).to_owned(), app.services.models.clone(), role.clone());
@@ -334,7 +342,7 @@ pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
 
 /// Asks the active session's running harness for its models, once per harness.
 fn list_models(app: &App) -> Task<Message> {
-    let Some(session) = app.live.active() else { return Task::none() };
+    let Some(session) = app.sessions.active() else { return Task::none() };
     let (Some(harness), Some(running)) = (session.harness_id(), session.harness.clone()) else { return Task::none() };
     if app.models.listed.contains_key(harness) {
         return Task::none();
@@ -399,7 +407,7 @@ fn load_picker(app: &mut App) -> Task<Message> {
         open_picker(app);
         return Task::none();
     }
-    match app.live.active().and_then(|s| s.harness.clone()) {
+    match app.sessions.active().and_then(|s| s.harness.clone()) {
         Some(session) => Task::perform(async move { session.models().await }, move |result| own(Msg::Listed { harness: harness.clone(), result })),
         None => {
             let label = app.services.harnesses.label(&harness).to_owned();
@@ -509,7 +517,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::PendingRole { session, harness, role, model, effort } => {
-            app.models.pending.locked().insert(session, Pending { harness, model: Some((model, Some(role))), effort });
+            pending(app, session.as_deref(), |p| *p = Some(Pending { harness, model: Some((model, Some(role))), effort }));
             Task::none()
         }
         Msg::EffortSlid(level) => {
@@ -559,17 +567,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ModelSet { session, model, role, result } => {
             match result {
                 Ok(()) => {
-                    if let Some(s) = app.live.get(session.as_str()) {
+                    if let Some(s) = app.sessions.get(session.as_str()) {
                         let draft = recorded(&s.dom).and_then(|(node, current)| (current.role != role).then(|| role.as_deref().map_or_else(|| Draft::clear(node, attr::MODEL_ROLE), |r| Draft::set(node, attr::MODEL_ROLE, r))));
-                        if let Some(Err(error)) = draft.map(|draft| s.writer.commit(draft)) {
+                        if let Some(Err(error)) = draft.map(|draft| s.commit(draft)) {
                             app.notify(format!("Switched to {model}, but the role wasn't recorded: {error}"));
                         }
                     }
                 }
                 Err(error) if error.code == Errc::Unsupported => {
-                    let harness = app.live.get(session.as_str()).and_then(|s| s.harness_id()).unwrap_or_else(|| app.services.harnesses.roles_id()).to_owned();
+                    let harness = app.sessions.get(session.as_str()).and_then(|s| s.harness_id()).unwrap_or_else(|| app.services.harnesses.roles_id()).to_owned();
                     app.notify(format!("{error}; new sessions start on {model}"));
-                    app.models.pending.locked().insert(None, Pending { harness, model: Some((model, role)), effort: None });
+                    *app.models.next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
                 }
                 Err(error) => app.notify(format!("Can't switch to {model}: {error}")),
             }
@@ -671,11 +679,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 /// The active session's model, role and effort are attributes of its `<session>`: its models are listed once per harness.
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    let root_of = |id: &SessionId| app.live.get(id.as_str()).and_then(|s| s.dom.root()).map(|root| root.id);
+    let root_of = |id: &SessionId| app.sessions.get(id.as_str()).and_then(|s| s.dom.root()).map(|root| root.id);
     let list = match change {
         Change::Activated(_) => true,
-        Change::Loaded(id) => app.live.is_active(id.as_str()),
-        Change::Patch(id, patch) => app.live.is_active(id.as_str()) && !matches!(patch.op, Op::Append { .. }) && root_of(id) == Some(patch.node),
+        Change::Loaded(id) => app.sessions.is_active(id.as_str()),
+        Change::Patch(id, patch) => app.sessions.is_active(id.as_str()) && !matches!(patch.op, Op::Append { .. }) && root_of(id) == Some(patch.node),
         _ => false,
     };
     if list { list_models(app) } else { Task::none() }
@@ -684,9 +692,8 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 /// The pending pick for this harness (keyed by session on resume): model, role and effort.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     let key = target.resume.then(|| config.session_id.clone());
-    let mut pending = app.models.pending.locked();
-    let Some(chosen) = pending.get(&key).filter(|pending| pending.harness == target.harness).cloned() else { return };
-    pending.remove(&key);
+    let chosen = pending(app, key.as_deref(), |p| p.take_if(|p| p.harness == target.harness)).flatten();
+    let Some(chosen) = chosen else { return };
     if let Some((model, role)) = chosen.model {
         config.model = Some(model);
         config.model_role = role;

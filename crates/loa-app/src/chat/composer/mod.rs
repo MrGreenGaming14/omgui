@@ -6,7 +6,6 @@ mod input;
 mod working;
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,8 +25,9 @@ use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{popover, width_responsive};
+use crate::sessions::{self, Session};
+use crate::settings::{self, harness};
 use crate::shell::workspace::{self, Chip};
-use crate::{live, settings};
 use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Trigger};
 pub use working::Activity;
 
@@ -41,7 +41,7 @@ pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
 pub const MENTION_LABEL: &str = "Mention a file (@)";
 /// `type` of the `<ext>` where adapters record the harness's slash commands.
-pub const COMMANDS_EXT: &str = crate::sessions::transcript::COMMANDS_EXT;
+pub const COMMANDS_EXT: &str = crate::chat::transcript::COMMANDS_EXT;
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -139,8 +139,6 @@ pub struct State {
     history: History,
     composing: bool,
     can_send: bool,
-    /// A prompt went out (or a session is starting for it) and its turn hasn't run yet.
-    pub sending: bool,
     queue: Queue,
     /// The `/` commands: the app's, then the active session's harness's.
     commands: Vec<Command>,
@@ -159,12 +157,10 @@ pub struct State {
     next_image: u32,
     /// The session the composer shows, `None` for the center without one.
     shown: Option<SessionId>,
-    /// The unsent content of the sessions not shown.
-    pub drafts: HashMap<Option<SessionId>, Draft>,
+    /// The unsent content of the center without a session, while a session is shown.
+    center: Option<Draft>,
     /// The draft of a session replaced by the next one that starts, until it does.
     carried: Option<Draft>,
-    /// Sessions closing for another, with the one that takes over their draft (`None`: the next that starts).
-    pub successors: HashMap<SessionId, Option<SessionId>>,
     /// The width of the chip bar above the editor, as last laid out; the project chip takes at most a third.
     bar_width: Cell<f32>,
 }
@@ -202,21 +198,6 @@ impl State {
         self.content.move_to(current.cursor);
         (self.images, self.mentions, self.next_image) = (current.images, current.mentions, current.next_image);
         self.reset_editing();
-    }
-
-    /// Puts `draft` ahead of what `to` holds, in the editor when it shows `to`.
-    fn hand_over(&mut self, to: Option<SessionId>, draft: Draft) {
-        if self.shown == to {
-            return self.prepend_draft(draft);
-        }
-        let merged = match self.drafts.remove(&to) {
-            Some(mut own) => {
-                own.prepend(draft);
-                own
-            }
-            None => draft,
-        };
-        self.drafts.insert(to, merged);
     }
 
     fn reset_editing(&mut self) {
@@ -408,15 +389,18 @@ impl State {
     fn visible_popup(&self) -> Option<&Popup> { self.popup.as_ref().filter(|p| !p.matches.is_empty()) }
 }
 
-fn own(msg: Message) -> AppMessage { AppMessage::Sessions(crate::sessions::Msg::Composer(msg)) }
+fn own(msg: Message) -> AppMessage { AppMessage::Chat(crate::chat::Msg::Composer(msg)) }
 
-/// Whether a turn runs or is starting for the shown session.
-pub fn busy(app: &App) -> bool { app.sessions.composer.sending || app.live.active().is_some_and(|s| s.harness.is_some() && s.busy()) }
+/// Whether a turn runs or was asked for in the shown session, or a session starts for a prompt.
+pub fn busy(app: &App) -> bool {
+    let s = &app.sessions;
+    s.active().is_some_and(|s| s.sent || (s.harness.is_some() && s.turn_busy())) || s.starting().is_some_and(|s| s.sent)
+}
 
 /// The `/` commands: the app's, then the harness's own from the latest list its adapter recorded.
 pub fn refresh_commands(app: &mut App) {
     let mut commands: Vec<Command> = crate::commands::slash_rows().map(|(name, description)| Command { name: name.to_owned(), description: description.to_owned() }).collect();
-    let listed = app.live.active().and_then(|s| s.dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS_EXT)).max_by_key(|node| node.id));
+    let listed = app.sessions.active().and_then(|s| s.dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS_EXT)).max_by_key(|node| node.id));
     if let Some(listed) = listed {
         let harness = listed.str_attr(attr::HARNESS).unwrap_or("harness");
         let json = serde_json::from_str::<serde_json::Value>(&listed.text).unwrap_or_default();
@@ -429,7 +413,7 @@ pub fn refresh_commands(app: &mut App) {
             }
         }
     }
-    let state = &mut app.sessions.composer;
+    let state = &mut app.chat.composer;
     state.commands = commands;
     state.refilter();
 }
@@ -437,22 +421,19 @@ pub fn refresh_commands(app: &mut App) {
 /// The composer follows the active session: the old one keeps the editor as its draft and the new one's draft comes back.
 /// Shown again while idle, its queued messages move back into the editor.
 pub fn follow(app: &mut App) {
-    let shown = app.live.active.clone();
-    let starting = app.live.starting.is_some();
+    let shown = app.sessions.active.clone();
+    let starting = app.sessions.starting.is_some();
     let idle = !busy(app);
-    let state = &mut app.sessions.composer;
+    let sent = app.sessions.active().is_some_and(|s| s.sent);
+    let state = &mut app.chat.composer;
     if shown != state.shown {
-        let left = std::mem::replace(&mut state.shown, shown);
-        if left.is_some() || !state.sending || starting {
-            state.sending = false;
+        let left = std::mem::replace(&mut state.shown, shown.clone());
+        // A prompt sent from the center goes on in the session started for it, with the editor as it is.
+        if left.is_some() || !sent || starting {
             state.unqueue();
-            let draft = state.take_draft();
-            if !draft.is_empty() {
-                state.drafts.insert(left, draft);
-            }
-            if let Some(draft) = state.drafts.remove(&state.shown) {
-                state.restore_draft(draft);
-            }
+            let draft = Some(state.take_draft()).filter(|draft| !draft.is_empty());
+            if let Some(slot) = draft_slot(&mut state.center, &mut app.sessions, left.as_ref()) { *slot = draft }
+            if let Some(draft) = draft_slot(&mut state.center, &mut app.sessions, shown.as_ref()).and_then(Option::take) { state.restore_draft(draft) }
         }
     } else if idle {
         state.unqueue();
@@ -460,43 +441,46 @@ pub fn follow(app: &mut App) {
     refresh_commands(app);
 }
 
-/// A session started: the draft carried from the session it replaces lands in it.
-pub fn started(app: &mut App, id: &SessionId) {
-    let state = &mut app.sessions.composer;
-    if let Some(draft) = state.carried.take() {
-        state.hand_over(Some(id.clone()), draft);
+/// Where the draft of session `id` (`None`: the center) waits while the composer shows another; `None` when it isn't open.
+fn draft_slot<'a>(center: &'a mut Option<Draft>, sessions: &'a mut sessions::State, id: Option<&SessionId>) -> Option<&'a mut Option<Draft>> {
+    match id {
+        None => Some(center),
+        Some(id) => sessions.get_mut(id.as_str()).map(|s| &mut s.draft),
     }
 }
 
-/// A start failed: the composer is idle and the carried draft goes back to the center.
-pub fn start_failed(app: &mut App) {
-    let state = &mut app.sessions.composer;
-    state.sending = false;
-    if let Some(draft) = state.carried.take() {
-        state.hand_over(None, draft);
+/// Puts `draft` ahead of what session `to` (`None`: the center) holds, in the editor when it shows `to`.
+pub fn hand_over(app: &mut App, to: Option<SessionId>, draft: Draft) {
+    let state = &mut app.chat.composer;
+    if state.shown == to {
+        return state.prepend_draft(draft);
     }
-}
-
-/// Session `id` closed: its draft moves to its successor, if one was named.
-pub fn closed(app: &mut App, id: &SessionId) {
-    let state = &mut app.sessions.composer;
-    let draft = state.drafts.remove(&Some(id.clone()));
-    match (state.successors.remove(id), draft) {
-        (Some(Some(successor)), Some(draft)) => state.hand_over(Some(successor), draft),
-        (Some(None), Some(mut draft)) => {
-            if let Some(earlier) = state.carried.take() {
-                draft.prepend(earlier);
-            }
-            state.carried = Some(draft);
+    let Some(slot) = draft_slot(&mut state.center, &mut app.sessions, to.as_ref()) else { return carry(app, draft) };
+    *slot = Some(match slot.take() {
+        Some(mut own) => {
+            own.prepend(draft);
+            own
         }
-        _ => {}
-    }
+        None => draft,
+    });
 }
+
+/// Keeps `draft` for the next session that starts.
+pub fn carry(app: &mut App, mut draft: Draft) {
+    let state = &mut app.chat.composer;
+    if let Some(earlier) = state.carried.take() { draft.prepend(earlier) }
+    state.carried = Some(draft);
+}
+
+/// A session started: the draft carried from the session it replaces lands in it.
+pub fn started(app: &mut App, id: &SessionId) { if let Some(draft) = app.chat.composer.carried.take() { hand_over(app, Some(id.clone()), draft) } }
+
+/// A start failed: the carried draft goes back to the center.
+pub fn start_failed(app: &mut App) { if let Some(draft) = app.chat.composer.carried.take() { hand_over(app, None, draft) } }
 
 /// The turn ended, or a submit could not start one: the next queued message goes out.
 pub fn release(app: &mut App) -> Task<AppMessage> {
-    let state = &mut app.sessions.composer;
-    state.sending = false;
+    let state = &mut app.chat.composer;
     let Some(next) = state.queue.pop_sendable() else { return Task::none() };
     let text = next.text.trim().to_owned();
     send_text(app, &text)
@@ -504,8 +488,7 @@ pub fn release(app: &mut App) -> Task<AppMessage> {
 
 /// A prompt that couldn't be sent goes back into the editor, ahead of anything typed since.
 pub fn give_back(app: &mut App, text: &str) -> Task<AppMessage> {
-    let state = &mut app.sessions.composer;
-    state.sending = false;
+    let state = &mut app.chat.composer;
     let typed = state.content.text();
     let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
     state.set_text(&text).map(|never: AppMessage| never)
@@ -513,11 +496,11 @@ pub fn give_back(app: &mut App, text: &str) -> Task<AppMessage> {
 
 /// Interrupts the turn; queued messages go back into the editor.
 pub fn stop(app: &mut App) -> Task<AppMessage> {
-    if !busy(app) && !app.live.active().is_some_and(crate::live::Session::busy) {
+    if !busy(app) && !app.sessions.active().is_some_and(Session::turn_busy) {
         return Task::none();
     }
-    app.sessions.composer.unqueue();
-    live::interrupt(app)
+    app.chat.composer.unqueue();
+    sessions::interrupt(app)
 }
 
 /// Runs `text`: a `/` command of the app's runs here, anything else goes to the active session or starts one.
@@ -527,23 +510,22 @@ fn send_text(app: &mut App, text: &str) -> Task<AppMessage> {
         let task = (command.run)(app, args);
         return Task::batch([task, release(app)]);
     }
-    let prompt = app.sessions.composer.prompt(text);
-    app.sessions.composer.sending = true;
-    match app.live.active.clone() {
-        Some(id) => live::send(app, id, prompt),
-        None => live::start(app, Some(prompt)),
+    let prompt = app.chat.composer.prompt(text);
+    match app.sessions.active.clone() {
+        Some(id) => sessions::send(app, id, prompt),
+        None => sessions::start(app, Some(prompt)),
     }
 }
 
 fn submit(app: &mut App) -> Task<AppMessage> {
-    let state = &mut app.sessions.composer;
+    let state = &mut app.chat.composer;
     let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
     state.content = Content::new();
     state.text_changed();
     state.history.clear();
     (state.popup, state.dismissed) = (None, None);
     if busy(app) {
-        app.sessions.composer.queue.push(message);
+        app.chat.composer.queue.push(message);
         return Task::none();
     }
     send_text(app, &message)
@@ -555,7 +537,7 @@ pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<AppMessage> {
         let size = image::image_dimensions(&path).ok();
         return attach_image(app, path, size);
     }
-    let state = &mut app.sessions.composer;
+    let state = &mut app.chat.composer;
     let path = path.to_string_lossy().into_owned();
     if !state.mentions.contains(&path) {
         state.mentions.push(path.clone());
@@ -565,7 +547,7 @@ pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<AppMessage> {
 }
 
 fn attach_image(app: &mut App, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
-    let state = &mut app.sessions.composer;
+    let state = &mut app.chat.composer;
     state.next_image += 1;
     let n = state.next_image;
     state.images.push(Image { n, path, size, shown: false });
@@ -587,14 +569,14 @@ fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, Strin
     let (w, h) = (u32::try_from(image.width).map_err(|e| e.to_string())?, u32::try_from(image.height).map_err(|e| e.to_string())?);
     let pixels = image::RgbaImage::from_raw(w, h, image.bytes.into_owned()).ok_or("the clipboard image has the wrong size")?;
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let path = dir.join(format!("{}.png", live::new_session_id()));
+    let path = dir.join(format!("{}.png", sessions::new_session_id()));
     pixels.save_with_format(&path, image::ImageFormat::Png).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some((path, w, h)))
 }
 
 pub fn update(app: &mut App, msg: Message) -> Task<AppMessage> {
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
-    let state = &mut app.sessions.composer;
+    let state = &mut app.chat.composer;
     if matches!(msg, Message::Picked(_) | Message::PickerClosed) {
         state.open = None;
     }
@@ -667,14 +649,14 @@ pub fn update(app: &mut App, msg: Message) -> Task<AppMessage> {
             }
             Task::none()
         }
-        Message::Access(id) => live::set_access(app, id),
+        Message::Access(id) => harness::set_access(app, id),
         Message::Folder(path) => workspace::switch_folder(app, path),
         Message::Browse => workspace::browse(app),
     };
     if wants_files {
         let _ = crate::panels::files::refresh(app);
         let files = crate::panels::files::paths(app);
-        let state = &mut app.sessions.composer;
+        let state = &mut app.chat.composer;
         state.files = files;
         state.refilter();
     }
@@ -682,7 +664,7 @@ pub fn update(app: &mut App, msg: Message) -> Task<AppMessage> {
 }
 
 pub fn subscription(app: &App) -> Subscription<AppMessage> {
-    let state = &app.sessions.composer;
+    let state = &app.chat.composer;
     let events = iced::event::listen_with(|event, _, _| match event {
         iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(own(Message::Composing(!content.is_empty()))),
         iced::Event::InputMethod(input_method::Event::Closed) => Some(own(Message::Composing(false))),
@@ -707,12 +689,12 @@ pub fn subscription(app: &App) -> Subscription<AppMessage> {
 
 /// What the shown session's agent is doing; nothing while no harness runs it.
 fn activity(app: &App) -> Activity {
-    app.live.active().filter(|s| s.harness.is_some()).map_or(Activity::Idle, |s| Activity::of(&s.dom))
+    app.sessions.active().filter(|s| s.harness.is_some()).map_or(Activity::Idle, |s| Activity::of(&s.dom))
 }
 
 /// The working indicator's label; hidden while idle or waiting on a decision.
 fn indicator(app: &App) -> Option<String> {
-    let running = app.live.active().is_some_and(|s| s.harness.is_some() && s.busy());
+    let running = app.sessions.active().is_some_and(|s| s.harness.is_some() && s.turn_busy());
     match (busy(app), activity(app)) {
         (false, _) | (_, Activity::Waiting) => None,
         (_, Activity::Working { label, .. }) => Some(label),
@@ -742,7 +724,7 @@ pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: Icon, label: Strin
     let size = if compact { ts(T::Caption) } else { ts(T::Body) };
     let (label_size, font) = (if compact { ts(T::Caption) } else { ts(T::Label) }, tokens().font(if compact { T::Caption } else { T::Label }));
     // The project chip takes at most a third of the bar.
-    let label = if id == "project" { ellipsize_text(&label, app.sessions.composer.bar_width.get() / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
+    let label = if id == "project" { ellipsize_text(&label, app.chat.composer.bar_width.get() / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
     let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), text(label).size(label_size).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
     toggle(app, id, content.into(), compact, menu)
 }
@@ -751,7 +733,7 @@ pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: Icon, label: Strin
 pub fn picked(message: AppMessage) -> AppMessage { own(Message::Picked(Box::new(message))) }
 
 fn toggle<'a>(app: &'a App, id: &'static str, content: Element<'a, AppMessage>, compact: bool, menu: Element<'a, AppMessage>) -> Element<'a, AppMessage> {
-    let open = app.sessions.composer.open == Some(id);
+    let open = app.chat.composer.open == Some(id);
     let chevron = icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, ts(T::Caption)).style(kit::tint(Tone::Faint));
     let content = row![content, chevron].spacing(if compact { sp(Sp::Xs) } else { sp(Sp::S) }).align_y(Center);
     let padding = if compact { [sp(Sp::Xs) / 2.0, sp(Sp::Xs)] } else { [sp(Sp::Xs), sp(Sp::S)] };
@@ -780,7 +762,7 @@ pub fn capitalized(label: &str) -> String {
 }
 
 fn access_chip(app: &App) -> Option<Element<'_, AppMessage>> {
-    let (options, current) = live::access_options(app);
+    let (options, current) = harness::access_options(app);
     if options.is_empty() {
         return None;
     }
@@ -790,14 +772,14 @@ fn access_chip(app: &App) -> Option<Element<'_, AppMessage>> {
 }
 
 fn mode_chip(app: &App) -> Element<'_, AppMessage> {
-    let mode = app.live.active().map_or(SessionMode::Normal, live::Session::mode);
+    let mode = app.sessions.active().map_or(SessionMode::Normal, Session::mode);
     let choices = SessionMode::ALL.iter().map(|m| Choice { label: m.as_str().to_owned(), detail: None, current: *m == mode, on: Some(AppMessage::Run(format!("composer.mode.{}", m.as_str()))) }).collect();
     picker(app, "mode", Icon::FileText, capitalized(mode.as_str()), true, false, choices)
 }
 
 /// The folder chip: the folder and git branch; its menu lists recent folders, then Browse and Files.
 fn folder_chip(app: &App) -> Element<'_, AppMessage> {
-    let cwd = app.live.active().and_then(live::Session::cwd).unwrap_or_else(|| app.live.cwd.clone());
+    let cwd = app.sessions.active().and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone());
     let current = workspace::chip(&cwd);
     width_responsive(move |available| {
         let font = tokens().font(T::Label);
@@ -816,7 +798,7 @@ fn folder_chip(app: &App) -> Element<'_, AppMessage> {
         choices.push(Choice { label: "Show in Files".to_owned(), detail: None, current: false, on: Some(AppMessage::Run("tab.files".into())) });
         let rows = choices.into_iter().map(|c| option_row(c.label, c.detail, c.current, false, c.on.map(picked)));
         let menu = container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).width(width(LayoutRole::ListWidth)).style(kit::container(Surface::Popup));
-        let open = app.sessions.composer.open == Some("folder");
+        let open = app.chat.composer.open == Some("folder");
         let chip = toggle(app, "folder", chip.into(), false, menu.into());
         let chip = if open { chip } else { tip(chip, current.full.clone()) };
         container(chip).id(WORKSPACE_CHIP_ID).max_width(available).clip(true).into()
@@ -842,10 +824,10 @@ fn fit_folder_parts(chip: &Chip, available: f32, size: f32, font: iced::Font) ->
 }
 
 pub fn view(app: &App) -> Element<'_, AppMessage> {
-    let state = &app.sessions.composer;
+    let state = &app.chat.composer;
     let is_busy = busy(app);
     let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: state.composing, busy: is_busy, selection: state.content.cursor().selection.is_some() };
-    let harness = app.live.active().and_then(live::Session::harness_id).or(app.live.harness.as_deref());
+    let harness = harness::current(app);
     let placeholder = match harness {
         _ if is_busy => "Queue a message…".to_owned(),
         Some(h) => format!("Ask {} anything. Type / for commands", app.services.harnesses.label(h)),
@@ -870,13 +852,13 @@ pub fn view(app: &App) -> Element<'_, AppMessage> {
         Activity::Working { started, .. } => started,
         _ => None,
     };
-    let running = app.live.active().is_some_and(|s| s.harness.is_some() && s.busy());
+    let running = app.sessions.active().is_some_and(|s| s.harness.is_some() && s.turn_busy());
     let working = indicator(app).map(|label| working::view(label, running.then(|| working::trailer(started, state.now)), state.shimmer).map(own));
     let frame = container(column![slot(working), slot(images), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
     let queue = (!state.queue.items.is_empty()).then(|| queue_view(state));
     let popup = state.visible_popup().filter(|_| state.open.is_none()).map(|popup| popup_view(state, popup));
     let bar = width_responsive(move |available| {
-        app.sessions.composer.bar_width.set(available);
+        app.chat.composer.bar_width.set(available);
         row![].push(settings::projects::chip(app)).push(mode_chip(app)).push(folder_chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()

@@ -20,7 +20,7 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{Tab, icon_button, label, splitter_edge, splitter_width, tab_strip, width_responsive};
-use crate::{decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools};
+use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools};
 use palette::{Chord, CommandId, Keymap, Platform};
 use windows::{Overlay, Windows};
 
@@ -84,8 +84,8 @@ const TAB_VIEWS: [TabView; 10] = [
     panels::files::view_tab,
     terminal::view_tab,
     settings::harness::view_tab,
-    sessions::agents::view_tab,
-    sessions::tree::view_tab,
+    panels::agents::view_tab,
+    panels::tree::view_tab,
     tools::view_tab,
     surfaces::view_tab,
     settings::peers::view_tab,
@@ -221,20 +221,12 @@ impl Shell {
     }
 }
 
-/// Lists the tabs shown from the start, the launch folder, and reads Recents off the UI thread.
+/// Lists the tabs shown from the start and the launch folder.
 pub fn boot(app: &mut App) -> Task<Message> {
     app.shell.tabs = all_tabs(app).into_iter().filter(|tab| tab.shown).collect();
-    let cwd = app.live.cwd.clone();
+    let cwd = app.shell.workspace.cwd.clone();
     workspace::remember(app, &cwd);
-    let library = std::sync::Arc::clone(&app.services.library);
-    Task::perform(
-        async move {
-            tokio::task::spawn_blocking(move || crate::live::recents(&library))
-                .await
-                .unwrap_or_else(|error| (Vec::new(), vec![format!("Can't read sessions: {error}")], Vec::new()))
-        },
-        |(summaries, problems, empty)| Message::Shell(Msg::Sidebar(sidebar::Msg::Recents { summaries, problems, empty })),
-    )
+    Task::none()
 }
 
 /// Every panel tab: the fixed ones, then subagent and surface tabs.
@@ -319,7 +311,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::FolderChosen(Ok(Some(path))) => return workspace::switch_folder(app, path),
         Msg::FolderChosen(Ok(None)) => {}
         Msg::FolderChosen(Err(error)) => app.notify(error),
-        Msg::OpenRecent(id) => return crate::live::open(app, loa_bus::SessionId::from(id)),
+        Msg::OpenRecent(id) => return sessions::open(app, loa_bus::SessionId::from(id)),
     }
     Task::none()
 }
@@ -418,11 +410,11 @@ fn escape(app: &mut App) -> Task<Message> {
     if app.shell.screen.take().is_some() {
         return Task::none();
     }
-    sessions::composer::stop(app)
+    chat::composer::stop(app)
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let busy = app.live.active().is_some_and(crate::live::Session::busy);
+    let busy = app.sessions.active().is_some_and(sessions::Session::busy);
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, status, window| match (event, status) {
@@ -441,7 +433,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 pub fn view(app: &App) -> Element<'_, Message> {
     let center = match app.shell.screen {
         Some(screen) => view_screen(app, screen),
-        None if app.live.active.is_some() => sessions::view(app),
+        None if app.sessions.active.is_some() => chat::view(app),
         None => start_view(app),
     };
     let center = match &app.shell.notice {
@@ -483,10 +475,10 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
 
 /// The center with no session open: a heading, the composer and the recent sessions of the active project.
 fn start_view(app: &App) -> Element<'_, Message> {
-    let project = app.live.project.as_deref();
-    let place = project.map_or_else(|| workspace::chip(&app.live.cwd).path, str::to_owned);
+    let project = app.shell.workspace.project.as_deref();
+    let place = project.map_or_else(|| workspace::chip(&app.shell.workspace.cwd).path, str::to_owned);
     let now = now_ms();
-    let recents = app.shell.sidebar.recents().into_iter().filter(|s| project.is_none_or(|project| s.project.as_deref() == Some(project)));
+    let recents = sidebar::recents(app).into_iter().filter(|s| project.is_none_or(|project| s.project.as_deref() == Some(project)));
     let rows: Vec<Element<'_, Message>> = recents
         .take(RECENTS)
         .map(|s| {
@@ -503,9 +495,9 @@ fn start_view(app: &App) -> Element<'_, Message> {
         }
         column![label(header, T::Caption, Tone::Muted), container(list).style(style::container(Surface::Card)).width(Fill)].spacing(sp(Sp::S))
     });
-    let status = if app.live.starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
+    let status = if app.sessions.starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
     let heading = column![label("What should we work on?", T::Title, Tone::Normal), label(status, T::Body, Tone::Muted)];
-    let body = column![heading.spacing(sp(Sp::Xs)).width(Fill).align_x(Alignment::Center), sessions::composer::view(app)];
+    let body = column![heading.spacing(sp(Sp::Xs)).width(Fill).align_x(Alignment::Center), chat::composer::view(app)];
     let body = body.push(recent).spacing(sp(Sp::L)).width(Fill).max_width(width(LayoutRole::ComposerWidth));
     container(scrollable(container(body).center_x(Fill).padding(pad_x(Sp::Xl))).height(Length::Shrink)).center(Fill).into()
 }
@@ -580,7 +572,7 @@ fn panel_view(app: &App) -> Element<'_, Message> {
 
 fn topbar(app: &App) -> Element<'_, Message> {
     let s = &app.shell;
-    let status = app.live.active().and_then(|session| crate::live::turn_status(&session.dom));
+    let status = app.sessions.active().and_then(|session| sessions::turn_status(&session.dom));
     let status = status.map(|status| container(label(status, T::Caption, Tone::Faint).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)));
     let toggle = icon_button(Icon::PanelRight, if s.panel_open { "Hide panel" } else { "Show panel" }, Some(shell(Msg::TogglePanel)));
     let (icon, tip) = if s.full == Some(Pane::Center) { (Icon::Minimize, "Exit full screen") } else { (Icon::Maximize, "Full screen chat") };
@@ -598,7 +590,7 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
     let strong = |s: String| label(s, T::Body, Tone::Normal).font(bold_font).wrapping(text::Wrapping::None);
     let fit = |s: &str, width: f32, font| ellipsize_text(s, width, body_size, font, EllipsisMode::End);
     let sidebar = &app.shell.sidebar;
-    let session = sidebar.active.as_deref().and_then(|id| sidebar.session(id));
+    let session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
     let mut left = row![].spacing(gap).align_y(Alignment::Center);
     match (settings::projects::shown(app), session) {
         (Some(project), _) => {

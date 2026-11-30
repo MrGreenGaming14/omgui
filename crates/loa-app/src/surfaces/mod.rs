@@ -4,17 +4,15 @@
 mod pixel;
 mod tab;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::{Button, button, column, container, row, rule, scrollable, space, svg::Svg, text};
 use iced::{Center, Element, Fill, Padding, Subscription, Task, Theme};
-use loa_bus::SessionId;
 use loa_contracts::harness::SessionConfig;
 use loa_contracts::surface::{SurfaceMode, SurfaceUri};
 use loa_contracts::tools::ToolSpec;
-use loa_core::{NodeId, PatchSink, TurnStatus, attr};
+use loa_core::{TurnStatus, attr};
 use loa_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
 use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom};
 use loa_util::error::Context;
@@ -26,7 +24,8 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::truncate_trailing;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
 use crate::kit::widgets::{Tab, action, field, label, section, tab_strip};
-use crate::live::{self, Change, PtrKey, Target, watch};
+use crate::sessions::{self, Change, Target};
+use crate::watch::{PtrKey, watch};
 use crate::shell::PanelTab;
 use crate::tools::Shared;
 
@@ -98,8 +97,6 @@ pub struct State {
     error: Option<String>,
     video: Video,
     capture_pending: bool,
-    /// The `<surface>` elements recorded for each surface.
-    recorded: HashMap<SurfaceUri, Vec<(SessionId, NodeId)>>,
     /// Surfaces opened while no session was shown; recorded in the next one shown.
     unrecorded: Vec<SurfaceUri>,
 }
@@ -159,7 +156,7 @@ fn start(app: &mut App, what: String, open: impl Future<Output = loa_util::error
 /// Shows a surface the hub opened (by the launcher or an agent) in its tab and records it in the active session.
 fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     let uri = opened.info.uri.clone();
-    if !app.surfaces.recorded.contains_key(&uri) { record(app, opened) }
+    if !app.sessions.open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
     let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
     let s = &mut app.surfaces;
     (s.pending, s.active) = (None, Some(uri.clone()));
@@ -178,18 +175,19 @@ fn detach(s: &mut State, uri: &SurfaceUri) {
 /// Records `<surface>` for `opened` in the active session, under its running turn, or keeps it for the next session shown.
 fn record(app: &mut App, opened: &Opened) {
     let uri = &opened.info.uri;
-    let Some((id, session)) = app.live.active.as_ref().and_then(|id| app.live.sessions.get_key_value(id.as_str())) else {
+    let Some(session) = app.sessions.active() else {
         if !app.surfaces.unrecorded.contains(uri) { app.surfaces.unrecorded.push(uri.clone()) }
         return;
     };
     let Some(root) = session.dom.root().map(|root| root.id) else { return };
-    let running = live::turns(&session.dom).last()
+    let running = sessions::turns(&session.dom).last()
         .filter(|turn| matches!(turn.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting)))
         .map(|turn| turn.id);
-    match session.writer.commit(dom::opened(running.unwrap_or(root), &opened.info, &opened.origin)) {
+    match session.commit(dom::opened(running.unwrap_or(root), &opened.info, &opened.origin)) {
         Ok(patch) => {
-            let id = id.clone();
-            app.surfaces.recorded.entry(uri.clone()).or_default().push((id, patch.node));
+            if let Some(session) = app.sessions.active_mut() {
+                session.surfaces.push((uri.clone(), patch.node));
+            }
         }
         Err(error) => app.notify(format!("Can't record {uri} in the session: {error}")),
     }
@@ -199,10 +197,15 @@ fn record(app: &mut App, opened: &Opened) {
 fn closed(app: &mut App, uri: &SurfaceUri) {
     detach(&mut app.surfaces, uri);
     app.surfaces.unrecorded.retain(|open| open != uri);
-    for (session, node) in app.surfaces.recorded.remove(uri).unwrap_or_default() {
-        let Some(session) = app.live.get(session.as_str()) else { continue };
-        if let Err(error) = session.writer.commit(dom::closed(node)) { app.notify(format!("Can't record {uri} closed in the session: {error}")) }
+    let mut failed = None;
+    for session in app.sessions.open.values_mut() {
+        let (mine, others) = std::mem::take(&mut session.surfaces).into_iter().partition(|(each, _)| each == uri);
+        session.surfaces = others;
+        for (_, node) in mine {
+            if let Err(error) = session.commit(dom::closed(node)) { failed = Some(error) }
+        }
     }
+    if let Some(error) = failed { app.notify(format!("Can't record {uri} closed in the session: {error}")) }
 }
 
 fn save(app: &mut App, change: impl FnOnce(&mut loa_settings::app::SurfaceSettings)) { app.edit_config("surface settings", |config| change(&mut config.surfaces)); }
@@ -350,7 +353,6 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Activated(Some(_)) => {
             for uri in std::mem::take(&mut app.surfaces.unrecorded) { if let Some(opened) = app.surfaces.hub.as_ref().and_then(|hub| hub.opened(&uri)) { record(app, &opened) } }
         }
-        Change::Closed(id) => app.surfaces.recorded.values_mut().for_each(|nodes| nodes.retain(|(session, _)| session != id)),
         _ => {}
     }
     Task::none()

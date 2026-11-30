@@ -15,7 +15,7 @@ use loa_p2p::{AddedProtocol, Endpoint, Node, NodeSlot, PeerHandler, Stream};
 use loa_sandbox::isolation::{apply_patch, backend_name};
 use loa_sandbox::{Availability, Channel, OpenJournal, PROTOCOL, PeerLink, ProviderStatus, RunEntry, RunLog, RunState, SandboxConfig, SandboxEvent, SandboxKind, SandboxService, serve_stub};
 use loa_trust::{Action, Resource};
-use loa_util::error::{Context, Errc, Error};
+use loa_util::error::{Errc, Error};
 use tokio::sync::broadcast;
 
 use crate::app::{App, Message};
@@ -24,7 +24,8 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, width};
 use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
-use crate::live::{self, Change, PtrKey, Target, watch};
+use crate::sessions::{self, Change, Target};
+use crate::watch::{PtrKey, watch};
 use crate::tools::ToolInfo;
 
 const TAB: &str = "sandbox";
@@ -166,11 +167,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
         SandboxConfig::default()
     });
     // Worker sessions live in the app's library, so they are journaled, listed and opened like any other.
-    let library = Arc::clone(&app.services.library);
-    let journal: OpenJournal = Arc::new(move |id: &str| -> loa_util::error::Result<Arc<dyn loa_core::PatchSink>> {
-        let live = library.create(id).with_context(|| format!("can't create the worker session {id}"))?;
-        Ok(live.writer as Arc<dyn loa_core::PatchSink>)
-    });
+    let journal: OpenJournal = Arc::new(sessions::journal(app));
     let service = SandboxService::new(config, journal).with_peers(Arc::new(peer_link(app.services.peer.clone())));
     let (failures, served) = broadcast::channel(16);
     let handler = serve(service.stub().map(PathBuf::from), failures);
@@ -203,8 +200,8 @@ fn event(app: &mut App, event: SandboxEvent) -> Task<Message> {
     let Some(entry) = ended.and_then(|run| app.sandbox.runs.get(run)) else { return Task::none() };
     let (run, worker, patch, parent) = (entry.run.run, entry.run.worker.clone(), entry.pending_patch().is_some(), entry.run.parent.clone());
     // The worker is done: release its journal unless the user opened it.
-    if app.live.get(&worker).is_none() && let Err(error) = app.services.library.close(&worker) { app.notify(format!("Can't close the worker session {worker}: {error}")); }
-    if !patch || !app.live.is_active(&parent) { return Task::none() }
+    sessions::release_worker(app, &worker);
+    if !patch || !app.sessions.is_active(&parent) { return Task::none() }
     (app.sandbox.settings_shown, app.sandbox.selected) = (false, Some(run));
     crate::shell::open_tab(app, TAB)
 }
@@ -237,7 +234,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
             }
         }
-        Msg::OpenWorker(worker) => return live::open(app, SessionId::from(worker.as_str())),
+        Msg::OpenWorker(worker) => return sessions::open(app, SessionId::from(worker.as_str())),
         Msg::Edit(key, value) => { if let Some(slot) = state.draft.values.get_mut(key) { *slot = value } }
         Msg::Network(network) => state.draft.network = network,
         Msg::Save => {
@@ -267,15 +264,15 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> {
     // The worker runs on the session's harness, through its host tools, with the session's settings.
     let Some(adapter) = target.capabilities.host_tools.then(|| app.services.harnesses.adapter(target.harness)).flatten() else { return Vec::new() };
-    let session = app.live.get(target.session.as_str());
+    let session = app.sessions.get(target.session.as_str());
     let attr = |name| session.and_then(|s| s.dom.root()?.str_attr(name).map(str::to_owned));
     let template = SessionConfig {
         session_id: target.session.to_string(),
         node: app.services.node.key.clone(),
-        cwd: attr(loa_core::attr::CWD).map_or_else(|| app.live.cwd.clone(), PathBuf::from),
-        project: attr(loa_core::attr::PROJECT).or_else(|| app.live.project.clone()),
+        cwd: attr(loa_core::attr::CWD).map_or_else(|| app.shell.workspace.cwd.clone(), PathBuf::from),
+        project: attr(loa_core::attr::PROJECT).or_else(|| app.shell.workspace.project.clone()),
         executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
-        approval_mode: app.live.access.clone(),
+        approval_mode: app.harness.access.clone(),
         ..SessionConfig::default()
     };
     app.sandbox.service.host_tool(adapter, &template).into_iter().collect()
@@ -342,7 +339,7 @@ fn run_row<'a>(app: &'a App, entry: &'a RunEntry) -> Element<'a, Message> {
             (Icon::Check, Tone::Ok, summary)
         }
     };
-    let session = app.live.get(&run.parent).and_then(|session| session.summary()).map_or_else(|| run.parent.clone(), |summary| summary.title);
+    let session = app.sessions.get(&run.parent).and_then(|session| session.summary()).map_or_else(|| run.parent.clone(), |summary| summary.title.clone());
     let title = row![tinted(icon, T::Body, tone), badge(kind_label(run.kind), Tone::Normal), label(loa_util::text::first_line(&run.task, 72), T::Label, Tone::Normal)];
     let content = column![title.spacing(sp(Sp::S)).align_y(Alignment::Center), label(format!("{summary} · {session}"), T::Caption, Tone::Muted)];
     let selected = app.sandbox.selected == Some(run.run);

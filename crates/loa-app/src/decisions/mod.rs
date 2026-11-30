@@ -4,7 +4,7 @@
 mod card;
 mod form;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use iced::widget::{column, container, markdown, pick_list, row, scrollable, spac
 use iced::{Element, Fill, Length, Subscription, Task, event, keyboard, time, window};
 use loa_bus::SessionId;
 use loa_contracts::harness::Answer;
-use loa_core::{DecisionKind, Dom, ElementKind, NodeId, Op, answer, attr};
+use loa_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
 use loa_settings::app::{DecisionDefault, UnattendedSettings};
 
 use crate::app::{App, Message};
@@ -21,13 +21,11 @@ use crate::commands::Command;
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{card as panel, label, section_header, text_button};
-use crate::live::Change;
+use crate::sessions::{Change, Session};
 use card::{Card, Cx, Decision};
 
 /// `by` of an answer applied because an unattended timeout passed.
 pub const TIMEOUT_BY: &str = "timeout";
-/// The card set of a peer's session mirror (see [`sync_remote`]).
-const PEER: &str = "\u{0}peer";
 /// How often pending unattended timeouts are checked.
 const TICK: Duration = Duration::from_millis(500);
 const TIMEOUTS: [u64; 6] = [30, 60, 120, 300, 900, 1800];
@@ -50,7 +48,7 @@ pub enum CardMsg {
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    /// A card message of one card set (a session id).
+    /// A card message of the cards of a session (by id).
     Card(String, CardMsg),
     Focused(bool),
     Tick(i64),
@@ -67,7 +65,7 @@ pub enum Msg {
 
 /// The cards of one session; by node id, and ids only go up, so the first open card is the oldest.
 #[derive(Default)]
-struct Cards { view_only: bool, cards: BTreeMap<NodeId, Card> }
+pub struct Cards { view_only: bool, cards: BTreeMap<NodeId, Card> }
 
 impl Cards {
     fn focused(&self) -> Option<NodeId> { if self.view_only { None } else { self.cards.values().find(|c| c.open()).map(|c| c.decision.id) } }
@@ -75,7 +73,6 @@ impl Cards {
 
 #[derive(Default)]
 pub struct State {
-    sessions: HashMap<String, Cards>,
     pub(crate) policy: UnattendedSettings,
     /// The window is in the background: new waiting cards raise a system notification.
     background: bool,
@@ -123,10 +120,11 @@ fn policy_answer(policy: &UnattendedSettings, d: &Decision) -> Option<Answer> {
     Some(Answer { values: vec![value], reason: default.reason.clone().or(waited), by: TIMEOUT_BY.to_owned() })
 }
 
-/// Brings card set `key` in line with `dom`; the decisions newly seen waiting.
-fn sync_cards(app: &mut App, key: &str, dom: &Dom) -> Vec<Decision> {
+/// Brings the cards of `session` in line with its DOM; the decisions newly seen waiting.
+fn sync_cards(session: &mut Session) -> Vec<Decision> {
     let now = loa_util::time::now_ms();
-    let cards = &mut app.decisions.sessions.entry(key.to_owned()).or_default().cards;
+    session.cards.view_only = session.remote().is_some_and(|remote| remote.view_only());
+    let (dom, cards) = (&session.dom, &mut session.cards.cards);
     let decisions: Vec<Decision> = dom.iter().filter_map(|node| Decision::from_node(dom, node)).collect();
     cards.retain(|id, _| decisions.iter().any(|d| d.id == *id));
     let mut fresh = Vec::new();
@@ -144,12 +142,12 @@ fn sync_cards(app: &mut App, key: &str, dom: &Dom) -> Vec<Decision> {
 
 /// Brings the cards of `session` in line with its DOM; notifies of new waiting cards while the window is in the background.
 fn sync(app: &mut App, session: &SessionId) -> Task<Message> {
-    let Some(dom) = app.live.get(session.as_str()).map(|s| s.dom.clone()) else { return Task::none() };
-    let fresh = sync_cards(app, session.as_str(), &dom);
-    if !app.decisions.background {
+    let Some(open) = app.sessions.get_mut(session.as_str()) else { return Task::none() };
+    let fresh = sync_cards(open);
+    if !app.decisions.background || !open.is_local() {
         return Task::none();
     }
-    let title = dom.root().and_then(|r| r.str_attr(attr::TITLE)).unwrap_or("A session").to_owned();
+    let title = open.dom.root().and_then(|r| r.str_attr(attr::TITLE)).unwrap_or("A session").to_owned();
     Task::batch(fresh.into_iter().map(|d| {
         let mut n = notify_rust::Notification::new();
         n.appname("loa").summary(&format!("{title} {}", card::notice(d.kind))).body(&d.summary());
@@ -170,39 +168,26 @@ async fn show(n: notify_rust::Notification) -> Result<(), String> {
     shown.map_err(|e| failed(&e))
 }
 
-/// Brings the cards of a peer's session mirror in line with `dom`; `view_only` when this node may only watch.
-pub fn sync_remote(app: &mut App, dom: &Dom, view_only: bool) {
-    sync_cards(app, PEER, dom);
-    if let Some(cards) = app.decisions.sessions.get_mut(PEER) {
-        cards.view_only = view_only;
-    }
-}
-
-/// The card of `decision` in the peer mirror synced by [`sync_remote`].
-pub fn remote_card<'a>(app: &'a App, _dom: &'a Dom, decision: NodeId, view_only: bool) -> Element<'a, Message> {
-    view_card(app, PEER, decision, view_only)
-}
-
-pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, Message> { view_card(app, session.as_str(), node, false) }
-
-fn view_card<'a>(app: &'a App, key: &str, node: NodeId, view_only: bool) -> Element<'a, Message> {
-    let Some((cards, card)) = app.decisions.sessions.get(key).and_then(|s| Some((s, s.cards.get(&node)?))) else { return text("Decision no longer available").into() };
-    let focused = app.live.is_active(key) && focused(app) && cards.focused() == Some(node);
+/// The card of `node` in session `session`.
+pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, Message> {
+    let key = session.as_str();
+    let Some((cards, card)) = app.sessions.get(key).and_then(|s| Some((&s.cards, s.cards.cards.get(&node)?))) else { return text("Decision no longer available").into() };
+    let focused = app.sessions.is_active(key) && focused(app) && cards.focused() == Some(node);
     let t = tokens();
     let names = (app.services.node.key.as_str(), app.services.node.label.as_str());
-    let cx = Cx { focused, view_only: view_only || cards.view_only, names, markdown: markdown::Settings::with_text_size(t.text(T::Body), t.palette()) };
+    let cx = Cx { focused, view_only: cards.view_only, names, markdown: markdown::Settings::with_text_size(t.text(T::Body), t.palette()) };
     let key = key.to_owned();
     card.view(&cx).map(move |m| own(Msg::Card(key.clone(), m)))
 }
 
 /// Whether the active session has a card taking keys (none while a screen covers it).
 pub fn focused(app: &App) -> bool {
-    app.shell.screen.is_none() && app.live.active.as_ref().and_then(|id| app.decisions.sessions.get(id.as_str())).is_some_and(|s| s.focused().is_some())
+    app.shell.screen.is_none() && app.sessions.active().is_some_and(|s| s.cards.focused().is_some())
 }
 
 pub fn dismiss(app: &mut App) -> Task<Message> { shortcut(app, Shortcut::Dismiss) }
 fn shortcut(app: &mut App, key: Shortcut) -> Task<Message> {
-    match app.live.active.as_ref().map(ToString::to_string) {
+    match app.sessions.active.as_ref().map(ToString::to_string) {
         Some(session) => update(app, Msg::Card(session, CardMsg::Shortcut(key))),
         None => Task::none(),
     }
@@ -210,7 +195,7 @@ fn shortcut(app: &mut App, key: Shortcut) -> Task<Message> {
 
 /// Reopens a card whose answer was refused, with a notice.
 pub fn answer_failed(app: &mut App, session: &str, decision: NodeId, error: Option<String>) {
-    if let Some(card) = app.decisions.sessions.get_mut(session).and_then(|s| s.cards.get_mut(&decision)) {
+    if let Some(card) = app.sessions.get_mut(session).and_then(|s| s.cards.cards.get_mut(&decision)) {
         card.pending = false;
     }
     if let Some(error) = error {
@@ -221,17 +206,17 @@ pub fn answer_failed(app: &mut App, session: &str, decision: NodeId, error: Opti
 /// Answers a local session's decision as its card would (peers driving this node call it too).
 pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
     let key = session.to_string();
-    if key == PEER {
-        return crate::settings::peers::answer_remote(app, decision, answer);
+    if app.sessions.get(&key).is_some_and(|s| s.remote().is_some()) {
+        return crate::sessions::remote::answer(app, decision, answer);
     }
-    if let Some(card) = app.decisions.sessions.get_mut(&key).and_then(|s| s.cards.get_mut(&decision)) {
+    if let Some(card) = app.sessions.get_mut(&key).and_then(|s| s.cards.cards.get_mut(&decision)) {
         card.pending = true;
     }
     match crate::tools::answer_card(app, &session, decision, &answer) {
         Some(Err(_)) => answer_failed(app, &key, decision, None),
         Some(Ok(())) => {}
         None => {
-            let Some(open) = app.live.get(&key) else {
+            let Some(open) = app.sessions.get(&key) else {
                 answer_failed(app, &key, decision, None);
                 return Task::none();
             };
@@ -261,7 +246,7 @@ fn card_msg(app: &mut App, key: String, msg: CardMsg) -> Task<Message> {
         }
         return Task::none();
     }
-    let Some(cards) = app.decisions.sessions.get_mut(&key) else { return Task::none() };
+    let Some(cards) = app.sessions.get_mut(&key).map(|s| &mut s.cards) else { return Task::none() };
     if let CardMsg::ToggleDiff(id) = msg {
         if let Some(card) = cards.cards.get_mut(&id) {
             card.show_full = !card.show_full;
@@ -323,8 +308,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Tick(now) => {
             let mut due = Vec::new();
             let policy = &app.decisions.policy;
-            for (key, cards) in &mut app.decisions.sessions {
-                for card in cards.cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
+            for (key, session) in &mut app.sessions.open {
+                for card in session.cards.cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
                     card.fired = true;
                     // A hand-edited default that doesn't fit leaves it waiting for someone.
                     if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy_answer(policy, &card.decision)) {
@@ -373,15 +358,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Patch(id, patch) => {
             let touches = match &patch.op {
                 Op::Insert { kind, .. } => *kind == ElementKind::Decision,
-                Op::Set { .. } => app.live.get(id.as_str()).and_then(|s| s.dom.get(patch.node)).is_some_and(|n| n.kind == ElementKind::Decision),
+                Op::Set { .. } => app.sessions.get(id.as_str()).and_then(|s| s.dom.get(patch.node)).is_some_and(|n| n.kind == ElementKind::Decision),
                 Op::Remove => true,
                 Op::Append { .. } => false,
             };
             if touches { sync(app, id) } else { Task::none() }
-        }
-        Change::Closed(id) => {
-            app.decisions.sessions.remove(id.as_str());
-            Task::none()
         }
         _ => Task::none(),
     }
@@ -396,7 +377,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     });
     let keys = if focused(app) { keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k)))) } else { Subscription::none() };
     let policy = &app.decisions.policy;
-    let pending = app.decisions.sessions.values().flat_map(|s| s.cards.values()).any(|c| deadline(c, policy).is_some());
+    let pending = app.sessions.open.values().flat_map(|s| s.cards.cards.values()).any(|c| deadline(c, policy).is_some());
     let clock = if pending { time::every(TICK).map(|_| own(Msg::Tick(loa_util::time::now_ms()))) } else { Subscription::none() };
     Subscription::batch([focus, keys, clock])
 }
@@ -431,7 +412,7 @@ impl fmt::Display for Preset {
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    let waiting = app.decisions.sessions.iter().filter(|(k, _)| k.as_str() != PEER).flat_map(|(_, s)| s.cards.values()).filter(|c| c.decision.is_waiting()).count();
+    let waiting = app.sessions.open.values().filter(|s| s.remote().is_none()).flat_map(|s| s.cards.cards.values()).filter(|c| c.decision.is_waiting()).count();
     let waiting = match waiting {
         0 => "No prompt is waiting.".to_owned(),
         1 => "1 prompt is waiting.".to_owned(),
@@ -485,7 +466,7 @@ mod tests {
         test.until("the approval card takes keys", focused);
         test.send(own(Msg::Key(Shortcut::Pick(0))));
         test.send(own(Msg::Key(Shortcut::Confirm)));
-        let answered = |app: &App| app.live.active().is_some_and(|s| s.dom.iter().any(|n| n.kind == ElementKind::Decision && n.str_attr(attr::STATUS) == Some("answered")));
+        let answered = |app: &App| app.sessions.active().is_some_and(|s| s.dom.iter().any(|n| n.kind == ElementKind::Decision && n.str_attr(attr::STATUS) == Some("answered")));
         test.until("the approval is answered", |app| !focused(app) && answered(app));
         for (command, on) in [("decisions.unattended.on", true), ("decisions.unattended.off", false)] {
             test.command(command);
