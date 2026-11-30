@@ -1,6 +1,7 @@
 //! Domain-free helpers shared by every loa crate. No domain types, no iced.
 
 pub mod async_util;
+pub mod error;
 pub mod exec;
 pub mod fs;
 pub mod registry;

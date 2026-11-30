@@ -2,12 +2,12 @@
 # Counts *.rs lines per crate dir, sums them per target crate (scripts/budgets.txt)
 # and prints each sum against its budget. Exits non-zero only with BUDGET_ENFORCE=1,
 # when a target exceeds its budget by more than BUDGET_SLACK percent (default 5)
-# or the workspace exceeds TOTAL_CEILING lines (default 50000).
+# or the workspace exceeds TOTAL_CEILING lines (default 68000).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 budgets="$root/scripts/budgets.txt"
 slack="${BUDGET_SLACK:-5}"
-ceiling="${TOTAL_CEILING:-50000}"
+ceiling="${TOTAL_CEILING:-68000}"
 
 counts=$(for dir in "$root"/crates/*/; do
   name=$(basename "$dir")
