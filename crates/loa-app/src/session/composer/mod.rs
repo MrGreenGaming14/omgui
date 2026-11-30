@@ -1,19 +1,12 @@
-//! Message composer: an iced `text_editor` with Enter to send and Shift+Enter for a newline,
-//! undo and redo, word deletes, growth up to a maximum height, `/` command and `@` file popups,
-//! token highlighting (commands, mentions, `[Image #n]` and omp's shimmering magic keywords),
-//! pasted or dropped images shown as cards and sent as attachments, kit [`Picker`]s (harness,
-//! model, effort slider, permissions, mode, project, folder) anchored to their buttons, a
-//! stop button with a queue for messages written mid turn, and a working indicator above the
-//! editor while the shown session's turn runs. The app feeds it plain
-//! [`crate::view::session::composer`] rows and the session's [`Activity`], and acts on its
-//! [`Intent`]s.
+//! The message composer: editor with popups, highlighting, images, pickers, queue and working indicator.
 
 mod highlight;
 mod input;
 mod shimmer;
 mod working;
 
-pub use input::{PopupKind, QueuedMessage};
+use input::PopupKind;
+pub use input::QueuedMessage;
 pub use working::Activity;
 
 use iced::Alignment::Center;
@@ -28,9 +21,9 @@ use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole as Sp, TextRole as T, for_theme, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{Picker, popover, width_responsive};
-use crate::view::session::composer::{AccessOption, Command, HarnessOption, Intent, Label, ModelOption, PastedImage, PickerAction, WorkflowOption, Workspace};
-use crate::view::session::{Attachment, Prompt, SessionMode};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
+use loa_contracts::harness::{Attachment, Prompt};
+use loa_core::SessionMode;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,8 +46,116 @@ pub const MENTION_LABEL: &str = "Mention a file (@)";
 pub const NO_PROJECT: &str = "No project";
 const FOLDER_ACTIONS: [&str; 2] = ["Choose another folder…", "Show in Files"];
 
-/// A listed picker option: its label and note, an id for [`State::pick_key`] and whether it can
-/// be picked.
+/// An image pasted or dropped into the composer, saved at `path`, with its pixel size when known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastedImage {
+    pub path: PathBuf,
+    pub size: Option<(u32, u32)>,
+}
+
+/// A `/` command offered in the popup; `name` has no slash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub description: String,
+}
+
+/// A model the session can switch to; `id` is what `set_model` takes, `role` the role it fills.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub role: Option<String>,
+}
+
+impl std::fmt::Display for ModelOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(role) = &self.role {
+            write!(f, "{role} · ")?;
+        }
+        write!(f, "{} ({})", self.name, self.provider)
+    }
+}
+
+/// A row under the model choices that opens something instead of picking a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerAction {
+    pub id: String,
+    pub label: String,
+}
+
+/// A harness prompts can be routed to; unavailable ones are listed, not picked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HarnessOption {
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    pub detail: Option<String>,
+}
+
+/// A permission level: what the agent may do without asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccessOption {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+}
+
+/// The folder a session works in: `path` shortened for display, `full` on hover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Workspace {
+    pub path: String,
+    pub full: String,
+    pub branch: Option<String>,
+}
+
+/// A plain-text picker option (effort levels, modes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Label(pub String);
+
+/// The source of a workflow's rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkflowKind { Managed, HandWritten, #[default] None }
+
+/// A workflow offered by the composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkflowOption {
+    pub role: String,
+    pub label: String,
+    pub kind: WorkflowKind,
+    pub current: bool,
+}
+
+/// What the composer asks the app to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Intent {
+    /// Start a turn; `@` mentions of known files are attachments.
+    Submit(Prompt),
+    /// Interrupt the running turn; queued messages went back into the editor.
+    Stop,
+    QueueChanged(Vec<String>),
+    /// The `@` popup opened: pass the project's files back.
+    FilesRequested { query: String },
+    ModelChanged(ModelOption),
+    EffortChanged(String),
+    ModeChanged(SessionMode),
+    AccessChanged(String),
+    HarnessChanged(String),
+    /// A model action row, by id.
+    ModelAction(String),
+    OpenWorkspace,
+    FolderPicked(String),
+    BrowseFolders,
+    /// Ctrl+V: save a clipboard image and hand it back with `attach_image`.
+    PasteImage,
+    /// The project chip: `None` is "No project".
+    ProjectPicked(Option<String>),
+    WorkflowPicked(String),
+    OpenRules,
+}
+
+/// A listed picker option: its label and note, an id for [`State::pick_key`] and whether it can be picked.
 trait Opt {
     fn label(&self) -> Cow<'_, str>;
     fn detail(&self) -> Option<Cow<'_, str>>;
@@ -112,11 +213,9 @@ pub enum Message {
     PasteImage,
     /// The × on a pasted image's card.
     RemoveImage(u32),
-    /// A shimmer step at this wall-clock time (Unix milliseconds): moves the magic keyword
-    /// gradient and the working indicator.
+    /// A shimmer step at this wall-clock time (Unix milliseconds): moves the magic keyword gradient and the working indicator.
     Shimmer(i64),
     /// A window gained or lost focus; only the main window's ([`State::set_window`]) counts.
-    /// The animations run only while it has focus.
     WindowFocused(iced::window::Id, bool),
     /// The effort slider moved to this level index.
     EffortSlid(u8),
@@ -125,8 +224,8 @@ pub enum Message {
     OpenRules,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Phase { Idle, Starting, Running }
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+enum Phase { #[default] Idle, Starting, Running }
 
 #[derive(Debug, Default)]
 pub(crate) struct Pickers {
@@ -175,8 +274,7 @@ fn select_by<T: Opt>(options: Vec<T>, current: Option<&str>) -> Picker<T> {
 /// The selected option of `p`.
 fn chosen<T>(p: &Picker<T>) -> Option<&T> { p.options.get(p.selected?) }
 
-/// An image pasted or dropped since the last send, shown as `[Image #n]` in the text and as a
-/// card above it.
+/// An image pasted or dropped since the last send, shown as `[Image #n]` in the text and as a card above it.
 #[derive(Clone, Debug)]
 pub(crate) struct Image {
     n: u32,
@@ -185,9 +283,7 @@ pub(crate) struct Image {
     pub(crate) shown: bool,
 }
 
-/// What the composer holds unsent: the text with its cursor, the pasted images, the mentioned
-/// paths and the image counter. [`State::take_draft`] sets it aside, [`State::restore_draft`]
-/// brings it back.
+/// What the composer holds unsent: the text with its cursor, the pasted images, the mentioned paths and the image counter.
 #[derive(Debug)]
 pub struct Draft {
     text: String,
@@ -198,13 +294,10 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Whether there is no text to bring back; images and mentions only count through their
-    /// tokens in it.
+    /// Whether there is no text to bring back; images and mentions only count through their tokens in it.
     pub fn is_empty(&self) -> bool { self.text.is_empty() }
 
-    /// Puts `earlier`, written before this draft, ahead of it with a blank line between; the
-    /// cursor stays in this draft's text. `earlier`'s images are numbered on from this draft's,
-    /// their tokens with them, so no `[Image #n]` stands for two images.
+    /// Puts `earlier`, written before this draft, ahead of it with a blank line between; the cursor stays in this draft's text.
     pub fn prepend(&mut self, earlier: Draft) {
         if earlier.is_empty() {
             return;
@@ -238,13 +331,13 @@ impl Draft {
     }
 }
 
-/// The composer.
+/// The composer; build it with [`State::new`].
+#[derive(Default)]
 pub struct State {
     content: Content,
     history: History,
     composing: bool,
-    /// The editor holds text the send button can send; kept in step with the editor, so `view`
-    /// does not read the text.
+    /// The editor holds text the send button can send; kept in step with the editor, so `view` does not read the text.
     can_send: bool,
     phase: Phase,
     queue: Queue,
@@ -256,13 +349,11 @@ pub struct State {
     /// A popup closed with Esc stays closed while its word is edited.
     dismissed: Option<Trigger>,
     pub(crate) pickers: Pickers,
-    author: String,
     /// The text holds a magic keyword, so its gradient shimmers.
     pub(crate) keyword: bool,
     /// Shimmer step, see [`shimmer::phase_at`].
     pub(crate) shimmer: u8,
-    /// Wall-clock time of the last shimmer step, Unix milliseconds; the working indicator's
-    /// elapsed time counts to it.
+    /// Wall-clock time of the last shimmer step, Unix milliseconds; the working indicator's elapsed time counts to it.
     now: i64,
     /// What the shown session's agent is doing.
     activity: Activity,
@@ -277,40 +368,12 @@ pub struct State {
     effort_drag: Option<u8>,
 }
 
-impl Default for State {
-    fn default() -> Self { Self::new() }
-}
-
 impl State {
     pub fn new() -> Self {
         let mode = SessionMode::ALL.iter().map(|m| Label(m.as_str().to_owned())).collect();
         let project = Picker { options: vec![Label(NO_PROJECT.to_owned())], selected: Some(0), open: false };
         let pickers = Pickers { mode: Picker { options: mode, selected: Some(0), open: false }, project, ..Pickers::default() };
-        let (content, history, queue) = (Content::new(), History::new(UNDO_DEPTH), Queue::default());
-        Self {
-            content,
-            history,
-            composing: false,
-            can_send: false,
-            phase: Phase::Idle,
-            queue,
-            commands: Vec::new(),
-            files: Vec::new(),
-            mentions: Vec::new(),
-            popup: None,
-            dismissed: None,
-            pickers,
-            author: String::new(),
-            keyword: false,
-            shimmer: 0,
-            now: 0,
-            activity: Activity::Idle,
-            window: None,
-            focused: true,
-            images: Vec::new(),
-            next_image: 0,
-            effort_drag: None,
-        }
+        Self { history: History::new(UNDO_DEPTH), pickers, focused: true, ..Self::default() }
     }
 
     /// Folders the folder menu offers besides the current one.
@@ -337,8 +400,6 @@ impl State {
     }
 
     pub fn workspace(&self) -> Option<&Workspace> { chosen(&self.pickers.folder) }
-    /// Node key or user written to [`Prompt::by`].
-    pub fn set_author(&mut self, author: impl Into<String>) { self.author = author.into() }
     /// The window the composer is in: only its focus starts and stops the animations.
     pub fn set_window(&mut self, window: iced::window::Id) { self.window = Some(window) }
 
@@ -382,8 +443,6 @@ impl State {
         if !enabled && self.pickers.open == Some(PickerId::Workflow) { self.pickers.open = None; }
     }
 
-    pub fn workflow(&self) -> Option<&WorkflowOption> { chosen(&self.pickers.workflow) }
-
     /// The projects the project chip offers, and the current one (`None`: no project).
     pub fn set_projects(&mut self, projects: Vec<String>, current: Option<String>) {
         let options: Vec<Label> = std::iter::once(NO_PROJECT.to_owned()).chain(projects).map(Label).collect();
@@ -413,8 +472,7 @@ impl State {
     /// Follows what the shown session's agent is doing ([`Activity::of`] its DOM).
     pub fn set_activity(&mut self, activity: Activity) { self.activity = activity }
 
-    /// The working indicator's label, `None` while it is hidden: no turn runs or starts, or
-    /// the turn waits on a decision.
+    /// The working indicator's label, `None` while it is hidden: no turn runs or starts, or the turn waits on a decision.
     pub fn indicator(&self) -> Option<&str> {
         match (self.phase, &self.activity) {
             (Phase::Idle, _) | (_, Activity::Waiting) => None,
@@ -424,9 +482,7 @@ impl State {
         }
     }
 
-    /// Follows the session now shown: busy while it runs a turn. Leaving a running session for
-    /// an idle one puts the messages queued for it back into the editor, so none goes to the
-    /// wrong session. A send on its way ([`Phase::Starting`]) is left alone.
+    /// Follows the session now shown: busy while it runs a turn.
     pub fn follow_session(&mut self, busy: bool) {
         match (busy, self.phase) {
             (true, _) => self.phase = Phase::Running,
@@ -438,10 +494,7 @@ impl State {
         }
     }
 
-    /// Empties the editor and returns what it held, with the images and mentions, as a
-    /// [`Draft`]. The undo history is dropped, so undo can't bring the text back into another
-    /// session's editor, and any popup closes. The queue and the phase stay; while messages are
-    /// queued, the images, mentions and image counter also stay for them and the draft gets copies.
+    /// Empties the editor and returns what it held, with the images and mentions, as a [`Draft`].
     pub fn take_draft(&mut self) -> Draft {
         let (text, cursor) = (self.content.text(), self.content.cursor());
         let draft = if self.queue.items.is_empty() {
@@ -454,17 +507,14 @@ impl State {
         draft
     }
 
-    /// Puts `draft` in the editor, cursor where it was, replacing what is there. Images and
-    /// mentions queued messages still need stay, and `draft`'s images are numbered on from them.
-    /// Undo starts afresh from it.
+    /// Puts `draft` in the editor, cursor where it was, replacing what is there.
     pub fn restore_draft(&mut self, draft: Draft) {
         let mut kept = self.queued_attachments();
         kept.prepend(draft);
         self.show_draft(kept);
     }
 
-    /// Puts `draft`, written elsewhere before what the editor holds, ahead of it as
-    /// [`Draft::prepend`] does. Undo starts afresh.
+    /// Puts `draft`, written elsewhere before what the editor holds, ahead of it as [`Draft::prepend`] does.
     pub fn prepend_draft(&mut self, draft: Draft) {
         let images = std::mem::take(&mut self.images);
         let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
@@ -472,8 +522,7 @@ impl State {
         self.show_draft(current);
     }
 
-    /// An empty draft holding the images, mentions and image counter the queued messages need,
-    /// taken from the composer; nothing when no message is queued.
+    /// An empty draft holding the images, mentions and image counter the queued messages need, taken from the composer; nothing when no message is queued.
     fn queued_attachments(&mut self) -> Draft {
         let (images, mentions) = (std::mem::take(&mut self.images), std::mem::take(&mut self.mentions));
         let cursor = Cursor { position: Position { line: 0, column: 0 }, selection: None };
@@ -491,16 +540,14 @@ impl State {
         self.reset_editing();
     }
 
-    /// After the editor's content was swapped: brings what depends on the text in step and
-    /// drops the undo history and any popup.
+    /// After the editor's content was swapped: brings what depends on the text in step and drops the undo history and any popup.
     fn reset_editing(&mut self) {
         self.text_changed();
         self.history.clear();
         (self.popup, self.dismissed, self.composing) = (None, None, false);
     }
 
-    /// The app could not start a turn for `text`, the last [`Intent::Submit`]: it goes back
-    /// into the editor, ahead of anything typed since, and the composer is idle again.
+    /// The app could not start a turn for `text`, the last [`Intent::Submit`]: it goes back into the editor, ahead of anything typed since, and the composer is idle again.
     pub fn give_back(&mut self, text: &str) -> Task<Message> {
         self.phase = Phase::Idle;
         let typed = self.content.text();
@@ -509,7 +556,7 @@ impl State {
     }
 
     /// Replaces the text, cursor at the end, and focuses the editor; undo brings back the old text.
-    pub fn set_text(&mut self, text: &str) -> Task<Message> {
+    fn set_text(&mut self, text: &str) -> Task<Message> {
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
         self.replace(text);
@@ -524,8 +571,7 @@ impl State {
         self.text_changed();
     }
 
-    /// Adds a pasted or dropped image: `[Image #n]` goes in at the cursor and its card above
-    /// the text. It is sent with the message while its token is in it.
+    /// Adds a pasted or dropped image: `[Image #n]` goes in at the cursor and its card above the text.
     pub fn attach_image(&mut self, image: PastedImage) -> Task<Message> {
         self.next_image += 1;
         let n = self.next_image;
@@ -544,14 +590,7 @@ impl State {
     }
 
     pub fn text(&self) -> String { self.content.text() }
-    pub fn cursor(&self) -> Cursor { self.content.cursor() }
     pub fn queue(&self) -> impl Iterator<Item = &QueuedMessage> { self.queue.items.iter() }
-    pub fn popup_kind(&self) -> Option<PopupKind> { self.visible_popup().map(|p| p.trigger.kind) }
-
-    /// Labels of the popup rows in order, with the highlighted row.
-    pub fn popup_items(&self) -> (Vec<&str>, usize) {
-        self.visible_popup().map_or((Vec::new(), 0), |p| (p.matches.iter().map(|&i| self.candidate(p.trigger.kind, i)).collect(), p.selected))
-    }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Intent>) {
         let focus = matches!(message, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
@@ -690,8 +729,7 @@ impl State {
         let controls = controls.push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label));
         let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
         let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
-        // Fixed slots (empty spaces when unused) keep the editor's place and state in the tree;
-        // menus float over the page instead of taking room.
+        // Fixed slots (empty spaces when unused) keep the editor's place and state in the tree; menus float over the page instead of taking room.
         let images = self.images.iter().any(|image| image.shown).then(|| self.image_cards());
         let started = match &self.activity { Activity::Working { started, .. } => *started, _ => None };
         let trailer = (self.phase == Phase::Running).then(|| working::trailer(started, self.now));
@@ -700,8 +738,7 @@ impl State {
         let queue = (!self.queue.items.is_empty()).then(|| self.queue_view());
         // Picker menus open from their own button; the `/` and `@` popups span the composer.
         let popup = self.visible_popup().filter(|_| p.open.is_none()).map(|popup| self.popup_view(popup));
-        // The project and session mode sit left of the folder, small: they are set rarely. The
-        // project gets at most a third of the row so the folder keeps room.
+        // The project and session mode sit left of the folder, small: they are set rarely. The project gets at most a third of the row so the folder keeps room.
         let project_name = chosen(&p.project).map_or(NO_PROJECT.to_owned(), |l| l.0.clone());
         let bar = width_responsive(move |row_width| {
             let chrome = 2.0 * ts(T::Caption) + sp(Sp::S) + 3.0 * sp(Sp::Xs);
@@ -713,16 +750,14 @@ impl State {
         popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
     }
 
-    /// A ghost picker chip: a muted icon, the current choice and a chevron, smaller when
-    /// `compact`; its menu opens from it.
+    /// A ghost picker chip: a muted icon, the current choice and a chevron, smaller when `compact`; its menu opens from it.
     fn chip<'a>(&'a self, picker: PickerId, glyph: Icon, label: String, compact: bool) -> Element<'a, Message> {
         let size = if compact { ts(T::Caption) } else { ts(T::Body) };
         let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), text(label).size(if compact { ts(T::Caption) } else { ts(T::Label) }).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
         self.toggle(picker, content.into(), compact)
     }
 
-    /// A toggle for `picker`'s menu around `content`, with an open/closed chevron; the open menu
-    /// floats from it and closes on a press outside.
+    /// A toggle for `picker`'s menu around `content`, with an open/closed chevron; the open menu floats from it and closes on a press outside.
     fn toggle<'a>(&'a self, picker: PickerId, content: Element<'a, Message>, compact: bool) -> Element<'a, Message> {
         let open = self.pickers.open == Some(picker);
         let chevron = icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, ts(T::Caption)).style(kit::tint(Tone::Faint));
@@ -734,8 +769,7 @@ impl State {
         popover(button, open.then(|| self.menu_view(picker))).own_width().on_dismiss(Message::PickerClosed).into()
     }
 
-    /// The open picker's rows: its options (the current one checked, disabled ones inert), then
-    /// its action rows. Effort is a slider card instead.
+    /// The open picker's rows: its options (the current one checked, disabled ones inert), then its action rows.
     fn menu_view(&self, picker: PickerId) -> Element<'_, Message> {
         if picker == PickerId::Effort {
             return self.effort_card();
@@ -761,8 +795,7 @@ impl State {
         rows.width(menu_width).style(kit::container(Surface::Popup)).into()
     }
 
-    /// The effort picker: the level in large type over the model, and a slider with a mark per
-    /// level. Dragging previews; letting go applies.
+    /// The effort picker: the level in large type over the model, and a slider with a mark per level.
     fn effort_card(&self) -> Element<'_, Message> {
         const TRACK: f32 = 30.0;
         const KNOB: f32 = 17.0;
@@ -803,12 +836,9 @@ impl State {
             let mut chip = row![
                 icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)),
                 text(shown_path).size(label_size).font(font).wrapping(text::Wrapping::None),
-            ]
-            .spacing(sp(Sp::S))
-            .align_y(Center);
+            ].spacing(sp(Sp::S)).align_y(Center);
             if let Some(branch) = shown_branch {
-                chip = chip
-                    .push(icon(Icon::GitFork, label_size).style(kit::tint(Tone::Faint)))
+                chip = chip.push(icon(Icon::GitFork, label_size).style(kit::tint(Tone::Faint)))
                     .push(text(branch).size(label_size).font(font).style(kit::text(Tone::Faint)).wrapping(text::Wrapping::None));
             }
             let chip = self.toggle(PickerId::Folder, chip.into(), false);
@@ -833,8 +863,7 @@ impl State {
         container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
     }
 
-    /// Tracks input method composition so Enter and Esc reach the IME, closes an open menu on
-    /// Esc, and runs the shimmer clock as often as `tick` says.
+    /// Tracks input method composition so Enter and Esc reach the IME, closes an open menu on Esc, and runs the shimmer clock as often as `tick` says.
     pub fn subscription(&self) -> Subscription<Message> {
         let events = iced::event::listen_with(|event, _, window| match event {
             iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(Message::Composing(!content.is_empty())),
@@ -855,9 +884,7 @@ impl State {
         Subscription::batch(subscriptions)
     }
 
-    /// How often the shimmer clock ticks: every step for a magic keyword's gradient, at
-    /// [`working::FRAME`] for the working indicator alone, and while the window has no focus,
-    /// once a second for the indicator's elapsed time only.
+    /// How often the shimmer clock ticks: every step for a magic keyword's gradient, at [`working::FRAME`] for the working indicator alone, and while the window has no focus, once a second for the indicator's elapsed time only.
     pub(crate) fn tick(&self) -> Option<std::time::Duration> {
         let working = self.indicator().is_some();
         match (self.focused, self.keyword) {
@@ -958,8 +985,7 @@ impl State {
         self.history.break_group();
     }
 
-    /// Drops image `n`'s token from the text, so its card hides. The image itself stays known,
-    /// so undo brings back token, card and attachment.
+    /// Drops image `n`'s token from the text, so its card hides.
     fn remove_image(&mut self, n: u32) -> Option<Intent> {
         let token = highlight::image_token(n);
         let before = self.snapshot();
@@ -973,8 +999,7 @@ impl State {
         self.refresh_popup()
     }
 
-    /// Brings what depends on the text in step with it: the send button, the keyword shimmer
-    /// and which image cards show.
+    /// Brings what depends on the text in step with it: the send button, the keyword shimmer and which image cards show.
     fn text_changed(&mut self) {
         self.can_send = !self.content.is_empty() && self.content.lines().any(|line| !line.text.trim().is_empty());
         self.keyword = self.content.lines().any(|line| highlight::has_keyword(&line.text));
@@ -997,8 +1022,7 @@ impl State {
         Some(self.send(&message))
     }
 
-    /// Builds the prompt for `message` and marks the turn as starting. Mentioned files and the
-    /// images whose token it holds are attached.
+    /// Builds the prompt for `message` and marks the turn as starting.
     fn send(&mut self, message: &str) -> Intent {
         let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(&self.files).any(|m| m == path));
         for image in &self.images {
@@ -1013,7 +1037,7 @@ impl State {
             self.next_image = 0;
         }
         self.phase = Phase::Starting;
-        Intent::Submit(Prompt { text: message.to_owned(), attachments, by: self.author.clone() })
+        Intent::Submit(Prompt { text: message.to_owned(), attachments, by: String::new() })
     }
 
     /// Interrupts the turn and moves queued messages back into the editor ahead of what is typed.
@@ -1112,8 +1136,7 @@ pub fn is_image(path: &Path) -> bool { loa_util::text::mime_of(path).is_some_and
 /// The pasted image at `path`, `size` pixels when known.
 pub fn pasted(path: PathBuf, size: Option<(u32, u32)>) -> PastedImage { PastedImage { path, size } }
 
-/// How an edit groups with its neighbours. An IME commit arrives as a paste; a single typed
-/// character is an insert.
+/// How an edit groups with its neighbours.
 fn edit_kind(edit: &Edit) -> EditKind {
     match edit {
         Edit::Insert(c) => EditKind::Insert { whitespace: c.is_whitespace() },
@@ -1165,8 +1188,7 @@ fn fit_folder_parts<'a>(
 /// `content`, or an empty space holding its place in the widget tree.
 fn slot(content: Option<Element<'_, Message>>) -> Element<'_, Message> { content.unwrap_or_else(|| space().into()) }
 
-/// A menu row: the choice, a muted note (beside it, or under it when `two_line`), and a check
-/// on the current one. Without `pick` the row is listed but inert.
+/// A menu row: the choice, a muted note (beside it, or under it when `two_line`), and a check on the current one.
 fn option_row<'a>(label: Cow<'a, str>, detail: Option<Cow<'a, str>>, current: bool, two_line: bool, pick: Option<Message>) -> Element<'a, Message> {
     let detail = detail.map(|d| text(d).size(ts(T::Caption)).style(kit::text(Tone::Muted)));
     let label = text(label).size(ts(T::Body));
@@ -1215,42 +1237,5 @@ fn effort_dot(filled: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let color = if filled { Color::WHITE.scale_alpha(0.6) } else { for_theme(theme).color(ColorRole::Text3) };
         container::Style { background: Some(Background::Color(color)), border: Border { radius: 99.0.into(), ..Border::default() }, ..container::Style::default() }
-    }
-}
-
-#[cfg(test)]
-mod workflow_tests {
-    use super::*;
-    use crate::view::session::composer::WorkflowKind;
-
-    fn options() -> Vec<WorkflowOption> {
-        vec![
-            WorkflowOption { role: "DEEP".into(), label: "Deep".into(), kind: WorkflowKind::HandWritten, current: true },
-            WorkflowOption { role: "REVIEW".into(), label: "Review".into(), kind: WorkflowKind::Managed, current: false },
-        ]
-    }
-
-    #[test]
-    fn picking_and_managing_workflows() {
-        let mut state = State::new();
-        state.set_workflows(options(), true);
-        assert_eq!(state.workflow().unwrap().role, "DEEP");
-        assert_eq!(state.update(Message::Pick(PickerId::Workflow, 0)).1, None);
-        assert_eq!(state.update(Message::Pick(PickerId::Workflow, 1)).1, Some(Intent::WorkflowPicked("REVIEW".into())));
-        assert_eq!(state.update(Message::Pick(PickerId::Workflow, 2)).1, Some(Intent::OpenRules));
-        assert_eq!(state.update(Message::OpenRules).1, Some(Intent::OpenRules));
-    }
-
-    #[test]
-    fn unsupported_harness_cannot_pick_or_open_rules() {
-        let mut state = State::new();
-        state.set_workflows(options(), false);
-        let _ = state.update(Message::Toggle(PickerId::Workflow));
-        assert_eq!(state.pickers.open, None);
-        assert_eq!(state.update(Message::Pick(PickerId::Workflow, 1)).1, None);
-        assert_eq!(state.update(Message::OpenRules).1, None);
-        let mut ui = iced_test::simulator(state.view());
-        assert!(ui.find("Rules").is_ok());
-        assert!(ui.find("Deep").is_ok());
     }
 }

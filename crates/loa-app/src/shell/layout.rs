@@ -1,9 +1,11 @@
 //! The app frame: sidebar, top bar over a center slot, and a resizable right panel with tabs.
 
-use crate::shell::theme;
-use crate::view::shell::{Intent, NodeStatus, PanelTab, SessionSummary, SidebarIntent};
-use crate::view::theme::{Appearance, Icon, ThemeRef};
-use crate::shell::{sidebar, topbar};
+use crate::area::PanelTab;
+use crate::kit::icons::Icon;
+use crate::kit::theme::{self as tokens, Variant};
+use crate::shell::{Intent, NodeStatus, SessionSummary, SidebarIntent, sidebar, topbar};
+use loa_settings::app::{Appearance, ThemeRef};
+use loa_util::error::Error;
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
 use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, sensor};
@@ -32,7 +34,12 @@ pub enum Pane { Sidebar, Center, Panel }
 #[derive(Debug, Clone)]
 pub struct State {
     sidebar: sidebar::State,
-    theme: theme::State,
+    /// The saved appearance resolved against the system mode (an unknown mode counts as dark).
+    appearance: Appearance,
+    system: Mode,
+    theme: Theme,
+    variant: Variant,
+    theme_errors: Vec<Error>,
     pub(crate) status: Option<String>,
     panel_open: bool,
     panel_width: f32,
@@ -70,18 +77,25 @@ pub enum Message {
 impl State {
     /// The frame with the panel open; the task asks the system for its theme.
     pub fn new(appearance: Appearance) -> (Self, Task<Message>) {
-        let state = Self {
-            sidebar: sidebar::State::default(), theme: theme::State::new(appearance), status: None, panel_open: true, panel_width: DEFAULT_PANEL_WIDTH, tabs: Vec::new(), active: None,
+        let mut state = Self {
+            sidebar: sidebar::State::default(), appearance, system: Mode::None, theme: Theme::Dark, variant: Variant::Dark, theme_errors: Vec::new(),
+            status: None, panel_open: true, panel_width: DEFAULT_PANEL_WIDTH, tabs: Vec::new(), active: None,
             frame: None, project_tabs: false, open_projects: Vec::new(), sidebar_width: SIDEBAR_WIDTH, dragging: None, full: None, detached: Vec::new(),
         };
+        state.refresh_theme();
         (state, iced::system::theme().map(Message::SystemTheme))
     }
     pub fn subscription(&self) -> Subscription<Message> { iced::system::theme_changes().map(Message::SystemTheme) }
-    pub fn theme(&self) -> Theme { self.theme.theme() }
-    pub fn theme_state(&self) -> &theme::State { &self.theme }
-    /// Replaces the appearance (theme and overrides), e.g. after the config changed.
-    pub fn set_appearance(&mut self, appearance: Appearance) -> Option<Intent> {
-        (self.theme.appearance() != &appearance).then(|| Intent::ThemeChanged(self.theme.set_appearance(appearance)))
+    pub fn theme(&self) -> Theme { self.theme.clone() }
+    pub fn appearance(&self) -> &Appearance { &self.appearance }
+    /// What failed resolving the appearance: an unknown theme, bad overrides.
+    pub fn theme_errors(&self) -> &[Error] { &self.theme_errors }
+    /// Resolves the tokens and makes them active; returns the new token generation.
+    fn refresh_theme(&mut self) -> u64 {
+        let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
+        let (set, errors) = tokens::resolve(&self.appearance, preferred);
+        (self.theme, self.variant, self.theme_errors) = (set.theme(), set.variant, errors);
+        tokens::set_active(set)
     }
     pub fn sidebar(&self) -> &sidebar::State { &self.sidebar }
     pub fn sidebar_mut(&mut self) -> &mut sidebar::State { &mut self.sidebar }
@@ -152,13 +166,15 @@ impl State {
             Message::TabsWheel(id, delta) => return (wheel_tabs(id, delta), None),
             Message::Emit(event) => return (Task::none(), Some(event)),
             Message::SetTheme(theme) => {
-                self.theme.set_preference(theme.clone());
+                self.appearance.theme = theme.clone();
+                self.refresh_theme();
                 return (Task::none(), Some(Intent::SetTheme(theme)));
             }
             Message::SystemTheme(mode) => {
-                let before = self.theme.variant();
-                let generation = self.theme.set_system_mode(mode);
-                return (Task::none(), (self.theme.variant() != before).then_some(Intent::ThemeChanged(generation)));
+                let before = self.variant;
+                self.system = mode;
+                let generation = self.refresh_theme();
+                return (Task::none(), (self.variant != before).then_some(Intent::ThemeChanged(generation)));
             }
             Message::SelectTab(id) => if self.tabs.iter().any(|t| t.id == id) { self.active = Some(id) },
             Message::DragStart(pane) => self.dragging = (pane != Pane::Panel || self.panel_open).then_some(pane),
@@ -264,7 +280,7 @@ mod tests {
     #[test]
     fn panes_resize_within_bounds_go_full_and_follow_the_theme() {
         let (mut state, _) = State::new(Appearance::default());
-        state.set_tabs(["diff", "files"].map(|t| PanelTab::new(t, t, None)).to_vec());
+        state.set_tabs(["diff", "files"].map(|t| PanelTab::new(t, t, true)).to_vec());
         send(&mut state, [Message::FrameSized(Size::new(1600.0, 900.0)), Message::SelectTab("files".into()), Message::SelectTab("gone".into())]);
         let max_panel = 1600.0 - SIDEBAR_WIDTH - MIN_CENTER_WIDTH - 2.0 * splitter_width();
         let drags = [(Pane::Panel, 1100.0, 497.0), (Pane::Panel, 10.0, max_panel), (Pane::Panel, 1590.0, MIN_PANEL_WIDTH), (Pane::Sidebar, 343.0, 340.0), (Pane::Sidebar, 5000.0, 480.0), (Pane::Sidebar, 10.0, 200.0)];
@@ -278,9 +294,7 @@ mod tests {
         assert_eq!(state.full(), None, "closing the panel leaves its full screen");
         let events = send(&mut state, [Message::SystemTheme(Mode::Light), Message::SetTheme(ThemeRef("dark".into())), Message::SetTheme(ThemeRef("nope".into()))]);
         assert!(matches!(events[..], [Intent::ThemeChanged(_), Intent::SetTheme(_), Intent::SetTheme(_)]));
-        assert_eq!((state.theme_state().variant(), state.theme_state().errors().len()), (theme::Variant::Light, 1), "unknown themes fall back to the system");
-        let dark = Appearance { theme: ThemeRef("dark".into()), ..Appearance::default() };
-        assert!(matches!(state.set_appearance(dark.clone()), Some(Intent::ThemeChanged(_))) && state.set_appearance(dark).is_none(), "a config change re-applies the appearance once");
+        assert_eq!((state.variant, state.theme_errors().len()), (Variant::Light, 1), "unknown themes fall back to the system");
     }
 
     #[test]

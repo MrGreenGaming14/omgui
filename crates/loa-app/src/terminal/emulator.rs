@@ -46,5 +46,4 @@ impl Emulator {
         if let Some(s) = self.term.selection.as_mut() { s.update(point, side) }
     }
     pub fn selection_text(&self) -> Option<String> { self.term.selection_to_string().filter(|t| !t.is_empty()) }
-    pub fn screen_text(&self) -> String { self.term.bounds_to_string(self.point(ViewportCell { col: 0, row: 0 }), self.point(ViewportCell { col: usize::MAX, row: usize::MAX })) }
 }

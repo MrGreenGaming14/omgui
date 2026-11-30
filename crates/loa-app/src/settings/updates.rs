@@ -1,17 +1,15 @@
-//! Updates: what each watched product runs and what its feed offers, staged versions, the gate
-//! report of the last check with its choices (update anyway, pin, wait), swaps between sessions,
-//! rollback, app signatures and the peers that are behind, drawn straight from the updater's
-//! status. The app runs the [`Intent`]s and calls [`State::finish`] when a step is done.
+//! The Updates screen, drawn from the updater's overview: each product's versions and feed, staged versions, gate
+//! reports with the held-update choices, rollback, app signatures and the peers that are behind.
 
+use crate::areas::updater::Message;
+use crate::kit::icons::{Icon, tinted};
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{SpaceRole, TextRole, sp};
+use crate::kit::widgets::{badge, label};
 use crate::settings::{action, dot, labeled, scroll, section};
 use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Alignment, Element, Fill};
-use crate::kit::icons::tinted;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{Msg, Screen, badge, label};
-use crate::view::settings::updates::{Data, GateReport, HoldChoice, Installed, Intent, PeerStanding, Product, ProductKind, SignatureStatus, Standing, Verdict};
-use crate::view::theme::Icon;
+use loa_settings::updates::{GateReport, HoldChoice, InstalledStatus, Overview, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 use std::collections::BTreeMap;
 
 /// Detail lines shown per gate check before the rest is folded.
@@ -20,7 +18,7 @@ const DETAIL_LINES: usize = 12;
 const NOTE_LINES: usize = 16;
 
 /// A status line in its tone when the rule holds for a product, given whether a turn runs.
-type Rule = (Tone, fn(&Product, bool) -> Option<String>);
+type Rule = (Tone, fn(&ProductStatus, bool) -> Option<String>);
 
 /// A product's status line: the first rule with a line wins.
 const STATUS_RULES: &[Rule] = &[
@@ -28,10 +26,10 @@ const STATUS_RULES: &[Rule] = &[
     (Tone::Danger, |p, _| p.held.as_ref().map(|h| match h.report.harmful().count() { 1 => format!("{} held: 1 harmful check. Update anyway, pin or wait.", h.version), n => format!("{} held: {n} harmful checks. Update anyway, pin or wait.", h.version) })),
     (Tone::Ok, |p, running| p.pending_swap.as_ref().filter(|_| running).map(|v| format!("Checks passed; {v} swaps in when the running turn ends"))),
     (Tone::Ok, |p, _| p.pending_swap.as_ref().map(|v| format!("Checks passed; ready to swap to {v}"))),
-    (Tone::Muted, |p, _| (p.current.is_none() && p.installed == Installed::Unknown).then(|| "Looking for the installed version…".to_owned())),
+    (Tone::Muted, |p, _| (p.current.is_none() && p.installed == InstalledStatus::Unknown).then(|| "Looking for the installed version…".to_owned())),
     (Tone::Muted, |p, _| p.current.is_none().then(|| p.newest.as_ref().map_or_else(|| "Not installed".to_owned(), |n| format!("Not installed; latest is {n}")))),
-    (Tone::Warn, |p, _| p.offer.as_ref().filter(|o| p.staged.contains(o)).map(|o| format!("{o} downloaded; run the gate checks"))),
-    (Tone::Warn, |p, _| p.offer.as_ref().map(|o| format!("Update available: {o}"))),
+    (Tone::Warn, |p, _| p.offer.as_ref().filter(|o| p.staged.contains(&o.version)).map(|o| format!("{} downloaded; run the gate checks", o.version))),
+    (Tone::Warn, |p, _| p.offer.as_ref().map(|o| format!("Update available: {}", o.version))),
     (Tone::Muted, |p, _| p.pin.as_ref().map(|v| format!("Pinned to {v}"))),
     (Tone::Muted, |p, _| p.waiting_past.as_ref().map(|v| format!("Waiting for a version after {v}"))),
     (Tone::Muted, |p, _| p.last_check_unix.is_none().then(|| "Not checked yet".to_owned())),
@@ -39,79 +37,62 @@ const STATUS_RULES: &[Rule] = &[
 ];
 
 /// The status line of `p` and its tone.
-pub fn status(p: &Product, turn_running: bool) -> (Tone, String) {
+fn status(p: &ProductStatus, turn_running: bool) -> (Tone, String) {
     STATUS_RULES.iter().find_map(|(tone, rule)| rule(p, turn_running).map(|line| (*tone, line))).expect("the last rule always matches")
 }
 
-loa_util::str_enum! {
-    /// A step the app runs for a product, named by its busy label.
-    pub Step { Checking => "Checking feed…", Downloading => "Downloading…", RunningChecks => "Running gate checks…", Verifying => "Checking signature…", Swapping => "Swapping…" }
+/// Operations which keep the product busy until they finish.
+#[derive(Clone, Copy, Debug)]
+pub enum Step { Check, Stage, Gate, Verify, Swap, Rollback }
+
+impl Step {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Check => "Checking feed…",
+            Self::Stage => "Downloading…",
+            Self::Gate => "Running gate checks…",
+            Self::Verify => "Checking signature…",
+            Self::Swap | Self::Rollback => "Swapping…",
+        }
+    }
 }
 
-/// The product and the step `intent` runs; choices and unpins are instant.
-fn step(intent: &Intent) -> Option<(&str, Step)> {
-    Some(match intent {
-        Intent::Check(id) => (id, Step::Checking),
-        Intent::Stage(id) => (id, Step::Downloading),
-        Intent::Gate(id) => (id, Step::RunningChecks),
-        Intent::Verify(id) => (id, Step::Verifying),
-        Intent::Swap(id) | Intent::Rollback(id) => (id, Step::Swapping),
-        Intent::CheckAll | Intent::Choose(..) | Intent::Unpin(_) => return None,
-    })
-}
-
-#[derive(Clone, Debug)]
-pub enum Local {
-    /// Shows or hides a product's details.
-    Toggle(String),
-    /// Starts a step (or every check), marking its products busy.
-    Start(Intent),
-}
-
-pub type Message = Msg<Local, Intent>;
-
-#[derive(Debug, Default)]
-pub struct State {
-    pub data: Data,
+/// What the Updates screen shows, and the steps running.
+#[derive(Default)]
+pub struct Screen {
+    pub overview: Option<Overview>,
+    pub peers: Vec<PeerStanding>,
+    pub turn_running: bool,
+    pub now_unix: u64,
     /// The product whose details are open.
     pub selected: Option<String>,
-    busy: BTreeMap<String, Step>,
+    pub busy: BTreeMap<String, Step>,
 }
 
-impl State {
-    pub fn new(data: Data) -> Self { Self { data, ..Self::default() } }
+impl Screen {
+    fn products(&self) -> &[ProductStatus] { self.overview.as_ref().map_or(&[][..], |o| o.products.as_slice()) }
 
-    /// Replaces the snapshot, keeping the open product and running steps.
-    pub fn set_data(&mut self, data: Data) {
-        self.selected = self.selected.take().filter(|id| data.products.iter().any(|p| &p.id == id));
-        self.data = data;
+    pub fn idle(&self) -> impl Iterator<Item = &str> {
+        self.products().iter().filter(|p| !self.busy.contains_key(&p.id)).map(|p| p.id.as_str())
     }
-
-    pub fn busy(&self, id: &str) -> Option<Step> { self.busy.get(id).copied() }
-    /// Marks `id`'s step done.
-    pub fn finish(&mut self, id: &str) { self.busy.remove(id); }
-    /// Marks every step done (after checking every product).
-    pub fn finish_all(&mut self) { self.busy.clear() }
-
-    fn idle(&self) -> impl Iterator<Item = &Product> { self.data.products.iter().filter(|p| !self.busy.contains_key(&p.id)) }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let check_all = (self.idle().next().is_some()).then_some(Msg::Local(Local::Start(Intent::CheckAll)));
+        let check_all = self.idle().next().is_some().then_some(Message::CheckAll);
         let head = row![label("Updates", TextRole::Body, Tone::Normal), Space::new().width(Fill), action("Check all", ButtonKind::Ghost, check_all)].align_y(Alignment::Center);
         let intro = label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.", TextRole::Label, Tone::Muted);
-        let products = Column::with_children(self.data.products.iter().map(|p| self.product(p))).spacing(sp(SpaceRole::S));
-        let limit = self.data.github_requests_left.map(|left| label(format!("GitHub API: {left} requests left this hour"), TextRole::Caption, Tone::Muted));
-        scroll(column![head, intro, section("Products", products), limit, section("Peers", self.peers())].spacing(sp(SpaceRole::L)))
+        let products = Column::with_children(self.products().iter().map(|p| self.product(p))).spacing(sp(SpaceRole::S));
+        let limit = self.overview.as_ref().and_then(|o| o.github_rate_limit).map(|l| label(format!("GitHub API: {} requests left this hour", l.remaining), TextRole::Caption, Tone::Muted));
+        scroll(column![head, intro, section("Products", products), limit, section("Peers", self.peers_view())].spacing(sp(SpaceRole::L)))
     }
 
-    fn product<'a>(&'a self, p: &'a Product) -> Element<'a, Message> {
+    fn product<'a>(&'a self, p: &'a ProductStatus) -> Element<'a, Message> {
         let open = self.selected.as_deref() == Some(p.id.as_str());
-        let (tone, line) = status(p, self.data.turn_running);
+        let (tone, line) = status(p, self.turn_running);
         let kind = match p.kind { ProductKind::App => "app", ProductKind::Omp => "omp", ProductKind::Harness(_) => "harness" };
         let name = row![tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted), label(p.label.as_str(), TextRole::Body, Tone::Normal), badge(kind, Tone::Muted)];
-        let name = button(name.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Flat)).on_press(Msg::Local(Local::Toggle(p.id.clone())));
+        let name = button(name.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Flat)).on_press(Message::Toggle(p.id.clone()));
         let versions = match (&p.current, &p.offer) {
-            (Some(current), Some(offer)) => format!("{current} → {offer}"),
+            (Some(current), Some(offer)) => format!("{current} → {}", offer.version),
             (Some(current), None) => current.to_string(),
             (None, _) => "not installed".to_owned(),
         };
@@ -122,42 +103,43 @@ impl State {
         container(column![top, line, error, details].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(Fill).style(style::container(Surface::Card)).into()
     }
 
-    fn actions<'a>(&'a self, p: &'a Product) -> Element<'a, Message> {
-        if let Some(step) = self.busy(&p.id) {
-            return label(step.as_str(), TextRole::Caption, Tone::Muted).into();
+    fn actions<'a>(&'a self, p: &'a ProductStatus) -> Element<'a, Message> {
+        if let Some(step) = self.busy.get(&p.id) {
+            return label(step.label(), TextRole::Caption, Tone::Muted).into();
         }
         let id = || p.id.clone();
-        let start = |e: Intent| Some(Msg::Local(Local::Start(e)));
-        let choose = |c| Some(Msg::Emit(Intent::Choose(id(), c)));
+        let run = |step| Some(Message::Run(id(), step));
+        let choose = |c| Some(Message::Choose(id(), c));
         let mut actions = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
-        let staged_offer = p.offer.as_ref().filter(|v| p.staged.contains(v));
+        let offer = p.offer.as_ref().map(|o| &o.version);
+        let staged_offer = offer.filter(|v| p.staged.contains(v));
         if let Some(held) = &p.held {
             actions = actions.push(action(format!("Update anyway to {}", held.version), ButtonKind::Danger, choose(HoldChoice::UpdateAnyway)));
             actions = actions.push(p.current.as_ref().map(|c| action(format!("Pin {c}"), ButtonKind::Ghost, choose(HoldChoice::PinCurrent))));
             actions = actions.push(action("Wait", ButtonKind::Ghost, choose(HoldChoice::Wait)));
         } else if let Some(pending) = &p.pending_swap {
-            actions = actions.push(action(format!("Swap to {pending}"), ButtonKind::Primary, start(Intent::Swap(id()))));
-        } else if let Some(offer) = p.offer.as_ref().filter(|_| p.current.is_some()) {
+            actions = actions.push(action(format!("Swap to {pending}"), ButtonKind::Primary, run(Step::Swap)));
+        } else if let Some(offer) = offer.filter(|_| p.current.is_some()) {
             if staged_offer.is_none() {
-                actions = actions.push(action(format!("Download {offer}"), ButtonKind::Primary, start(Intent::Stage(id()))));
+                actions = actions.push(action(format!("Download {offer}"), ButtonKind::Primary, run(Step::Stage)));
             } else if p.report.as_ref().is_none_or(|r| &r.to != offer) {
-                actions = actions.push(action("Run gate checks", ButtonKind::Primary, start(Intent::Gate(id()))));
+                actions = actions.push(action("Run gate checks", ButtonKind::Primary, run(Step::Gate)));
             }
         }
-        actions = actions.push((p.kind == ProductKind::App && staged_offer.is_some()).then(|| action("Verify signature", ButtonKind::Ghost, start(Intent::Verify(id())))));
-        actions = actions.push(p.active.as_ref().and_then(|a| a.previous.as_ref()).map(|v| action(format!("Roll back to {v}"), ButtonKind::Ghost, start(Intent::Rollback(id())))));
-        actions = actions.push((p.pin.is_some() || p.waiting_past.is_some()).then(|| action("Unpin", ButtonKind::Ghost, Some(Msg::Emit(Intent::Unpin(id()))))));
-        actions.push(action("Check", ButtonKind::Ghost, start(Intent::Check(id())))).into()
+        actions = actions.push((p.kind == ProductKind::App && staged_offer.is_some()).then(|| action("Verify signature", ButtonKind::Ghost, run(Step::Verify))));
+        actions = actions.push(p.active.as_ref().and_then(|a| a.previous.as_ref()).map(|v| action(format!("Roll back to {v}"), ButtonKind::Ghost, run(Step::Rollback))));
+        actions = actions.push((p.pin.is_some() || p.waiting_past.is_some()).then(|| action("Unpin", ButtonKind::Ghost, Some(Message::Unpin(id())))));
+        actions.push(action("Check", ButtonKind::Ghost, run(Step::Check))).into()
     }
 
-    fn details<'a>(&'a self, p: &'a Product) -> Element<'a, Message> {
-        let checked = p.last_check_unix.map_or_else(|| "not checked yet".to_owned(), |at| format!("checked {}", loa_util::time::ago(self.data.now_unix as i64 * 1000, at as i64 * 1000)));
+    fn details<'a>(&'a self, p: &'a ProductStatus) -> Element<'a, Message> {
+        let checked = p.last_check_unix.map_or_else(|| "not checked yet".to_owned(), |at| format!("checked {}", loa_util::time::ago(self.now_unix as i64 * 1000, at as i64 * 1000)));
         let in_use = match &p.installed {
-            Installed::Unknown => "not looked for yet".to_owned(),
-            Installed::Running => "this app".to_owned(),
-            Installed::Managed(path) => format!("{path} (installed by the updater)"),
-            Installed::System(path) => path.clone(),
-            Installed::Missing(reason) => format!("not installed: {reason}"),
+            InstalledStatus::Unknown => "not looked for yet".to_owned(),
+            InstalledStatus::Running => "this app".to_owned(),
+            InstalledStatus::Managed(path) => format!("{} (installed by the updater)", path.display()),
+            InstalledStatus::System(path) => path.display().to_string(),
+            InstalledStatus::Missing(reason) => format!("not installed: {reason}"),
         };
         let signature = match &p.signature {
             None => "not checked (download the update first)".to_owned(),
@@ -183,15 +165,16 @@ impl State {
         column![facts, report, notes].spacing(sp(SpaceRole::M)).into()
     }
 
-    fn peers(&self) -> Element<'_, Message> {
-        let peers = &self.data.peers;
-        if peers.is_empty() { return label("No peers yet.", TextRole::Label, Tone::Muted).into() }
-        let summary = match peers.iter().filter(|p| matches!(p.standing, Standing::Behind { .. })).count() {
+    fn peers_view(&self) -> Element<'_, Message> {
+        if self.peers.is_empty() {
+            return label("No peers yet.", TextRole::Label, Tone::Muted).into();
+        }
+        let summary = match self.peers.iter().filter(|p| matches!(p.standing, Standing::Behind { .. })).count() {
             0 => "No peer is behind.".to_owned(),
             1 => "1 peer is behind.".to_owned(),
             n => format!("{n} peers are behind."),
         };
-        let rows = peers.iter().map(|p| {
+        let rows = self.peers.iter().map(|p| {
             let (tone, standing) = standing(p);
             let name = p.name.clone().unwrap_or_else(|| crate::kit::text::truncate_trailing(&p.node, 13));
             let shared = p.protocols.iter().map(|s| s.shared.map_or_else(|| format!("{} none", s.family), |v| format!("{} {v}", s.family))).collect::<Vec<_>>().join(" · ");
@@ -211,8 +194,7 @@ fn folded<'a>(head: Option<&'a str>, lines: impl Iterator<Item = &'a str> + Clon
 }
 
 fn report(r: &GateReport) -> Element<'_, Message> {
-    let harmful = r.harmful().count();
-    let (tone, verdict) = match (r.checks.len(), harmful) {
+    let (tone, verdict) = match (r.checks.len(), r.harmful().count()) {
         (0, _) => (Tone::Ok, "No gate checks apply; the signature is checked at swap.".to_owned()),
         (n, 0) => (Tone::Ok, format!("All {n} checks passed.")),
         (n, h) => (Tone::Danger, format!("{h} of {n} checks found something harmful.")),
@@ -243,142 +225,52 @@ fn standing(p: &PeerStanding) -> (Tone, String) {
     }
 }
 
-impl Screen for State {
-    type Local = Local;
-    type Event = Intent;
-
-    /// A product with a step running takes no further requests.
-    fn reduce(&mut self, m: Local) -> Option<Intent> {
-        match m {
-            Local::Toggle(id) => self.selected = if self.selected.as_ref() == Some(&id) { None } else { Some(id) },
-            Local::Start(Intent::CheckAll) => {
-                let idle: Vec<String> = self.idle().map(|p| p.id.clone()).collect();
-                self.busy.extend(idle.iter().map(|id| (id.clone(), Step::Checking)));
-                return (!idle.is_empty()).then_some(Intent::CheckAll);
-            }
-            Local::Start(e) => {
-                let (id, step) = step(&e)?;
-                if self.busy.contains_key(id) {
-                    return None;
-                }
-                self.busy.insert(id.to_owned(), step);
-                return Some(e);
-            }
-        }
-        None
-    }
-
-    /// Instant edits of a listed, idle product.
-    fn guard(&self, e: &Intent) -> bool {
-        match e {
-            Intent::Choose(id, _) | Intent::Unpin(id) => self.idle().any(|p| &p.id == id),
-            _ => false,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kit::testkit::click_label;
-    use crate::view::settings::updates::{Active, CheckResult, GateCheck, HeldUpdate, ProtocolStatus};
+    use loa_settings::updates::{Active, CheckResult, GateCheck, HeldUpdate, Release};
+    use semver::Version;
 
-    fn v(s: &str) -> String { s.to_owned() }
-    fn check(check: GateCheck, verdict: Verdict, details: Vec<String>) -> CheckResult { CheckResult { check, verdict, details } }
+    fn v(s: &str) -> Version { Version::parse(s).unwrap() }
 
-    fn product(id: &str, kind: ProductKind, current: Option<&str>) -> Product {
-        Product {
-            id: id.into(), label: id.into(), kind, source: "GitHub can1357/oh-my-pi".into(), current: current.map(v), installed: Installed::Running, offer: None, newest: None,
+    fn product(kind: ProductKind, current: Option<&str>) -> ProductStatus {
+        ProductStatus {
+            id: "p".into(), label: "p".into(), kind, source: "GitHub can1357/oh-my-pi".into(), current: current.map(v), installed: InstalledStatus::Running, offer: None, newest: None,
             changelog: String::new(), last_check_unix: Some(100), staged: Vec::new(), active: None, report: None, held: None, pending_swap: None, pin: None, waiting_past: None,
             signature: None, restart_required: false, error: None,
         }
     }
 
-    fn report() -> GateReport {
-        let checks = vec![check(GateCheck::ToolSchemas, Verdict::Harmful, vec!["- edit: tool removed".into()]), check(GateCheck::ContractTests, Verdict::Harmful, vec![]), check(GateCheck::RpcProtocol, Verdict::Pass, vec![])];
-        GateReport { from: v("19.0.0"), to: v("19.1.0"), checks }
-    }
-
-    /// omp held by a harmful report, the app with a pending swap and a staged offer, Codex up
-    /// to date with a rollback, Claude Code not installed.
-    fn data() -> Data {
-        let mut omp = product("omp", ProductKind::Omp, Some("19.0.0"));
-        (omp.report, omp.held, omp.changelog) = (Some(report()), Some(HeldUpdate { version: v("19.1.0"), report: report() }), "- faster startup".into());
-        let mut app = product("app", ProductKind::App, Some("0.1.0"));
-        (app.pending_swap, app.offer, app.staged, app.signature) = (Some(v("0.2.0")), Some(v("0.2.0")), vec![v("0.2.0")], Some(SignatureStatus::Verified));
-        let mut codex = product("codex", ProductKind::Harness("codex".into()), Some("1.0.0"));
-        codex.active = Some(Active { current: v("1.0.0"), previous: Some(v("0.9.0")) });
-        let mut claude = product("claude", ProductKind::Harness("claude".into()), None);
-        (claude.installed, claude.newest, claude.offer) = (Installed::Missing("not on PATH".into()), Some(v("2.0.14")), Some(v("2.0.14")));
-        let protocol = |family: &str| ProtocolStatus { family: family.into(), shared: Some(1) };
-        let peers = vec![PeerStanding {
-            node: "laptop".into(), name: Some("laptop".into()), app_version: Some(v("0.1.0")), standing: Standing::Behind { majors: 0, minors: 1, patches: 0 },
-            protocols: vec![protocol("control"), protocol("session")], can_talk: true,
-        }];
-        Data { products: vec![omp, app, codex, claude], github_requests_left: Some(42), peers, turn_running: false, now_unix: 400 }
-    }
-
     #[test]
     fn status_lines_follow_the_first_matching_rule() {
-        let d = data();
-        let lines: Vec<(Tone, String)> = d.products.iter().map(|p| status(p, false)).collect();
-        assert_eq!(lines, [
-            (Tone::Danger, "19.1.0 held: 2 harmful checks. Update anyway, pin or wait.".to_owned()),
-            (Tone::Ok, "Checks passed; ready to swap to 0.2.0".to_owned()),
-            (Tone::Ok, "Up to date".to_owned()),
-            (Tone::Muted, "Not installed; latest is 2.0.14".to_owned()),
-        ]);
-        assert_eq!(status(&d.products[1], true).1, "Checks passed; 0.2.0 swaps in when the running turn ends");
-        let mut claude = d.products[3].clone();
-        (claude.current, claude.staged) = (Some(v("2.0.0")), vec![v("2.0.14")]);
-        assert_eq!(status(&claude, false).1, "2.0.14 downloaded; run the gate checks");
-        claude.restart_required = true;
-        assert_eq!(status(&claude, false), (Tone::Warn, "Installed; restart the app to use it".to_owned()));
-        let mut idle = product("x", ProductKind::Omp, Some("1.0.0"));
-        idle.last_check_unix = None;
-        assert_eq!(status(&idle, false).1, "Not checked yet");
-        assert_eq!(standing(&d.peers[0]), (Tone::Warn, "behind by 1 minor".to_owned()));
-    }
-
-    #[test]
-    fn steps_mark_products_busy_until_finished() {
-        let start = |e| Msg::Local(Local::Start(e));
-        let choose = |id: &str, c| Msg::Emit(Intent::Choose(id.into(), c));
-        // (messages, events that reach the app)
-        let cases: Vec<(Vec<Message>, Vec<Intent>)> = vec![
-            (vec![start(Intent::Swap("app".into())), start(Intent::Check("app".into())), start(Intent::Rollback("codex".into())), choose("app", HoldChoice::Wait)], vec![Intent::Swap("app".into()), Intent::Rollback("codex".into())]),
-            (vec![start(Intent::Gate("omp".into())), start(Intent::CheckAll), start(Intent::CheckAll)], vec![Intent::Gate("omp".into()), Intent::CheckAll]),
-            (vec![choose("omp", HoldChoice::PinCurrent), Msg::Emit(Intent::Unpin("nope".into())), Msg::Emit(Intent::Swap("app".into())), start(Intent::Unpin("omp".into()))], vec![Intent::Choose("omp".into(), HoldChoice::PinCurrent)]),
+        let report = GateReport { product: "omp".into(), from: v("19.0.0"), to: v("19.1.0"), checks: vec![CheckResult::harmful(GateCheck::ToolSchemas, vec![]), CheckResult::harmful(GateCheck::ContractTests, vec![])] };
+        let release = |s: &str| Release { product: "p".into(), version: v(s), notes: String::new(), published_at: None, artifact: None };
+        let mut held = product(ProductKind::Omp, Some("19.0.0"));
+        held.held = Some(HeldUpdate { version: v("19.1.0"), report, held_at_unix: 0 });
+        let mut pending = product(ProductKind::App, Some("0.1.0"));
+        pending.pending_swap = Some(v("0.2.0"));
+        let mut missing = product(ProductKind::Harness("claude".into()), None);
+        (missing.installed, missing.newest) = (InstalledStatus::Missing("not on PATH".into()), Some(v("2.0.14")));
+        let mut staged = product(ProductKind::Omp, Some("2.0.0"));
+        (staged.offer, staged.staged) = (Some(release("2.0.14")), vec![v("2.0.14")]);
+        let mut restart = staged.clone();
+        (restart.restart_required, restart.active) = (true, Some(Active { current: v("2.0.14"), previous: None }));
+        let mut unchecked = product(ProductKind::Omp, Some("1.0.0"));
+        unchecked.last_check_unix = None;
+        let cases = [
+            (&held, false, Tone::Danger, "19.1.0 held: 2 harmful checks. Update anyway, pin or wait."),
+            (&pending, false, Tone::Ok, "Checks passed; ready to swap to 0.2.0"),
+            (&pending, true, Tone::Ok, "Checks passed; 0.2.0 swaps in when the running turn ends"),
+            (&missing, false, Tone::Muted, "Not installed; latest is 2.0.14"),
+            (&staged, false, Tone::Warn, "2.0.14 downloaded; run the gate checks"),
+            (&restart, false, Tone::Warn, "Installed 2.0.14; restart the app to use it"),
+            (&unchecked, false, Tone::Muted, "Not checked yet"),
+            (&product(ProductKind::Omp, Some("1.0.0")), false, Tone::Ok, "Up to date"),
         ];
-        for (i, (messages, want)) in cases.into_iter().enumerate() {
-            let mut s = State::new(data());
-            let events: Vec<Intent> = messages.into_iter().filter_map(|m| s.update(m)).collect();
-            assert_eq!(events, want, "case {i}");
+        for (p, running, tone, line) in cases {
+            assert_eq!(status(p, running), (tone, line.to_owned()));
         }
-        let mut s = State::new(data());
-        s.update(Msg::Local(Local::Start(Intent::Gate("omp".into()))));
-        s.update(Msg::Local(Local::Start(Intent::CheckAll)));
-        assert_eq!((s.busy("omp"), s.busy("codex")), (Some(Step::RunningChecks), Some(Step::Checking)), "a running step is kept");
-        s.finish("omp");
-        assert_eq!(s.update(Msg::Local(Local::Start(Intent::Stage("omp".into())))), Some(Intent::Stage("omp".into())));
-        s.finish_all();
-        assert_eq!(s.busy("codex"), None);
-    }
-
-    #[test]
-    fn the_screen_offers_each_products_next_step() {
-        let mut s = State::new(data());
-        let mut events = Vec::new();
-        for click in ["Update anyway to 19.1.0", "Pin 19.0.0", "Swap to 0.2.0", "Roll back to 0.9.0", "omp"] {
-            events.extend(click_label(s.view(), click).into_iter().filter_map(|m| s.update(m)));
-        }
-        let choose = |c| Intent::Choose("omp".into(), c);
-        assert_eq!(events, [choose(HoldChoice::UpdateAnyway), choose(HoldChoice::PinCurrent), Intent::Swap("app".into()), Intent::Rollback("codex".into())]);
-        assert_eq!((s.selected.as_deref(), s.busy("app")), (Some("omp"), Some(Step::Swapping)));
-        let mut ui = iced_test::simulator(s.view());
-        for text in ["Gate report 19.0.0 → 19.1.0", "2 of 3 checks found something harmful.", "- edit: tool removed", "Adapter contract tests", "- faster startup", "GitHub can1357/oh-my-pi · checked 5m ago", "Swapping…", "1 peer is behind."] {
-            assert!(ui.find(text).is_ok(), "missing {text}");
-        }
-        assert!(ui.find("Download 2.0.14").is_err(), "nothing to update while not installed");
+        let peer = PeerStanding { node: "n".into(), name: None, app_version: None, standing: Standing::Behind { majors: 0, minors: 1, patches: 0 }, protocols: Vec::new(), can_talk: true };
+        assert_eq!(standing(&peer), (Tone::Warn, "behind by 1 minor".to_owned()));
     }
 }

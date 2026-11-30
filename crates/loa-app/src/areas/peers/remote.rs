@@ -1,5 +1,4 @@
-//! A peer's session opened on this node: a live, read-only mirror kept
-//! current over `omp/session/1`.
+//! A live mirror of a peer's session over `omp/session/1`.
 
 use std::sync::Arc;
 
@@ -11,13 +10,10 @@ use loa_trust::Action;
 use loa_p2p::RemoteView;
 use crate::session::transcript as chat;
 use crate::session::decisions as cards;
-use crate::kit::icons::tinted;
+use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::widgets::{icon_button, label, text_button};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
-use crate::view::session::{decisions, transcript};
-use crate::view::settings::peers::Intent;
-use crate::view::theme::Icon;
 use loa_contracts::session::SessionSummary;
 
 use super::{Message, State};
@@ -69,14 +65,11 @@ impl Remote {
     }
 
     /// Whether this shows `session` of `peer`.
-    pub fn is(&self, peer: &str, session: &str) -> bool {
-        self.view.peer().to_string() == peer && self.view.session() == session
-    }
+    pub fn is(&self, peer: &str, session: &str) -> bool { self.view.peer().to_string() == peer && self.view.session() == session }
 
     /// The title Recents shows: the `title` attribute, else the first prompt.
-    pub fn title(&self) -> String {
-        SessionSummary::from_dom(&self.dom, false)
-            .map_or_else(|| format!("Session {}", self.view.session()), |summary| summary.title)
+    fn title(&self) -> String {
+        SessionSummary::from_dom(&self.dom, false).map_or_else(|| format!("Session {}", self.view.session()), |s| s.title)
     }
 
     fn reload(&mut self, dom: Dom) {
@@ -87,11 +80,8 @@ impl Remote {
 
     fn feed(&mut self, feed: Feed) {
         match feed {
-            Feed::Synced(dom) => {
-                if dom.seq() != self.dom.seq() {
-                    self.reload(Arc::unwrap_or_clone(dom));
-                }
-            }
+            Feed::Synced(dom) if dom.seq() != self.dom.seq() => self.reload(Arc::unwrap_or_clone(dom)),
+            Feed::Synced(_) => {}
             Feed::Events(events) => events.into_iter().for_each(|event| self.event(event)),
             Feed::Ended => {
                 self.ended = Some(self.view.ended().unwrap_or_else(|| "the owner closed the session".to_owned()));
@@ -101,32 +91,19 @@ impl Remote {
         }
     }
 
-    /// One event of a feed batch, oldest first.
     fn event(&mut self, event: Event) {
         match event {
-            Event::Patch(patch) => {
-                if patch.seq <= self.dom.seq() {
-                    return;
-                }
-                if self.dom.apply(&patch).is_err() {
-                    // The copy fell out of step: take the mirror's DOM.
-                    let dom = self.view.writer().with_dom(Dom::clone);
-                    self.reload(dom);
-                    return;
-                }
+            Event::Patch(patch) if patch.seq <= self.dom.seq() => {}
+            Event::Patch(patch) if self.dom.apply(&patch).is_ok() => {
                 self.chat.apply(&patch, &self.dom);
-                if !matches!(patch.op, Op::Append { .. }) {
-                    self.cards.sync(&self.dom);
-                }
+                if !matches!(patch.op, Op::Append { .. }) { self.cards.sync(&self.dom); }
             }
-            // Merged appends only reach coalescing feeds; take the DOM.
+            // Recover from a missed patch or a coalesced append.
             _ => self.reload(self.view.writer().with_dom(Dom::clone)),
         }
     }
 
-    fn can_drive(&self) -> bool {
-        self.ended.is_none() && self.view.can(Action::Drive)
-    }
+    fn can_drive(&self) -> bool { self.ended.is_none() && self.view.can(Action::Drive) }
 
     /// The mirror's DOM, then each patch; resubscribes after falling behind
     /// and reports the end when the view stops following the owner.
@@ -175,88 +152,62 @@ impl Remote {
 
 impl State {
     pub(super) fn remote_update(&mut self, message: RemoteMessage, ctx: &mut Ctx) -> Task<Message> {
+        use RemoteMessage as M;
         let Some(remote) = &mut self.remote else { return Task::none() };
+        let open_link = |url: &str, ctx: &mut Ctx| {
+            if let Err(error) = ctx.backends.opener.open_url(url) { ctx.notify(error.to_string()); }
+        };
         match message {
-            RemoteMessage::Feed(feed) => {
-                remote.feed(feed);
-                Task::none()
-            }
-            RemoteMessage::Chat(message) => {
+            M::Feed(feed) => remote.feed(feed),
+            M::Chat(message) => {
                 let (task, event) = remote.chat.update(message);
                 match event {
-                    Some(transcript::Intent::Rewind(_)) => ctx.notify("Only the owner rewinds this session; fork it to rewind a copy on this node"),
-                    Some(transcript::Intent::OpenLink(url)) => {
-                        if let Err(error) = ctx.backends.opener.open_url(&url) {
-                            ctx.notify(error);
-                        }
-                    }
+                    Some(chat::Intent::Rewind(_)) => ctx.notify("Only the owner rewinds this session; fork it to rewind a copy on this node"),
+                    Some(chat::Intent::OpenLink(url)) => open_link(&url, ctx),
                     None => {}
                 }
-                task.map(|message| Message::Remote(RemoteMessage::Chat(message)))
+                return task.map(|m| Message::Remote(M::Chat(m)));
             }
-            RemoteMessage::Card(message) => {
-                // Card keys act only while this screen shows.
-                if matches!(message, cards::Message::Shortcut(_)) && ctx.screen() != Some(super::State::ID) {
-                    return Task::none();
-                }
+            M::Card(message) => {
+                if matches!(message, cards::Message::Shortcut(_)) && ctx.screen() != Some(Self::ID) { return Task::none(); }
                 let (task, event) = remote.cards.update(message);
-                let answer = match event {
-                    Some(decisions::Intent::Answer { decision, answer }) => {
+                let task = task.map(|m| Message::Remote(M::Card(m)));
+                return match event {
+                    Some(cards::Intent::Answer { decision, answer }) => {
                         let view = Arc::clone(&remote.view);
-                        perform(
-            async move { view.answer(decision, answer.values, answer.reason).await },
-                            move |result| Message::Remote(RemoteMessage::Answered(decision, result)),
-                        )
+                        let answer = perform(async move { view.answer(decision, answer.values, answer.reason).await }, move |result| Message::Remote(M::Answered(decision, result)));
+                        Task::batch([task, answer])
                     }
-                    Some(decisions::Intent::OpenLink(url)) => {
-                        if let Err(error) = ctx.backends.opener.open_url(&url) {
-                            ctx.notify(error);
-                        }
-                        Task::none()
-                    }
-                    None => Task::none(),
+                    Some(cards::Intent::OpenLink(url)) => { open_link(&url, ctx); task }
+                    None => task,
                 };
-                Task::batch([task.map(|message| Message::Remote(RemoteMessage::Card(message))), answer])
             }
-            RemoteMessage::Answered(decision, result) => {
-                if let Err(error) = result {
-                    remote.cards.answer_failed(decision);
-                    ctx.notify(format!("{} didn't take the answer: {error}", remote.peer_name));
-                }
-                Task::none()
+            M::Answered(decision, Err(error)) => {
+                remote.cards.answer_failed(decision);
+                ctx.notify(format!("{} didn't take the answer: {error}", remote.peer_name));
             }
-            RemoteMessage::Input(input) => {
-                remote.input = input;
-                Task::none()
-            }
-            RemoteMessage::Send => {
-                let text = remote.input.trim().to_owned();
-                if text.is_empty() || remote.sending || !remote.can_drive() {
-                    return Task::none();
-                }
+            M::Answered(_, Ok(())) => {}
+            M::Input(input) => remote.input = input,
+            M::Send => {
+                let text = remote.input.trim();
+                if text.is_empty() || remote.sending || !remote.can_drive() { return Task::none(); }
+                let (text, view) = (text.to_owned(), Arc::clone(&remote.view));
                 remote.sending = true;
-                let view = Arc::clone(&remote.view);
-                perform(async move { view.prompt(&text).await }, |result| {
-                    Message::Remote(RemoteMessage::Sent(result))
-                })
+                return perform(async move { view.prompt(&text).await }, |result| Message::Remote(M::Sent(result)));
             }
-            RemoteMessage::Sent(result) => {
+            M::Sent(result) => {
                 remote.sending = false;
                 match result {
                     Ok(()) => remote.input.clear(),
                     Err(error) => ctx.notify(format!("{} didn't take the prompt: {error}", remote.peer_name)),
                 }
-                Task::none()
             }
-            RemoteMessage::Fork => {
-                let event = Intent::ForkRemote { peer: remote.view.peer().to_string(), session: remote.view.session().to_owned() };
-                self.apply(event, ctx)
+            M::Fork => {
+                let (peer, session) = (remote.view.peer().to_string(), remote.view.session().to_owned());
+                return self.update(Message::ForkRemote { peer, session }, ctx);
             }
-            RemoteMessage::Close => {
-                self.remote = None;
-                ctx.close_screen();
-                Task::none()
-            }
+            M::Close => { self.remote = None; ctx.close_screen(); }
         }
+        Task::none()
     }
 }

@@ -38,8 +38,7 @@ impl Streamed {
         self.lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
 
-    /// Catches up with `text` after `chunk` was appended: pushes the chunk when the parse holds
-    /// exactly the text before it, re-parses otherwise.
+    /// Catches up with `text` after `chunk` was appended: pushes the chunk when the parse holds exactly the text before it, re-parses otherwise.
     pub(crate) fn append(&mut self, text: &str, chunk: &str) {
         if self.fed + chunk.len() == text.len() && text.ends_with(chunk) { self.push(chunk) } else { *self = Self::new(text) }
     }
@@ -61,8 +60,7 @@ pub(crate) fn hard_breaks(text: &str) -> String {
     result
 }
 
-/// Undo the transcript's hard-break decoration on fenced code only. Keep original whitespace,
-/// including blank lines and any spaces the author put before a line break.
+/// Undo the transcript's hard-break decoration on fenced code only.
 fn code_text(code: &str) -> String {
     let mut result = String::with_capacity(code.len());
     for line in code.split_inclusive('\n') {
@@ -175,10 +173,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
                 Bullet::Task { items, done } => (container(checkbox(*done).size(settings.text_size)).center_y(line).into(), items),
             };
             row![mark, markdown::view_with(items, inner, self)].spacing(sp(Sp::S)).into()
-        }))
-        .spacing(settings.spacing * 0.25)
-        .padding(pad_x(Sp::S))
-        .into()
+        })).spacing(settings.spacing * 0.25).padding(pad_x(Sp::S)).into()
     }
 
     fn code_block(&self, settings: Settings, _language: Option<&'a str>, code: &'a str, _lines: &'a [Text]) -> Element<'a, Message> {

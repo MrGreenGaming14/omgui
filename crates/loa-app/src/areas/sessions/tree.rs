@@ -1,7 +1,4 @@
-//! The Session tree tab's data: the fork family of the active session, built
-//! from the `parent_session` / `forked_at` links on each session's root and
-//! the turn rows of the journal. Journal reads run off the UI thread; the tab
-//! shows what it knows and refreshes when a read lands.
+//! The Session tree tab's data: the active session's fork family from the `parent_session` / `forked_at` links and the journals' turn rows, read off the UI thread.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,8 +7,7 @@ use iced::Task;
 use loa_bus::Listing;
 use loa_core::{Dom, ElementKind, NodeId, Role, attr};
 use loa_session::library::Library;
-use crate::panel::session_tree;
-use crate::view::panel::{SessionInfo, TurnInfo};
+use crate::panel::session_tree::{self, SessionInfo, TurnInfo};
 
 use super::Message;
 use crate::area::Ctx;
@@ -74,8 +70,7 @@ impl Tree {
         self.pending.remove(id);
     }
 
-    /// Notes a turn that session `id` just gained, so the tab shows it before the next journal
-    /// read.
+    /// Notes a turn that session `id` just gained, so the tab shows it before the next journal read.
     pub fn record_turn(&mut self, id: &str, turn: NodeId, seq: u64) {
         self.closed_lines.remove(id);
         if let Some(seqs) = self.seqs.get_mut(id)
@@ -88,8 +83,7 @@ impl Tree {
         }
     }
 
-    /// Rebuilds the tab for the active session's family. Turns the tab lacks are read off the
-    /// UI thread; the result arrives as `Message::TreeLoaded`.
+    /// Rebuilds the tab for the active session's family.
     pub fn refresh(&mut self, ctx: &Ctx) -> Task<Message> {
         let Some(active) = ctx.runtime.sessions().active() else {
             self.view.set_family(Vec::new(), "");
@@ -129,9 +123,7 @@ impl Tree {
             }
         }
         let mut missing = Vec::new();
-        let infos = family
-            .iter()
-            .map(|id| {
+        let infos = family.iter().map(|id| {
                 let link = self.links.get(*id).cloned().unwrap_or_default();
                 let turns = if *id == current || children.contains_key(id) {
                     if self.needs_read(ctx, id) {
@@ -143,8 +135,7 @@ impl Tree {
                 };
                 let title = ctx.shell.sidebar().session(id).map(|summary| summary.title.clone()).unwrap_or_default();
                 SessionInfo { id: (*id).to_owned(), parent: link.parent, forked_at: link.forked_at, title, turns }
-            })
-            .collect();
+            }).collect();
         self.view.set_family(infos, &current);
 
         if (!self.scanned || !missing.is_empty()) && !self.loading {
@@ -160,7 +151,7 @@ impl Tree {
         Task::none()
     }
 
-    /// Applies a background read. Turns recorded while it ran are kept.
+    /// Applies a background read.
     pub fn merge(&mut self, loaded: Loaded) {
         self.loading = false;
         if loaded.scanned {
@@ -184,12 +175,8 @@ impl Tree {
                 lines = None;
             }
             match lines {
-                Some(lines) => {
-                    self.closed_lines.insert(id.clone(), lines);
-                }
-                None => {
-                    self.closed_lines.remove(&id);
-                }
+                Some(lines) => drop(self.closed_lines.insert(id.clone(), lines)),
+                None => drop(self.closed_lines.remove(&id)),
             }
             self.seqs.insert(id, seqs);
         }
@@ -200,8 +187,7 @@ impl Tree {
         !self.seqs.contains_key(id) || (ctx.runtime.sessions().get(id).is_none() && !self.closed_lines.contains_key(id))
     }
 
-    /// The turn rows of session `id`. First lines come from the open DOM, or from the cached
-    /// lines of a closed session.
+    /// The turn rows of session `id`.
     fn turns_of(&self, ctx: &Ctx, id: &str) -> Vec<TurnInfo> {
         let seqs = self.seqs.get(id).map(Vec::as_slice).unwrap_or_default();
         match ctx.runtime.sessions().get(id) {
@@ -217,9 +203,7 @@ impl Tree {
     }
 }
 
-/// Journal reads for [`Tree::refresh`]: the links of every stored session when `scan` is set,
-/// and the turn rows of `missing`. Sessions in `open` are read from memory by the caller, so
-/// their links and lines are skipped here.
+/// Journal reads for [`Tree::refresh`]: the links of every stored session when `scan` is set, and the turn rows of `missing`.
 fn read(library: &Library, scan: bool, missing: &[String], open: &HashSet<String>) -> Loaded {
     let mut loaded = Loaded { scanned: scan, ..Loaded::default() };
     if scan {
@@ -246,9 +230,6 @@ fn read(library: &Library, scan: bool, missing: &[String], open: &HashSet<String
 
 /// First line of the user's prompt in `turn`.
 fn first_line(dom: &Dom, turn: NodeId) -> String {
-    dom.children_of_kind(turn, ElementKind::Message)
-        .find(|message| message.str_attr(attr::ROLE) == Some(Role::User.as_str()))
-        .and_then(|message| message.text.lines().map(str::trim).find(|line| !line.is_empty()))
-        .unwrap_or_default()
-        .to_owned()
+    dom.children_of_kind(turn, ElementKind::Message).find(|message| message.str_attr(attr::ROLE) == Some(Role::User.as_str()))
+        .and_then(|message| message.text.lines().map(str::trim).find(|line| !line.is_empty())).unwrap_or_default().to_owned()
 }

@@ -1,7 +1,7 @@
 //! The shipped themes: warm neutrals with one sage accent, dark and light, defined once.
 
 use super::tokens::{Paint, StyleKey, StyleSpec, StyleStates, TokenSet};
-use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, ThemeError, ThemeSource, Variant};
+use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, Variant};
 use iced::{Color, Font, color};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -99,28 +99,3 @@ static SETS: LazyLock<[Arc<TokenSet>; 2]> = LazyLock::new(|| [Arc::new(set(Varia
 
 /// The builtin token set of `v`.
 pub(super) fn tokens(v: Variant) -> Arc<TokenSet> { SETS[v as usize].clone() }
-
-/// A shipped theme: `system` offers both variants, `dark` and `light` one each.
-pub struct BuiltinTheme {
-    id: &'static str,
-    label: &'static str,
-    variants: &'static [Variant],
-}
-
-impl BuiltinTheme {
-    pub const ALL: [BuiltinTheme; 3] = [
-        BuiltinTheme { id: "system", label: "System", variants: &[Variant::Dark, Variant::Light] },
-        BuiltinTheme { id: "dark", label: "Dark", variants: &[Variant::Dark] },
-        BuiltinTheme { id: "light", label: "Light", variants: &[Variant::Light] },
-    ];
-}
-
-impl ThemeSource for BuiltinTheme {
-    fn id(&self) -> &str { self.id }
-    fn label(&self) -> &str { self.label }
-    fn variants(&self) -> &[Variant] { self.variants }
-    fn tokens(&self, v: Variant) -> Result<TokenSet, ThemeError> {
-        if !self.variants.contains(&v) { return Err(ThemeError::NoVariant(self.id.into(), v)) }
-        Ok((*tokens(v)).clone())
-    }
-}

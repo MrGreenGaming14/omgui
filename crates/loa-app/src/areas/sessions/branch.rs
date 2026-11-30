@@ -21,7 +21,7 @@ pub(super) enum Branch {
     /// The source `current` taken back to `target`.
     Rewind { current: Dom, target: Dom },
     /// A summary of `source` written by the small model, continued on `running`'s harness.
-    Compact { running: Arc<dyn HarnessSession>, source: Dom, writer: Arc<SessionWriter>, small: Arc<dyn loa_projects::Summarizers>, instructions: Option<String> },
+    Compact { running: Arc<dyn HarnessSession>, source: Dom, writer: Arc<SessionWriter>, small: loa_projects::Summarizers, instructions: Option<String> },
 }
 
 impl Branch {
@@ -51,13 +51,13 @@ impl Branch {
 
     /// Creates the new session in `library` and starts it with `config`.
     async fn run(&self, adapter: &dyn Adapter, library: &Library, config: SessionConfig) -> Result<Box<dyn HarnessSession>, String> {
-        let text = |error: loa_session::Error| error.to_string();
+        let text = |error: loa_util::error::Error| error.msg;
         match self {
             Branch::Fork(target) => loa_session::fork(adapter, library, target, config).await.map_err(text),
             Branch::Rewind { current, target } => loa_session::rewind(adapter, library, current, target, config).await.map_err(text),
             Branch::Compact { running, source, writer, small, instructions } => {
                 let request = Compaction { running: running.as_ref(), source, source_sink: writer.as_ref(), next: config, smol_model: SMALL_MODEL, instructions: instructions.as_deref() };
-                let compacted = loa_session::compact(adapter, library, small.on(Some(SMALL_MODEL)).0.as_ref(), request).await.map_err(text)?;
+                let compacted = loa_session::compact(adapter, library, &small(Some(SMALL_MODEL)).0, request).await.map_err(text)?;
                 compacted.ok_or_else(|| "the harness compacted the session itself".to_owned())
             }
         }

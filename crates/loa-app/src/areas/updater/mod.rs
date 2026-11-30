@@ -1,213 +1,129 @@
-//! Updates of the app, omp and the harnesses: the Updates screen (palette
-//! "Updates", and the sidebar's Updates row while something waits for the
-//! user), feed checks at startup and every `[updater].check_interval_secs`,
-//! staging, gate checks, hold choices, swaps between turns, rollback and the
-//! peers that are behind.
+//! Updates of the app, omp and the harnesses: the Updates screen, feed checks at startup and every
+//! `[updater].check_interval_secs`, staging, gate checks, hold choices, swaps between turns, rollback and the peers
+//! that are behind.
 
-use loa_util::time::now_secs;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::container;
 use iced::{Element, Fill, Subscription, Task};
-use loa_contracts::harness::{Prompt, SessionConfig};
 use loa_bus::SessionId;
-use crate::kit::style::Tone;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{self as kit, Msg, Screen};
-use crate::settings::updates;
-use loa_settings::updates::{InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind};
-use crate::view::settings::updates::{Data, Intent};
-use crate::projection::settings::updates::{hold_choice_from_view, peer_to_view, product_to_view};
-use loa_updater::peers;
-use loa_updater::swap::SwapOutcome;
-use loa_updater::{Error as UpdaterError, TurnGate, Updater, UpdaterConfig, default_products};
+use loa_contracts::harness::{Prompt, SessionConfig};
+use loa_settings::updates::{HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind};
+use loa_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_products, peers};
+use loa_util::error::Result;
 use semver::Version;
 
-use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Target};
+use crate::area::{Area, AreaCommand, Ctx, Target};
+use crate::kit::style::Tone;
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::label;
 use crate::runtime::session::SessionEvent;
-
-use crate::adapters::update_gates::OmpPorts;
+use crate::settings::updates::{Screen, Step};
 
 #[derive(Clone, Debug)]
 pub enum Message {
     /// Show the Updates screen (palette, sidebar row).
     Open,
-    Screen(updates::Message),
-    /// A step finished for this product (`None`: every product), with a
-    /// notice to show.
+    /// Show or hide a product's details.
+    Toggle(String),
+    CheckAll,
+    Run(String, Step),
+    Choose(String, HoldChoice),
+    Unpin(String),
+    /// A step finished for this product (`None`: every product), with a notice to show.
     Done(Option<String>, Option<String>),
-    /// The check interval passed.
-    CheckDue,
 }
 
 pub struct State {
-    updater: Result<Updater, String>,
+    updater: std::result::Result<Updater, String>,
     /// Running turns, for swaps between turns only.
     turns: Arc<TurnGate>,
-    /// Sessions mid turn.
     running: usize,
-    screen: updates::State,
-    /// Executables the updater installed and made current, by product id.
-    managed: BTreeMap<String, PathBuf>,
-    /// This app's version.
+    screen: Screen,
     version: Version,
     interval: Duration,
 }
 
 impl State {
-    fn with_updater(updater: Result<Updater, String>, version: Version, interval: Duration) -> Self {
-        Self {
-            updater,
-            turns: Arc::new(TurnGate::default()),
-            running: 0,
-            screen: updates::State::default(),
-            managed: BTreeMap::new(),
-            version,
-            interval,
-        }
-    }
-
-    /// Re-reads the updater's snapshot into the screen, the sidebar row and
-    /// the executables new sessions start.
+    /// Re-reads the updater's overview into the screen, the sidebar row and the executables new sessions start.
     fn refresh(&mut self, ctx: &mut Ctx) {
         let Ok(updater) = &self.updater else { return };
         let overview = updater.overview();
-        self.managed = overview
-            .products
-            .iter()
-            .filter_map(|product| match &product.installed {
-                InstalledStatus::Managed(path) => Some((product.id.clone(), path.clone())),
-                _ => None,
-            })
-            .collect();
         ctx.shell.sidebar_mut().set_updates(waiting(&overview));
         let known = ctx.node.get().map(|node| node.peers()).unwrap_or_default();
-        let data = Data {
-            github_requests_left: overview.github_rate_limit.map(|limit| limit.remaining),
-            products: overview.products.iter().map(product_to_view).collect(),
-            peers: standings(&self.version, &known).iter().map(peer_to_view).collect(),
-            turn_running: self.running > 0,
-            now_unix: now_secs(),
-        };
-        self.screen.set_data(data);
+        self.screen.peers = standings(&self.version, &known);
+        (self.screen.turn_running, self.screen.now_unix) = (self.running > 0, loa_util::time::now_secs());
+        self.screen.selected = self.screen.selected.take().filter(|id| overview.products.iter().any(|p| p.id == *id));
+        self.screen.overview = Some(overview);
     }
 
-    /// Checks every feed, as the screen's "Check all" does.
-    fn check_all(&mut self, ctx: &mut Ctx) -> Task<Message> {
-        let event = self.screen.update(Msg::Local(updates::Local::Start(Intent::CheckAll)));
-        event.map_or_else(Task::none, |event| self.run(event, ctx))
-    }
-
-    /// Runs one request of the screen on the updater.
-    fn run(&mut self, event: Intent, ctx: &mut Ctx) -> Task<Message> {
-        let updater = match &self.updater {
-            Ok(updater) => updater.clone(),
+    fn updater(&mut self, ctx: &mut Ctx) -> Option<Updater> {
+        match &self.updater {
+            Ok(updater) => Some(updater.clone()),
             Err(error) => {
                 ctx.notify(error.clone());
-                self.screen.finish_all();
-                return Task::none();
-            }
-        };
-        let turns = Arc::clone(&self.turns);
-        match event {
-            Intent::CheckAll => Task::perform(
-                async move {
-                    updater.detect().await;
-                    let failed = updater.check_all().await.into_iter().filter(|(_, result)| result.is_err()).count();
-                    (failed > 0).then(|| match failed {
-                        1 => "1 update feed couldn't be read; see Updates".to_owned(),
-                        n => format!("{n} update feeds couldn't be read; see Updates"),
-                    })
-                },
-                |note| Message::Done(None, note),
-            ),
-            Intent::Check(id) => {
-                let done = id.clone();
-                Task::perform(
-                    async move {
-                        let _ = updater.check(&id).await;
-                    },
-                    move |()| Message::Done(Some(done.clone()), None),
-                )
-            }
-            Intent::Stage(id) => {
-                let done = id.clone();
-                Task::perform(
-                    async move {
-                        let _ = updater.stage(&id).await;
-                    },
-                    move |()| Message::Done(Some(done.clone()), None),
-                )
-            }
-            Intent::Verify(id) => {
-                let done = id.clone();
-                Task::perform(
-                    async move {
-                        let _ = updater.verify(&id).await;
-                    },
-                    move |()| Message::Done(Some(done.clone()), None),
-                )
-            }
-            Intent::Gate(id) => {
-                let done = id.clone();
-                Task::perform(
-                    async move {
-                        let report = updater.gate(&id).await.ok()?;
-                        if report.is_clean() {
-                            // Cleared: swap now unless a turn runs.
-                            swap_note(&updater, &id, &updater.swap(&id, &*turns))
-                        } else {
-                            let harmful = report.harmful().count();
-                            Some(format!(
-                                "{} {} held: {harmful} gate check(s) found harmful changes",
-                                label(&updater, &id),
-                                report.to
-                            ))
-                        }
-                    },
-                    move |note| Message::Done(Some(done.clone()), note),
-                )
-            }
-            Intent::Choose(id, choice) => {
-                let note = match updater.choose(&id, hold_choice_from_view(choice)) {
-                    Ok(Some(_)) => swap_note(&updater, &id, &updater.swap(&id, &*turns)),
-                    Ok(None) | Err(_) => None,
-                };
-                self.save_pins(&updater, ctx);
-                Task::done(Message::Done(Some(id), note))
-            }
-            Intent::Unpin(id) => {
-                let _ = updater.unpin(&id);
-                self.save_pins(&updater, ctx);
-                Task::done(Message::Done(Some(id), None))
-            }
-            Intent::Swap(id) => {
-                let note = swap_note(&updater, &id, &updater.swap(&id, &*turns));
-                Task::done(Message::Done(Some(id), note))
-            }
-            Intent::Rollback(id) => {
-                let note = swap_note(&updater, &id, &updater.rollback(&id, &*turns));
-                Task::done(Message::Done(Some(id), note))
+                self.screen.busy.clear();
+                None
             }
         }
     }
 
-    /// Writes the updater's pins to `[updater].pins` of the central config.
-    fn save_pins(&self, updater: &Updater, ctx: &mut Ctx) {
-        let pins: BTreeMap<String, String> = updater
-            .overview()
-            .products
-            .into_iter()
-            .filter_map(|product| product.pin.map(|pin| (product.id, pin.to_string())))
-            .collect();
-        ctx.edit_config("pins", |config| config.updater.pins = pins);
+    /// Runs `work` on the updater as step `step` of product `id`.
+    fn step(&mut self, id: String, step: Step, ctx: &mut Ctx) -> Task<Message> {
+        if !self.screen.idle().any(|idle| idle == id) { return Task::none(); }
+        let Some(updater) = self.updater(ctx) else { return Task::none() };
+        self.screen.busy.insert(id.clone(), step);
+        let turns = Arc::clone(&self.turns);
+        let done = id.clone();
+        Task::perform(async move {
+            match step {
+                Step::Check => { let _ = updater.check(&id).await; }
+                Step::Stage => { let _ = updater.stage(&id).await; }
+                Step::Verify => { let _ = updater.verify(&id).await; }
+                Step::Gate => {
+                    let report = updater.gate(&id).await.ok()?;
+                    if report.is_clean() { return swap_note(&updater, &id, &updater.swap(&id, &turns)); }
+                    return Some(format!("{} {} held: {} gate check(s) found harmful changes", label_of(&updater, &id), report.to, report.harmful().count()));
+                }
+                Step::Swap => return swap_note(&updater, &id, &updater.swap(&id, &turns)),
+                Step::Rollback => return swap_note(&updater, &id, &updater.rollback(&id, &turns)),
+            }
+            None
+        }, move |note| Message::Done(Some(done), note))
     }
 
-    /// Records how many sessions are mid turn; once none is, swaps in the
-    /// versions cleared meanwhile.
+    /// Checks every feed of the products without a running step.
+    fn check_all(&mut self, ctx: &mut Ctx) -> Task<Message> {
+        let idle: Vec<_> = self.screen.idle().map(|id| (id.to_owned(), Step::Check)).collect();
+        if idle.is_empty() { return Task::none(); }
+        self.screen.busy.extend(idle);
+        let Some(updater) = self.updater(ctx) else { return Task::none() };
+        Task::perform(
+            async move {
+                updater.detect().await;
+                match updater.check_all().await.into_iter().filter(|(_, result)| result.is_err()).count() {
+                    0 => None,
+                    1 => Some("1 update feed couldn't be read; see Updates".to_owned()),
+                    n => Some(format!("{n} update feeds couldn't be read; see Updates")),
+                }
+            },
+            |note| Message::Done(None, note),
+        )
+    }
+
+    /// An instant change of a listed, idle product.
+    fn instant(&mut self, id: String, ctx: &mut Ctx, change: impl FnOnce(&Updater) -> Option<String>) -> Task<Message> {
+        if !self.screen.idle().any(|idle| idle == id) { return Task::none(); }
+        let Some(updater) = self.updater(ctx) else { return Task::none() };
+        let note = change(&updater);
+        let pins: BTreeMap<String, String> = updater.overview().products.into_iter().filter_map(|p| p.pin.map(|pin| (p.id, pin.to_string()))).collect();
+        ctx.edit_config("pins", |config| config.updater.pins = pins);
+        Task::done(Message::Done(Some(id), note))
+    }
+
+    /// Records how many sessions are mid turn; once none is, swaps in the versions cleared meanwhile.
     fn set_running(&mut self, running: usize, ctx: &mut Ctx) {
         if running == self.running {
             return;
@@ -217,11 +133,7 @@ impl State {
         if running == 0
             && let Ok(updater) = &self.updater
         {
-            let notes: Vec<String> = updater
-                .apply_pending(&*self.turns)
-                .into_iter()
-                .filter_map(|(id, outcome)| swap_note(updater, &id, &outcome))
-                .collect();
+            let notes: Vec<String> = updater.apply_pending(&self.turns).into_iter().filter_map(|(id, outcome)| swap_note(updater, &id, &outcome)).collect();
             if !notes.is_empty() {
                 ctx.notify(notes.join("; "));
             }
@@ -246,10 +158,6 @@ fn standings(version: &Version, known: &[loa_p2p::PeerInfo]) -> Vec<PeerStanding
     peers::classify(version, &loa_p2p::local_protocols(), &known)
 }
 
-impl AreaMessage for Message {
-    type Area = State;
-}
-
 impl Area for State {
     const ID: &'static str = "updater";
     const COMMANDS: &'static [AreaCommand<Self>] = &[
@@ -265,28 +173,22 @@ impl Area for State {
     /// Opens the updater under `<data>/updates` and checks every feed.
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
         let version = Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is semver");
-        let root = ctx.services.storage.dirs.data.join("updates");
         let mut problems = Vec::new();
-        let settings = match ctx.services.storage.config.load() {
-            Ok(config) => config.updater,
-            Err(error) => {
-                problems.push(format!("Update settings unreadable ({error}); using defaults"));
-                loa_settings::app::UpdaterSettings::default()
-            }
-        };
-        let mut config = UpdaterConfig::new(root, default_products(version.clone()));
+        let settings = ctx.services.storage.config.load().map(|config| config.updater).unwrap_or_else(|error| {
+            problems.push(format!("Update settings unreadable ({error}); using defaults"));
+            loa_settings::app::UpdaterSettings::default()
+        });
+        let mut config = UpdaterConfig::new(ctx.services.storage.dirs.data.join("updates"), default_products(version.clone()));
         config.github_token = settings.github_token.clone().filter(|token| !token.is_empty());
-        config.ports = Some(Arc::new(OmpPorts));
+        config.adapters = Some(crate::adapters::update_gates::adapters());
         for key in &settings.trusted_keys {
-            match loa_updater::signature::parse_public_key(key) {
+            match loa_updater::parse_public_key(key) {
                 Ok(key) => config.trusted_keys.push(key),
                 Err(error) => problems.push(format!("updater.trusted_keys: {error}")),
             }
         }
-        let interval = settings.check_interval();
         let updater = Updater::open(config).map_err(|error| format!("Updates are unavailable: {error}"));
-        let mut state = Self::with_updater(updater, version, interval);
-        if let Ok(updater) = &state.updater {
+        if let Ok(updater) = &updater {
             let mut pins = BTreeMap::new();
             for (id, pin) in &settings.pins {
                 match Version::parse(pin.trim_start_matches('v')) {
@@ -303,6 +205,7 @@ impl Area for State {
         if !problems.is_empty() {
             ctx.notify(problems.join("; "));
         }
+        let mut state = Self { updater, turns: Arc::default(), running: 0, screen: Screen::default(), version, interval: settings.check_interval() };
         state.refresh(ctx);
         let task = state.check_all(ctx);
         (state, task)
@@ -315,11 +218,33 @@ impl Area for State {
                 self.refresh(ctx);
                 Task::none()
             }
-            Message::Screen(message) => self.screen.update(message).map_or_else(Task::none, |event| self.run(event, ctx)),
+            Message::Toggle(id) => {
+                self.screen.selected = if self.screen.selected.as_ref() == Some(&id) { None } else { Some(id) };
+                Task::none()
+            }
+            Message::CheckAll => self.check_all(ctx),
+            Message::Run(id, step) => self.step(id, step, ctx),
+            Message::Choose(id, choice) => {
+                let turns = Arc::clone(&self.turns);
+                let product = id.clone();
+                self.instant(id, ctx, move |u| match u.choose(&product, choice) {
+                    Ok(Some(_)) => swap_note(u, &product, &u.swap(&product, &turns)),
+                    Ok(None) | Err(_) => None,
+                })
+            }
+            Message::Unpin(id) => {
+                let product = id.clone();
+                self.instant(id, ctx, move |u| {
+                    let _ = u.unpin(&product);
+                    None
+                })
+            }
             Message::Done(id, note) => {
                 match id {
-                    Some(id) => self.screen.finish(&id),
-                    None => self.screen.finish_all(),
+                    Some(id) => {
+                        self.screen.busy.remove(&id);
+                    }
+                    None => self.screen.busy.clear(),
                 }
                 self.refresh(ctx);
                 if let Some(note) = note {
@@ -327,14 +252,13 @@ impl Area for State {
                 }
                 Task::none()
             }
-            Message::CheckDue => self.check_all(ctx),
         }
     }
 
     fn view_screen<'a>(&'a self, _: &'a Ctx) -> Option<Element<'a, Message>> {
         let body: Element<'a, Message> = match &self.updater {
-            Ok(_) => self.screen.view().map(Message::Screen),
-            Err(error) => kit::label(error.as_str(), TextRole::Body, Tone::Normal).into(),
+            Ok(_) => self.screen.view(),
+            Err(error) => label(error.as_str(), TextRole::Body, Tone::Normal).into(),
         };
         Some(container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into())
     }
@@ -342,9 +266,9 @@ impl Area for State {
     fn contribute(&self, config: &mut SessionConfig, target: &Target<'_>, _: &Ctx) {
         // The updater names Claude Code's product `claude`.
         let product = if target.harness == loa_harness::claude::HARNESS { "claude" } else { target.harness };
-        if let Some(path) = self.managed.get(product) {
-            config.executable = Some(path.clone());
-        }
+        if let Some(p) = self.screen.overview.as_ref().and_then(|o| o.products.iter().find(|p| p.id == product))
+            && let InstalledStatus::Managed(path) = &p.installed
+        { config.executable = Some(path.clone()); }
     }
 
     fn before_send(&mut self, session: &SessionId, _: &mut Prompt, ctx: &mut Ctx) {
@@ -354,41 +278,28 @@ impl Area for State {
     }
 
     fn on_session_event(&mut self, event: &SessionEvent, ctx: &mut Ctx) -> Task<Message> {
-        if matches!(
-            event,
-            SessionEvent::TurnStarted { .. } | SessionEvent::TurnEnded { .. } | SessionEvent::Closed(_) | SessionEvent::Loaded(_)
-        ) {
+        if matches!(event, SessionEvent::TurnStarted { .. } | SessionEvent::TurnEnded { .. } | SessionEvent::Closed(_) | SessionEvent::Loaded(_)) {
             let running = ctx.runtime.sessions().iter().filter(|open| open.is_busy()).count();
             self.set_running(running, ctx);
         }
         Task::none()
     }
 
-    fn subscription(&self) -> Subscription<Message> {
-        iced::time::every(self.interval).map(|_| Message::CheckDue)
-    }
+    fn subscription(&self) -> Subscription<Message> { iced::time::every(self.interval).map(|_| Message::CheckAll) }
 }
 
-/// Installed products with something for the user: an offer, a held or
-/// pending update, or a restart.
+/// Installed products with something for the user: an offer, a held or pending update, or a restart.
 fn waiting(overview: &Overview) -> usize {
-    overview
-        .products
-        .iter()
-        .filter(|p| p.current.is_some())
-        .filter(|p| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required)
-        .count()
+    let waits = |p: &&loa_settings::updates::ProductStatus| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required;
+    overview.products.iter().filter(|p| p.current.is_some()).filter(waits).count()
 }
 
-fn label(updater: &Updater, id: &str) -> String {
-    updater.config().products.iter().find(|spec| spec.product.id == id).map_or_else(|| id.to_owned(), |spec| spec.label.clone())
-}
+fn label_of(updater: &Updater, id: &str) -> String { updater.config().products.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.label.clone()) }
 
-/// The notice for a swap or rollback of `id`; errors show on the product
-/// instead.
-fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome, UpdaterError>) -> Option<String> {
-    let name = label(updater, id);
-    let app = updater.config().products.iter().any(|spec| spec.product.id == id && spec.product.kind == ProductKind::App);
+/// The notice for a swap or rollback of `id`; errors show on the product instead.
+fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome>) -> Option<String> {
+    let name = label_of(updater, id);
+    let app = updater.config().products.iter().any(|p| p.id == id && p.kind == ProductKind::App);
     match outcome {
         Ok(SwapOutcome::Deferred) => Some(format!("{name} swaps in once the running turn ends")),
         Ok(SwapOutcome::AlreadyActive) | Err(_) => None,
@@ -396,6 +307,3 @@ fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome, UpdaterE
         Ok(SwapOutcome::Swapped { to, .. }) => Some(format!("{name} is now {to}; new sessions use it")),
     }
 }
-
-#[cfg(test)]
-mod tests;

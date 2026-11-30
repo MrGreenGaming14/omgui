@@ -32,11 +32,6 @@ pub fn click_label<'a, M>(view: impl Into<Element<'a, M>>, label: &str) -> Vec<M
     ui.into_messages().collect()
 }
 
-/// Feeds `messages` to `update` in order, collecting the events it returns.
-pub fn deliver<S, M, E>(state: &mut S, messages: impl IntoIterator<Item = M>, mut update: impl FnMut(&mut S, M) -> Option<E>) -> Vec<E> {
-    messages.into_iter().filter_map(|m| update(state, m)).collect()
-}
-
 /// A change applied to the state between frames.
 pub type Step<S> = Box<dyn Fn(&mut S)>;
 

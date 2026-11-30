@@ -2,12 +2,11 @@
 //! editor, and a [`Picker`] over any [`PickerItem`].
 
 use super::{label, menu_row, popover};
-use crate::kit::icons::tinted;
+use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, tokens};
 use iced::widget::{button, column, container, row, text_input};
 use iced::{Alignment, Element, Fill};
-use crate::view::theme::Icon;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 

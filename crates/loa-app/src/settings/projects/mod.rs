@@ -1,232 +1,246 @@
-//! The project screen: shared instructions, the ideas notes, pinned files, the digest model and
-//! every session of the project with its digest and context toggle, over a [`ProjectOverview`]
-//! the app loads. Edits change a draft that Save hands to the app; toggling a session updates its
-//! row at once and asks the app to record it. The header changes the project's folder; Delete
-//! project, like deleting a saved terminal conversation, asks for a confirmation first. [`create`]
-//! is the New project screen.
+//! The project screen (instructions, ideas notes, pinned files, digest model, sessions, OMP terminal history)
+//! and the New project form, drawn for the projects area.
 
-pub mod create;
-
+use crate::areas::projects::{History, Message};
+use crate::kit::icons::{Icon, tinted};
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
+use crate::kit::widgets::{label, list_editor};
 use crate::settings::{action, check, field, scroll, section};
 use iced::widget::{Column, Space, button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill};
-use crate::kit::icons::tinted;
-use crate::view::settings::projects::{DigestState, Intent, OmpHistory, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
-use crate::view::theme::Icon;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use crate::kit::widgets::{Msg, Screen, label, list_editor};
+use loa_settings::projects::{DigestState, Ideas, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
+use loa_util::fs::Snapshot;
 use loa_util::time::ago;
+use std::path::PathBuf;
 
 /// Decisions shown under a digest summary.
 const SHOWN_DECISIONS: usize = 3;
+/// Id of the New project name input, focused when the form opens.
+pub const NAME_ID: &str = "loa-new-project-name";
 
+/// An edit of the project screen that stays on the screen.
 #[derive(Clone, Debug)]
-pub enum Local {
+pub enum Edit {
     Instructions(text_editor::Action),
     Ideas(text_editor::Action),
-    /// The "Use ideas as agent context" box.
     ShareIdeas(bool),
-    /// Reload after saving found the notes changed outside.
-    ReloadIdeas,
     DigestModel(String),
     PinPath(String),
     PinNote(String),
     AddPin,
     RemovePin(usize),
-    Save,
     Revert,
-    /// A session's "In context" toggle.
-    SetIncluded { session: String, included: bool },
-    /// Delete project: asks for a confirmation first.
-    Delete,
-    ConfirmDelete,
-    CancelDelete,
-    /// A terminal conversation's Delete: asks for a confirmation first.
-    DeleteOmpHistory(String),
-    ConfirmDeleteOmpHistory,
-    CancelDeleteOmpHistory,
+    /// Delete project pressed (`true`) or cancelled.
+    AskDelete(bool),
+    /// A terminal conversation's Delete pressed, or cancelled with `None`.
+    AskDeleteHistory(Option<String>),
 }
 
-pub type Message = Msg<Local, Intent>;
-
+/// The project screen of `project`: its overview and the settings draft.
 #[derive(Debug)]
-pub struct State {
-    project: String,
-    overview: Option<ProjectOverview>,
-    omp_history: Option<OmpHistory>,
-    omp_history_busy: bool,
-    /// Unix milliseconds the overview was loaded at, for "3h ago".
+pub struct Page {
+    pub project: String,
+    pub overview: Option<ProjectOverview>,
     now: i64,
     instructions: text_editor::Content,
     ideas: text_editor::Content,
+    // If an overview arrived mid-edit, save against the file as it was before the edit.
+    original_ideas: Option<Snapshot>,
     ideas_in_context: bool,
-    /// Saving found the notes changed outside since they were loaded; their edit stays until reloaded.
+    /// Saving found the notes changed outside; their edit stays until reloaded.
     ideas_changed: bool,
-    /// Reload was pressed; the notes take no edit and nothing saves until the fresh overview or an error arrives.
+    /// Reload pressed: the notes take no edit and nothing saves until the fresh overview arrives.
     ideas_reloading: bool,
     pinned: Vec<PinnedFile>,
     digest_model: String,
-    new_pin_path: String,
-    new_pin_note: String,
+    new_pin: (String, String),
     saving: bool,
     error: Option<String>,
-    /// The Delete project button was pressed; waiting for the confirmation.
-    confirm_delete: bool,
-    /// The terminal conversation whose Delete was pressed; waiting for the confirmation.
-    confirm_delete_history: Option<String>,
+    pub confirm_delete: bool,
+    pub confirm_delete_history: Option<String>,
 }
 
-impl State {
-    /// A screen for `project` showing a loading line until [`State::set_overview`].
-    pub fn new(project: impl Into<String>) -> Self {
-        let (instructions, ideas, ideas_in_context, pinned, digest_model, new_pin_path, new_pin_note) = Default::default();
-        Self { project: project.into(), overview: None, omp_history: None, omp_history_busy: false, now: 0, instructions, ideas, ideas_in_context, ideas_changed: false, ideas_reloading: false, pinned, digest_model, new_pin_path, new_pin_note, saving: false, error: None, confirm_delete: false, confirm_delete_history: None }
+impl Page {
+    pub fn new(project: String) -> Self {
+        let (instructions, ideas, pinned, digest_model, new_pin) = Default::default();
+        Self { project, overview: None, now: 0, instructions, ideas, original_ideas: None, ideas_in_context: false, ideas_changed: false, ideas_reloading: false, pinned, digest_model, new_pin, saving: false, error: None, confirm_delete: false, confirm_delete_history: None }
     }
 
-    pub fn project(&self) -> &str { &self.project }
-    pub fn overview(&self) -> Option<&ProjectOverview> { self.overview.as_ref() }
-    /// Updates the saved terminal conversations, or hides the section when no project folder is available.
-    /// A pending row-delete confirmation lasts through loading, and goes once the history no longer lists its row.
-    pub fn set_omp_history(&mut self, history: Option<OmpHistory>) {
-        self.omp_history = history;
-        let loading = matches!(self.omp_history, Some(OmpHistory::Loading));
-        if !loading && self.confirm_delete_history.as_deref().is_some_and(|id| !self.lists_omp_history(id)) {
-            self.confirm_delete_history = None;
-        }
-    }
-    pub fn omp_history(&self) -> Option<&OmpHistory> { self.omp_history.as_ref() }
-    /// Disables opening or deleting another terminal conversation while an import or deletion is in flight.
-    pub fn set_omp_history_busy(&mut self, busy: bool) { self.omp_history_busy = busy }
-    /// Shows the delete confirmation, as for the Delete project button.
-    pub fn ask_delete(&mut self) { self.confirm_delete = true }
-
-    fn lists_omp_history(&self, id: &str) -> bool { matches!(&self.omp_history, Some(OmpHistory::Ready(rows)) if rows.iter().any(|row| row.id == id)) }
-
-    /// Shows a fresh overview loaded at `now` (Unix ms); unsaved edits stay, otherwise the draft follows the stored settings.
-    /// Shows a fresh overview loaded at `now` (Unix ms); unsaved edits stay, otherwise the draft follows the stored
-    /// settings. Notes not edited here follow the stored ones also while other settings have unsaved edits.
+    /// Refreshes the overview without overwriting unsaved edits.
     pub fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let (keep, keep_ideas) = (self.is_dirty(), self.ideas_edited());
-        (self.now, self.overview, self.ideas_reloading) = (now, Some(overview), false);
-        if !keep {
-            self.reset();
-        } else if !keep_ideas {
-            self.revert_ideas();
+        let keep_ideas = !self.ideas_reloading && self.ideas_edit().is_some();
+        let keep = keep_ideas || self.settings_edited();
+        let old = self.overview.replace(overview);
+        if keep_ideas && self.original_ideas.is_none() {
+            self.original_ideas = old.and_then(|o| o.ideas.ok()).map(|i| i.file);
         }
+        (self.now, self.ideas_reloading) = (now, false);
+        if !keep { self.reset(); } else if !keep_ideas { self.reset_ideas(); }
     }
 
-    /// Drops the notes' unsaved edit for the stored notes.
-    pub fn revert_ideas(&mut self) {
+    fn reset_ideas(&mut self) {
         self.ideas = text_editor::Content::with_text(self.stored_ideas().unwrap_or_default());
-        self.ideas_changed = false;
+        (self.ideas_changed, self.original_ideas) = (false, None);
     }
 
-    /// Shows an error from loading or saving.
-    pub fn set_error(&mut self, error: impl Into<String>) { (self.saving, self.ideas_reloading, self.error) = (false, false, Some(error.into())) }
+    pub fn set_error(&mut self, error: String) { (self.saving, self.ideas_reloading, self.error) = (false, false, Some(error)); }
 
-    /// Whether the notes take edits: they were read, and no reload of them is pending.
-    fn ideas_editable(&self) -> bool { self.stored_ideas().is_some() && !self.ideas_reloading }
-
-    /// The answer to [`Intent::SaveSettings`]: on success the settings, and the ideas notes when they were sent,
-    /// become the stored ones.
-    pub fn saved(&mut self, result: Result<(ProjectSettings, Option<String>), String>) {
+    /// A save finished: on success the settings, and the notes when sent, become the stored ones.
+    pub fn saved(&mut self, result: Result<(ProjectSettings, Option<Ideas>), String>) {
         self.saving = false;
         match result {
             Ok((settings, ideas)) => {
                 self.error = None;
                 if let Some(o) = &mut self.overview {
                     o.settings = settings;
-                    if let Some(ideas) = ideas {
-                        o.ideas = Ok(ideas);
-                    }
+                    if let Some(ideas) = ideas { o.ideas = Ok(ideas); self.original_ideas = None; }
                 }
             }
             Err(error) => self.error = Some(error),
         }
     }
 
-    /// The answer to [`Intent::SaveSettings`] when the settings were stored but the ideas notes changed outside
-    /// since they were loaded: their edit stays, with a way to reload them.
+    /// The settings were stored but the notes changed outside: their edit stays, with a Reload.
     pub fn ideas_changed_outside(&mut self, settings: ProjectSettings) {
         self.saved(Ok((settings, None)));
         self.ideas_changed = true;
     }
 
-    /// The settings as edited. The folder isn't edited here and is kept as stored.
-    pub fn draft(&self) -> ProjectSettings {
-        let model = self.digest_model.trim();
-        let folder = self.overview.as_ref().and_then(|o| o.settings.folder.clone());
-        ProjectSettings { instructions: self.instructions.text().trim_end().to_owned(), pinned: self.pinned.clone(), digest_model: (!model.is_empty()).then(|| model.to_owned()), folder, ideas_in_context: self.ideas_in_context }
+    /// The settings as edited; the folder is kept as stored.
+    fn draft(&self) -> ProjectSettings {
+        ProjectSettings {
+            instructions: self.instructions.text().trim_end().to_owned(),
+            pinned: self.pinned.clone(),
+            digest_model: self.model().map(str::to_owned),
+            folder: self.overview.as_ref().and_then(|o| o.settings.folder.clone()),
+            ideas_in_context: self.ideas_in_context,
+        }
     }
 
-    /// The stored ideas notes; `None` while they can't be read.
-    fn stored_ideas(&self) -> Option<&str> { self.overview.as_ref().and_then(|o| o.ideas.as_deref().ok()) }
+    fn model(&self) -> Option<&str> { Some(self.digest_model.trim()).filter(|m| !m.is_empty()) }
 
-    /// The ideas notes exactly as typed, when they differ from the stored ones.
+    fn stored_ideas(&self) -> Option<&str> { self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).map(|i| i.text.as_str()) }
+
+    fn ideas_editable(&self) -> bool { self.stored_ideas().is_some() && !self.ideas_reloading }
+
     fn ideas_edit(&self) -> Option<String> {
+        let saved = self.stored_ideas()?;
         let ideas = self.ideas.text();
-        (self.stored_ideas()? != ideas).then_some(ideas)
+        (saved != ideas).then_some(ideas)
     }
 
-    /// Whether the ideas notes have an unsaved edit.
-    pub fn ideas_edited(&self) -> bool { self.ideas_edit().is_some() }
+    fn settings_edited(&self) -> bool {
+        self.overview.as_ref().is_some_and(|o| {
+            let s = &o.settings;
+            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned
+                || s.digest_model.as_deref() != self.model() || s.ideas_in_context != self.ideas_in_context
+        })
+    }
 
-    /// Whether the draft differs from the stored settings or ideas notes.
-    pub fn is_dirty(&self) -> bool { self.overview.as_ref().is_some_and(|o| o.settings != self.draft()) || self.ideas_edited() }
+    pub fn is_dirty(&self) -> bool { self.settings_edited() || self.ideas_edit().is_some() }
 
     fn reset(&mut self) {
-        let settings = self.overview.as_ref().map(|o| o.settings.clone()).unwrap_or_default();
-        self.instructions = text_editor::Content::with_text(&settings.instructions);
-        (self.pinned, self.digest_model, self.ideas_in_context) = (settings.pinned, settings.digest_model.unwrap_or_default(), settings.ideas_in_context);
-        self.revert_ideas();
+        if let Some(o) = &self.overview {
+            self.instructions = text_editor::Content::with_text(&o.settings.instructions);
+            self.pinned.clone_from(&o.settings.pinned);
+            self.digest_model = o.settings.digest_model.clone().unwrap_or_default();
+            self.ideas_in_context = o.settings.ideas_in_context;
+        }
+        self.reset_ideas();
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn edit(&mut self, edit: Edit) {
+        match edit {
+            Edit::Instructions(action) => self.instructions.perform(action),
+            Edit::Ideas(action) if self.ideas_editable() => self.ideas.perform(action),
+            Edit::Ideas(_) => {}
+            Edit::ShareIdeas(on) => self.ideas_in_context = on,
+            Edit::DigestModel(model) => self.digest_model = model,
+            Edit::PinPath(path) => self.new_pin.0 = path,
+            Edit::PinNote(note) => self.new_pin.1 = note,
+            Edit::AddPin => {
+                let (path, note) = (self.new_pin.0.trim(), self.new_pin.1.trim());
+                if !path.is_empty() && !self.pinned.iter().any(|p| p.path == path) {
+                    self.pinned.push(PinnedFile { path: path.to_owned(), note: (!note.is_empty()).then(|| note.to_owned()) });
+                    self.new_pin = Default::default();
+                }
+            }
+            Edit::RemovePin(i) => {
+                if i < self.pinned.len() {
+                    self.pinned.remove(i);
+                }
+            }
+            Edit::Revert => {
+                self.reset();
+                self.error = None;
+            }
+            Edit::AskDelete(ask) => self.confirm_delete = ask,
+            Edit::AskDeleteHistory(id) => self.confirm_delete_history = id,
+        }
+    }
+
+    /// Starts saving the draft and the notes, when edited, against the file as read.
+    pub fn save(&mut self) -> Option<(ProjectSettings, Option<(String, Snapshot)>)> {
+        if self.saving || self.ideas_reloading { return None; }
+        let notes = self.ideas_edit().and_then(|text| {
+            let file = self.original_ideas.as_ref().or_else(|| self.overview.as_ref()?.ideas.as_ref().ok().map(|i| &i.file))?;
+            Some((text, file.clone()))
+        });
+        if notes.is_none() && !self.settings_edited() { return None; }
+        (self.saving, self.error) = (true, None);
+        Some((self.draft(), notes))
+    }
+
+    /// Starts reloading the notes; `false` while a reload is pending.
+    pub fn reload_ideas(&mut self) -> bool {
+        if self.ideas_reloading { return false; }
+        (self.ideas_changed, self.ideas_reloading) = (false, true);
+        true
+    }
+
+    /// Flips a listed session's context toggle; `false` when it already is so or isn't listed.
+    pub fn set_included(&mut self, session: &str, included: bool) -> bool {
+        let Some(row) = self.overview.as_mut().and_then(|o| o.sessions.iter_mut().find(|s| s.id == session && s.excluded == included)) else { return false };
+        row.excluded = !included;
+        true
+    }
+
+    pub fn view<'a>(&'a self, history: &'a History) -> Element<'a, Message> {
         let sessions = self.overview.as_ref().map(|o| o.sessions.len());
-        // Asked for, the confirmation sits on top where it is seen, also when it came from the sidebar; otherwise
-        // the section waits at the end.
+        // Asked for, the confirmation sits on top where it is seen, also when asked from the sidebar.
         let confirm = self.confirm_delete.then(|| container(self.delete_view(sessions)).padding(sp(SpaceRole::M)).style(style::container(Surface::Card)));
         let body: Element<'_, Message> = match &self.overview {
             None => label("Loading project…", TextRole::Label, Tone::Muted).into(),
-            Some(o) => {
-                let delete = (!self.confirm_delete).then(|| self.delete_view(sessions));
-                column![self.settings_view(), sessions_view(&o.sessions, self.now), delete].spacing(sp(SpaceRole::Xl)).into()
-            }
+            Some(o) => column![self.settings_view(), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into(),
         };
-        let history = self.omp_history.as_ref().map(|history| self.omp_history_view(history));
+        let history = history.listing.as_ref().map(|listing| self.history_view(listing, history.busy.is_some()));
         scroll(container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
     }
 
-    fn omp_history_view<'a>(&self, history: &'a OmpHistory) -> Element<'a, Message> {
+    fn history_view<'a>(&'a self, listing: &'a crate::areas::projects::Listing, busy: bool) -> Element<'a, Message> {
         let hint = label("Open a terminal conversation to import it into this project.", TextRole::Label, Tone::Muted);
-        let content: Element<'a, Message> = match history {
-            OmpHistory::Loading => label("Loading terminal history…", TextRole::Label, Tone::Muted).into(),
-            OmpHistory::Failed(error) => label(error.as_str(), TextRole::Label, Tone::Danger).into(),
-            OmpHistory::Ready(rows) if rows.is_empty() => label("No saved terminal conversations.", TextRole::Label, Tone::Muted).into(),
-            OmpHistory::Ready(rows) => {
-                let busy = self.omp_history_busy;
-                let now = self.now;
-                let confirming = self.confirm_delete_history.as_deref();
+        let content: Element<'a, Message> = match listing {
+            Ok(None) => label("Loading terminal history…", TextRole::Label, Tone::Muted).into(),
+            Err(error) => label(error.as_str(), TextRole::Label, Tone::Danger).into(),
+            Ok(Some(rows)) if rows.is_empty() => label("No saved terminal conversations.", TextRole::Label, Tone::Muted).into(),
+            Ok(Some(rows)) => {
                 let rows = rows.iter().map(|r| {
-                    let body = column![
-                        label(r.title.as_str(), TextRole::Body, Tone::Normal),
-                        label(ago(now, r.modified), TextRole::Caption, Tone::Muted),
-                    ].spacing(sp(SpaceRole::Xs)).width(Fill);
-                    if confirming == Some(r.id.as_str()) {
+                    let body = column![label(r.title.as_str(), TextRole::Body, Tone::Normal), label(ago(self.now, r.modified), TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
+                    if self.confirm_delete_history.as_deref() == Some(r.id.as_str()) {
                         let actions = row![
                             label("Delete this terminal conversation?", TextRole::Caption, Tone::Danger),
                             Space::new().width(Fill),
-                            action("Cancel", ButtonKind::Ghost, Some(Msg::Local(Local::CancelDeleteOmpHistory))),
-                            action("Delete", ButtonKind::Danger, (!busy).then_some(Msg::Local(Local::ConfirmDeleteOmpHistory))),
-                        ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-                        return container(column![body, actions].spacing(sp(SpaceRole::S))).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).into();
+                            action("Cancel", ButtonKind::Ghost, Some(Message::Edit(Edit::AskDeleteHistory(None)))),
+                            action("Delete", ButtonKind::Danger, (!busy).then_some(Message::ConfirmDeleteHistory)),
+                        ];
+                        return container(column![body, actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S))).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).into();
                     }
                     // The Delete button takes its own clicks, as a session row's context toggle does.
-                    let delete = action("Delete", ButtonKind::Ghost, (!busy).then(|| Msg::Local(Local::DeleteOmpHistory(r.id.clone()))));
+                    let delete = action("Delete", ButtonKind::Ghost, (!busy).then(|| Message::Edit(Edit::AskDeleteHistory(Some(r.id.clone())))));
                     button(row![body, delete].spacing(sp(SpaceRole::M)).align_y(Alignment::Center)).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill)
                         .style(style::button(ButtonKind::Row { selected: false }))
-                        .on_press_maybe((!busy).then(|| Msg::Emit(Intent::OpenOmpHistory(r.id.clone())))).into()
+                        .on_press_maybe((!busy).then(|| Message::OpenHistory(r.id.clone()))).into()
                 });
                 container(Column::with_children(rows)).style(style::container(Surface::Card)).into()
             }
@@ -245,56 +259,51 @@ impl State {
             row![
                 label(format!("Delete {}?", self.project), TextRole::Caption, Tone::Danger),
                 Space::new().width(Fill),
-                action("Cancel", ButtonKind::Ghost, Some(Msg::Local(Local::CancelDelete))),
-                action("Delete", ButtonKind::Danger, Some(Msg::Local(Local::ConfirmDelete))),
+                action("Cancel", ButtonKind::Ghost, Some(Message::Edit(Edit::AskDelete(false)))),
+                action("Delete", ButtonKind::Danger, Some(Message::ConfirmDelete)),
             ]
         } else {
-            row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(Msg::Local(Local::Delete)))]
+            row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(Message::Edit(Edit::AskDelete(true))))]
         };
-        let body = column![label(kept, TextRole::Label, Tone::Muted), actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)];
-        section("Delete project", body.spacing(sp(SpaceRole::S)))
+        section("Delete project", column![label(kept, TextRole::Label, Tone::Muted), actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S)))
     }
 
     fn header(&self) -> Element<'_, Message> {
-        let o = self.overview.as_ref();
-        let cwd = o.and_then(|o| o.cwd.clone());
-        let details = o.map(|o| {
+        let details = self.overview.as_ref().map(|o| {
             let count = if o.sessions.len() == 1 { "1 session".to_owned() } else { format!("{} sessions", o.sessions.len()) };
-            let change = Msg::Emit(Intent::ChangeFolder { project: self.project.clone(), current: cwd.clone() });
-            let folder = action(if cwd.is_some() { "Change folder…" } else { "Set folder…" }, ButtonKind::Ghost, Some(change));
-            row![label(format!("{}  ·  {count}", cwd.as_deref().unwrap_or("No folder")), TextRole::Caption, Tone::Muted), folder].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+            let folder = action(if o.cwd.is_some() { "Change folder…" } else { "Set folder…" }, ButtonKind::Ghost, Some(Message::ChangeFolder));
+            row![label(format!("{}  ·  {count}", o.cwd.as_deref().unwrap_or("No folder")), TextRole::Caption, Tone::Muted), folder].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
         });
         let title = row![tinted(Icon::Folder, TextRole::Title, Tone::Normal), label(&self.project, TextRole::Title, Tone::Normal)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-        let open = Msg::Emit(Intent::NewChat { project: self.project.clone(), cwd });
         let new_chat = button(row![tinted(Icon::Plus, TextRole::Body, Tone::Normal), label("New chat", TextRole::Body, Tone::Normal)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
-        let new_chat = new_chat.padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::button(ButtonKind::Secondary)).on_press(open);
+        let new_chat = new_chat.padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::button(ButtonKind::Secondary)).on_press(Message::NewChat);
         row![column![title, details].spacing(sp(SpaceRole::Xs)), Space::new().width(Fill), new_chat].align_y(Alignment::Center).into()
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
         let hint = |s| label(s, TextRole::Label, Tone::Muted);
-        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(Local::Instructions))];
-        let share = check(self.ideas_in_context, "Use ideas as agent context", |on| Msg::Local(Local::ShareIdeas(on)));
+        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(Edit::Instructions))];
+        let share = check(self.ideas_in_context, "Use ideas as agent context", |on| Message::Edit(Edit::ShareIdeas(on)));
         let unreadable = self.overview.as_ref().and_then(|o| o.ideas.as_ref().err()).map(|error| label(error.as_str(), TextRole::Caption, Tone::Danger));
         let changed = self.ideas_changed.then(|| {
-            let reload = action("Reload", ButtonKind::Secondary, Some(Msg::Local(Local::ReloadIdeas)));
+            let reload = action("Reload", ButtonKind::Secondary, Some(Message::ReloadIdeas));
             row![label("Changed outside Loa — reload before saving", TextRole::Caption, Tone::Danger), Space::new().width(Fill), reload].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
         });
         let reloading = self.ideas_reloading.then(|| label("Reloading the notes…", TextRole::Caption, Tone::Muted));
-        let notes = editor(&self.ideas, "Features to try, open questions, plans…", self.ideas_editable().then_some(Local::Ideas as fn(_) -> _));
+        let notes = editor(&self.ideas, "Features to try, open questions, plans…", self.ideas_editable().then_some(Edit::Ideas as fn(_) -> _));
         let ideas = column![hint("Your own notes and ideas for this project. Chats see them only while shared."), unreadable, changed, reloading, notes, share];
         let pin_label = |p: &PinnedFile| p.note.as_ref().map_or_else(|| p.path.clone(), |n| format!("{}  ·  {n}", p.path));
-        let pins = list_editor(&self.pinned, pin_label, |i| Msg::Local(Local::RemovePin(i)), None, &self.new_pin_path, |p| Msg::Local(Local::PinPath(p)), Msg::Local(Local::AddPin));
-        let note = field("Why it matters (optional)", &self.new_pin_note, |n| Msg::Local(Local::PinNote(n))).on_submit(Msg::Local(Local::AddPin));
+        let pins = list_editor(&self.pinned, pin_label, |i| Message::Edit(Edit::RemovePin(i)), None, &self.new_pin.0, |p| Message::Edit(Edit::PinPath(p)), Message::Edit(Edit::AddPin));
+        let note = field("Why it matters (optional)", &self.new_pin.1, |n| Message::Edit(Edit::PinNote(n))).on_submit(Message::Edit(Edit::AddPin));
         let empty = self.pinned.is_empty().then(|| hint("No pinned files. Type the path of a file every chat should know about."));
-        let digest = column![hint("Model or role that writes session digests. Empty uses omp's smol role."), field("@smol", &self.digest_model, |m| Msg::Local(Local::DigestModel(m))).width(width(LayoutRole::LabelColumn) * 2.0)];
+        let digest = column![hint("Model or role that writes session digests. Empty uses omp's smol role."), field("@smol", &self.digest_model, |m| Message::Edit(Edit::DigestModel(m))).width(width(LayoutRole::LabelColumn) * 2.0)];
         let dirty = self.is_dirty();
         let status = match &self.error {
             Some(error) => Some(label(error.as_str(), TextRole::Caption, Tone::Danger)),
             None => (!dirty && !self.saving).then(|| label("All changes saved", TextRole::Caption, Tone::Muted)),
         };
-        let revert = dirty.then(|| action("Revert", ButtonKind::Ghost, (!self.saving).then_some(Msg::Local(Local::Revert))));
-        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving && !self.ideas_reloading).then_some(Msg::Local(Local::Save)));
+        let revert = dirty.then(|| action("Revert", ButtonKind::Ghost, (!self.saving).then_some(Message::Edit(Edit::Revert))));
+        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving && !self.ideas_reloading).then_some(Message::Save));
         let actions = row![status, Space::new().width(Fill), revert, save].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
         column![section("Shared instructions", instructions.spacing(gap)), section("Ideas", ideas.spacing(gap)), section("Pinned files", column![empty, pins, note].spacing(gap)), section("Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
@@ -302,10 +311,10 @@ impl State {
 }
 
 /// A multi-line editor of `content`, a few paragraphs high; disabled without `on_action`.
-fn editor<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: Option<fn(text_editor::Action) -> Local>) -> Element<'a, Message> {
+fn editor<'a>(content: &'a text_editor::Content, placeholder: &'a str, on_action: Option<fn(text_editor::Action) -> Edit>) -> Element<'a, Message> {
     let editor = text_editor(content).placeholder(placeholder);
     let editor = match on_action {
-        Some(on_action) => editor.on_action(move |a| Msg::Local(on_action(a))),
+        Some(on_action) => editor.on_action(move |a| Message::Edit(on_action(a))),
         None => editor,
     };
     editor.size(text_size(TextRole::Body)).padding(sp(SpaceRole::S)).height(sp(SpaceRole::Xl) * 6.0).style(style::editor).into()
@@ -321,8 +330,7 @@ fn sessions_view(sessions: &[SessionRow], now: i64) -> Element<'_, Message> {
     section("Sessions", column![hint, rows].spacing(sp(SpaceRole::S)))
 }
 
-/// A session: its title, a meta line ending in the digest state, the digest, and the context
-/// toggle. The whole row opens the session; the toggle takes its own clicks.
+/// A session: title, meta line ending in the digest state, the digest and the context toggle; the row opens it.
 fn session_row(s: &SessionRow, now: i64) -> Element<'_, Message> {
     let title = s.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Untitled session");
     let turns = if s.turns == 1 { "1 turn".to_owned() } else { format!("{} turns", s.turns) };
@@ -338,311 +346,65 @@ fn session_row(s: &SessionRow, now: i64) -> Element<'_, Message> {
     let digest = s.digest.iter().flat_map(|d| std::iter::once(label(d.summary.as_str(), TextRole::Label, Tone::Muted)).chain(d.decisions.iter().take(SHOWN_DECISIONS).map(|x| label(format!("• {x}"), TextRole::Caption, Tone::Muted))));
     let body = column![label(title, TextRole::Body, Tone::Normal), meta].extend(digest.map(Into::into)).spacing(sp(SpaceRole::Xs)).width(Fill);
     let session = s.id.clone();
-    let include = check(!s.excluded, "In context", move |included| Msg::Local(Local::SetIncluded { session: session.clone(), included }));
-    button(row![body, include].spacing(sp(SpaceRole::M)).align_y(Alignment::Center)).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).style(style::button(ButtonKind::Row { selected: false })).on_press(Msg::Emit(Intent::OpenSession(s.id.clone()))).into()
+    let include = check(!s.excluded, "In context", move |included| Message::SetIncluded { session: session.clone(), included });
+    button(row![body, include].spacing(sp(SpaceRole::M)).align_y(Alignment::Center)).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).style(style::button(ButtonKind::Row { selected: false })).on_press(Message::OpenSession(s.id.clone())).into()
 }
 
-impl Screen for State {
-    type Local = Local;
-    type Event = Intent;
-
-    fn reduce(&mut self, m: Local) -> Option<Intent> {
-        match m {
-            Local::Instructions(action) => self.instructions.perform(action),
-            Local::DigestModel(model) => self.digest_model = model,
-            Local::PinPath(path) => self.new_pin_path = path,
-            Local::PinNote(note) => self.new_pin_note = note,
-            Local::AddPin => {
-                let (path, note) = (self.new_pin_path.trim(), self.new_pin_note.trim());
-                if !path.is_empty() && !self.pinned.iter().any(|p| p.path == path) {
-                    self.pinned.push(PinnedFile { path: path.to_owned(), note: (!note.is_empty()).then(|| note.to_owned()) });
-                    (self.new_pin_path, self.new_pin_note) = Default::default();
-                }
-            }
-            Local::RemovePin(i) => {
-                if i < self.pinned.len() {
-                    self.pinned.remove(i);
-                }
-            }
-            Local::Ideas(action) if self.ideas_editable() => self.ideas.perform(action),
-            Local::Ideas(_) => {}
-            Local::ShareIdeas(on) => self.ideas_in_context = on,
-            Local::ReloadIdeas if !self.ideas_reloading => {
-                (self.ideas_changed, self.ideas_reloading) = (false, true);
-                return Some(Intent::ReloadIdeas);
-            }
-            Local::ReloadIdeas => {}
-            Local::Save if self.is_dirty() && !self.saving && !self.ideas_reloading => {
-                (self.saving, self.error) = (true, None);
-                return Some(Intent::SaveSettings { project: self.project.clone(), settings: self.draft(), ideas: self.ideas_edit() });
-            }
-            Local::Save => {}
-            Local::Revert => {
-                self.reset();
-                self.error = None;
-            }
-            Local::SetIncluded { session, included } => {
-                let row = self.overview.as_mut()?.sessions.iter_mut().find(|s| s.id == session && s.excluded == included)?;
-                row.excluded = !included;
-                return Some(Intent::SetExcluded { session, excluded: !included });
-            }
-            Local::Delete => self.confirm_delete = true,
-            Local::CancelDelete => self.confirm_delete = false,
-            Local::ConfirmDelete => {
-                self.confirm_delete = false;
-                return Some(Intent::Delete { project: self.project.clone() });
-            }
-            Local::DeleteOmpHistory(id) => self.confirm_delete_history = Some(id),
-            Local::CancelDeleteOmpHistory => self.confirm_delete_history = None,
-            Local::ConfirmDeleteOmpHistory => {
-                let id = self.confirm_delete_history.take()?;
-                return (!self.omp_history_busy && self.lists_omp_history(&id)).then_some(Intent::DeleteOmpHistory(id));
-            }
-        }
-        None
-    }
-
-    /// Sessions open while listed; a new chat starts in this project and its folder; the folder dialog starts at it.
-    fn guard(&self, e: &Intent) -> bool {
-        let o = self.overview.as_ref();
-        match e {
-            Intent::OpenOmpHistory(id) => !self.omp_history_busy && self.lists_omp_history(id),
-            Intent::OpenSession(id) => o.is_some_and(|o| o.sessions.iter().any(|s| &s.id == id)),
-            Intent::NewChat { project, cwd } | Intent::ChangeFolder { project, current: cwd } => *project == self.project && *cwd == o.and_then(|o| o.cwd.clone()),
-            Intent::SaveSettings { .. } | Intent::ReloadIdeas | Intent::SetExcluded { .. } | Intent::Delete { .. } | Intent::DeleteOmpHistory(_) => false,
-        }
-    }
+/// An edit of the New project form.
+#[derive(Clone, Debug)]
+pub enum FormEdit {
+    Name(String),
+    Folder(String),
+    Instructions(text_editor::Action),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::view::settings::projects::Digest;
-    use crate::kit::testkit::click_label;
+/// The New project form: a name, the project's folder and optional shared instructions.
+#[derive(Debug)]
+pub struct NewProject {
+    name: String,
+    pub folder: String,
+    instructions: text_editor::Content,
+    creating: bool,
+    pub error: Option<String>,
+}
 
-    fn overview() -> ProjectOverview {
-        let row = |id: &str, title: Option<&str>, turns, excluded, digest_state, digest: Option<&str>, model: Option<&str>| SessionRow {
-            id: id.into(), title: title.map(Into::into), harness: Some("omp".into()), last_active: 0, turns, excluded, digest_state,
-            digest: digest.map(|d| Digest { summary: d.into(), ..Default::default() }), digest_model: model.map(Into::into),
-        };
-        let sessions = vec![row("a", Some("Set up iroh"), 3, false, DigestState::Fresh, Some("Picked port 31415."), Some("smol")), row("b", None, 1, true, DigestState::Missing, None, None)];
-        ProjectOverview { cwd: Some("/home/u/loa".into()), settings: ProjectSettings { instructions: "Use rustls.".into(), ..Default::default() }, ideas: Ok(String::new()), sessions }
-    }
+impl NewProject {
+    pub fn new(folder: String) -> Self { Self { name: String::new(), folder, instructions: text_editor::Content::new(), creating: false, error: None } }
 
-    /// A simulator window tall enough for the whole page.
-    fn page(view: Element<'_, Message>) -> iced_test::Simulator<'_, Message> {
-        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 3000.0), view)
-    }
-
-    fn loaded() -> State {
-        let mut s = State::new("loa");
-        s.set_overview(overview(), 3 * 3_600_000);
-        s
-    }
-
-    #[test]
-    fn terminal_history_rows_open_only_while_visible_and_not_importing() {
-        use crate::view::settings::projects::OmpHistoryRow;
-
-        let mut s = loaded();
-        assert_eq!(s.omp_history(), None);
-        let history = OmpHistory::Ready(vec![
-            OmpHistoryRow { id: "native-new".into(), title: "Recent terminal conversation".into(), modified: 2_000 },
-            OmpHistoryRow { id: "native-old".into(), title: "Older terminal conversation".into(), modified: 1_000 },
-        ]);
-        s.set_omp_history(Some(history.clone()));
-        assert_eq!(s.omp_history(), Some(&history));
-        let messages = click_label(s.view(), "Recent terminal conversation");
-        let events: Vec<_> = messages.into_iter().filter_map(|m| s.update(m)).collect();
-        assert_eq!(events, [Intent::OpenOmpHistory("native-new".into())]);
-        let messages = click_label(s.view(), "Older terminal conversation");
-        let events: Vec<_> = messages.into_iter().filter_map(|m| s.update(m)).collect();
-        assert_eq!(events, [Intent::OpenOmpHistory("native-old".into())]);
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("missing".into()))), None);
-        s.set_omp_history_busy(true);
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("native-new".into()))), None);
-        s.set_omp_history_busy(false);
-        s.set_omp_history(Some(OmpHistory::Loading));
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("native-new".into()))), None);
-        s.set_omp_history(Some(OmpHistory::Failed("Could not read history".into())));
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("native-new".into()))), None);
-        s.set_omp_history(Some(OmpHistory::Ready(Vec::new())));
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("native-new".into()))), None);
-        s.set_omp_history(None);
-        assert_eq!(s.update(Msg::Emit(Intent::OpenOmpHistory("native-new".into()))), None);
-    }
-
-    #[test]
-    fn edits_and_toggles_reduce_to_events() {
-        use Local::*;
-        let pin = PinnedFile { path: "docs/ARCH.md".into(), note: Some("the contract".into()) };
-        let save = Intent::SaveSettings { project: "loa".into(), settings: ProjectSettings { instructions: "Use rustls.".into(), pinned: vec![pin], digest_model: Some("anthropic/claude-haiku".into()), ..Default::default() }, ideas: None };
-        let excluded = |session: &str, excluded| Intent::SetExcluded { session: session.into(), excluded };
-        let toggle = |session: &str, included| Msg::Local(SetIncluded { session: session.into(), included });
-        // (messages, events, state afterwards)
-        type Case = (Vec<Message>, Vec<Intent>, fn(&State) -> bool);
-        let cases: Vec<Case> = vec![
-            (vec![Msg::Local(Save)], vec![], |s| !s.is_dirty()),
-            ([PinPath(" docs/ARCH.md ".into()), PinNote("the contract".into()), AddPin, PinPath("docs/ARCH.md".into()), AddPin, DigestModel("anthropic/claude-haiku".into()), Save, Save].map(Msg::Local).into(), vec![save], |s| s.saving && s.is_dirty()),
-            ([PinPath("src/main.rs".into()), AddPin, RemovePin(5), ShareIdeas(true), Revert].map(Msg::Local).into(), vec![], |s| s.draft().pinned.is_empty() && !s.ideas_in_context && !s.is_dirty()),
-            (vec![toggle("a", false), toggle("a", false), toggle("b", true), toggle("zz", true)], vec![excluded("a", true), excluded("b", false)], |s| s.overview.as_ref().unwrap().sessions.iter().all(|r| r.excluded == (r.id == "a"))),
-            (vec![Msg::Emit(Intent::OpenSession("a".into())), Msg::Emit(Intent::OpenSession("zz".into())), Msg::Emit(Intent::NewChat { project: "other".into(), cwd: None })], vec![Intent::OpenSession("a".into())], |_| true),
-        ];
-        for (i, (messages, want, check)) in cases.into_iter().enumerate() {
-            let mut s = loaded();
-            let events: Vec<Intent> = messages.into_iter().filter_map(|m| s.update(m)).collect();
-            assert_eq!(events, want, "case {i}");
-            assert!(check(&s), "case {i}");
+    pub fn edit(&mut self, edit: FormEdit) {
+        match edit {
+            FormEdit::Name(name) => self.name = name,
+            FormEdit::Folder(folder) => (self.folder, self.error) = (folder, None),
+            FormEdit::Instructions(action) => self.instructions.perform(action),
         }
     }
 
-    #[test]
-    fn ideas_keep_their_line_endings_and_are_sent_only_when_edited() {
-        use text_editor::{Action, Edit, Motion};
-        let notes = "# Ideas\r\n\r\n- try iroh relays\r\n";
-        let mut s = State::new("loa");
-        s.set_overview(ProjectOverview { ideas: Ok(notes.into()), ..overview() }, 0);
-        assert!(!s.is_dirty(), "notes written on Windows load unchanged");
+    pub fn failed(&mut self, error: String) { (self.creating, self.error) = (false, Some(error)) }
 
-        let events: Vec<Intent> = click_label(s.view(), "Use ideas as agent context").into_iter().filter_map(|m| s.update(m)).collect();
-        assert!(events.is_empty() && s.is_dirty());
-        let Some(Intent::SaveSettings { settings, ideas: None, .. }) = s.update(Msg::Local(Local::Save)) else { panic!("sharing alone leaves the notes file alone") };
-        assert!(settings.ideas_in_context);
-        s.saved(Ok((settings, None)));
-        assert!(!s.is_dirty());
+    fn can_create(&self) -> bool { !self.creating && !self.name.trim().is_empty() && !self.folder.trim().is_empty() }
 
-        for action in [Action::Move(Motion::DocumentEnd), Action::Edit(Edit::Paste(std::sync::Arc::new("- add a sidebar".into())))] {
-            s.update(Msg::Local(Local::Ideas(action)));
-        }
-        let edited = format!("{notes}- add a sidebar");
-        let Some(Intent::SaveSettings { settings, ideas: Some(ideas), .. }) = s.update(Msg::Local(Local::Save)) else { panic!("an edit is sent") };
-        assert_eq!(ideas, edited, "as typed, line endings kept");
-        s.saved(Ok((settings, Some(ideas))));
-        assert!(!s.is_dirty());
-        assert_eq!(s.overview().map(|o| o.ideas.as_deref()), Some(Ok(edited.as_str())));
+    /// Starts creating: the name and settings; `None` while incomplete or already creating.
+    pub fn create(&mut self) -> Option<(String, ProjectSettings)> {
+        if !self.can_create() { return None; }
+        (self.creating, self.error) = (true, None);
+        let settings = ProjectSettings { instructions: self.instructions.text().trim_end().to_owned(), folder: Some(PathBuf::from(self.folder.trim())), ..ProjectSettings::default() };
+        Some((self.name.trim().to_owned(), settings))
     }
 
-    #[test]
-    fn notes_changed_outside_keep_their_edit_until_reloaded() {
-        let mut s = loaded();
-        s.update(Msg::Local(Local::Ideas(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("typed in Loa".into()))))));
-        s.set_overview(ProjectOverview { ideas: Ok("edited outside".into()), ..overview() }, 0);
-        assert_eq!(s.ideas.text(), "typed in Loa", "a refresh keeps the edit");
-        let Some(Intent::SaveSettings { settings, ideas: Some(_), .. }) = s.update(Msg::Local(Local::Save)) else { panic!("the edit is sent") };
-        s.ideas_changed_outside(settings);
-        assert!(!s.saving && s.ideas_edited() && s.ideas.text() == "typed in Loa", "the edit stays");
-        assert_eq!(s.draft(), s.overview().unwrap().settings, "the other settings were stored");
-
-        let events: Vec<Intent> = click_label(s.view(), "Reload").into_iter().filter_map(|m| s.update(m)).collect();
-        assert_eq!(events, [Intent::ReloadIdeas]);
-        assert!(!s.ideas_changed && s.ideas_reloading);
-        let typed = Local::Ideas(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("typed while reloading ".into()))));
-        s.update(Msg::Local(typed.clone()));
-        assert_eq!(s.ideas.text(), "typed in Loa", "no edit is taken while the reload is pending, so none is lost to it");
-        let mut ui = page(s.view());
-        ui.click("Save").expect("Save is on the page");
-        assert_eq!(ui.into_messages().count(), 0, "Save waits for the reload");
-        assert_eq!(s.update(Msg::Local(Local::Save)), None);
-        assert_eq!(s.update(Msg::Local(Local::ReloadIdeas)), None, "one reload at a time");
-
-        s.set_overview(ProjectOverview { ideas: Ok("edited outside".into()), ..overview() }, 0);
-        s.revert_ideas();
-        assert_eq!(s.ideas.text(), "edited outside");
-        assert!(!s.is_dirty() && !s.ideas_reloading);
-        s.update(Msg::Local(typed));
-        assert_eq!(s.ideas.text(), "typed while reloading edited outside", "edits are taken again once reloaded");
-    }
-
-    #[test]
-    fn unreadable_notes_disable_only_the_notes() {
-        let mut s = State::new("loa");
-        s.set_overview(ProjectOverview { ideas: Err("loa.ideas.md: invalid utf-8 sequence".into()), ..overview() }, 0);
-        assert!(page(s.view()).find("loa.ideas.md: invalid utf-8 sequence").is_ok(), "the Ideas section says why");
-        s.update(Msg::Local(Local::Ideas(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("typed anyway".into()))))));
-        assert!(!s.is_dirty(), "the notes aren't edited over a file that can't be read");
-        s.update(Msg::Local(Local::ShareIdeas(true)));
-        let Some(Intent::SaveSettings { settings, ideas: None, .. }) = s.update(Msg::Local(Local::Save)) else { panic!("the rest saves") };
-        assert!(settings.ideas_in_context);
-    }
-
-    #[test]
-    fn refreshes_keep_unsaved_edits_and_saves_settle_them() {
-        let mut s = loaded();
-        s.update(Msg::Local(Local::PinPath("src/net.rs".into())));
-        s.update(Msg::Local(Local::AddPin));
-        s.set_overview(ProjectOverview { ideas: Ok("edited outside".into()), ..overview() }, 0);
-        assert_eq!(s.draft().pinned.len(), 1);
-        let Some(Intent::SaveSettings { settings, ideas: None, .. }) = s.update(Msg::Local(Local::Save)) else { panic!("save, leaving the notes edited outside alone") };
-        s.saved(Ok((settings, None)));
-        assert!(!s.is_dirty() && !s.saving);
-    }
-
-    #[test]
-    fn rows_open_sessions_and_new_chat_starts_in_the_project() {
-        let mut s = loaded();
-        let rows: Vec<Message> = {
-            let mut ui = page(s.view());
-            ui.click("omp  ·  3 turns  ·  3h ago").expect("the row is on the page, below the settings");
-            ui.into_messages().collect()
-        };
-        let mut events: Vec<Intent> = rows.into_iter().filter_map(|m| s.update(m)).collect();
-        events.extend(click_label(s.view(), "New chat").into_iter().filter_map(|m| s.update(m)));
-        assert_eq!(events, [Intent::OpenSession("a".into()), Intent::NewChat { project: "loa".into(), cwd: Some("/home/u/loa".into()) }]);
-    }
-
-    #[test]
-    fn the_folder_changes_from_the_header_and_deleting_asks_first() {
-        let mut s = loaded();
-        let mut events: Vec<Intent> = click_label(s.view(), "Change folder…").into_iter().filter_map(|m| s.update(m)).collect();
-        events.extend(s.update(Msg::Local(Local::Delete)));
-        assert!(s.confirm_delete, "the first press asks");
-        events.extend(click_label(s.view(), "Cancel").into_iter().filter_map(|m| s.update(m)));
-        assert!(!s.confirm_delete);
-        s.ask_delete();
-        events.extend(click_label(s.view(), "Delete").into_iter().filter_map(|m| s.update(m)));
-        assert_eq!(events, [Intent::ChangeFolder { project: "loa".into(), current: Some("/home/u/loa".into()) }, Intent::Delete { project: "loa".into() }]);
-        let mut empty = State::new("ghost");
-        empty.set_overview(ProjectOverview { cwd: None, settings: ProjectSettings::default(), ideas: Ok(String::new()), sessions: Vec::new() }, 0);
-        assert!(!click_label(empty.view(), "Set folder…").is_empty(), "a project without a folder can get one");
-    }
-
-    #[test]
-    fn deleting_a_terminal_conversation_asks_first_and_never_opens_it() {
-        use crate::view::settings::projects::OmpHistoryRow;
-
-        let mut s = loaded();
-        s.set_omp_history(Some(OmpHistory::Ready(vec![
-            OmpHistoryRow { id: "native-new".into(), title: "Recent terminal conversation".into(), modified: 2_000 },
-            OmpHistoryRow { id: "native-old".into(), title: "Older terminal conversation".into(), modified: 1_000 },
-        ])));
-        let click = |s: &mut State, label: &str| -> Vec<Intent> { click_label(s.view(), label).into_iter().filter_map(|m| s.update(m)).collect() };
-        assert_eq!(click(&mut s, "Delete"), [], "the first press asks, and the row it sits in doesn't open");
-        assert_eq!(s.confirm_delete_history.as_deref(), Some("native-new"));
-        assert_eq!(click(&mut s, "Cancel"), []);
-        assert_eq!(s.confirm_delete_history, None);
-        click(&mut s, "Delete");
-        assert_eq!(click(&mut s, "Delete"), [Intent::DeleteOmpHistory("native-new".into())]);
-        assert_eq!(s.confirm_delete_history, None);
-        assert_eq!(s.update(Msg::Emit(Intent::DeleteOmpHistory("native-old".into()))), None, "only a confirmation deletes");
-
-        s.update(Msg::Local(Local::DeleteOmpHistory("native-old".into())));
-        s.set_omp_history_busy(true);
-        assert_eq!(s.update(Msg::Local(Local::ConfirmDeleteOmpHistory)), None, "not while another row is opened or deleted");
-        s.set_omp_history_busy(false);
-        s.update(Msg::Local(Local::DeleteOmpHistory("native-old".into())));
-        s.set_omp_history(Some(OmpHistory::Loading));
-        assert_eq!(s.update(Msg::Local(Local::ConfirmDeleteOmpHistory)), None, "not once the row is no longer listed");
-
-        let old = OmpHistoryRow { id: "native-old".into(), title: "Older terminal conversation".into(), modified: 1_000 };
-        s.set_omp_history(Some(OmpHistory::Ready(vec![old.clone()])));
-        s.update(Msg::Local(Local::DeleteOmpHistory("native-old".into())));
-        s.set_omp_history(Some(OmpHistory::Loading));
-        s.set_omp_history(Some(OmpHistory::Ready(vec![old])));
-        assert_eq!(s.confirm_delete_history.as_deref(), Some("native-old"), "a rescan that still lists the row keeps the question");
-        s.set_omp_history(Some(OmpHistory::Ready(Vec::new())));
-        assert_eq!(s.confirm_delete_history, None, "a rescan without the row drops it");
-        s.update(Msg::Local(Local::DeleteOmpHistory("native-old".into())));
-        s.set_omp_history(None);
-        assert_eq!(s.confirm_delete_history, None, "so does leaving the project");
+    pub fn view(&self) -> Element<'_, Message> {
+        let title = row![tinted(Icon::Folder, TextRole::Title, Tone::Normal), label("New project", TextRole::Title, Tone::Normal)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+        let create = self.can_create().then_some(Message::Create);
+        let hint = |s| label(s, TextRole::Label, Tone::Muted);
+        let name = field("Launch plan", &self.name, |n| Message::Form(FormEdit::Name(n))).id(NAME_ID).on_submit_maybe(create.clone());
+        let folder = row![field("/path/to/folder", &self.folder, |f| Message::Form(FormEdit::Folder(f))), action("Choose…", ButtonKind::Secondary, Some(Message::ChooseFormFolder))];
+        let folder = column![hint("New chats in this project start here. Its .omgui folder links to every folder the project's chats run in."), folder.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)];
+        let editor = text_editor(&self.instructions).placeholder("Conventions, constraints, where things live…").on_action(|a| Message::Form(FormEdit::Instructions(a)));
+        let editor = editor.size(text_size(TextRole::Body)).padding(sp(SpaceRole::S)).height(sp(SpaceRole::Xl) * 6.0).style(style::editor);
+        let instructions = column![hint("Optional. Given to every chat in this project, like a CLAUDE.md for the whole project."), editor];
+        let error = self.error.as_deref().map(|e| label(e, TextRole::Caption, Tone::Danger));
+        let actions = row![error, Space::new().width(Fill), action("Cancel", ButtonKind::Ghost, Some(Message::CancelForm)), action(if self.creating { "Creating…" } else { "Create project" }, ButtonKind::Primary, create)];
+        let gap = sp(SpaceRole::S);
+        let content = column![title, section("Name", name), section("Folder", folder.spacing(gap)), section("Shared instructions", instructions.spacing(gap)), actions.spacing(gap).align_y(Alignment::Center)];
+        scroll(container(content.spacing(sp(SpaceRole::L)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
     }
 }

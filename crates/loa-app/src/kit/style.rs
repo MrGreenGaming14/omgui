@@ -4,7 +4,6 @@
 use crate::kit::theme::{ColorRole as C, StyleKey, StyleState, TokenSet, for_theme};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, border};
-use loa_util::Semantic;
 
 /// Button looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,27 +63,6 @@ impl Tone {
 
     /// This tone's colour in `theme`.
     pub fn color(self, theme: &Theme) -> Color { for_theme(theme).color(self.role()) }
-}
-
-/// The tone of a domain status.
-pub fn semantic(s: Semantic) -> Tone {
-    match s {
-        Semantic::Ok => Tone::Ok,
-        Semantic::Warn => Tone::Warn,
-        Semantic::Error => Tone::Danger,
-        Semantic::Muted => Tone::Faint,
-        Semantic::Busy | Semantic::Accent => Tone::Accent,
-        Semantic::Neutral => Tone::Normal,
-    }
-}
-
-/// `weak` while hovered, `strong` while pressed, nothing otherwise.
-pub fn state_bg(status: w::button::Status, weak: Color, strong: Color) -> Option<Background> {
-    match status {
-        w::button::Status::Hovered => Some(weak.into()),
-        w::button::Status::Pressed => Some(strong.into()),
-        _ => None,
-    }
 }
 
 pub fn button(k: ButtonKind) -> impl Fn(&Theme, w::button::Status) -> w::button::Style {
@@ -197,3 +175,10 @@ pub fn scrollbar(thin: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollabl
 
 /// A 1px line between areas.
 pub fn rule(theme: &Theme) -> w::rule::Style { w::rule::Style { color: for_theme(theme).color(C::Line), ..w::rule::default(theme) } }
+
+/// Under the floating composer: clear at the top, fading into the ground.
+pub fn composer_fade(theme: &Theme) -> w::container::Style {
+    let g = for_theme(theme).color(C::Ground);
+    let fade = iced::gradient::Linear::new(iced::Degrees(180.0)).add_stop(0.0, g.scale_alpha(0.0)).add_stop(0.14, g.scale_alpha(0.97)).add_stop(1.0, g);
+    w::container::Style { background: Some(Background::Gradient(fade.into())), ..w::container::Style::default() }
+}

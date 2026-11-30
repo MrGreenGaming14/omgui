@@ -1,34 +1,38 @@
-//! Decision prompt cards: approval, question, plan review and form. [`Desk`] is the app-facing
-//! component over every open session; [`State`] holds the cards of one session. Both report
-//! what the app must do as [`crate::view::session::decisions`] intents.
+//! Decision cards of one session: approval, question, plan review and form.
 
 mod card;
 pub mod desk;
 pub mod form;
 mod model;
-mod settings;
+pub mod settings;
 pub mod unattended;
 
-pub use card::{CardKind, FieldInput, form_field_id, kind_for, text_field_id};
-pub use desk::{Desk, Tracker};
-pub use model::{ApprovalChoice, Choice, Decision, PlanChoice, answer_summary};
+pub use card::FieldInput;
+pub use desk::{Expired, Tracker};
 pub use unattended::Unattended;
 
 use card::{Card, CardCtx, Reply};
+use model::Decision;
 use iced::keyboard::{self, key};
-use iced::widget::{column, markdown, text_editor};
+use iced::widget::{markdown, text_editor};
 use iced::{Element, Subscription, Task, Theme};
 use loa_core::{Dom, NodeId};
-use crate::kit::theme::{SpaceRole as Sp, TextRole, TokenSet, for_theme, generation, sp, tokens};
-use crate::view::session::Answer;
-use crate::view::session::decisions::Intent;
+use crate::kit::theme::{TextRole, TokenSet, for_theme, generation, tokens};
+use loa_contracts::harness::Answer;
 use std::collections::BTreeMap;
+
+/// What the cards of one session ask the app to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Pass to the harness; the card stays locked until the DOM records it or the answer fails.
+    Answer { decision: NodeId, answer: Answer },
+    OpenLink(String),
+}
 
 /// `by` of an answer applied because an unattended timeout passed.
 pub const TIMEOUT_BY: &str = "timeout";
 
-/// How `by` reads on a card: the local node's key as `local_name`, other node keys (long
-/// alphanumeric ids) as their first 8 characters, anything else as is.
+/// How `by` reads on a card: the local node's key as `local_name`, other node keys (long alphanumeric ids) as their first 8 characters, anything else as is.
 pub fn node_name<'a>(by: &'a str, local: &str, local_name: Option<&'a str>) -> &'a str {
     match local_name.filter(|name| !name.is_empty() && by == local) {
         Some(name) => name,
@@ -44,8 +48,7 @@ pub struct Viewer {
     pub view_only: bool,
 }
 
-/// A keyboard shortcut for the focused card: digit `n` picks option `n - 1`, Enter confirms,
-/// Esc skips, denies or rejects.
+/// A keyboard shortcut for the focused card: digit `n` picks option `n - 1`, Enter confirms, Esc skips, denies or rejects.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Pick(usize),
@@ -188,8 +191,6 @@ impl State {
         (Task::none(), Some(Intent::Answer { decision: id, answer: Answer { values, reason, by: self.viewer.by.clone() } }))
     }
 
-    /// Every card in document order.
-    pub fn view(&self) -> Element<'_, Message> { column(self.cards.values().map(|c| c.view(&self.cx(c.decision.id)))).spacing(sp(Sp::M)).into() }
     /// The card of one decision, for the transcript to place inline.
     pub fn view_card(&self, decision: NodeId) -> Option<Element<'_, Message>> { Some(self.cards.get(&decision)?.view(&self.cx(decision))) }
 

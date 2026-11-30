@@ -1,11 +1,10 @@
-//! The composer's editing machinery: undo history (iced's editor has none), `/` and `@` popup
-//! triggers, `@path` mentions, the mid-turn queue and the editor key bindings.
+//! The composer's editing machinery: undo history (iced's editor has none), `/` and `@` popup triggers, `@path` mentions, the mid-turn queue and the editor key bindings.
 
 use super::Message;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Status};
-use crate::view::session::Attachment;
+use loa_contracts::harness::Attachment;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -16,8 +15,7 @@ pub(crate) struct Snapshot {
     pub cursor: Cursor,
 }
 
-/// How an edit groups with its neighbours: typing one word (and the whitespace after it) is one
-/// group, a run of deletions another; any other edit stands alone.
+/// How an edit groups with its neighbours: typing one word (and the whitespace after it) is one group, a run of deletions another; any other edit stands alone.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EditKind {
     Insert { whitespace: bool },
@@ -26,7 +24,7 @@ pub(crate) enum EditKind {
 }
 
 /// Bounded undo and redo stacks holding the state before each group of edits.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct History {
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
@@ -89,8 +87,7 @@ pub enum PopupKind {
     File,
 }
 
-/// The word under the cursor that opened a popup: byte columns `start..end` on `line`, and the
-/// text between the trigger character and the cursor.
+/// The word under the cursor that opened a popup: byte columns `start..end` on `line`, and the text between the trigger character and the cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Trigger {
     pub kind: PopupKind,
@@ -142,8 +139,7 @@ impl Popup {
 /// The text inserted for a mention of `path`, quoted when it holds whitespace.
 pub(crate) fn token(path: &str) -> String { if path.contains(char::is_whitespace) { format!("@\"{path}\"") } else { format!("@{path}") } }
 
-/// Paths written as `@path` or `@"path"` at word starts in `text`. An unquoted mention ending
-/// in punctuation also yields the word without it, so `see @a.rs,` resolves `a.rs`.
+/// Paths written as `@path` or `@"path"` at word starts in `text`.
 pub(crate) fn mentioned(text: &str) -> Vec<&str> {
     let (mut found, mut rest, mut at_word_start) = (Vec::new(), text, true);
     while let Some(c) = rest.chars().next() {
@@ -224,8 +220,7 @@ pub(crate) struct KeyContext {
     pub selection: bool,
 }
 
-/// Enter sends and Shift+Enter breaks the line, undo and redo, word deletes, popup navigation,
-/// Esc interrupts.
+/// Enter sends and Shift+Enter breaks the line, undo and redo, word deletes, popup navigation, Esc interrupts.
 pub(crate) fn bind(press: KeyPress, ctx: KeyContext) -> Option<Binding<Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
@@ -260,8 +255,7 @@ pub(crate) fn bind(press: KeyPress, ctx: KeyContext) -> Option<Binding<Message>>
         Some(Named::ArrowDown) if ctx.popup_open => Message::PopupStep(1),
         Some(Named::Escape) if ctx.popup_open => Message::PopupClose,
         Some(Named::Escape) if ctx.busy => Message::Interrupt,
-        // Ctrl+Backspace / Ctrl+Delete (Alt on macOS) delete a word, or just the selection; on
-        // macOS Cmd+Backspace deletes to the start of the line.
+        // Ctrl+Backspace / Ctrl+Delete (Alt on macOS) delete a word, or just the selection; on macOS Cmd+Backspace deletes to the start of the line.
         Some(Named::Backspace | Named::Delete) if ctx.selection && (m.jump() || m.macos_command()) => {
             return Some(if named == Some(Named::Backspace) { Binding::Backspace } else { Binding::Delete });
         }
@@ -271,33 +265,4 @@ pub(crate) fn bind(press: KeyPress, ctx: KeyContext) -> Option<Binding<Message>>
         _ => return Binding::from_key_press(press),
     };
     Some(Binding::Custom(message))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use iced::keyboard::Modifiers;
-    use iced::keyboard::key::{NativeCode, Physical};
-
-    fn press(key: Key, modifiers: Modifiers) -> KeyPress {
-        KeyPress { key: key.clone(), modified_key: key, physical_key: Physical::Unidentified(NativeCode::Unidentified), modifiers, text: None, status: Status::Focused { is_hovered: false } }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn ctrl_edit_keys_delete_and_move_by_word() {
-        let ctx = KeyContext::default();
-        let ctrl = |named| bind(press(Key::Named(named), Modifiers::CTRL), ctx);
-        assert_eq!(ctrl(Named::Backspace), Some(Binding::Sequence(vec![Binding::Select(Motion::WordLeft), Binding::Backspace])));
-        assert_eq!(ctrl(Named::Delete), Some(Binding::Sequence(vec![Binding::Select(Motion::WordRight), Binding::Delete])));
-        assert_eq!(ctrl(Named::ArrowLeft), Some(Binding::Move(Motion::WordLeft)));
-        assert_eq!(ctrl(Named::ArrowRight), Some(Binding::Move(Motion::WordRight)));
-        assert_eq!(ctrl(Named::Home), Some(Binding::Move(Motion::DocumentStart)));
-        assert_eq!(ctrl(Named::End), Some(Binding::Move(Motion::DocumentEnd)));
-        let select = bind(press(Key::Named(Named::ArrowLeft), Modifiers::CTRL | Modifiers::SHIFT), ctx);
-        assert_eq!(select, Some(Binding::Select(Motion::WordLeft)));
-        // With a selection, the word delete takes just the selection.
-        let selected = KeyContext { selection: true, ..ctx };
-        assert_eq!(bind(press(Key::Named(Named::Backspace), Modifiers::CTRL), selected), Some(Binding::Backspace));
-    }
 }

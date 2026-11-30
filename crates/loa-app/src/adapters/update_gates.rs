@@ -1,17 +1,14 @@
-//! The omp-backed gate ports of the updater.
+//! The omp probes and the smol changelog reviewer the updater's gates run.
 
-use async_trait::async_trait;
-use loa_contracts::Summarizer;
 use loa_harness::kit::rpc::RpcError;
 use loa_harness::omp::OneShot;
 use loa_harness::omp::rpc::{CancellationResult, Command, RpcClient, SessionState, SpawnOptions};
-use loa_updater::gates::{
-    ChangelogReview, ChangelogSummarizer, ConfigSchema, ContractFailure, ContractRunner, FormatProbe, GatePorts, OmpGates, Probe,
-    REVIEW_PROMPT, RpcProbe, ToolCatalog, ToolSchema, parse_review,
-};
+use loa_updater::gates::{Adapters, Ask, ConfigSchema, ContractFailure, ToolSchema, USED_TOOLS};
+use loa_util::error::{Context, Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -21,38 +18,26 @@ const GOLDENS: &[(&str, &str)] = &[("basic", include_str!("update_gates/golden/b
 /// Flags that keep probes from loading project context, skills, rules, language servers or extensions.
 const QUIET: [&str; 6] = ["--no-context-files", "--no-rules", "--no-skills", "--no-title", "--no-lsp", "--no-extensions"];
 
-/// Plugs the omp probes and the smol reviewer into the updater.
-#[derive(Debug)]
-pub struct OmpPorts;
+/// Limit of one probe, process start included.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-impl GatePorts for OmpPorts {
-    fn probe(&self, gates: &OmpGates, timeout: Duration) -> Box<dyn Probe> {
-        Box::new(OmpProbe { tools: gates.used_tools.keys().cloned().collect(), timeout })
+/// The omp probes, and a reviewer asking omp's smol role with the executable under review.
+pub(crate) fn adapters() -> Adapters {
+    fn ask<T, F>(run: fn(OmpProbe, PathBuf) -> F) -> Ask<T>
+    where T: 'static, F: Future<Output = Result<T>> + Send + 'static {
+        Arc::new(move |exe| Box::pin(run(OmpProbe(PROBE_TIMEOUT), exe)))
     }
-
-    fn reviewer(&self, reviewer: &Path, model: &str, timeout: Duration) -> Box<dyn ChangelogSummarizer> {
-        Box::new(SmolReviewer(OneShot::new(reviewer, std::env::temp_dir()).with_timeout(timeout).with_model(model)))
-    }
-}
-
-/// Reviews changelogs through a one-shot model call and parses the reply strictly.
-pub struct SmolReviewer<S>(pub S);
-
-#[async_trait]
-impl<S: Summarizer> ChangelogSummarizer for SmolReviewer<S> {
-    async fn review(&self, changelog: &str) -> Result<ChangelogReview, String> {
-        parse_review(&self.0.summarize(REVIEW_PROMPT, changelog).await?)
+    Adapters {
+        tools: ask(|p, exe| async move { p.tools(&exe).await }),
+        session_version: ask(|p, exe| async move { p.session_version(&exe).await }),
+        config_keys: ask(|p, exe| async move { p.config_keys(&exe).await }),
+        protocol_versions: ask(|p, exe| async move { p.protocol_versions(&exe).await }),
+        contract: ask(|p, exe| async move { p.contract(&exe).await }),
+        reviewer: Arc::new(|exe: &Path| OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").summarize()),
     }
 }
 
-/// Reads tool schemas, session format, config keys, RPC versions and golden round trips from an omp.
-#[derive(Clone, Debug)]
-pub struct OmpProbe {
-    /// Tools loaded when listing schemas; tools a version lacks are left out of its list.
-    pub tools: Vec<String>,
-    /// Limit for one probe, process start included.
-    pub timeout: Duration,
-}
+struct OmpProbe(Duration);
 
 /// A process resumed on a golden session in its own directory, which must outlive it.
 struct Resumed {
@@ -62,50 +47,50 @@ struct Resumed {
 }
 
 impl OmpProbe {
-    async fn spawn(&self, executable: &Path, args: &[String], cwd: &Path) -> Result<RpcClient, RpcError> {
+    async fn spawn(&self, executable: &Path, args: &[String], cwd: &Path) -> std::result::Result<RpcClient, RpcError> {
         let mut opts = SpawnOptions::new(executable);
         opts.args = args.iter().map(Into::into).collect();
         opts.cwd = Some(cwd.to_owned());
-        opts.ready_timeout = self.timeout;
+        opts.ready_timeout = self.0;
         opts.negotiate = false;
         RpcClient::spawn(opts).await.map(|(rpc, _)| rpc)
     }
 
     /// Runs `work` within the probe's time limit.
-    async fn timed<T>(&self, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-        tokio::time::timeout(self.timeout, work).await.map_err(|_| format!("omp did not answer within {:?}", self.timeout))?
+    async fn timed<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::time::timeout(self.0, work).await.map_err(|_| Error::new(Errc::Timeout, format!("omp did not answer within {:?}", self.0)))?
     }
 
-    async fn resume(&self, executable: &Path, name: &str, jsonl: &str) -> Result<Resumed, String> {
+    async fn resume(&self, executable: &Path, name: &str, jsonl: &str) -> Result<Resumed> {
         let dir = workdir()?;
         let sessions = dir.path().join("sessions");
-        std::fs::create_dir_all(&sessions).map_err(|e| format!("creating {}: {e}", sessions.display()))?;
+        std::fs::create_dir_all(&sessions).with_context(|| format!("creating {}", sessions.display()))?;
         let file = sessions.join(format!("{name}.jsonl"));
-        std::fs::write(&file, with_cwd(jsonl, dir.path())?).map_err(|e| format!("writing {}: {e}", file.display()))?;
+        std::fs::write(&file, with_cwd(jsonl, dir.path())?).with_context(|| format!("writing {}", file.display()))?;
         let mut args: Vec<String> = QUIET.map(String::from).into();
         args.extend(["--session-dir".into(), path_arg(&sessions)?, "--resume".into(), path_arg(&file)?]);
-        let rpc = self.spawn(executable, &args, dir.path()).await.map_err(|e| e.to_string())?;
+        let rpc = self.spawn(executable, &args, dir.path()).await.map_err(rpc_error)?;
         Ok(Resumed { rpc, file, _dir: dir })
     }
 
     /// Forks the resumed session and returns the lines of the file the fork wrote.
-    async fn fork(resumed: &Resumed) -> Result<Vec<Value>, String> {
-        resumed.rpc.request::<CancellationResult>(Command::Fork { entry_id: None }).await.map_err(|e| format!("fork: {e}"))?;
-        let state = resumed.rpc.request::<SessionState>(Command::GetState).await.map_err(|e| format!("get_state: {e}"))?;
-        let file = state.session_file.ok_or("get_state after fork has no sessionFile")?;
+    async fn fork(resumed: &Resumed) -> Result<Vec<Value>> {
+        resumed.rpc.request::<CancellationResult>(Command::Fork { entry_id: None }).await.map_err(rpc_error).context("fork")?;
+        let state = resumed.rpc.request::<SessionState>(Command::GetState).await.map_err(rpc_error).context("get_state")?;
+        let file = state.session_file.ok_or_else(|| protocol("get_state after fork has no sessionFile"))?;
         if Path::new(&file) == resumed.file {
-            return Err("fork did not switch to a new session file".to_owned());
+            return fail(Errc::Protocol, "fork did not switch to a new session file");
         }
-        parse_lines(&std::fs::read_to_string(&file).map_err(|e| format!("reading forked {file}: {e}"))?)
+        parse_lines(&std::fs::read_to_string(&file).with_context(|| format!("reading forked {file}"))?)
     }
 
-    async fn round_trip(&self, executable: &Path, name: &str, jsonl: &str) -> Result<Vec<ContractFailure>, String> {
+    async fn round_trip(&self, executable: &Path, name: &str, jsonl: &str) -> Result<Vec<ContractFailure>> {
         let expected = entries(jsonl)?;
         let resumed = self.resume(executable, name, jsonl).await?;
-        let data = resumed.rpc.request::<Value>(Command::GetEntries).await.map_err(|e| format!("get_entries: {e}"))?;
+        let data = resumed.rpc.request::<Value>(Command::GetEntries).await.map_err(rpc_error).context("get_entries")?;
         let forked = Self::fork(&resumed).await;
         resumed.rpc.kill();
-        let read = data.get("entries").and_then(Value::as_array).ok_or("get_entries has no entries")?;
+        let read = data.get("entries").and_then(Value::as_array).ok_or_else(|| protocol("get_entries has no entries"))?;
         let leaf = data.get("leafId").and_then(Value::as_str);
         let forked: Vec<Value> = forked?.into_iter().filter(is_entry).collect();
 
@@ -128,36 +113,29 @@ impl OmpProbe {
         fail("fork round trip", diff_entries(&expected_fork, &forked));
         Ok(failures)
     }
-}
-
-#[async_trait]
-impl ToolCatalog for OmpProbe {
-    async fn tools(&self, executable: &Path) -> Result<Vec<ToolSchema>, String> {
+    async fn tools(&self, executable: &Path) -> Result<Vec<ToolSchema>> {
         let dir = workdir()?;
-        let mut wanted = self.tools.clone();
+        let mut wanted: Vec<_> = USED_TOOLS.iter().map(|(name, _)| *name).collect();
         // Each refusal names one tool the version lacks; drop it and retry.
         while !wanted.is_empty() {
             let args = ["--no-session".to_owned(), "--tools".to_owned(), wanted.join(",")];
             match self.spawn(executable, &args, dir.path()).await {
                 Ok(rpc) => {
-                    let state = self.timed(async { rpc.request::<Value>(Command::GetState).await.map_err(|e| e.to_string()) }).await;
+                    let state = self.timed(async { rpc.request::<Value>(Command::GetState).await.map_err(rpc_error) }).await;
                     rpc.kill();
                     return parse_dump_tools(&state?);
                 }
                 Err(RpcError::Exited { stderr, .. }) => match refused_tool(&stderr) {
-                    Some(tool) if wanted.contains(&tool) => wanted.retain(|t| *t != tool),
-                    _ => return Err(format!("omp refused to start: {stderr}")),
+                    Some(tool) if wanted.iter().any(|&name| name == tool) => wanted.retain(|t| *t != tool),
+                    _ => return fail(Errc::Rejected, format!("omp refused to start: {stderr}")),
                 },
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(rpc_error(e)),
             }
         }
         Ok(Vec::new())
     }
-}
 
-#[async_trait]
-impl FormatProbe for OmpProbe {
-    async fn session_version(&self, executable: &Path) -> Result<u32, String> {
+    async fn session_version(&self, executable: &Path) -> Result<u32> {
         let (name, jsonl) = GOLDENS[0];
         let forked = self
             .timed(async {
@@ -167,24 +145,21 @@ impl FormatProbe for OmpProbe {
                 forked
             })
             .await?;
-        let header = forked.into_iter().find(|l| l["type"] == "session").ok_or("forked session file has no session header")?;
-        let version = header["version"].as_u64().ok_or("session header has no version")?;
-        u32::try_from(version).map_err(|_| format!("session version {version} out of range"))
+        let header = forked.iter().find(|l| l["type"] == "session").ok_or_else(|| protocol("forked session file has no session header"))?;
+        let version = header["version"].as_u64().ok_or_else(|| protocol("session header has no version"))?;
+        u32::try_from(version).map_err(|_| protocol(format!("session version {version} out of range")))
     }
 
-    async fn config_keys(&self, executable: &Path) -> Result<ConfigSchema, String> {
+    async fn config_keys(&self, executable: &Path) -> Result<ConfigSchema> {
         let dir = workdir()?;
         let mut cmd = tokio::process::Command::new(loa_util::exec::resolve(executable));
         cmd.args(["config", "list", "--json"]).current_dir(dir.path());
-        let stdout = self.timed(loa_util::exec::run_checked(cmd)).await.map_err(|e| format!("config list: {e}"))?;
+        let stdout = self.timed(loa_util::exec::run_checked(cmd)).await.context("config list")?;
         parse_config_list(stdout.as_bytes())
     }
-}
 
-#[async_trait]
-impl RpcProbe for OmpProbe {
     /// Reads the `ready` frame of `--mode rpc --no-session`; nothing is sent, so no model is called.
-    async fn protocol_versions(&self, executable: &Path) -> Result<Vec<u32>, String> {
+    async fn protocol_versions(&self, executable: &Path) -> Result<Vec<u32>> {
         let dir = workdir()?;
         match self.spawn(executable, &["--no-session".to_owned()], dir.path()).await {
             Ok(rpc) => {
@@ -192,28 +167,39 @@ impl RpcProbe for OmpProbe {
                 Ok(rpc.ready().offered_versions())
             }
             Err(RpcError::Version { offered, .. }) => Ok(offered),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(rpc_error(e)),
         }
     }
-}
 
-#[async_trait]
-impl ContractRunner for OmpProbe {
-    async fn run(&self, executable: &Path) -> Result<Vec<ContractFailure>, String> {
+    /// The adapter contract tests: each golden session read back and forked by `executable`.
+    async fn contract(&self, executable: &Path) -> Result<Vec<ContractFailure>> {
         let runs = GOLDENS.iter().map(|(name, jsonl)| self.timed(self.round_trip(executable, name, jsonl)));
         let mut failures = Vec::new();
         for ((name, _), result) in GOLDENS.iter().zip(futures::future::join_all(runs).await) {
-            failures.extend(result.map_err(|e| format!("{name}: {e}"))?);
+            failures.extend(result.context(name)?);
         }
         Ok(failures)
     }
 }
 
+fn protocol(msg: impl Into<String>) -> Error { Error::new(Errc::Protocol, msg) }
+
+fn rpc_error(error: RpcError) -> Error {
+    let code = match error {
+        RpcError::NotFound(_) => Errc::NotFound,
+        RpcError::Io(_) => Errc::Io,
+        RpcError::StartTimeout(_) => Errc::Timeout,
+        RpcError::Command { .. } => Errc::Rejected,
+        _ => Errc::Protocol,
+    };
+    Error::new(code, error.to_string())
+}
+
 /// Tool schemas out of `get_state` data.
-fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>, String> {
-    let tools = state.get("dumpTools").and_then(Value::as_array).ok_or("get_state has no dumpTools")?;
+fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>> {
+    let tools = state.get("dumpTools").and_then(Value::as_array).ok_or_else(|| protocol("get_state has no dumpTools"))?;
     let schema = |tool: &Value| {
-        let name = tool.get("name").and_then(Value::as_str).ok_or("dumpTools entry without a name")?;
+        let name = tool.get("name").and_then(Value::as_str).ok_or_else(|| protocol("dumpTools entry without a name"))?;
         let input_schema = tool.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object"}));
         Ok(ToolSchema { name: name.to_owned(), input_schema })
     };
@@ -221,25 +207,24 @@ fn parse_dump_tools(state: &Value) -> Result<Vec<ToolSchema>, String> {
 }
 
 /// The tool omp names when refusing `--tools`.
-fn refused_tool(stderr: &str) -> Option<String> {
+fn refused_tool(stderr: &str) -> Option<&str> {
     const MARKERS: [&str; 2] = ["Unknown tool in --tools:", "Built-in tool unavailable in this session:"];
     stderr.lines().find_map(|line| {
         let rest = MARKERS.iter().find_map(|m| line.split_once(m).map(|(_, rest)| rest))?;
         let name = rest.trim().trim_end_matches('.').trim();
-        (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| name.to_owned())
+        (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
     })
 }
 
 /// Keys of `config list --json`; `record` keys are open.
-fn parse_config_list(stdout: &[u8]) -> Result<ConfigSchema, String> {
-    let map: Map<String, Value> = serde_json::from_slice(stdout).map_err(|e| format!("config list is not a JSON object: {e}"))?;
+fn parse_config_list(stdout: &[u8]) -> Result<ConfigSchema> {
+    let map: Map<String, Value> = serde_json::from_slice(stdout).context("config list is not a JSON object")?;
     let open = map.iter().filter(|(_, info)| info["type"] == "record").map(|(key, _)| key.clone()).collect();
     Ok(ConfigSchema { keys: map.into_iter().map(|(key, _)| key).collect(), open, renamed: BTreeMap::new() })
 }
 
-fn parse_lines(text: &str) -> Result<Vec<Value>, String> {
-    let line = |l: &str| serde_json::from_str(l).map_err(|e| format!("invalid session line: {e}"));
-    text.lines().filter(|l| !l.trim().is_empty()).map(line).collect()
+fn parse_lines(text: &str) -> Result<Vec<Value>> {
+    text.lines().filter(|l| !l.trim().is_empty()).map(|line| serde_json::from_str(line).context("invalid session line")).collect()
 }
 
 fn entry_id(entry: &Value) -> Option<&str> {
@@ -251,12 +236,12 @@ fn is_entry(line: &Value) -> bool {
     line.get("id").is_some() && !matches!(line["type"].as_str(), Some("session" | "title"))
 }
 
-fn entries(jsonl: &str) -> Result<Vec<Value>, String> {
+fn entries(jsonl: &str) -> Result<Vec<Value>> {
     Ok(parse_lines(jsonl)?.into_iter().filter(is_entry).collect())
 }
 
 /// The golden text with its header's `cwd` set to `dir`.
-fn with_cwd(jsonl: &str, dir: &Path) -> Result<String, String> {
+fn with_cwd(jsonl: &str, dir: &Path) -> Result<String> {
     let mut out = String::with_capacity(jsonl.len());
     for mut line in parse_lines(jsonl)? {
         if line["type"] == "session"
@@ -330,12 +315,12 @@ fn short(value: &Value) -> String {
     }
 }
 
-fn workdir() -> Result<TempDir, String> {
-    tempfile::Builder::new().prefix("loa-updater-probe-").tempdir().map_err(|e| format!("creating a probe directory: {e}"))
+fn workdir() -> Result<TempDir> {
+    tempfile::Builder::new().prefix("loa-updater-probe-").tempdir().context("creating a probe directory")
 }
 
-fn path_arg(path: &Path) -> Result<String, String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| format!("{} is not UTF-8", path.display()))
+fn path_arg(path: &Path) -> Result<String> {
+    path.to_str().map(str::to_owned).ok_or_else(|| Error::new(Errc::InvalidArgument, format!("{} is not UTF-8", path.display())))
 }
 
 #[cfg(test)]
@@ -350,14 +335,14 @@ mod tests {
         assert_eq!(refused_tool("Error: something else"), None);
         let list = br#"{"modelRoles":{"type":"record","value":{}},"memory.backend":{"type":"enum","value":"off"}}"#;
         let schema = parse_config_list(list).unwrap();
-        assert!(schema.accepts("modelRoles.smol") && schema.accepts("memory.backend") && !schema.accepts("memory.backend.x"));
+        assert_eq!((schema.keys.len(), schema.open.iter().map(String::as_str).collect::<Vec<_>>()), (2, vec!["modelRoles"]));
         assert!(parse_config_list(b"[]").is_err());
     }
 
     #[tokio::test]
     async fn ready_probe_reads_offered_versions_in_and_out_of_range() {
         let dir = tempfile::tempdir().unwrap();
-        let probe = OmpProbe { tools: Vec::new(), timeout: Duration::from_secs(20) };
+        let probe = OmpProbe(Duration::from_secs(20));
         for (i, versions) in ["[1,2]", "[3]"].into_iter().enumerate() {
             let (exe, seen) = (dir.path().join(format!("omp{i}")), dir.path().join(format!("args{i}")));
             let ready = format!(r#"{{"type":"ready","protocolVersion":1,"supportedProtocolVersions":{versions}}}"#);
@@ -378,36 +363,5 @@ mod tests {
         let changed = vec![json!({"id": "a", "type": "message", "message": {"content": [{"text": "bye"}]}}), json!({"id": "b", "type": "custom"})];
         assert_eq!(diff_entries(&expected, &changed), ["~ a.message.content[0].text: \"hi\" -> \"bye\"", "+ entry b (custom) unexpected"]);
         assert_eq!(diff_entries(&expected, &[]), ["- entry a (message) missing"]);
-    }
-
-    #[test]
-    fn goldens_parse_branch_and_take_the_cwd() {
-        for (name, jsonl) in GOLDENS {
-            let entries = entries(jsonl).unwrap();
-            let path = branch(&entries, entries.last().and_then(entry_id));
-            assert_eq!((path.last().map(|e| e["id"].clone()), &path[0]["parentId"]), (entries.last().map(|e| e["id"].clone()), &Value::Null), "{name}");
-        }
-        let branched = entries(GOLDENS[1].1).unwrap();
-        let ids: Vec<&str> = branch(&branched, Some("c0000010")).into_iter().filter_map(entry_id).collect();
-        assert!(!ids.contains(&"c0000003"), "off-branch entries are not on the path: {ids:?}");
-        let text = with_cwd(GOLDENS[0].1, Path::new("/tmp/x")).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(text.lines().next().unwrap()).unwrap()["cwd"], "/tmp/x");
-    }
-
-    struct Canned(&'static str);
-
-    #[async_trait]
-    impl Summarizer for Canned {
-        async fn summarize(&self, instructions: &str, input: &str) -> Result<String, String> {
-            assert!(instructions.ends_with("Changelog:\n\n") && input.contains("- fix"));
-            Ok(self.0.to_owned())
-        }
-    }
-
-    #[tokio::test]
-    async fn smol_reviewer_parses_the_reply_and_rejects_junk() {
-        let review = SmolReviewer(Canned(r#"{"breaking": ["edit: path renamed"], "removed": []}"#));
-        assert_eq!(review.review("## 2.0.0\n\n- fix").await.unwrap().breaking, ["edit: path renamed"]);
-        assert!(SmolReviewer(Canned("Sure! Nothing breaking here.")).review("- fix").await.is_err());
     }
 }

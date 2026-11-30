@@ -1,5 +1,4 @@
-//! Row rendering through a [`RowRenderer`] registry keyed by [`ItemKind`], and the summaries
-//! shown on collapsed rows ("Read 3 files 12s ›").
+//! Row rendering through a [`RowRenderer`] registry keyed by [`ItemKind`], and the summaries shown on collapsed rows ("Read 3 files 12s ›").
 
 use super::copy_button::copy_button;
 use super::items::{Item, ItemKind};
@@ -14,7 +13,7 @@ use crate::kit::icons;
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 
 /// Lines and bytes of a call input, result or job output shown when expanded.
 const MAX_LINES: usize = 40;
@@ -138,8 +137,7 @@ fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { text(cont
 fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { text(content).size(ts(T::Body)).style(text::danger).into() }
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
 
-/// A header that toggles the row: `parts` in a line, then a chevron. Expanded, `body` follows
-/// behind a thin guide.
+/// A header that toggles the row: `parts` in a line, then a chevron.
 fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let chevron = icons::muted(if body.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, ts(T::Caption));
     let line = row(parts).push(chevron).spacing(sp(Sp::S)).align_y(Vertical::Center);

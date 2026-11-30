@@ -8,7 +8,7 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
 use crate::kit::widgets::{icon_button, label, width_responsive};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 
 /// Height of the top bar, shared with the panel tab bar so their borders line up.
 pub const HEIGHT: f32 = 52.0;

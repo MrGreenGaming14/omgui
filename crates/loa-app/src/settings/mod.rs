@@ -1,17 +1,9 @@
-//! Settings-style screens the app composes: sign in, the model picker and model settings
-//! ([`models`]), a project ([`projects`]), peers and grants ([`peers`]), updates
-//! ([`updates`]) and omp agent definitions ([`agents`]). Each is a kit [`Screen`](crate::kit::widgets::Screen) over
-//! `Msg<Local, Intent>`, reading the view models of [`crate::view::settings`] and emitting its
-//! screen's `Intent`: the view emits intents the app acts on directly, guarded against the
-//! current state, and local messages go through the screen's reducer. Screens show data the app
-//! hands them and never load or store anything themselves.
+//! Settings-style screens: sign in, models, projects, peers, updates, workflows and agents, with shared form helpers.
 
-pub mod agents;
 pub mod models;
 pub mod peers;
 pub mod projects;
 pub mod updates;
-pub mod workflows;
 
 use iced::widget::{Space, button, checkbox, column, container, pick_list, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill};
@@ -48,9 +40,7 @@ where
     T: ToString + PartialEq + Clone + 'a,
     L: Borrow<[T]> + 'a,
     M: Clone + 'a,
-{
-    pick_list(options, selected, on).placeholder(placeholder).text_size(text_size(TextRole::Label)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::pick).into()
-}
+{ pick_list(options, selected, on).placeholder(placeholder).text_size(text_size(TextRole::Label)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::pick).into() }
 
 pub(crate) fn check<'a, M: Clone + 'a>(on: bool, s: impl text::IntoFragment<'a>, toggle: impl Fn(bool) -> M + 'a) -> Element<'a, M> {
     checkbox(on).label(s).size(text_size(TextRole::Body)).text_size(text_size(TextRole::Label)).style(style::check).on_toggle(toggle).into()

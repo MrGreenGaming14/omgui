@@ -1,11 +1,4 @@
 //! The transcript's column of rows, whose widget state follows each row.
-//!
-//! A `Column` pairs widget state with children by position. The transcript
-//! builds only a window of rows, so whenever the window slides every row's
-//! state lands on another row: paragraphs are shaped again and every sensor
-//! reports its size again. [`VirtualList`] pairs state by row key instead,
-//! and takes the room of the rows outside the window as top and bottom
-//! padding, so no spacer shifts the children either.
 
 use std::collections::HashMap;
 
@@ -14,8 +7,7 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, mouse, overlay, renderer};
 use iced::{Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector};
 
-/// Rows of the transcript's window, `top` and `bottom` pixels from the ends
-/// of the content. `keys[i]` identifies the row `children[i]` draws.
+/// Rows of the transcript's window, `top` and `bottom` pixels from the ends of the content.
 pub(crate) struct VirtualList<'a, M> {
     pub(crate) top: f32,
     pub(crate) bottom: f32,
@@ -46,18 +38,13 @@ impl<M> Widget<M, Theme, Renderer> for VirtualList<'_, M> {
         }
         let old_keys = std::mem::take(&mut tree.state.downcast_mut::<Keys>().0);
         let mut old: HashMap<u64, Tree> = old_keys.into_iter().zip(tree.children.drain(..)).collect();
-        tree.children = self
-            .keys
-            .iter()
-            .zip(&self.children)
-            .map(|(key, child)| match old.remove(key) {
+        tree.children = self.keys.iter().zip(&self.children).map(|(key, child)| match old.remove(key) {
                 Some(mut state) => {
                     state.diff(child);
                     state
                 }
                 None => Tree::new(child),
-            })
-            .collect();
+            }).collect();
         tree.state.downcast_mut::<Keys>().0.clone_from(&self.keys);
     }
 
@@ -113,13 +100,8 @@ impl<M> Widget<M, Theme, Renderer> for VirtualList<'_, M> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.children
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .map(|((child, state), layout)| child.as_widget().mouse_interaction(state, layout, cursor, viewport, renderer))
-            .max()
-            .unwrap_or_default()
+        self.children.iter().zip(&tree.children).zip(layout.children())
+            .map(|((child, state), layout)| child.as_widget().mouse_interaction(state, layout, cursor, viewport, renderer)).max().unwrap_or_default()
     }
 
     fn draw(
@@ -135,11 +117,7 @@ impl<M> Widget<M, Theme, Renderer> for VirtualList<'_, M> {
         if layout.bounds().intersection(viewport).is_none() {
             return;
         }
-        for ((child, state), layout) in self
-            .children
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
+        for ((child, state), layout) in self.children.iter().zip(&tree.children).zip(layout.children())
             .filter(|(_, layout)| layout.bounds().intersects(viewport))
         {
             child.as_widget().draw(state, renderer, theme, style, layout, cursor, viewport);

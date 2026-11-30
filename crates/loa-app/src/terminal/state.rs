@@ -1,9 +1,10 @@
-//! The terminal tab: sub tabs, each a terminal on a PTY its [`PtyBackend`] opened.
+//! The terminal tab: sub tabs, each a terminal on a PTY [`crate::terminal::open`] opened.
 
-use crate::terminal::{LocalPtyBackend, PtyBackend, RemotePtyBackend, emulator::Emulator};
+use crate::terminal::{ChannelRead, GridSize, PtyChannel, Reader, Writer, emulator::Emulator};
 use crate::terminal::{canvas::{CanvasEvent, Metrics, TerminalCanvas}, input::{KeyAction, encode_paste, key_action}, local::LocalShell, palette::TermPalette};
-use crate::view::terminal::port::{ChannelRead, ChannelReader, ChannelWriter, GridSize, PtyChannel, RemotePty, Result};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
+use loa_remote::RemoteService;
+use loa_util::error::Result;
 use alacritty_terminal::{event::Event as TermEvent, grid::Scroll, term::{ClipboardType, TermMode}};
 use bytes::Bytes;
 use iced::{task::Handle, widget::{button, canvas, center, column, container, row, rule, text}, Element, Fill, Task, clipboard};
@@ -127,22 +128,21 @@ impl Tab {
     }
 }
 
-pub struct State { tabs: Vec<Tab>, active: Option<TabId>, next_id: u64, metrics: Metrics, grid: GridSize, new_tab: LocalShell, backend: Arc<dyn PtyBackend> }
+pub struct State { tabs: Vec<Tab>, active: Option<TabId>, next_id: u64, metrics: Metrics, grid: GridSize, new_tab: LocalShell, remote: Option<Arc<RemoteService>> }
 impl State {
     /// An empty tab on local PTYs; `new_tab` is what the + button opens.
     pub fn new(metrics: Metrics, new_tab: LocalShell) -> Self {
-        Self { tabs: Vec::new(), active: None, next_id: 1, metrics, grid: GridSize::default(), new_tab, backend: Arc::new(LocalPtyBackend) }
+        Self { tabs: Vec::new(), active: None, next_id: 1, metrics, grid: GridSize::default(), new_tab, remote: None }
     }
-    /// Opens remote targets through `remote`, everything else as before.
-    pub fn with_remote(self, remote: Arc<dyn RemotePty>) -> Self { Self { backend: Arc::new(RemotePtyBackend { remote, fallback: self.backend.clone() }), ..self } }
+    /// Opens remote targets through `remote`'s SSH shells.
+    pub fn with_remote(self, remote: Arc<RemoteService>) -> Self { Self { remote: Some(remote), ..self } }
     pub fn set_new_tab(&mut self, shell: LocalShell) { self.new_tab = shell }
-    pub fn new_tab(&self) -> &LocalShell { &self.new_tab }
     /// Opens a terminal on `target` in a new sub tab and shows it.
     pub fn open(&mut self, target: Target) -> (TabId, Task<Message>) {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let (input, pending) = mpsc::unbounded_channel();
-        let open = self.backend.open(&target, self.grid);
+        let open = crate::terminal::open(target.clone(), self.grid, self.remote.clone());
         let tab = Tab { id, title: target.title(), target, status: Status::Connecting, emulator: Emulator::new(self.grid), cache: canvas::Cache::new(), drawn_with: StdCell::new(None), input, pending: Some(pending), _reader: None };
         self.tabs.push(tab);
         self.active = Some(id);
@@ -152,11 +152,7 @@ impl State {
         }))
     }
     pub fn tabs(&self) -> impl Iterator<Item = TabId> + '_ { self.tabs.iter().map(|t| t.id) }
-    pub fn active(&self) -> Option<TabId> { self.active }
     pub fn is_empty(&self) -> bool { self.tabs.is_empty() }
-    /// The program's title if it set one, else the directory or host.
-    pub fn title(&self, id: TabId) -> Option<&str> { self.tab(id).map(|t| t.title.as_str()) }
-    pub fn status(&self, id: TabId) -> Option<&Status> { self.tab(id).map(|t| &t.status) }
     pub fn target(&self, id: TabId) -> Option<&Target> { self.tab(id).map(|t| &t.target) }
     fn tab(&self, id: TabId) -> Option<&Tab> { self.tabs.iter().find(|t| t.id == id) }
     fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> { self.tabs.iter_mut().find(|t| t.id == id) }
@@ -221,16 +217,8 @@ impl State {
     }
 }
 
-impl crate::kit::widgets::PanelPane for State {
-    type Message = Message;
-    fn id(&self) -> &str { "terminal" }
-    fn title(&self) -> &str { "Terminal" }
-    fn icon(&self) -> Icon { Icon::Terminal }
-    fn view(&self) -> Element<'_, Message> { State::view(self) }
-}
-
 /// Reads until the program ends or the channel fails.
-fn read_stream(reader: Box<dyn ChannelReader>) -> impl futures::Stream<Item = Result<ChannelRead, String>> + Send {
+fn read_stream(reader: Reader) -> impl futures::Stream<Item = Result<ChannelRead, String>> + Send {
     futures::stream::unfold(Some(reader), |reader| async move {
         let mut reader = reader?;
         let read = reader.read().await.map_err(|e| e.to_string());
@@ -240,7 +228,7 @@ fn read_stream(reader: Box<dyn ChannelReader>) -> impl futures::Stream<Item = Re
 }
 
 /// Forwards input until the tab drops its sender, then hangs up.
-async fn write_loop(mut writer: Box<dyn ChannelWriter>, mut input: mpsc::UnboundedReceiver<Input>) -> Result<()> {
+async fn write_loop(mut writer: Writer, mut input: mpsc::UnboundedReceiver<Input>) -> Result<()> {
     while let Some(item) = input.recv().await {
         match item { Input::Bytes(b) => writer.write(b).await?, Input::Resize(s) => writer.resize(s).await? }
     }

@@ -1,12 +1,16 @@
-//! The feature areas.
+//! The feature areas, and [`Areas`]: every area's state, driven in this order.
 
-use std::any::Any;
-
-use iced::Task;
-use crate::view::session::composer;
+use iced::{Element, Subscription, Task};
+use loa_bus::SessionId;
+use loa_contracts::harness::{Prompt, SessionConfig};
+use loa_contracts::tools::ToolSpec;
+use std::path::Path;
 
 use crate::app::Message;
-use crate::area::{Area, AreaDyn, AreaMsg, Ctx, Typed};
+use crate::area::{Area, Ctx, PanelTab, Target, find_command, find_slash, slash_rows};
+use crate::runtime::session::SessionEvent;
+use crate::session::composer;
+use crate::shell::palette;
 
 pub mod agents;
 pub mod decisions;
@@ -21,76 +25,145 @@ pub mod tools;
 pub mod updater;
 pub mod workflows;
 
-/// Makes an area and its first task.
-type Boot = fn(&mut Ctx) -> (Box<dyn AreaDyn>, Task<Message>);
-
-fn boot<A: Area>(ctx: &mut Ctx) -> (Box<dyn AreaDyn>, Task<Message>) {
-    let (area, task) = A::new(ctx);
-    (Box::new(Typed(area)), task.map(Message::area))
+/// The area of type `Self` inside [`Areas`].
+pub trait Member: Area {
+    fn of(areas: &Areas) -> &Self;
+    fn of_mut(areas: &mut Areas) -> &mut Self;
 }
 
-/// Every area, in the order the app calls them.
-pub const AREAS: &[Boot] = &[
-    boot::<harness::State>,
-    boot::<sessions::State>,
-    boot::<decisions::State>,
-    boot::<tools::State>,
-    boot::<surfaces::State>,
-    boot::<models::State>,
-    boot::<projects::State>,
-    boot::<peers::State>,
-    boot::<updater::State>,
-    boot::<sandbox::State>,
-    boot::<agents::State>,
-    boot::<workflows::State>,
-];
+macro_rules! areas {
+    ($($field:ident: $variant:ident),+ $(,)?) => {
+        /// One area's message, behind [`Message::Area`].
+        #[derive(Clone, Debug)]
+        pub enum Msg { $($variant($field::Message)),+ }
 
-/// Every area's state, in [`AREAS`] order.
-pub struct Registry(Vec<Box<dyn AreaDyn>>);
+        $(
+            impl From<$field::Message> for Msg {
+                fn from(message: $field::Message) -> Self { Msg::$variant(message) }
+            }
 
-impl Registry {
-    pub fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
-        let (areas, tasks): (Vec<_>, Vec<_>) = AREAS.iter().map(|boot| boot(ctx)).unzip();
-        (Self(areas), Task::batch(tasks))
-    }
+            impl Member for $field::State {
+                fn of(areas: &Areas) -> &Self { &areas.$field }
+                fn of_mut(areas: &mut Areas) -> &mut Self { &mut areas.$field }
+            }
+        )+
 
-    pub fn iter(&self) -> impl Iterator<Item = &dyn AreaDyn> {
-        self.0.iter().map(Box::as_ref)
-    }
+        /// Every area's state.
+        pub struct Areas { $($field: $field::State),+ }
 
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Box<dyn AreaDyn>> {
-        self.0.iter_mut()
-    }
+        impl Areas {
+            pub fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
+                let mut tasks = Vec::new();
+                $(
+                    let ($field, task) = $field::State::new(ctx);
+                    tasks.push(task.map(Message::area));
+                )+
+                (Self { $($field),+ }, Task::batch(tasks))
+            }
 
-    /// The area with id `id`.
-    pub fn find(&mut self, id: &str) -> Option<&mut Box<dyn AreaDyn>> {
-        self.0.iter_mut().find(|area| area.id() == id)
-    }
+            pub fn update(&mut self, message: Msg, ctx: &mut Ctx) -> Task<Message> {
+                match message { $(Msg::$variant(message) => self.$field.update(message, ctx).map(Message::area)),+ }
+            }
 
-    /// The area `A`. Every area is in [`AREAS`], so it is always found.
-    pub fn get<A: Area>(&self) -> &A {
-        let area = self.0.iter().find(|area| area.id() == A::ID).expect("every area is registered");
-        &(area.as_ref() as &dyn Any).downcast_ref::<Typed<A>>().expect("the area registered under its own id").0
-    }
+            /// Every area's palette rows.
+            pub fn commands(&self, ctx: &Ctx) -> Vec<palette::Command> {
+                let mut rows = Vec::new();
+                $(rows.extend(<$field::State as Area>::COMMANDS.iter().flat_map(|spec| spec.palette(&self.$field, ctx)));)+
+                rows
+            }
 
-    pub fn get_mut<A: Area>(&mut self) -> &mut A {
-        let area = self.0.iter_mut().find(|area| area.id() == A::ID).expect("every area is registered");
-        &mut (area.as_mut() as &mut dyn Any).downcast_mut::<Typed<A>>().expect("the area registered under its own id").0
-    }
+            /// Runs command `id` of the area its prefix names; `None` when no area has it.
+            pub fn run(&mut self, id: &str, ctx: &mut Ctx) -> Option<Task<Message>> {
+                let area = id.split_once('.')?.0;
+                $(
+                    if area == <$field::State as Area>::ID {
+                        let (spec, arg) = find_command(<$field::State as Area>::COMMANDS, id)?;
+                        return Some((spec.run)(&mut self.$field, arg, ctx).map(Message::area));
+                    }
+                )+
+                None
+            }
 
-    /// Hands `message` to area `id`.
-    pub fn update(&mut self, id: &str, message: AreaMsg, ctx: &mut Ctx) -> Task<Message> {
-        match self.find(id) {
-            Some(area) => area.update(message, ctx),
-            None => {
-                ctx.notify(format!("No area {id} for {message:?}"));
-                Task::none()
+            /// Runs the `/` command `text` types; `None` when it is no area's.
+            pub fn slash(&mut self, text: &str, ctx: &mut Ctx) -> Option<Task<Message>> {
+                $(
+                    if let Some((spec, args)) = find_slash(<$field::State as Area>::COMMANDS, text) {
+                        return Some((spec.run)(&mut self.$field, args, ctx).map(Message::area));
+                    }
+                )+
+                None
+            }
+
+            pub fn slash_rows(&self) -> Vec<composer::Command> {
+                let mut rows = Vec::new();
+                $(rows.extend(slash_rows(<$field::State as Area>::COMMANDS));)+
+                rows
+            }
+
+            pub fn panel_tabs(&self) -> Vec<PanelTab> {
+                let mut tabs = Vec::new();
+                $(tabs.extend(self.$field.panel_tabs());)+
+                tabs
+            }
+
+            pub fn view_tab<'a>(&'a self, id: &str, ctx: &'a Ctx) -> Option<Element<'a, Message>> {
+                $(if let Some(view) = self.$field.view_tab(id, ctx) { return Some(view.map(Message::area)) })+
+                None
+            }
+
+            /// The screen of the area with id `area`.
+            pub fn view_screen<'a>(&'a self, area: &str, ctx: &'a Ctx) -> Option<Element<'a, Message>> {
+                $(if area == <$field::State as Area>::ID { return self.$field.view_screen(ctx).map(|view| view.map(Message::area)) })+
+                None
+            }
+
+            pub fn contribute(&self, config: &mut SessionConfig, target: &Target<'_>, ctx: &Ctx) {
+                $(self.$field.contribute(config, target, ctx);)+
+            }
+
+            pub fn host_tools(&self, config: &SessionConfig, target: &Target<'_>, ctx: &Ctx) -> Vec<ToolSpec> {
+                let mut tools = Vec::new();
+                $(tools.extend(self.$field.host_tools(config, target, ctx));)+
+                tools
+            }
+
+            pub fn before_send(&mut self, session: &SessionId, prompt: &mut Prompt, ctx: &mut Ctx) {
+                $(self.$field.before_send(session, prompt, ctx);)+
+            }
+
+            pub fn on_session_event(&mut self, event: &SessionEvent, ctx: &mut Ctx) -> Task<Message> {
+                Task::batch([$(self.$field.on_session_event(event, ctx).map(Message::area)),+])
+            }
+
+            pub fn project_activated(&mut self, project: &str, cwd: &Path, ctx: &mut Ctx) -> Task<Message> {
+                Task::batch([$(self.$field.project_activated(project, cwd, ctx).map(Message::area)),+])
+            }
+
+            pub fn subscription(&self) -> Subscription<Message> {
+                Subscription::batch([$(self.$field.subscription().map(Message::area)),+])
             }
         }
-    }
+    };
+}
 
-    /// Every area's `/` commands, in order.
-    pub fn slash_rows(&self) -> Vec<composer::Command> {
-        self.iter().flat_map(|area| area.slash_rows()).collect()
-    }
+areas! {
+    harness: Harness,
+    sessions: Sessions,
+    decisions: Decisions,
+    tools: Tools,
+    surfaces: Surfaces,
+    models: Models,
+    projects: Projects,
+    peers: Peers,
+    updater: Updater,
+    sandbox: Sandbox,
+    agents: Agents,
+    workflows: Workflows,
+}
+
+impl Areas {
+    /// The area `A`.
+    pub fn get<A: Member>(&self) -> &A { A::of(self) }
+
+    pub fn get_mut<A: Member>(&mut self) -> &mut A { A::of_mut(self) }
 }

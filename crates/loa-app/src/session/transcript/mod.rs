@@ -1,9 +1,4 @@
-//! Chat transcript rendered from the session DOM. [`State`] is fed every committed patch and
-//! keeps a cache per row: assistant markdown is parsed the first time its row is drawn, then
-//! incrementally, so a token append touches one row. The view is a keyed virtual list: only rows
-//! around the viewport are built, sized by measured heights where known and estimates elsewhere,
-//! and each row keeps its widget state while the window slides. It follows new content only
-//! while scrolled to the bottom; opening another session follows its newest rows.
+//! Chat transcript rendered from the session DOM.
 
 mod copy_button;
 mod items;
@@ -22,7 +17,6 @@ use loa_core::{Dom, ElementKind, NodeId, Op, Patch, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, for_theme, generation, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::Heights;
-use crate::view::session::transcript::Intent;
 use prose::Streamed;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +36,14 @@ const HEIGHT_EPSILON: f32 = 0.5;
 pub(crate) const LINE: f32 = 22.0;
 pub(crate) const ROW: f32 = 30.0;
 pub(crate) const PADDING: f32 = 12.0;
+
+/// What the transcript asks the app to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Intent {
+    /// A user message was clicked: rewind the session to it.
+    Rewind(NodeId),
+    OpenLink(String),
+}
 
 /// Where a decision card goes: the app renders the card for `node` in its place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,7 +102,7 @@ pub struct State {
     pub(crate) heights: Heights,
     /// Row index by row key.
     pub(crate) pos: HashMap<NodeId, usize>,
-    /// Row key of every node a row shows. Entries of removed nodes are inert: ids never repeat.
+    /// Row key of every node a row shows.
     owner: HashMap<NodeId, NodeId>,
     spans: HashMap<NodeId, Span>,
     measured: HashMap<NodeId, f32>,
@@ -162,8 +164,7 @@ impl State {
     /// True while the view follows new content.
     pub fn is_following(&self) -> bool { self.scroll.follow }
 
-    /// Rebuilds every row from `dom`. The scroll state is kept for the same session; another
-    /// session starts following its newest rows.
+    /// Rebuilds every row from `dom`.
     pub fn load(&mut self, dom: &Dom) {
         self.items.clear();
         self.heights = Heights::default();
@@ -178,8 +179,7 @@ impl State {
         let shown = root.and_then(|r| r.str_attr(attr::ID));
         if shown != self.shown.as_deref() {
             self.shown = shown.map(str::to_owned);
-            // The old offset belongs to the other session: forget it, so the shorter content it
-            // reports next doesn't read as a scroll up.
+            // The old offset belongs to the other session: forget it, so the shorter content it reports next doesn't read as a scroll up.
             (self.scroll.follow, self.scroll.known) = (true, false);
         }
         let Some(session) = self.session else { return };
@@ -233,8 +233,7 @@ impl State {
         }
     }
 
-    /// The context of `item`'s row; `parse` fills an assistant row's markdown cache, as drawing
-    /// does, while estimates use what is parsed already.
+    /// The context of `item`'s row; `parse` fills an assistant row's markdown cache, as drawing does, while estimates use what is parsed already.
     fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool) -> Option<RowCtx<'a>> {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
@@ -242,15 +241,12 @@ impl State {
         Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), read_only: self.read_only })
     }
 
-    /// The transcript: rows built only around the viewport. `map` lifts messages into the
-    /// app's and `slot` renders the decision card of a [`Slot`].
+    /// The transcript: rows built only around the viewport.
     pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(Slot) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
-        let (keys, children) = self.items[window]
-            .iter()
-            .map(|item| {
+        let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision) {
                     _ if item.kind == ItemKind::Decision => slot(Slot { kind: item.kind, node: key }),
@@ -259,27 +255,17 @@ impl State {
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
                 let row = container(container(content).width(Fill).max_width(width(LayoutRole::ComposerWidth))).center_x(Fill).padding([PADDING / 2.0, sp(Sp::Gutter)]);
-                let row = sensor(row)
-                    .key(key.0)
-                    .anticipate(OVERSCAN)
-                    .on_show(move |size| on_show(Message::Measured { key, height: size.height }))
+                let row = sensor(row).key(key.0).anticipate(OVERSCAN).on_show(move |size| on_show(Message::Measured { key, height: size.height }))
                     .on_resize(move |size| on_resize(Message::Measured { key, height: size.height }));
                 (key.0, Element::from(row))
-            })
-            .unzip();
-        // Keyed by row, so each row keeps its widget state while the window slides; the rows
-        // outside the window are padding, not spacers.
+            }).unzip();
+        // Keyed by row, so each row keeps its widget state while the window slides; the rows outside the window are padding, not spacers.
         let list = VirtualList { top: above, bottom: below + self.bottom_inset, keys, children };
         let on_scroll = map.clone();
         let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
-        let transcript = scrollable(list)
-            .id(self.scroll_id.clone())
-            .direction(scrollable::Direction::Vertical(bar))
-            .width(Fill)
-            .height(Fill)
+        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill)
             .on_scroll(move |viewport| on_scroll(Message::Scrolled(viewport.into())));
-        // The root stays a stack whether or not the button shows, so the scrollable keeps its
-        // state (and its offset) when following stops.
+        // The root stays a stack whether or not the button shows, so the scrollable keeps its state (and its offset) when following stops.
         let root = stack![transcript];
         if self.scroll.follow {
             return root.into();
@@ -335,8 +321,7 @@ impl State {
         if self.appends_at_end(dom, id, top) { self.append_rows(dom, id, top) } else { self.restructure(dom, top) }
     }
 
-    /// True when the rows of `id` go after every row: `id` is last within `top`, and no row
-    /// follows the rows of `top`.
+    /// True when the rows of `id` go after every row: `id` is last within `top`, and no row follows the rows of `top`.
     fn appends_at_end(&self, dom: &Dom, id: NodeId, top: NodeId) -> bool {
         let mut child = id;
         while child != top {
@@ -429,8 +414,7 @@ impl State {
         };
     }
 
-    /// Gives a new assistant row an empty parse cell, filled the first time the row is drawn;
-    /// rows that existed before keep their parse.
+    /// Gives a new assistant row an empty parse cell, filled the first time the row is drawn; rows that existed before keep their parse.
     fn prepare_row(&mut self, index: usize) {
         let row = &self.items[index];
         if row.kind == ItemKind::Assistant {

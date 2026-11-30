@@ -1,18 +1,18 @@
-//! A peer's shared folder opened on this node: its files listed over
-//! `omp/folder/1`, folders entered, a file opened in a preview, and with a
-//! write grant edited and saved back to the peer.
+//! A peer's shared folder opened on this node: its files listed over `omp/folder/1`, folders entered, a file
+//! opened in a preview, and with a write grant edited and saved back to the peer.
 
 use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Task};
 use loa_p2p::{FolderEntry, Node};
-use crate::kit::icons::tinted;
+
+use super::{Message, State};
+use crate::area::{Ctx, perform};
+use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
-use crate::view::theme::Icon;
 
-use super::{Message, State};
-use crate::area::Ctx;
+type Answer<T> = Result<T, String>;
 
 #[derive(Clone, Debug)]
 pub enum FolderMessage {
@@ -21,53 +21,48 @@ pub enum FolderMessage {
     /// Go to the folder `depth` levels below the shared folder (0 is the shared folder).
     Crumb(usize),
     Refresh,
-    Listed { path: String, result: Result<Vec<FolderEntry>, String> },
+    Listed(String, Answer<Vec<FolderEntry>>),
     /// Open the file of the current folder with this name.
     Open(String),
-    Opened { path: String, result: Result<Vec<u8>, String> },
+    Opened(String, Answer<Vec<u8>>),
     Edit(text_editor::Action),
     Save,
-    Saved { path: String, result: Result<(), String> },
+    Saved(String, Answer<()>),
     CloseFile,
     Close,
 }
 
-/// What an opened file shows.
-pub enum Preview {
+/// What an opened file shows: its text, or the size of a binary file.
+enum Preview {
     Text(text_editor::Content),
-    /// Not UTF-8 text: only its size.
     Binary(usize),
 }
 
-pub struct OpenFile {
-    /// Relative to the shared folder.
-    pub path: String,
-    pub preview: Preview,
-    /// Edited since it was opened or saved.
-    pub dirty: bool,
+struct OpenFile {
+    path: String,
+    preview: Preview,
+    dirty: bool,
     saving: bool,
 }
 
 /// The shared folder on screen.
 pub struct Browser {
     node: Node,
-    pub(crate) peer: String,
+    peer: String,
     peer_name: String,
     /// The granted folder, absolute on the peer.
-    pub(crate) folder: String,
+    folder: String,
     /// The folder shown, relative to `folder`; empty for the folder itself.
-    pub(crate) path: String,
-    pub(crate) entries: Vec<FolderEntry>,
-    pub(crate) can_write: bool,
-    pub(crate) file: Option<OpenFile>,
+    path: String,
+    entries: Vec<FolderEntry>,
+    can_write: bool,
+    file: Option<OpenFile>,
     /// A listing is on its way.
     loading: bool,
 }
 
 /// `name` inside the relative folder `dir`.
-fn join(dir: &str, name: &str) -> String {
-    if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") }
-}
+fn join(dir: &str, name: &str) -> String { if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") } }
 
 fn size_text(bytes: u64) -> String {
     match bytes {
@@ -82,16 +77,19 @@ impl Browser {
         Self { node, peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false }
     }
 
+    /// Asks the peer about `path` with `work(node, peer, folder, path)` and answers with `done(path, result)`.
+    fn ask<T, F>(&self, path: String, work: impl FnOnce(Node, String, String, String) -> F, done: fn(String, Answer<T>) -> FolderMessage) -> Task<Message>
+    where
+        T: Send + 'static,
+        F: Future<Output = loa_util::error::Result<T>> + Send + 'static,
+    {
+        let work = work(self.node.clone(), self.peer.clone(), self.folder.clone(), path.clone());
+        perform(work, move |result| Message::Folder(done(path, result)))
+    }
+
     fn list(&mut self, path: String) -> Task<Message> {
         self.loading = true;
-        let (node, peer, folder) = (self.node.clone(), self.peer.clone(), self.folder.clone());
-        Task::perform(
-            async move {
-                let result = node.list_folder(&peer, &folder, &path).await.map_err(|error| error.to_string());
-                (path, result)
-            },
-            |(path, result)| Message::Folder(FolderMessage::Listed { path, result }),
-        )
+        self.ask(path, |node, peer, folder, path| async move { node.list_folder(&peer, &folder, &path).await }, FolderMessage::Listed)
     }
 
     pub fn view(&self) -> Element<'_, FolderMessage> {
@@ -110,8 +108,12 @@ impl Browser {
         let crumbs = row(crumbs).spacing(sp(SpaceRole::Xs) / 2.0);
 
         let empty = self.entries.is_empty().then(|| label(if self.loading { "Listing…" } else { "This folder is empty" }, TextRole::Label, Tone::Muted));
+        let selected = self.file.as_ref().and_then(|f| {
+            let (dir, name) = f.path.rsplit_once('/').unwrap_or(("", f.path.as_str()));
+            (dir == self.path).then_some(name)
+        });
         let entries = self.entries.iter().map(|entry| {
-            let selected = self.file.as_ref().is_some_and(|file| file.path == join(&self.path, &entry.name));
+            let selected = selected == Some(entry.name.as_str());
             let (glyph, detail, message) = match entry.dir {
                 true => (Icon::Folder, String::new(), FolderMessage::Enter(entry.name.clone())),
                 false => (Icon::FileText, size_text(entry.size), FolderMessage::Open(entry.name.clone())),
@@ -149,114 +151,65 @@ impl Browser {
 
 impl State {
     pub(super) fn folder_update(&mut self, message: FolderMessage, ctx: &mut Ctx) -> Task<Message> {
+        use FolderMessage as M;
         let Some(browser) = &mut self.folder else { return Task::none() };
         match message {
-            FolderMessage::Enter(name) => {
-                let path = join(&browser.path, &name);
-                browser.list(path)
+            M::Enter(name) => return browser.list(join(&browser.path, &name)),
+            M::Crumb(depth) => {
+                let path = browser.path.split('/').filter(|p| !p.is_empty()).take(depth).collect::<Vec<_>>().join("/");
+                return browser.list(path);
             }
-            FolderMessage::Crumb(depth) => {
-                let path: Vec<&str> = browser.path.split('/').filter(|part| !part.is_empty()).take(depth).collect();
-                let path = path.join("/");
-                browser.list(path)
-            }
-            FolderMessage::Refresh => {
-                let path = browser.path.clone();
-                browser.list(path)
-            }
-            FolderMessage::Listed { path, result } => {
+            M::Refresh => return browser.list(browser.path.clone()),
+            M::Listed(path, result) => {
                 browser.loading = false;
                 match result {
-                    Ok(entries) => {
-                        browser.path = path;
-                        browser.entries = entries;
-                    }
-                    Err(error) => ctx.notify(format!("{} didn't list the folder: {error}", browser.peer_name)),
+                    Ok(entries) => (browser.path, browser.entries) = (path, entries),
+                    Err(e) => ctx.notify(format!("{} didn't list the folder: {e}", browser.peer_name)),
                 }
-                Task::none()
             }
-            FolderMessage::Open(name) => {
-                let path = join(&browser.path, &name);
-                let (node, peer, folder) = (browser.node.clone(), browser.peer.clone(), browser.folder.clone());
-                Task::perform(
-                    async move {
-                        let result = node.read_folder_file(&peer, &folder, &path).await.map_err(|error| error.to_string());
-                        (path, result)
-                    },
-                    |(path, result)| Message::Folder(FolderMessage::Opened { path, result }),
-                )
+            M::Open(name) => return browser.ask(join(&browser.path, &name), |node, peer, folder, path| async move {
+                node.read_folder_file(&peer, &folder, &path).await
+            }, M::Opened),
+            M::Opened(path, Ok(bytes)) => {
+                let size = bytes.len();
+                let preview = match String::from_utf8(bytes) {
+                    Ok(text) if !text.contains('\0') => Preview::Text(text_editor::Content::with_text(&text)),
+                    _ => Preview::Binary(size),
+                };
+                browser.file = Some(OpenFile { path, preview, dirty: false, saving: false });
             }
-            FolderMessage::Opened { path, result } => {
-                match result {
-                    Ok(bytes) => {
-                        let preview = match String::from_utf8(bytes) {
-                            Ok(text) if !text.contains('\0') => Preview::Text(text_editor::Content::with_text(&text)),
-                            Ok(text) => Preview::Binary(text.len()),
-                            Err(error) => Preview::Binary(error.as_bytes().len()),
-                        };
-                        browser.file = Some(OpenFile { path, preview, dirty: false, saving: false });
-                    }
-                    Err(error) => ctx.notify(format!("{} didn't open {path}: {error}", browser.peer_name)),
+            M::Opened(path, Err(e)) => ctx.notify(format!("{} didn't open {path}: {e}", browser.peer_name)),
+            M::Edit(action) => {
+                let edit = action.is_edit();
+                if (!edit || browser.can_write) && let Some(OpenFile { preview: Preview::Text(content), dirty, .. }) = &mut browser.file {
+                    content.perform(action);
+                    *dirty |= edit;
                 }
-                Task::none()
             }
-            FolderMessage::Edit(action) => {
-                let can_write = browser.can_write;
-                if let Some(OpenFile { preview: Preview::Text(content), dirty, .. }) = &mut browser.file {
-                    let edit = action.is_edit();
-                    // Without a write grant the preview only scrolls and selects.
-                    if !edit || can_write {
-                        content.perform(action);
-                        *dirty |= edit;
-                    }
-                }
-                Task::none()
-            }
-            FolderMessage::Save => {
-                let Some(file) = &mut browser.file else { return Task::none() };
+            M::Save => {
+                let Some(file) = browser.file.as_mut().filter(|f| browser.can_write && !f.saving) else { return Task::none() };
                 let Preview::Text(content) = &file.preview else { return Task::none() };
-                if !browser.can_write || file.saving {
-                    return Task::none();
-                }
+                let (bytes, path) = (content.text().into_bytes(), file.path.clone());
                 file.saving = true;
-                let (node, peer, folder, path) = (browser.node.clone(), browser.peer.clone(), browser.folder.clone(), file.path.clone());
-                let bytes = content.text().into_bytes();
-                Task::perform(
-                    async move {
-                        let result = node.write_folder_file(&peer, &folder, &path, &bytes).await.map_err(|error| error.to_string());
-                        (path, result)
-                    },
-                    |(path, result)| Message::Folder(FolderMessage::Saved { path, result }),
-                )
+                return browser.ask(path, move |node, peer, folder, path| async move {
+                    node.write_folder_file(&peer, &folder, &path, &bytes).await
+                }, M::Saved);
             }
-            FolderMessage::Saved { path, result } => {
-                if let Some(file) = browser.file.as_mut().filter(|file| file.path == path) {
-                    file.saving = false;
-                    if result.is_ok() {
-                        file.dirty = false;
-                    }
+            M::Saved(path, result) => {
+                if let Some(file) = browser.file.as_mut().filter(|f| f.path == path) {
+                    (file.saving, file.dirty) = (false, file.dirty && result.is_err());
                 }
                 match result {
                     Ok(()) => {
                         ctx.notify(format!("Saved {path} on {}", browser.peer_name));
-                        let current = browser.path.clone();
-                        browser.list(current)
+                        return browser.list(browser.path.clone());
                     }
-                    Err(error) => {
-                        ctx.notify(format!("{} didn't save {path}: {error}", browser.peer_name));
-                        Task::none()
-                    }
+                    Err(e) => ctx.notify(format!("{} didn't save {path}: {e}", browser.peer_name)),
                 }
             }
-            FolderMessage::CloseFile => {
-                browser.file = None;
-                Task::none()
-            }
-            FolderMessage::Close => {
-                self.folder = None;
-                ctx.close_screen();
-                Task::none()
-            }
+            M::CloseFile => browser.file = None,
+            M::Close => { self.folder = None; ctx.close_screen(); }
         }
+        Task::none()
     }
 }

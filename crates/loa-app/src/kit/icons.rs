@@ -1,21 +1,19 @@
 //! Lucide line icons (ISC, see `LICENSE-lucide`; the SVGs under `icons/` are copied from
-//! `lucide-static`) as iced SVG widgets tinted by tone. Handles are built once, indexed by
-//! discriminant, so drawing an icon never re-hashes its SVG.
+//! `lucide-static`) as iced SVG widgets tinted by tone.
 
 use crate::kit::style::Tone;
 use crate::kit::theme::{TextRole, for_theme};
 use iced::widget::svg::{self, Handle, Svg};
 use iced::{Color, Length, Theme};
-use crate::view::theme::Icon;
 use std::sync::LazyLock;
 
-/// The SVG of every [`Icon`], in declaration order; the match keeps the table exhaustive.
+/// Declares [`Icon`] and the SVG of each, in declaration order.
 macro_rules! icons {
     ($($name:ident = $file:literal),+ $(,)?) => {
-        const ALL: &[Icon] = &[$(Icon::$name),+];
-        fn svg(icon: Icon) -> &'static [u8] {
-            match icon { $(Icon::$name => include_bytes!(concat!("../../icons/", $file, ".svg"))),+ }
-        }
+        /// An icon the UI draws.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Icon { $($name),+ }
+        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../icons/", $file, ".svg"))),+];
     };
 }
 
@@ -32,9 +30,7 @@ icons! {
 }
 
 /// Handles built once, indexed by discriminant, so drawing an icon never re-hashes its SVG.
-static HANDLES: LazyLock<Vec<Handle>> = LazyLock::new(|| ALL.iter().map(|&i| Handle::from_memory(svg(i))).collect());
-
-fn handle(icon: Icon) -> Handle { HANDLES[icon as usize].clone() }
+static HANDLES: LazyLock<Vec<Handle>> = LazyLock::new(|| SVGS.iter().map(|svg| Handle::from_memory(*svg)).collect());
 
 /// `icon` sized like `size` text, in `tone`.
 pub fn tinted<'a>(icon: Icon, size: TextRole, tone: Tone) -> Svg<'a, Theme> {
@@ -55,14 +51,4 @@ pub fn muted<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> {
 /// `icon` at `size` in a fixed colour.
 pub fn colored<'a>(icon: Icon, size: f32, color: Color) -> Svg<'a, Theme> { sized(icon, size).style(move |_: &Theme, _| svg::Style { color: Some(color) }) }
 
-fn sized<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> { Svg::new(handle(icon)).width(Length::Fixed(size)).height(Length::Fixed(size)) }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_svg_table_lists_every_icon_in_discriminant_order() {
-        assert!(ALL.iter().enumerate().all(|(i, &icon)| icon as usize == i), "ALL must follow crate::view::theme::Icon's order");
-    }
-}
+fn sized<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> { Svg::new(HANDLES[icon as usize].clone()).width(Length::Fixed(size)).height(Length::Fixed(size)) }

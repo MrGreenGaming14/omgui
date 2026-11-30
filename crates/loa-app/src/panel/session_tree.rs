@@ -7,12 +7,37 @@ use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Task};
 use loa_core::NodeId;
 use crate::kit::icons::muted;
-use crate::view::panel::{SessionInfo, SessionTreeIntent};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
 use crate::kit::widgets::{icon_button, label};
 use std::collections::{HashMap, HashSet};
+
+/// A session of a fork family: `forked_at` is the parent's sequence the fork starts after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub id: String,
+    pub parent: Option<String>,
+    pub forked_at: Option<u64>,
+    pub title: String,
+    pub turns: Vec<TurnInfo>,
+}
+
+/// A turn element, the target of rewind and fork, and the sequence that inserted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnInfo {
+    pub node: NodeId,
+    pub seq: u64,
+    pub first_line: String,
+}
+
+/// What the session tree asks; `Rewind` rewinds `session` to just before `turn`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionTreeIntent {
+    Rewind { session: String, turn: NodeId },
+    Fork { session: String, turn: NodeId },
+    Open(String),
+}
 
 /// One visible row; `index` is stable under collapsing and is what messages carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +65,8 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self { Self::default() }
+    /// This pane's panel tab.
+    pub fn tab(&self, shown: bool) -> crate::area::PanelTab { crate::area::PanelTab::new("session", "Session tree", shown).icon(Icon::GitFork) }
     /// Replaces the family; `current` is the session open in the chat.
     pub fn set_family(&mut self, sessions: Vec<SessionInfo>, current: &str) {
         let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(sessions.len());
@@ -132,8 +159,6 @@ impl State {
     }
 }
 
-panel_pane!("session", "Session tree", GitFork);
-
 /// Resolved fork links for laying the family out.
 struct Tree<'a> { sessions: &'a [SessionInfo], children: Vec<Vec<usize>>, current: Option<usize> }
 
@@ -168,7 +193,6 @@ impl Tree<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::panel::TurnInfo;
     fn turns(list: &[(u64, u64, &str)]) -> Vec<TurnInfo> { list.iter().map(|&(n, seq, l)| TurnInfo { node: NodeId(n), seq, first_line: l.into() }).collect() }
     fn session(id: &str, parent: Option<(&str, u64)>, turns: Vec<TurnInfo>) -> SessionInfo { SessionInfo { id: id.into(), parent: parent.map(|(p, _)| p.into()), forked_at: parent.map(|(_, at)| at), title: String::new(), turns } }
     fn root() -> SessionInfo { session("root", None, turns(&[(10, 1, "one"), (20, 5, "two"), (30, 9, "three")])) }

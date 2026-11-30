@@ -1,9 +1,8 @@
-//! `<decision>` nodes read out of the session DOM, and the fixed answer sets of approvals and
-//! plan reviews as [`Choice`] enums.
+//! `<decision>` nodes read out of the session DOM, and the fixed answer sets of approvals and plan reviews as [`Choice`] enums.
 
 use super::card::kind_for;
 use loa_core::{DecisionKind, DecisionStatus, Dom, ElementKind, Node, NodeId, answer, attr};
-use crate::view::session::Answer;
+use loa_contracts::harness::Answer;
 
 /// One `<decision>` node as plain data: what a card shows and what the tracker needs.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +32,6 @@ pub struct Decision {
 }
 
 impl Decision {
-    pub fn from_dom(dom: &Dom, id: NodeId) -> Option<Self> { Self::from_node(dom, dom.get(id)?) }
 
     /// Reads `node`; `None` when it is not a `<decision>` of a known kind.
     pub fn from_node(dom: &Dom, node: &Node) -> Option<Self> {

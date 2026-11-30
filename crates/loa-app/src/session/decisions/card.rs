@@ -1,5 +1,4 @@
-//! One decision card: its input state and view, with per-kind behaviour in [`CardKind`]
-//! strategies (approval, question, plan review, form) picked by [`kind_for`].
+//! One decision card: its input state and view, with per-kind behaviour in [`CardKind`] strategies (approval, question, plan review, form) picked by [`kind_for`].
 
 use super::form::{FieldType, FieldValue, Form, FormError};
 use super::model::{ApprovalChoice, Choice, Decision, PlanChoice, answer_summary};
@@ -12,7 +11,7 @@ use crate::kit::icons::icon;
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 use crate::panel::diff::{FileDiff, Tag, parse_unified};
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 
 /// Values and reason of an answer, before the answering user is added.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,10 +24,6 @@ impl Reply {
     fn one(value: impl Into<String>, reason: Option<String>) -> Option<Self> { Some(Self { values: vec![value.into()], reason }) }
 }
 
-/// Id of a card's deny reason, reject feedback or typed answer field.
-pub fn text_field_id(decision: NodeId) -> iced::widget::Id { iced::widget::Id::from(format!("decision-{decision}-text")) }
-/// Id of the text input of form field `index`.
-pub fn form_field_id(decision: NodeId, index: usize) -> iced::widget::Id { iced::widget::Id::from(format!("decision-{decision}-field-{index}")) }
 
 /// What the user typed or picked into a form field; `Toggle(n)` flips option `n` of a multi field.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,8 +47,7 @@ pub struct Card {
     plan: Vec<markdown::Item>,
     pub editor: Option<text_editor::Content>,
     pub form: Option<Result<Form, FormError>>,
-    /// The approval body parsed as a unified diff, with its line count; parsed when the body
-    /// changes, not per frame.
+    /// The approval body parsed as a unified diff, with its line count; parsed when the body changes, not per frame.
     diff: Option<(Vec<FileDiff>, usize)>,
     /// Whether an approval diff longer than the preview is shown in full.
     pub show_full: bool,
@@ -223,12 +217,11 @@ pub fn kind_for(kind: DecisionKind) -> &'static dyn CardKind {
 
 fn text_field<'a>(c: &'a Card, placeholder: &'a str, active: bool) -> Element<'a, Message> {
     let id = c.decision.id;
-    let input = text_input(placeholder, &c.text).id(text_field_id(id)).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+    let input = text_input(placeholder, &c.text).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
     input.on_input_maybe(active.then_some(move |t| Message::Text(id, t))).on_submit_maybe(active.then_some(Message::SubmitText(id))).into()
 }
 
-/// A labeled card button; `primary` is the answer the card leans toward, `selected` the option
-/// a number key highlighted.
+/// A labeled card button; `primary` is the answer the card leans toward, `selected` the option a number key highlighted.
 fn action<'a>(label: impl text::IntoFragment<'a>, on: Option<Message>, primary: bool, selected: bool) -> button::Button<'a, Message> {
     let kind = if primary { ButtonKind::Accent } else if selected { ButtonKind::Tab { active: true } } else { ButtonKind::Secondary };
     button(text(label).size(ts(T::Label))).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(on)
@@ -466,11 +459,9 @@ fn form_view<'a>(id: NodeId, form: &'a Form, active: bool) -> Element<'a, Messag
             FieldValue::Choice(choice) => text(choice.and_then(|c| labels.get(c)).map_or("", String::as_str)).into(),
             FieldValue::Picks(picks) => column(labels.iter().zip(picks).enumerate().map(|(n, (label, on))| {
                 checkbox(*on).label(label.as_str()).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
-            }))
-            .spacing(sp(Sp::S))
-            .into(),
+            })).spacing(sp(Sp::S)).into(),
             FieldValue::Text(raw) => {
-                let input = text_input(&field.name, raw).id(form_field_id(id, i)).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+                let input = text_input(&field.name, raw).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
                 input.on_input_maybe(active.then_some(move |t| set(FieldInput::Text(t)))).on_submit_maybe(active.then_some(Message::Submit(id))).into()
             }
         };
@@ -483,8 +474,7 @@ fn form_view<'a>(id: NodeId, form: &'a Form, active: bool) -> Element<'a, Messag
 /// `body` parsed as a unified diff; `None` when it is no parseable diff with lines.
 fn parse_diff(body: &str) -> Option<Vec<FileDiff>> { parse_unified(body).ok().filter(|f| !f.is_empty() && f.iter().any(|f| !f.lines().is_empty())) }
 
-/// A compact view of a parsed diff: each file's path, then its lines on a well with added and
-/// removed lines tinted. Unless `full`, only the first [`PREVIEW_LINES`] rows render.
+/// A compact view of a parsed diff: each file's path, then its lines on a well with added and removed lines tinted.
 fn diff_view(files: &[FileDiff], full: bool) -> Element<'_, Message> {
     let limit = if full { usize::MAX } else { PREVIEW_LINES };
     let lines = files.iter().flat_map(|file| {

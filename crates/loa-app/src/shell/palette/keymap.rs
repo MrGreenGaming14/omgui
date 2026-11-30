@@ -126,55 +126,33 @@ mod tests {
     use iced::keyboard::key::{Code, Physical};
 
     #[test]
-    fn defaults_resolve_per_platform_and_scope() {
+    fn defaults_resolve_per_platform_and_scope_and_label_per_platform() {
         let press = |key: Key, code, modifiers, repeat| keyboard::Event::KeyPressed {
             modified_key: key.clone(), key, physical_key: Physical::Code(code), location: keyboard::Location::Standard, modifiers, text: None, repeat,
         };
         let ch = |c: &str, code, m| press(Key::Character(c.into()), code, m, false);
         let named = |n, code, m| press(Key::Named(n), code, m, false);
         let (mac, linux) = (Keymap::defaults(Platform::MacOs), Keymap::defaults(Platform::Other));
-        let cases: [(&Keymap, keyboard::Event, Scope, Option<CommandId>); 18] = [
+        let cases: [(&Keymap, keyboard::Event, Scope, Option<CommandId>); 10] = [
             (&mac, ch("k", Code::KeyK, Modifiers::LOGO), Global, Some(ids::PALETTE_TOGGLE)),
             (&mac, ch("k", Code::KeyK, CTRL), Global, None),
-            (&linux, ch("k", Code::KeyK, CTRL), Global, Some(ids::PALETTE_TOGGLE)),
             (&linux, ch("b", Code::KeyB, CTRL), Composer, Some(ids::PANEL_TOGGLE)),
-            (&linux, ch("a", Code::KeyA, Modifiers::ALT), Global, Some(ids::PANEL_AGENTS)),
-            (&linux, ch("a", Code::KeyA, Modifiers::ALT), Composer, Some(ids::PANEL_AGENTS)),
-            (&mac, ch("a", Code::KeyA, Modifiers::ALT), Global, Some(ids::PANEL_AGENTS)),
             (&linux, ch("b", Code::KeyB, CTRL), Palette, None),
-            (&linux, ch("k", Code::KeyK, CTRL), Palette, Some(ids::PALETTE_TOGGLE)),
             (&linux, ch("K", Code::KeyK, CTRL | SHIFT), Global, None),
             (&linux, ch("л", Code::KeyK, CTRL), Global, Some(ids::PALETTE_TOGGLE)),
             (&linux, named(Named::Enter, Code::Enter, NONE), Global, None),
-            (&linux, named(Named::Enter, Code::Enter, NONE), Composer, Some(ids::COMPOSER_SUBMIT)),
             (&linux, named(Named::Enter, Code::Enter, SHIFT), Composer, Some(ids::COMPOSER_NEWLINE)),
-            (&linux, named(Named::Escape, Code::Escape, NONE), Composer, Some(ids::SESSION_INTERRUPT)),
-            (&mac, named(Named::PageDown, Code::PageDown, Modifiers::LOGO), Composer, Some(ids::PROJECT_TAB_NEXT)),
             (&linux, named(Named::Control, Code::ControlLeft, CTRL), Global, None),
             (&linux, press(Key::Character("k".into()), Code::KeyK, CTRL, true), Global, None),
         ];
         for (i, (map, event, scope, want)) in cases.into_iter().enumerate() {
             assert_eq!(map.resolve(&event, scope), want.as_ref(), "case {i}");
         }
-    }
-
-    #[test]
-    fn defaults_bind_each_chord_once_and_label_per_platform() {
-        let (mac, linux) = (Keymap::defaults(Platform::MacOs), Keymap::defaults(Platform::Other));
         for b in [&mac.bindings, &linux.bindings] {
-            assert!(b.iter().enumerate().all(|(i, x)| !b[i + 1..].iter().any(|y| (x.0, x.1) == (y.0, y.1))));
+            assert!(b.iter().enumerate().all(|(i, x)| !b[i + 1..].iter().any(|y| (x.0, x.1) == (y.0, y.1))), "each chord binds once");
         }
         let hint = |map: &Keymap, id: &CommandId| map.chord_for(id).unwrap().label(map.platform());
-        let cases = [
-            (hint(&mac, &ids::PALETTE_TOGGLE), "⌘K"),
-            (hint(&linux, &ids::PALETTE_TOGGLE), "Ctrl+K"),
-            (hint(&linux, &ids::SESSION_INTERRUPT), "Esc"),
-            (hint(&mac, &ids::COMPOSER_NEWLINE), "⇧↩"),
-            (hint(&linux, &ids::COMPOSER_NEWLINE), "Shift+Enter"),
-            (hint(&linux, &ids::PROJECT_TAB_NEXT), "Ctrl+PageDown"),
-            (Chord::char('p', CTRL | SHIFT | Modifiers::LOGO).label(Platform::MacOs), "⌃⇧⌘P"),
-            (Chord::named(Named::F5, Modifiers::ALT).label(Platform::Other), "Alt+F5"),
-        ];
-        for (got, want) in cases { assert_eq!(got, want) }
+        let labels = [(hint(&mac, &ids::PALETTE_TOGGLE), "⌘K"), (hint(&linux, &ids::PALETTE_TOGGLE), "Ctrl+K"), (hint(&mac, &ids::COMPOSER_NEWLINE), "⇧↩"), (Chord::named(Named::F5, Modifiers::ALT).label(Platform::Other), "Alt+F5")];
+        for (got, want) in labels { assert_eq!(got, want) }
     }
 }

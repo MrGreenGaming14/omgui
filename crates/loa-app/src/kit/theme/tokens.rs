@@ -1,7 +1,8 @@
 //! [`TokenSet`]: every visual value of one theme variant, indexed by role, plus the
 //! data-driven widget recipes, and the override parser that edits both by dotted key.
 
-use super::{AlphaRole, ColorRole, LayoutRole, RadiusRole, Role, SpaceRole, StyleState, TextRole, ThemeError, Variant};
+use super::{AlphaRole, ColorRole, LayoutRole, RadiusRole, Role, SpaceRole, StyleState, TextRole, Variant};
+use loa_util::error::{Errc, Error};
 use iced::theme::Palette;
 use iced::{Border, Color, Font, Theme};
 use std::collections::HashMap;
@@ -118,9 +119,9 @@ impl TokenSet {
     }
 
     /// Applies one override such as `color.accent` or `style.button.ghost.hover.bg`.
-    pub fn apply(&mut self, key: &str, v: TokenValue) -> Result<(), ThemeError> {
-        let bad = |why: &str| ThemeError::BadValue(key.to_owned(), why.to_owned());
-        let unknown = || ThemeError::UnknownKey(key.to_owned());
+    pub fn apply(&mut self, key: &str, v: TokenValue) -> Result<(), Error> {
+        let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
+        let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
         let (kind, name) = key.split_once('.').ok_or_else(unknown)?;
         let num = |v: &TokenValue| match v { TokenValue::Number(n) => Ok(*n), _ => Err(bad("expected a number")) };
         fn slot<'a, R: Role>(name: &str, arr: &'a mut [f32]) -> Option<&'a mut f32> { R::parse(name).map(|r| &mut arr[r.index()]) }
@@ -174,7 +175,7 @@ impl TokenSet {
 
     /// Applies a config `[theme]` table; nested tables join into dotted keys. Literal values go
     /// first so references see them. Returns what failed.
-    pub fn apply_table(&mut self, t: &toml::Table) -> Vec<ThemeError> {
+    pub fn apply_table(&mut self, t: &toml::Table) -> Vec<Error> {
         let mut flat = Vec::new();
         flatten("", t, &mut flat);
         let mut errors = Vec::new();
@@ -185,7 +186,7 @@ impl TokenSet {
                 toml::Value::Integer(i) => Some((k, TokenValue::Number(*i as f32))),
                 toml::Value::Float(f) => Some((k, TokenValue::Number(*f as f32))),
                 other => {
-                    errors.push(ThemeError::BadValue(k, other.to_string()));
+                    errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}")));
                     None
                 }
             })

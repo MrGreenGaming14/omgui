@@ -3,13 +3,8 @@
 
 use std::collections::VecDeque;
 
-/// The input to pixels budget. Past it the meter warns.
-pub const BUDGET_US: u64 = 50_000;
-
-/// Samples kept in the rolling window.
-pub const WINDOW: usize = 100;
-
-/// Inputs waiting for a frame. Older ones are forgotten past this.
+const BUDGET_US: u64 = 50_000;
+const WINDOW: usize = 100;
 const MAX_PENDING: usize = 4096;
 
 /// What the tab shows.
@@ -17,9 +12,6 @@ const MAX_PENDING: usize = 4096;
 pub struct Reading {
     pub median_us: u64,
     pub p95_us: u64,
-    /// Samples behind the numbers.
-    pub samples: usize,
-    /// The 95th percentile is past [`BUDGET_US`].
     pub warning: bool,
 }
 
@@ -29,7 +21,6 @@ pub struct LatencyMeter {
     /// `(seq, sent_us)` in send order.
     pending: VecDeque<(u64, u64)>,
     samples: VecDeque<u64>,
-    window: usize,
     /// Scratch buffer for the percentiles, reused across frames.
     sorted: Vec<u64>,
     reading: Option<Reading>,
@@ -37,17 +28,11 @@ pub struct LatencyMeter {
 
 impl Default for LatencyMeter {
     fn default() -> Self {
-        Self::new(WINDOW)
+        Self { pending: VecDeque::new(), samples: VecDeque::with_capacity(WINDOW), sorted: Vec::with_capacity(WINDOW), reading: None }
     }
 }
 
 impl LatencyMeter {
-    /// A meter keeping the last `window` samples (at least one).
-    pub fn new(window: usize) -> Self {
-        let window = window.max(1);
-        Self { pending: VecDeque::new(), samples: VecDeque::with_capacity(window), window, sorted: Vec::with_capacity(window), reading: None }
-    }
-
     /// Records input `seq` sent at `sent_us`. Sequence numbers go up.
     pub fn input_sent(&mut self, seq: u64, sent_us: u64) {
         if self.pending.len() == MAX_PENDING {
@@ -62,7 +47,7 @@ impl LatencyMeter {
         let before = self.pending.len();
         while let Some(&(_, sent_us)) = self.pending.front().filter(|(seq, _)| *seq <= input_seq) {
             self.pending.pop_front();
-            if self.samples.len() == self.window {
+            if self.samples.len() == WINDOW {
                 self.samples.pop_front();
             }
             self.samples.push_back(now_us.saturating_sub(sent_us));
@@ -72,7 +57,7 @@ impl LatencyMeter {
             self.sorted.extend(&self.samples);
             self.sorted.sort_unstable();
             let (median_us, p95_us) = (percentile(&self.sorted, 50), percentile(&self.sorted, 95));
-            self.reading = Some(Reading { median_us, p95_us, samples: self.sorted.len(), warning: p95_us > BUDGET_US });
+            self.reading = Some(Reading { median_us, p95_us, warning: p95_us > BUDGET_US });
         }
     }
 
@@ -88,35 +73,17 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Feeds `(input seq, sent ms, frame input_seq, shown ms)` rounds, checking the reading.
-    fn run(meter: &mut LatencyMeter, rounds: &[(u64, u64, u64, u64)]) -> Option<(usize, u64, u64, bool)> {
-        for &(seq, sent, covers, shown) in rounds {
-            if seq > 0 {
-                meter.input_sent(seq, sent * 1000);
-            }
-            meter.frame_shown(covers, shown * 1000);
-        }
-        meter.reading().map(|r| (r.samples, r.median_us / 1000, r.p95_us / 1000, r.warning))
-    }
-
-    #[test]
-    fn samples_pair_inputs_with_covering_frames() {
-        // Frames without new input count nothing.
-        assert_eq!(run(&mut LatencyMeter::default(), &[(0, 0, 0, 5)]), None);
-        // 1 and 2 are covered by the first frame, 3 waits; a repeated cover adds nothing.
-        let mut m = LatencyMeter::default();
-        m.input_sent(1, 1_000);
-        assert_eq!(run(&mut m, &[(2, 3, 2, 11), (0, 0, 2, 90), (3, 4, 3, 24)]), Some((3, 10, 20, false)));
-        // 21 samples: p95 is the 20th; one past the budget warns.
-        let quick: Vec<_> = (1..=20).map(|s| (s, 0, s, 20 + 60 * u64::from(s == 20))).collect();
-        let mut m = LatencyMeter::default();
-        assert_eq!(run(&mut m, &quick), Some((20, 20, 20, false)));
-        assert_eq!(run(&mut m, &[(21, 0, 21, 51)]), Some((21, 20, 51, true)));
-        // Old samples leave the window.
-        let window: Vec<_> = [90, 90, 90, 5, 5, 5].iter().zip(1..).map(|(&ms, s)| (s, 0, s, ms)).collect();
-        assert_eq!(run(&mut LatencyMeter::new(3), &window), Some((3, 5, 5, false)));
+#[test]
+fn samples_pair_inputs_with_covering_frames() {
+    let mut meter = LatencyMeter::default();
+    for (seq, sent, covers, arrives, expected) in [
+        (1, 1_000, 0, 5_000, None),
+        (2, 3_000, 2, 11_000, Some((8_000, 10_000, false))),
+        (3, 4_000, 2, 90_000, Some((8_000, 10_000, false))),
+        (4, 80_000, 4, 90_000, Some((10_000, 86_000, true))),
+    ] {
+        meter.input_sent(seq, sent);
+        meter.frame_shown(covers, arrives);
+        assert_eq!(meter.reading().map(|r| (r.median_us, r.p95_us, r.warning)), expected);
     }
 }

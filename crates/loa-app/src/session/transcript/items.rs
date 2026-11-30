@@ -2,8 +2,7 @@
 
 use loa_core::{Dom, ElementKind, MessageKind, Node, NodeId, Role, attr};
 
-/// `type` of the `<ext>` where adapters record the harness's slash commands: composer data,
-/// not a transcript row.
+/// `type` of the `<ext>` where adapters record the harness's slash commands: composer data, not a transcript row.
 pub const COMMANDS_EXT: &str = "available_commands_update";
 const OMP_HARNESS: &str = "omp";
 const SUBAGENT_PROGRESS_EXT: &str = "subagent_progress";
@@ -18,8 +17,7 @@ fn is_suppressed_ext(node: &Node) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ItemKind { User, Assistant, Thinking, System, Calls, Decision, Job, Todo, Surface, Compaction, Ext }
 
-/// One row: `key` is the node it starts at (a call group's first call), `top` the child of
-/// `<session>` it belongs to, `calls` every call of a call group.
+/// One row: `key` is the node it starts at (a call group's first call), `top` the child of `<session>` it belongs to, `calls` every call of a call group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub key: NodeId,
@@ -28,8 +26,7 @@ pub struct Item {
     pub calls: Vec<NodeId>,
 }
 
-/// Appends the rows of a subtree, grouping consecutive calls of one tool, and reports every
-/// visited node's row key through `own(node, key)`.
+/// Appends the rows of a subtree, grouping consecutive calls of one tool, and reports every visited node's row key through `own(node, key)`.
 pub(crate) struct Emitter<'a, F: FnMut(NodeId, NodeId)> {
     pub dom: &'a Dom,
     pub top: NodeId,

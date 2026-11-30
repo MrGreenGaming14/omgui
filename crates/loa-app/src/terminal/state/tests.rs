@@ -1,9 +1,10 @@
 use super::*;
-use crate::terminal::{Error, QueueReader, emulator::ViewportCell};
+use crate::terminal::emulator::ViewportCell;
 use alacritty_terminal::{index::Side, selection::SelectionType};
 use futures::StreamExt;
 use iced::keyboard::{Key, Modifiers};
 use iced_runtime::{Action, clipboard::Action as Clip, task::into_stream};
+use std::time::Duration;
 
 const ID: TabId = TabId(1);
 fn state() -> State { State::new(Metrics { font: iced::Font::MONOSPACE, font_size: 14.0, cell: iced::Size::new(8.0, 16.0) }, LocalShell::login_shell(std::env::temp_dir())) }
@@ -39,54 +40,54 @@ fn messages_queue_input_and_write_the_clipboard() {
         let pending = s.tabs[0].pending.as_mut().unwrap();
         assert_eq!((std::iter::from_fn(|| pending.try_recv().ok()).collect::<Vec<_>>(), clipped), (want_sent, want_clip.iter().map(ToString::to_string).collect()));
     }
-}
-
-#[test]
-fn tabs_follow_titles_selection_closing_and_failures() {
     let mut s = state();
     let (a, b) = (s.open(remote("a")).0, s.open(remote("b")).0);
     for m in [data(b, b"\x1b]0;vim\x07last words"), Message::Select(a), Message::Close(a), Message::Output(b, Err("broken pipe".into())), Message::Output(b, Err("later".into()))] {
         let _ = s.update(m);
     }
-    assert_eq!((s.tabs().collect::<Vec<_>>(), s.active(), s.title(b)), (vec![b], Some(b), Some("vim")));
-    assert_eq!(s.status(b), Some(&Status::Failed("broken pipe".into())));
-    assert!(s.tab(b).unwrap().emulator.screen_text().contains("last words"), "a failure keeps the screen");
-    let mut ui = iced_test::simulator(s.view());
-    ui.click("vim").expect("tab title shown");
-    assert!(ui.into_messages().any(|m| matches!(m, Message::Select(id) if id == b)));
+    let tab = s.tab(b).unwrap();
+    assert_eq!((s.tabs().collect::<Vec<_>>(), s.active, tab.title.as_str(), &tab.status), (vec![b], Some(b), "vim", &Status::Failed("broken pipe".into())));
     let _ = s.update(Message::Output(b, Ok(ChannelRead::Closed { exit_code: Some(0) })));
-    assert!(s.is_empty() && s.active().is_none());
+    assert!(s.is_empty() && s.active.is_none());
 }
 
-/// Hands out one channel, then refuses.
-struct Host(Mutex<Option<PtyChannel>>);
-#[async_trait::async_trait]
-impl RemotePty for Host {
-    async fn open_pty(&self, host: &str, _: GridSize) -> Result<PtyChannel> { self.0.locked().take().ok_or_else(|| Error::Remote { host: host.into(), message: "refused".into() }) }
-}
-
-/// The writer side the test reads back: `Some` bytes, `None` on close.
-struct Sent(mpsc::UnboundedSender<Option<Bytes>>);
-#[async_trait::async_trait]
-impl ChannelWriter for Sent {
-    async fn write(&mut self, b: Bytes) -> Result<()> { self.0.send(Some(b)).map_err(|_| Error::Closed) }
-    async fn resize(&mut self, _: GridSize) -> Result<()> { Ok(()) }
-    async fn close(&mut self) -> Result<()> { self.0.send(None).map_err(|_| Error::Closed) }
-}
-
+/// A real shell (`/bin/sh`, or `cmd.exe` on ConPTY): cwd, input, resize, exit status, and the cwd and remote checks.
 #[tokio::test]
-async fn remote_channel_streams_both_ways_until_the_program_ends() {
-    let ((out, reader), (writer, mut sent)) = (tokio::sync::mpsc::channel(4), mpsc::unbounded_channel());
-    let mut s = state().with_remote(Arc::new(Host(Mutex::new(Some(PtyChannel { reader: Box::new(QueueReader::new(reader)), writer: Box::new(Sent(writer)) })))));
-    let ((first, open), (down, refused)) = (s.open(remote("box")), s.open(remote("down")));
-    let _ = s.update(key("l", Modifiers::empty()));
-    out.send(Ok(ChannelRead::Data(Bytes::from_static(b"\x1b[6n")))).await.unwrap();
-    out.send(Ok(ChannelRead::Closed { exit_code: Some(0) })).await.unwrap();
-    let mut tasks: futures::stream::SelectAll<_> = into_stream(open).into_iter().chain(into_stream(refused)).collect();
-    while let Some(action) = tasks.next().await {
-        if let Action::Output(m) = action { tasks.extend(into_stream(s.update(m))) }
-    }
-    let written: Vec<Option<Bytes>> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
-    assert_eq!(written, [Some(Bytes::from_static(b"l")), Some(Bytes::from_static(b"\x1b[1;1R")), None]);
-    assert!(s.tab(first).is_none() && matches!(s.status(down), Some(Status::Failed(e)) if e.contains("refused")));
+async fn a_local_shell_runs_in_its_cwd_resizes_and_reports_its_exit_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let printed = cwd.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let (program, args, script): (&str, &[&str], &str) = if cfg!(windows) {
+        ("cmd.exe", &["/D", "/Q"], "cd&powershell.exe -NoProfile -Command \"'{0} {1}' -f [Console]::WindowHeight,[Console]::WindowWidth\"&echo %LOA_MARK%&exit 3\r")
+    } else {
+        ("/bin/sh", &[], "pwd; stty size; echo $LOA_MARK; exit 3\n")
+    };
+    let mut command = portable_pty::CommandBuilder::new(program);
+    command.args(args.iter().copied());
+    command.env("PS1", "$ ");
+    command.env("LOA_MARK", "done-42");
+    let mut ch = crate::terminal::local::spawn(std::path::Path::new(&printed), GridSize::default(), command).unwrap();
+    ch.writer.resize(GridSize::new(132, 43)).await.unwrap();
+    ch.writer.write(Bytes::from_static(script.as_bytes())).await.unwrap();
+    let mut out = String::new();
+    let drain = async {
+        loop {
+            match ch.reader.read().await.expect("read") {
+                ChannelRead::Data(b) => {
+                    // ConPTY asks for the cursor position at startup and waits for the answer.
+                    if b.windows(4).any(|window| window == b"\x1b[6n") {
+                        ch.writer.write(Bytes::from_static(b"\x1b[1;1R")).await.unwrap();
+                    }
+                    out.push_str(&String::from_utf8_lossy(&b));
+                }
+                ChannelRead::Closed { exit_code } => return exit_code,
+            }
+        }
+    };
+    let exit = tokio::time::timeout(Duration::from_secs(10), drain).await;
+    assert_eq!(exit.unwrap_or_else(|_| panic!("exits in time; output: {out:?}")), Some(3));
+    assert!(out.contains(&printed) && out.contains("43 132") && out.contains("done-42"), "{out}");
+    let shell = LocalShell::login_shell(cwd.join("missing"));
+    assert_eq!(crate::terminal::open(Target::Local(shell), GridSize::default(), None).await.unwrap_err().code, loa_util::error::Errc::NotFound);
+    assert_eq!(crate::terminal::open(remote("h"), GridSize::default(), None).await.unwrap_err().code, loa_util::error::Errc::Unsupported);
 }

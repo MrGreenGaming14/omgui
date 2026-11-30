@@ -1,7 +1,4 @@
-//! Harness switching and availability: the composer's harness picker, the
-//! palette's "Switch harness" commands and the Harnesses tab, which shows
-//! what each adapter's probe found and lets the user point a harness at
-//! another executable.
+//! Harness switching and availability: the composer's picker, the palette's "Switch harness" commands, and the Harnesses tab with each probe's result and an executable field per harness.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,25 +7,17 @@ use iced::widget::{column, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use loa_settings::app::HarnessSettings;
 use loa_contracts::harness::{Availability, AvailabilityStatus};
-use crate::kit::icons::tinted;
+use crate::area::{Area, AreaCommand, Ctx, Listed, PanelTab, Request};
+use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
 use crate::kit::widgets::{card, label, section_header, text_button};
-use crate::view::theme::Icon;
-
-use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Listed, PanelTab, Request};
-use crate::services::harness::{set_executable, set_executables};
 use crate::runtime::harnesses::Harness;
 use crate::runtime::session::SessionEvent;
-
-#[cfg(test)]
-pub(crate) mod tests;
+use crate::services::harness::{options, set_executable, set_executables};
 
 /// Id of the Harnesses panel tab.
 pub const TAB: &str = "harnesses";
-/// Palette command id that probes every harness again; the others switch to
-/// the harness their id names.
-const RECHECK: &str = "harness.recheck";
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -40,8 +29,7 @@ pub enum Message {
     Probed { id: String, probe: u64, availability: Availability },
     /// The executable field of harness `id` changed.
     EditExecutable(String, String),
-    /// Run harness `id` on its executable field from now on; empty restores
-    /// the default.
+    /// Run harness `id` on its executable field from now on; empty restores the default.
     SaveExecutable(String),
 }
 
@@ -67,7 +55,7 @@ impl State {
         if ctx.runtime.sessions().active().is_none() && ctx.runtime.harnesses().get(&settings.default).is_some_and(|harness| harness.available) {
             ctx.runtime.sessions_mut().harness = Some(settings.default.clone());
         }
-        ctx.composer.set_harnesses(crate::services::harness::options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
+        ctx.composer.set_harnesses(options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
     }
 
     /// Probes every registered harness.
@@ -78,7 +66,7 @@ impl State {
 
     /// Runs harness `id`'s availability probe in the background.
     fn probe(&mut self, id: String, ctx: &Ctx) -> Task<Message> {
-        let Some(adapter) = ctx.runtime.harnesses().registry.get(&id) else { return Task::none() };
+        let Some(adapter) = ctx.runtime.harnesses().adapter(&id) else { return Task::none() };
         self.next_probe += 1;
         let probe = self.next_probe;
         self.probes.insert(id.clone(), probe);
@@ -100,7 +88,7 @@ impl State {
         if ctx.runtime.sessions().active().is_none() && ctx.runtime.sessions().starting().is_none() && !ctx.runtime.sessions().harness.as_deref().is_some_and(runnable) {
             ctx.runtime.sessions_mut().harness = self.default.clone().filter(|default| runnable(default)).or_else(|| harnesses.default_id());
         }
-        ctx.composer.set_harnesses(crate::services::harness::options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
+        ctx.composer.set_harnesses(options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
     }
 
     /// Routes new sessions to harness `id` and makes it the default.
@@ -117,7 +105,7 @@ impl State {
             return Task::none();
         }
         ctx.runtime.sessions_mut().harness = Some(id.clone());
-        ctx.composer.set_harnesses(crate::services::harness::options(ctx.runtime.harnesses()), Some(&id));
+        ctx.composer.set_harnesses(options(ctx.runtime.harnesses()), Some(&id));
         if self.default.as_deref() != Some(id.as_str())
             && ctx.edit_config("harness settings", |config| config.harness.default.clone_from(&id)).is_some()
         {
@@ -138,8 +126,7 @@ impl State {
         Task::none()
     }
 
-    /// Saves harness `id`'s executable field to the config, registers the
-    /// harness on it and probes it.
+    /// Saves harness `id`'s executable field, registers the harness on it and probes it.
     fn save_executable(&mut self, id: String, ctx: &mut Ctx) -> Task<Message> {
         let draft = self.drafts.get(&id).map(|draft| draft.trim()).unwrap_or_default();
         let executable = (!draft.is_empty()).then(|| PathBuf::from(draft));
@@ -154,7 +141,7 @@ impl State {
         if !set_executable(runtime.harnesses_mut(), &id, executable, &services.node.key, &services.storage.dirs.omp) {
             return Task::none();
         }
-        ctx.composer.set_harnesses(crate::services::harness::options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
+        ctx.composer.set_harnesses(options(ctx.runtime.harnesses()), ctx.runtime.sessions().harness.as_deref());
         self.probe(id, ctx)
     }
 
@@ -191,11 +178,8 @@ impl State {
         } else {
             let executable = harness.executable.as_ref().map(|executable| label(executable.display().to_string(), TextRole::Mono, Tone::Muted));
             let draft = self.drafts.get(id).map_or("", String::as_str);
-            let field = text_input(harness.program, draft)
-                .padding(sp(SpaceRole::Xs))
-                .style(style::input)
-                .on_input(move |value| Message::EditExecutable(id.to_owned(), value))
-                .on_submit(Message::SaveExecutable(id.to_owned()));
+            let field = text_input(harness.program, draft).padding(sp(SpaceRole::Xs)).style(style::input)
+                .on_input(move |value| Message::EditExecutable(id.to_owned(), value)).on_submit(Message::SaveExecutable(id.to_owned()));
             let configured = harness.configured.as_ref().map(|path| path.display().to_string());
             let changed = configured.as_deref().unwrap_or("") != draft.trim();
             let save = text_button("Save", ButtonKind::Secondary, changed.then(|| Message::SaveExecutable(id.to_owned())));
@@ -218,10 +202,6 @@ fn status_word(status: Option<AvailabilityStatus>) -> &'static str {
     }
 }
 
-impl AreaMessage for Message {
-    type Area = State;
-}
-
 impl Area for State {
     const ID: &'static str = "harness";
     const COMMANDS: &'static [AreaCommand<Self>] = &[
@@ -229,7 +209,7 @@ impl Area for State {
             let available = ctx.runtime.harnesses().list.iter().filter(|harness| harness.available);
             available.map(|harness| (harness.id.clone(), format!("Switch harness: {}", harness.label))).collect()
         })),
-        AreaCommand::<Self>::new(RECHECK, "Recheck harness availability", "Harness", |state, _, ctx| {
+        AreaCommand::<Self>::new("harness.recheck", "Recheck harness availability", "Harness", |state, _, ctx| {
             ctx.open_tab(TAB);
             state.probe_all(ctx)
         }),
@@ -237,8 +217,7 @@ impl Area for State {
 
     type Message = Message;
 
-    /// Applies `[harness]` from the central config (executables, then the
-    /// default harness) and probes every harness.
+    /// Applies `[harness]` from the central config and probes every harness.
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
         let mut state = Self { probes: HashMap::new(), probing: Vec::new(), next_probe: 0, drafts: HashMap::new(), default: None };
         if let Some(config) = ctx.read_config("harness settings") {

@@ -1,95 +1,71 @@
-//! The model picker: a searchable popup of the models grouped by provider, showing the roles
-//! each serves. It picks the session's model (directly or through a role) or a role's model.
+//! The model picker: a searchable popup of the session's models grouped by provider, with the roles each serves; picking a role row makes the session follow that role.
 
-use crate::view::settings::models::picker::{Intent, Target};
-use crate::view::settings::models::{Catalog, ModelRef, SessionModelChange};
 use iced::event::{self, Event as RuntimeEvent};
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::{Column, column, container, row, scrollable};
-use iced::{Alignment, Element, Subscription, Task};
-use crate::view::theme::Icon;
+use iced::widget::{Column, Space, column, container, row, scrollable};
+use iced::{Alignment, Element, Fill, Subscription, Task};
+use loa_settings::models::selector::{Catalog, ModelRef};
+use crate::kit::icons::Icon;
 use crate::kit::style::{self, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{Msg, Screen, icon_button, label, two_line_row};
+use crate::kit::widgets::{icon_button, label, two_line_row};
 
 const SEARCH_ID: &str = "loa-model-picker-search";
 const LIST_ID: &str = "loa-model-picker-list";
 
 /// One line of the filtered list: an index into the catalog's roles or models.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Row {
-    Role(usize),
-    Model(usize),
-}
+enum Row { Role(usize), Model(usize) }
 
 #[derive(Clone, Debug)]
-pub enum Local {
+pub enum Message {
     Query(String),
     Up,
     Down,
     /// Picks the selected row.
     Submit,
-    /// Picks this row of [`State::rows`].
     Pick(usize),
+    Close,
 }
 
-pub type Message = Msg<Local, Intent>;
+/// What the app acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Switch the session to `model`, following `role` (or none).
+    Pick { model: ModelRef, role: Option<String> },
+    Close,
+}
 
+/// `current` is the session's model, selected first; `haystacks` the lowercase search text per model (ids, names
+/// and roles); `provider_rank` each model's provider order, by first appearance in the catalog.
 #[derive(Clone, Debug)]
-pub struct State {
-    catalog: Catalog,
-    target: Target,
-    /// The model the target uses now, highlighted and selected first.
-    current: Option<ModelRef>,
-    /// Lowercase search text per model: ids, names and the roles it serves.
-    haystacks: Vec<String>,
-    /// Display order of each model's provider: its first appearance in the catalog.
-    provider_rank: Vec<usize>,
-    query: String,
-    rows: Vec<Row>,
-    selected: usize,
-}
+pub struct State { catalog: Catalog, current: Option<ModelRef>, haystacks: Vec<String>, provider_rank: Vec<usize>, query: String, rows: Vec<Row>, selected: usize }
 
 impl State {
     /// Opens the picker; the task focuses the search field.
-    pub fn open(catalog: Catalog, target: Target, current: Option<ModelRef>) -> (Self, Task<Message>) {
+    pub fn open(catalog: Catalog, current: Option<ModelRef>) -> (Self, Task<Message>) {
         let mut providers: Vec<&str> = Vec::new();
         let provider_rank = catalog.models.iter().map(|m| providers.iter().position(|p| *p == m.model.provider).unwrap_or_else(|| { providers.push(&m.model.provider); providers.len() - 1 })).collect();
         let haystacks = catalog.models.iter().map(|m| {
             let roles = catalog.roles.iter().filter(|r| r.model == m.model).map(|r| r.role.as_str());
             [m.model.provider.as_str(), m.provider_name.as_str(), m.model.id.as_str(), m.name.as_str()].into_iter().chain(roles).collect::<Vec<_>>().join(" ").to_lowercase()
         }).collect();
-        let mut state = Self { catalog, target, current, haystacks, provider_rank, query: String::new(), rows: Vec::new(), selected: 0 };
+        let mut state = Self { catalog, current, haystacks, provider_rank, query: String::new(), rows: Vec::new(), selected: 0 };
         state.refilter();
         state.selected = state.current.as_ref().and_then(|c| state.rows.iter().position(|r| matches!(r, Row::Model(m) if state.catalog.models[*m].model == *c))).unwrap_or(0);
         (state, operation::focus(SEARCH_ID))
     }
 
-    pub fn target(&self) -> &Target { &self.target }
-    pub fn rows(&self) -> &[Row] { &self.rows }
-    /// Index into [`State::rows`] of the highlighted row.
-    pub fn selected(&self) -> Option<usize> { (!self.rows.is_empty()).then_some(self.selected) }
-
-    /// The rows under their headings: "Roles" first when picking for the session, then one
-    /// group per provider, as (title, first row index, rows).
-    pub fn groups(&self) -> Vec<(&str, usize, &[Row])> {
+    /// The rows under their headings, "Roles" first, as (title, first row index, rows).
+    fn groups(&self) -> Vec<(&str, usize, &[Row])> {
         let mut groups: Vec<(&str, usize, &[Row])> = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
-            let title = match *row {
-                Row::Role(_) => "Roles",
-                Row::Model(m) => self.catalog.models[m].provider_display_name(),
-            };
-            match groups.last_mut() {
-                Some(g) if g.0 == title => g.2 = &self.rows[g.1..=i],
-                _ => groups.push((title, i, &self.rows[i..=i])),
-            }
+            let title = match *row { Row::Role(_) => "Roles", Row::Model(m) => self.catalog.models[m].provider_display_name(), };
+            match groups.last_mut() { Some(g) if g.0 == title => g.2 = &self.rows[g.1..=i], _ => groups.push((title, i, &self.rows[i..=i])), }
         }
         groups
     }
-
-    /// Roles resolving to `model`.
-    pub fn roles_of<'a>(&'a self, model: &'a ModelRef) -> impl Iterator<Item = &'a str> + 'a { self.catalog.roles.iter().filter(move |r| r.model == *model).map(|r| r.role.as_str()) }
 
     /// Keeps the selected row in view after a move.
     pub fn scroll(&self) -> Task<Message> {
@@ -97,32 +73,24 @@ impl State {
         operation::snap_to(LIST_ID, RelativeOffset { x: None, y: Some(y) })
     }
 
-    /// Arrow keys move the selection and Escape closes, also while the search field has focus.
+    /// Arrow keys move the selection, also while the search field has focus; Esc is the app's.
     pub fn subscription(&self) -> Subscription<Message> {
         event::listen_with(|event, _, _| match event {
-            RuntimeEvent::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. }) => match named {
-                Named::ArrowUp => Some(Msg::Local(Local::Up)),
-                Named::ArrowDown => Some(Msg::Local(Local::Down)),
-                Named::Escape => Some(Msg::Emit(Intent::Close)),
-                _ => None,
-            },
+            RuntimeEvent::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowUp), .. }) => Some(Message::Up),
+            RuntimeEvent::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowDown), .. }) => Some(Message::Down),
             _ => None,
         })
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let heading = match &self.target {
-            Target::Session => "Model for this session".to_owned(),
-            Target::Role(role) => format!("Model for role {role}"),
-        };
-        let search = crate::settings::field("Search models", &self.query, |q| Msg::Local(Local::Query(q))).id(SEARCH_ID).on_submit(Msg::Local(Local::Submit));
+        let search = crate::settings::field("Search models", &self.query, Message::Query).id(SEARCH_ID).on_submit(Message::Submit);
         let groups = self.groups().into_iter().map(|(title, start, rows)| {
             let rows = rows.iter().enumerate().map(|(offset, row)| self.row_view(start + offset, *row));
             column![label(title, TextRole::Caption, Tone::Muted)].extend(rows).spacing(sp(SpaceRole::Xs) / 2.0).into()
         });
         let empty = self.rows.is_empty().then(|| label("No models match", TextRole::Label, Tone::Muted));
         let list = Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S));
-        let head = row![label(heading, TextRole::Body, Tone::Normal), iced::widget::Space::new().width(iced::Fill), icon_button(Icon::X, "Close", Some(Msg::Emit(Intent::Close)))].align_y(Alignment::Center);
+        let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", Some(Message::Close))].align_y(Alignment::Center);
         let list = scrollable(list).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar(false));
         let body = column![head, search, list].spacing(sp(SpaceRole::S));
         container(body).padding(sp(SpaceRole::S)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup)).into()
@@ -133,24 +101,18 @@ impl State {
             Row::Role(r) => (self.catalog.roles[r].role.as_str(), self.catalog.roles[r].model.selector()),
             Row::Model(m) => {
                 let info = &self.catalog.models[m];
-                let roles = self.roles_of(&info.model).collect::<Vec<_>>().join(", ");
+                let roles = self.catalog.roles.iter().filter(|r| r.model == info.model).map(|r| r.role.as_str()).collect::<Vec<_>>().join(", ");
                 let current = if self.current.as_ref() == Some(&info.model) { " · current" } else { "" };
                 (info.display_name(), if roles.is_empty() { format!("{}{current}", info.model.id) } else { format!("{} · {roles}{current}", info.model.id) })
             }
         };
-        two_line_row(title, detail, index == self.selected, Msg::Local(Local::Pick(index)))
+        two_line_row(title, detail, index == self.selected, Message::Pick(index))
     }
 
-    fn pick(&self, index: usize) -> Option<Intent> {
-        Some(match (*self.rows.get(index)?, &self.target) {
-            (Row::Role(r), Target::Session) => {
-                let role = &self.catalog.roles[r];
-                Intent::SetSessionModel(SessionModelChange { model: role.model.clone(), role: Some(role.role.clone()) })
-            }
-            (Row::Model(m), Target::Session) => Intent::SetSessionModel(SessionModelChange { model: self.catalog.models[m].model.clone(), role: None }),
-            (Row::Model(m), Target::Role(role)) => Intent::SetRoleModel { role: role.clone(), model: self.catalog.models[m].model.clone() },
-            // Role rows exist only for the session target.
-            (Row::Role(_), Target::Role(_)) => return None,
+    fn pick(&self, index: usize) -> Option<Event> {
+        Some(match *self.rows.get(index)? {
+            Row::Role(r) => Event::Pick { model: self.catalog.roles[r].model.clone(), role: Some(self.catalog.roles[r].role.clone()) },
+            Row::Model(m) => Event::Pick { model: self.catalog.models[m].model.clone(), role: None },
         })
     }
 
@@ -158,93 +120,59 @@ impl State {
     fn refilter(&mut self) {
         let query = self.query.to_lowercase();
         let matches = |hay: &str| query.split_whitespace().all(|t| hay.contains(t));
-        let roles = self.catalog.roles.iter().enumerate().filter(|(_, r)| self.target == Target::Session && matches(&format!("{} {}", r.role, r.model).to_lowercase()));
+        let roles = self.catalog.roles.iter().enumerate().filter(|(_, r)| matches(&format!("{} {}", r.role, r.model).to_lowercase()));
         let mut models: Vec<usize> = (0..self.haystacks.len()).filter(|&i| matches(&self.haystacks[i])).collect();
         models.sort_by_key(|&i| self.provider_rank[i]);
         self.rows = roles.map(|(i, _)| Row::Role(i)).chain(models.into_iter().map(Row::Model)).collect();
     }
-}
 
-impl Screen for State {
-    type Local = Local;
-    type Event = Intent;
-
-    fn reduce(&mut self, m: Local) -> Option<Intent> {
+    pub fn update(&mut self, m: Message) -> Option<Event> {
         match m {
-            Local::Query(query) => {
+            Message::Query(query) => {
                 self.query = query;
                 self.refilter();
                 self.selected = 0;
             }
-            Local::Up => self.selected = self.selected.saturating_sub(1),
-            Local::Down => self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1)),
-            Local::Submit => return self.pick(self.selected),
-            Local::Pick(index) => return self.pick(index),
+            Message::Up => self.selected = self.selected.saturating_sub(1),
+            Message::Down => self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1)),
+            Message::Submit => return self.pick(self.selected),
+            Message::Pick(index) => return self.pick(index),
+            Message::Close => return Some(Event::Close),
         }
         None
     }
-
-    /// Only closing is emitted directly.
-    fn guard(&self, e: &Intent) -> bool { *e == Intent::Close }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::settings::models::{ModelInfo, RoleAssignment};
-    use crate::kit::testkit::click_label;
+    use loa_settings::models::selector::{ModelInfo, RoleAssignment};
 
     fn catalog() -> Catalog {
-        let info = |provider: &str, provider_name: &str, id: &str, name: &str| ModelInfo { model: ModelRef::new(provider, id), name: name.into(), provider_name: provider_name.into() };
+        let info = |provider: &str, provider_name: &str, id: &str| ModelInfo { model: ModelRef::new(provider, id), name: String::new(), provider_name: provider_name.into() };
         let role = |role: &str, id: &str| RoleAssignment { role: role.into(), model: ModelRef::new("anthropic", id) };
-        let models = vec![info("anthropic", "Anthropic", "claude-sonnet", "Claude Sonnet"), info("openai", "OpenAI", "gpt-5", "GPT-5"), info("anthropic", "Anthropic", "claude-haiku", "Claude Haiku"), info("openai", "OpenAI", "gpt-5-mini", "GPT-5 mini")];
+        let models = vec![info("anthropic", "Anthropic", "claude-sonnet"), info("openai", "OpenAI", "gpt-5"), info("anthropic", "Anthropic", "claude-haiku"), info("openai", "OpenAI", "gpt-5-mini")];
         Catalog { models, roles: vec![role("default", "claude-sonnet"), role("smol", "claude-haiku")] }
     }
 
-    fn titles(s: &State) -> Vec<(String, Vec<String>)> {
-        let name = |r: &Row| match *r { Row::Role(i) => s.catalog.roles[i].role.clone(), Row::Model(i) => s.catalog.models[i].model.id.clone() };
-        s.groups().into_iter().map(|(t, _, rows)| (t.to_owned(), rows.iter().map(name).collect())).collect()
-    }
-
-    fn group(title: &str, rows: &[&str]) -> (String, Vec<String>) { (title.into(), rows.iter().map(|r| (*r).into()).collect()) }
-    fn session(provider: &str, id: &str, role: Option<&str>) -> Option<Intent> { Some(Intent::SetSessionModel(SessionModelChange { model: ModelRef::new(provider, id), role: role.map(Into::into) })) }
+    fn pick(provider: &str, id: &str, role: Option<&str>) -> Option<Event> { Some(Event::Pick { model: ModelRef::new(provider, id), role: role.map(Into::into) }) }
 
     #[test]
-    fn search_groups_by_provider_and_finds_roles() {
-        let all = vec![group("Roles", &["default", "smol"]), group("Anthropic", &["claude-sonnet", "claude-haiku"]), group("OpenAI", &["gpt-5", "gpt-5-mini"])];
-        let cases = [(Target::Session, "", all), (Target::Session, "OPENAI mini", vec![group("OpenAI", &["gpt-5-mini"])]), (Target::Role("plan".into()), "smol", vec![group("Anthropic", &["claude-haiku"])])];
-        for (target, query, want) in cases {
-            let (mut s, _) = State::open(catalog(), target, None);
-            s.update(Msg::Local(Local::Query(query.into())));
-            assert_eq!(titles(&s), want, "{query}");
-        }
-    }
-
-    #[test]
-    fn keys_and_picks_reduce_to_model_changes() {
-        // (target, current model, messages, selected afterwards, last event)
-        let local = |l| Msg::Local(l);
-        type Case = (Target, Option<ModelRef>, Vec<Message>, Option<usize>, Option<Intent>);
-        let cases: Vec<Case> = vec![
-            (Target::Session, None, vec![local(Local::Up)], Some(0), None),
-            (Target::Session, None, std::iter::repeat_n(local(Local::Down), 10).chain([local(Local::Submit)]).collect(), Some(5), session("openai", "gpt-5-mini", None)),
-            (Target::Session, None, vec![local(Local::Pick(1))], Some(0), session("anthropic", "claude-haiku", Some("smol"))),
-            (Target::Role("plan".into()), Some(ModelRef::new("openai", "gpt-5")), vec![local(Local::Submit)], Some(2), Some(Intent::SetRoleModel { role: "plan".into(), model: ModelRef::new("openai", "gpt-5") })),
-            (Target::Session, Some(ModelRef::new("openai", "gpt-5-mini")), vec![local(Local::Query("gpt".into())), local(Local::Submit)], Some(0), session("openai", "gpt-5", None)),
-            (Target::Session, None, vec![local(Local::Query("nothing like this".into())), local(Local::Submit)], None, None),
-            (Target::Session, None, vec![Msg::Emit(Intent::Close)], Some(0), Some(Intent::Close)),
+    fn searches_and_picks_reduce_to_events() {
+        // (current, messages, group titles afterwards, last event)
+        let cases: Vec<(Option<ModelRef>, Vec<Message>, Vec<&str>, Option<Event>)> = vec![
+            (None, vec![Message::Up], vec!["Roles", "Anthropic", "OpenAI"], None),
+            (None, std::iter::repeat_n(Message::Down, 10).chain([Message::Submit]).collect(), vec!["Roles", "Anthropic", "OpenAI"], pick("openai", "gpt-5-mini", None)),
+            (None, vec![Message::Pick(1)], vec!["Roles", "Anthropic", "OpenAI"], pick("anthropic", "claude-haiku", Some("smol"))),
+            (Some(ModelRef::new("openai", "gpt-5")), vec![Message::Submit], vec!["Roles", "Anthropic", "OpenAI"], pick("openai", "gpt-5", None)),
+            (None, vec![Message::Query("OPENAI mini".into()), Message::Submit], vec!["OpenAI"], pick("openai", "gpt-5-mini", None)),
+            (None, vec![Message::Query("nothing like this".into()), Message::Submit], vec![], None),
+            (None, vec![Message::Close], vec!["Roles", "Anthropic", "OpenAI"], Some(Event::Close)),
         ];
-        for (i, (target, current, messages, selected, event)) in cases.into_iter().enumerate() {
-            let (mut s, _) = State::open(catalog(), target, current);
+        for (i, (current, messages, groups, event)) in cases.into_iter().enumerate() {
+            let (mut s, _) = State::open(catalog(), current);
             let last = messages.into_iter().map(|m| s.update(m)).last().flatten();
-            assert_eq!((s.selected(), last), (selected, event), "case {i}");
+            assert_eq!((s.groups().into_iter().map(|g| g.0).collect::<Vec<_>>(), last), (groups, event), "case {i}");
         }
-    }
-
-    #[test]
-    fn clicking_a_model_switches_the_session() {
-        let (mut s, _) = State::open(catalog(), Target::Session, None);
-        let events: Vec<Intent> = click_label(s.view(), "GPT-5 mini").into_iter().filter_map(|m| s.update(m)).collect();
-        assert_eq!(events, [session("openai", "gpt-5-mini", None).unwrap()]);
     }
 }

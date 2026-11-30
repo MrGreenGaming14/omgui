@@ -11,7 +11,7 @@ use loa_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, Feature, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
     SessionState, SubagentTranscript, unsupported,
 };
-use loa_contracts::tools::CallCtx;
+use loa_contracts::tools::{CallCtx, ToolOutput, ToolRun, ToolSpec};
 use loa_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr, now_ms};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
@@ -154,7 +154,10 @@ impl ScriptedAdapter {
     }
 
     fn session(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, root: NodeId) -> Box<dyn HarnessSession> {
-        self.seen.locked().configs.push(config.clone());
+        // The record keeps each host tool but not its runner, which holds the app's services alive.
+        let inert: ToolRun = Arc::new(|_, _| -> std::pin::Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send>> { Box::pin(async { fail(Errc::Closed, "a recorded tool doesn't run") }) });
+        let host_tools = config.host_tools.iter().map(|tool| ToolSpec { run: Arc::clone(&inert), ..tool.clone() }).collect();
+        self.seen.locked().configs.push(SessionConfig { host_tools, ..config.clone() });
         Box::new(ScriptedSession { adapter: self.clone(), config, sink, root, waiting: Mutex::new(None), working: Mutex::new(None) })
     }
 }

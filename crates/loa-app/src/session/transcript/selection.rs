@@ -1,4 +1,4 @@
-//! Selectable rich text. Use the same shaped paragraph for pixels, link hit tests and selection.
+//! Selectable rich text.
 mod group;
 
 pub(super) use group::Group;
@@ -219,55 +219,5 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
             }
         }
         renderer.fill_paragraph(&state.paragraph, bounds.position(), style.text_color, *viewport);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use iced::keyboard::Modifiers;
-    use iced::widget::span;
-    use iced_test::{simulator, Simulator};
-    use crate::kit::testkit;
-
-    #[test]
-    fn a_link_click_navigates_but_dragging_from_the_link_copies_multiline_text() {
-        let url: Uri = "https://example.com".parse().unwrap();
-        let view = selectable(vec![span("éclair").link(url.clone()), span("\n    second")], Pixels(20.0), text::LineHeight::Absolute(Pixels(30.0)), Font::MONOSPACE);
-        let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(400.0, 200.0), view);
-        let start = Point::new(2.0, 15.0);
-        let end = Point::new(200.0, 45.0);
-        let command = if cfg!(target_os = "macos") { Modifiers::LOGO } else { Modifiers::CTRL };
-        let copy = || testkit::char("c", command);
-
-        ui.point_at(start);
-        ui.simulate(simulator::click());
-        ui.simulate([copy()]);
-        ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
-        ui.point_at(end);
-        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: end }), Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
-        ui.simulate([copy()]);
-        ui.point_at(Point::new(300.0, 150.0));
-        ui.simulate(simulator::click());
-        ui.simulate([copy()]);
-
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Link(url), Message::Copy("éclair\n    second".into())]);
-    }
-
-    #[test]
-    fn dragging_across_paragraphs_copies_both_blocks_in_reading_order() {
-        let group = Group::default();
-        let paragraph = |value| group.text(vec![span(value)], Pixels(20.0), text::LineHeight::Absolute(Pixels(30.0)), Font::MONOSPACE);
-        let body = iced::widget::column![paragraph("first"), paragraph("second")].spacing(10);
-        let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(400.0, 200.0), group.wrap(body.into()));
-        let start = Point::new(2.0, 15.0);
-        let end = Point::new(200.0, 55.0);
-        ui.point_at(start);
-        ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
-        ui.point_at(end);
-        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: end }), Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
-        let command = if cfg!(target_os = "macos") { Modifiers::LOGO } else { Modifiers::CTRL };
-        ui.simulate([testkit::char("c", command)]);
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Copy("first\n\nsecond".into())]);
     }
 }

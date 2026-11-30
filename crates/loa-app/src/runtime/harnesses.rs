@@ -3,19 +3,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use loa_contracts::harness::{Adapter, Availability, AvailabilityStatus, HarnessTraits, Registry};
+use loa_contracts::harness::{Adapter, Availability, AvailabilityStatus, HarnessTraits};
 
 /// One harness as the picker and the Harnesses tab list it.
 pub struct Harness {
-    /// Harness id, e.g. `omp`; the id its adapter registers under.
+    /// Harness id, e.g. `omp`; its adapter's [`Adapter::harness`].
     pub id: String,
     pub label: String,
-    /// It can be picked: its probe found it ready.
+    pub adapter: Arc<dyn Adapter>,
+    /// Its probe found it ready.
     pub available: bool,
-    /// Note beside it: why it can't run, or what the probe found.
+    /// Why it can't run, or what the probe found.
     pub detail: Option<String>,
-    /// Executable passed in `SessionConfig::executable`; `None` lets the
-    /// adapter run its default.
+    /// Executable passed in `SessionConfig::executable`; `None` runs the adapter's default.
     pub executable: Option<PathBuf>,
     /// The executable `[harness.executables]` names instead of the default.
     pub configured: Option<PathBuf>,
@@ -26,30 +26,22 @@ pub struct Harness {
     pub program: &'static str,
 }
 
-/// Every harness the runtime knows, with their adapters.
+/// Every harness the runtime knows, in display order.
 #[derive(Default)]
 pub struct Harnesses {
-    /// Every adapter, runnable or not; [`Harnesses::runnable`] picks the
-    /// ones that can start.
-    pub registry: Registry,
     pub list: Vec<Harness>,
 }
 
 impl Harnesses {
-    /// Registers `adapter` and lists it as `harness`, replacing the entry
-    /// with its id, until [`Harnesses::set_availability`] reports a probe.
-    /// `harness.id` is the adapter's [`Adapter::harness`].
-    pub fn add(&mut self, adapter: Arc<dyn Adapter>, harness: Harness) {
-        debug_assert_eq!(adapter.harness(), harness.id, "a harness is listed under its adapter's id");
-        self.registry.register(harness.id.clone(), adapter);
+    /// Lists `harness`, replacing the entry with its id.
+    pub fn add(&mut self, harness: Harness) {
         match self.list.iter_mut().find(|listed| listed.id == harness.id) {
             Some(listed) => *listed = harness,
             None => self.list.push(harness),
         }
     }
 
-    /// Records what harness `id`'s probe found: whether it can be picked,
-    /// the note beside it and the executable sessions run.
+    /// Records what harness `id`'s probe found.
     pub fn set_availability(&mut self, id: &str, availability: Availability) {
         let Some(harness) = self.list.iter_mut().find(|harness| harness.id == id) else { return };
         if availability.status != AvailabilityStatus::Unknown {
@@ -60,9 +52,14 @@ impl Harnesses {
         harness.availability = Some(availability);
     }
 
+    /// The adapter of harness `id`, runnable or not.
+    pub fn adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
+        self.get(id).map(|harness| Arc::clone(&harness.adapter))
+    }
+
     /// The adapter of harness `id` when it can start sessions here.
     pub fn runnable(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.get(id).filter(|harness| harness.available).and_then(|_| self.registry.get(id))
+        self.get(id).filter(|harness| harness.available).map(|harness| Arc::clone(&harness.adapter))
     }
 
     pub fn get(&self, id: &str) -> Option<&Harness> {
@@ -79,12 +76,12 @@ impl Harnesses {
         self.get(id).map_or(id, |harness| harness.label.as_str())
     }
 
-    /// The harness whose model catalog and roles the models area shows (omp); empty when none is compiled in.
+    /// The harness with model roles (omp); empty when none is compiled in.
     pub fn roles_id(&self) -> &str {
         self.list.iter().find(|harness| harness.traits.has_roles).map_or("", |harness| harness.id.as_str())
     }
 
-    /// The first harness with model roles (omp) when it can run, else the first that can.
+    /// The first harness with model roles when it can run, else the first that can.
     pub fn default_id(&self) -> Option<String> {
         let available = || self.list.iter().filter(|harness| harness.available);
         available().find(|harness| harness.traits.has_roles).or_else(|| available().next()).map(|harness| harness.id.clone())

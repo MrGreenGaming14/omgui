@@ -1,29 +1,32 @@
-//! `sandbox_task`: every session on a harness that takes host tools gets the tool from
-//! [`SandboxService`], with the providers this machine can run.
+//! `sandbox_task`: the tool from [`SandboxService`] every session on a host-tool harness gets, its runs and
+//! settings in the Sandbox tab, and the peer side: running on peers that granted sandbox access and serving ours.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, scrollable, space, toggler};
-use iced::{Alignment, Element, Fill, Length, Subscription, Task};
+use futures::FutureExt;
+use iced::widget::{button, column, container, row, scrollable, space, text_input, toggler};
+use iced::{Alignment, Element, Fill, Subscription, Task};
 use loa_contracts::harness::SessionConfig;
+use loa_contracts::tools::ToolSpec;
+use loa_p2p::{AddedProtocol, Endpoint, Node, NodeSlot, PeerHandler, Stream};
 use loa_sandbox::isolation::{apply_patch, backend_name};
-use loa_sandbox::{Availability, ProviderStatus, RunEntry, RunLog, RunState, SandboxConfig, SandboxEvent, SandboxKind, SandboxService};
-use crate::kit::icons::tinted;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size, width};
-use crate::kit::widgets::{Field, Form, Tab, badge, card, form_view, label, tab_strip, text_button};
-use crate::panel::diff;
-use crate::view::panel::{DetailState, ToolDetail, ToolInfo};
-use crate::view::theme::Icon;
+use loa_sandbox::{Availability, Channel, OpenJournal, PROTOCOL, PeerLink, ProviderStatus, RunEntry, RunLog, RunState, SandboxConfig, SandboxEvent, SandboxKind, SandboxService, serve_stub};
+use loa_trust::{Action, Resource};
+use loa_util::error::{Context, Errc, Error};
 use tokio::sync::broadcast;
 
-use crate::area::{Area, AreaCommand, AreaMessage, Ctx, HostToolSet, PanelTab, Request, Target};
+use crate::area::{Area, AreaCommand, Ctx, PanelTab, Request, Target};
+use crate::kit::icons::{Icon, tinted};
+use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, pad_x, sp, text_size, width};
+use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
+use crate::panel::diff;
 use crate::runtime::session::SessionEvent;
+use crate::view::panel::{DetailState, ToolDetail, ToolInfo};
 use crate::watch::{PtrKey, watch};
 
-use crate::adapters::sandbox::{self as peer, LibraryJournal};
 #[cfg(test)]
 mod tests;
 
@@ -31,30 +34,30 @@ mod tests;
 pub const TAB: &str = "sandbox";
 /// The settings file under the data directory.
 const SETTINGS_FILE: &str = "sandbox.json";
+/// Version of [`PROTOCOL`] on the node.
+const VERSION: u32 = 1;
+/// What a peer's grant must cover to run a sandbox here.
+const REQUIRED: (Resource, Action) = (Resource::Sandbox, Action::Exec);
 
 #[derive(Clone, Debug)]
 pub enum Message {
     /// A run started, finished or failed.
     Event(SandboxEvent),
-    /// What the providers' probe found.
     Probed(Vec<ProviderStatus>),
-    /// Probe the providers again.
     Refresh,
-    /// Show the runs or the settings.
     View(View),
     Select(u64),
     Diff(diff::Message),
     /// Apply the run's patch to its workspace.
     Apply(u64),
     Applied { run: u64, result: Result<(), String> },
-    /// Show the worker session of a run.
     OpenWorker(String),
     /// A text setting, by field key, was edited.
     Edit(&'static str, String),
     Network(bool),
     Save,
-    /// A peer's sandbox run on this device failed.
-    PeerFailed(peer::Served),
+    /// A peer's sandbox run on this device failed: the peer and the error.
+    PeerFailed(String, String),
 }
 
 /// What the Sandbox tab shows.
@@ -91,8 +94,19 @@ const SETTINGS: [Setting; 6] = [
     }),
 ];
 
-/// The providers in the order the settings list them.
-const PROVIDERS: [SandboxKind; 6] = [SandboxKind::Local, SandboxKind::Docker, SandboxKind::Firecracker, SandboxKind::Vm, SandboxKind::Ssh, SandboxKind::Peer];
+/// The providers in the order the settings list them, with their UI names.
+const PROVIDERS: [(SandboxKind, &str); 6] = [
+    (SandboxKind::Local, "Local"),
+    (SandboxKind::Docker, "Docker"),
+    (SandboxKind::Firecracker, "Firecracker"),
+    (SandboxKind::Vm, "VM (qemu)"),
+    (SandboxKind::Ssh, "SSH host"),
+    (SandboxKind::Peer, "Peer"),
+];
+
+fn kind_label(kind: SandboxKind) -> &'static str {
+    PROVIDERS.iter().find(|(k, _)| *k == kind).map_or("", |(_, name)| name)
+}
 
 fn shown(path: &Option<PathBuf>) -> String {
     path.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
@@ -102,58 +116,23 @@ fn path(text: &str) -> Option<PathBuf> {
     Some(text.trim()).filter(|text| !text.is_empty()).map(PathBuf::from)
 }
 
-/// A provider's text settings as typed.
-struct Section {
-    kind: SandboxKind,
-    fields: Vec<Field>,
-    values: BTreeMap<&'static str, String>,
-}
-
-impl Form for Section {
-    fn fields(&self) -> &[Field] {
-        &self.fields
-    }
-
-    fn get(&self, key: &str) -> String {
-        self.values.get(key).cloned().unwrap_or_default()
-    }
-
-    fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
-        if let Some(text) = self.values.get_mut(key) {
-            *text = value.to_owned();
-        }
-        Ok(())
-    }
-}
-
-/// The settings form over `config`: a section per provider, and the network switch.
-struct Draft {
-    sections: Vec<Section>,
-    network: bool,
-}
+struct Draft { values: BTreeMap<&'static str, String>, network: bool }
 
 impl Draft {
     fn of(config: &SandboxConfig) -> Self {
-        let section = |kind| {
-            let settings = || SETTINGS.iter().filter(move |setting| setting.kind == kind);
-            Section { kind, fields: settings().map(|setting| setting.field).collect(), values: settings().map(|setting| (setting.field.key, (setting.read)(config))).collect() }
-        };
-        Self { sections: PROVIDERS.into_iter().map(section).collect(), network: config.docker_network }
+        Self { values: SETTINGS.iter().map(|s| (s.field.key, (s.read)(config))).collect(), network: config.docker_network }
     }
 
     fn config(&self) -> SandboxConfig {
         let mut config = SandboxConfig { docker_network: self.network, ..SandboxConfig::default() };
         for setting in &SETTINGS {
-            let section = self.sections.iter().find(|section| section.kind == setting.kind);
-            (setting.write)(&mut config, &section.map(|section| section.get(setting.field.key)).unwrap_or_default());
+            (setting.write)(&mut config, &self.values[setting.field.key]);
         }
         config
     }
 
-    fn edit(&mut self, key: &str, value: &str) {
-        for section in &mut self.sections {
-            let _ = section.set(key, value);
-        }
+    fn edit(&mut self, key: &'static str, value: String) {
+        if let Some(slot) = self.values.get_mut(key) { *slot = value; }
     }
 }
 
@@ -162,7 +141,7 @@ pub struct State {
     /// Kept to subscribe the run feed from.
     events: Arc<broadcast::Receiver<SandboxEvent>>,
     /// Kept to subscribe the failures of peers' runs on this device from.
-    served: Arc<broadcast::Receiver<peer::Served>>,
+    served: Arc<broadcast::Receiver<(String, String)>>,
     runs: RunLog,
     /// The last probe; `None` until it answers.
     statuses: Option<Vec<ProviderStatus>>,
@@ -176,17 +155,50 @@ pub struct State {
     settings: PathBuf,
 }
 
+/// Streams to the peers that granted this device sandbox access, through whichever node the app runs now.
+fn peer_link(slot: NodeSlot) -> PeerLink {
+    let peers = slot.clone();
+    PeerLink {
+        peers: Box::new(move || {
+            let node = peers.get().filter(|node| matches!(node.status().endpoint, Endpoint::Listening { .. }))?;
+            let named = |key: &loa_p2p::NodeId| {
+                let (key, name) = (key.to_string(), node.peer_name(key));
+                let name = (name != key).then_some(name);
+                (key, name)
+            };
+            Some(node.granting_peers(&REQUIRED).iter().map(named).collect())
+        }),
+        open: Box::new(move |peer| {
+            let slot = slot.clone();
+            async move {
+                let node = slot.get().ok_or_else(|| Error::new(Errc::Closed, "peer networking is not running"))?;
+                let Stream { send, recv } = node.open_stream(Node::parse_key(&peer)?, PROTOCOL, VERSION).await?;
+                Ok(Channel { reader: Box::new(recv), writer: Box::new(send) })
+            }
+            .boxed()
+        }),
+    }
+}
+
+/// Runs the stub for a peer whose grant the node verified; failures go to `failures`.
+fn serve(stub: Option<PathBuf>, failures: broadcast::Sender<(String, String)>) -> PeerHandler {
+    Arc::new(move |peer: loa_p2p::NodeId, stream: Stream| {
+        let (stub, failures) = (stub.clone(), failures.clone());
+        async move {
+            let channel = Channel { reader: Box::new(stream.recv), writer: Box::new(stream.send) };
+            let result = match &stub {
+                Some(stub) => serve_stub(channel, stub).await,
+                None => Err(Error::new(Errc::NotFound, "loa-sandbox-stub is not installed here")),
+            };
+            if let Err(error) = result {
+                let _ = failures.send((peer.to_string(), error.to_string()));
+            }
+        }
+        .boxed()
+    })
+}
+
 impl State {
-    /// The runs, oldest first.
-    pub fn runs(&self) -> &RunLog {
-        &self.runs
-    }
-
-    /// Every `sandbox_task` run, as [`Message::Event`] expects them.
-    pub fn subscribe(&self) -> broadcast::Receiver<SandboxEvent> {
-        self.service.subscribe()
-    }
-
     fn probe(&mut self) -> Task<Message> {
         self.probing = true;
         Task::perform(self.service.probe(), Message::Probed)
@@ -207,7 +219,7 @@ impl State {
             },
             text: status.detail.clone(),
         });
-        ctx.set_app_tool(ToolInfo::new(loa_sandbox::tool::NAME, description).with_details(details.collect()));
+        ctx.set_app_tool(ToolInfo { details: details.collect(), ..ToolInfo::new(loa_sandbox::TOOL, description) });
     }
 
     fn event(&mut self, event: SandboxEvent, ctx: &mut Ctx) -> Task<Message> {
@@ -254,7 +266,7 @@ impl State {
         let (workspace, patch) = (entry.run.workspace.clone(), patch.as_bytes().to_vec());
         self.applying = Some(run);
         Task::perform(
-            async move { tokio::task::spawn_blocking(move || apply_patch(&workspace, &patch).map_err(|error| error.to_string())).await.unwrap_or_else(|error| Err(error.to_string())) },
+            async move { tokio::task::spawn_blocking(move || apply_patch(&workspace, &patch)).await.map_err(Error::from).and_then(|r| r).map_err(|e| e.to_string()) },
             move |result| Message::Applied { run, result },
         )
     }
@@ -352,18 +364,23 @@ impl State {
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
-        let errors = BTreeMap::new();
-        let sections = self.draft.sections.iter().filter(|section| cfg!(feature = "sandbox-vm") || !matches!(section.kind, SandboxKind::Firecracker | SandboxKind::Vm)).map(|section| {
-            let fields = (!section.fields.is_empty()).then(|| form_view(section, &errors, Message::Edit, Some(Message::Save)));
-            let network = (section.kind == SandboxKind::Docker).then(|| {
+        let sections = PROVIDERS.iter().filter(|(kind, _)| cfg!(feature = "sandbox-vm") || !matches!(kind, SandboxKind::Firecracker | SandboxKind::Vm)).map(|&(kind, _)| {
+            let fields = SETTINGS.iter().filter(|s| s.kind == kind).map(|s| {
+                let Field { key, label: title, placeholder } = s.field;
+                let name = container(label(title, TextRole::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
+                let input = text_input(placeholder, &self.draft.values[key]).on_input(move |v| Message::Edit(key, v))
+                    .on_submit(Message::Save).style(style::input).padding(sp(SpaceRole::S));
+                row![name, input].spacing(sp(SpaceRole::M)).align_y(Alignment::Center).into()
+            });
+            let network = (kind == SandboxKind::Docker).then(|| {
                 toggler(self.draft.network).label("Containers may use the network").text_size(text_size(TextRole::Label)).on_toggle(Message::Network)
             });
-            self.provider(section.kind, column![].push(fields).push(network).spacing(sp(SpaceRole::S)))
+            self.provider(kind, column(fields).push(network).spacing(sp(SpaceRole::S)))
         });
         let changed = self.draft.config() != *self.service.config();
         let recheck = text_button(if self.probing { "Checking…" } else { "Recheck" }, ButtonKind::Secondary, (!self.probing).then_some(Message::Refresh));
         let actions = row![space::horizontal(), recheck, text_button("Save", ButtonKind::Secondary, changed.then_some(Message::Save))].spacing(sp(SpaceRole::Xs));
-        scrollable(column(sections).push(actions).spacing(sp(SpaceRole::S)).padding(pad_x(SpaceRole::M))).height(Length::Fill).into()
+        scrollable(column(sections).push(actions).spacing(sp(SpaceRole::S)).padding(pad_x(SpaceRole::M))).height(Fill).into()
     }
 
     /// One provider's section: its availability and its settings.
@@ -379,39 +396,23 @@ impl State {
         let detail = status.map(|status| label(status.detail.as_str(), TextRole::Caption, Tone::Muted));
         container(column![title].push(detail).push(settings).spacing(sp(SpaceRole::Xs))).padding(sp(SpaceRole::M)).width(Fill).style(style::container(Surface::Card)).into()
     }
-}
 
-/// How the UI names a provider.
-fn kind_label(kind: SandboxKind) -> &'static str {
-    match kind {
-        SandboxKind::Local => "Local",
-        SandboxKind::Docker => "Docker",
-        SandboxKind::Firecracker => "Firecracker",
-        SandboxKind::Vm => "VM (qemu)",
-        SandboxKind::Ssh => "SSH host",
-        SandboxKind::Peer => "Peer",
+    /// Shows the settings in the Sandbox tab.
+    fn show_settings(&mut self, ctx: &mut Ctx) {
+        self.view = View::Settings;
+        ctx.open_tab(TAB);
     }
-}
-
-/// Shows the settings in the Sandbox tab.
-fn show_settings(state: &mut State, ctx: &mut Ctx) {
-    state.view = View::Settings;
-    ctx.open_tab(TAB);
-}
-
-impl AreaMessage for Message {
-    type Area = State;
 }
 
 impl Area for State {
     const ID: &'static str = "sandbox";
     const COMMANDS: &'static [AreaCommand<Self>] = &[
         AreaCommand::<Self>::new("sandbox.refresh", "Recheck sandbox availability", "Sandbox", |state, _, ctx| {
-            show_settings(state, ctx);
+            state.show_settings(ctx);
             state.probe()
         }),
         AreaCommand::<Self>::new("sandbox.settings", "Sandbox settings", "Sandbox", |state, _, ctx| {
-            show_settings(state, ctx);
+            state.show_settings(ctx);
             Task::none()
         }),
     ];
@@ -424,10 +425,16 @@ impl Area for State {
             ctx.notify(format!("Can't read the sandbox settings {}: {error}; using the defaults", settings.display()));
             SandboxConfig::default()
         });
-        let journal = Arc::new(LibraryJournal(Arc::clone(ctx.runtime.library())));
-        let service = SandboxService::new(config, journal).with_peers(Arc::new(peer::NodeLink(ctx.node.clone())));
+        // Worker sessions live in the app's library, so they are journaled, listed and opened like any other.
+        let library = Arc::clone(ctx.runtime.library());
+        let journal: OpenJournal = Arc::new(move |id: &str| -> loa_util::error::Result<Arc<dyn loa_core::PatchSink>> {
+            let live = library.create(id).with_context(|| format!("can't create the worker session {id}"))?;
+            Ok(live.writer as Arc<dyn loa_core::PatchSink>)
+        });
+        let service = SandboxService::new(config, journal).with_peers(Arc::new(peer_link(ctx.node.clone())));
         let (failures, served) = broadcast::channel(16);
-        peer::register(&ctx.node, Arc::new(peer::ServeStub { stub: service.stub().map(PathBuf::from), failures }));
+        let handler = serve(service.stub().map(PathBuf::from), failures);
+        ctx.node.add_protocol(AddedProtocol { name: PROTOCOL, version: VERSION, required: REQUIRED, handler });
         let mut state = Self {
             events: Arc::new(service.subscribe()),
             served: Arc::new(served),
@@ -458,7 +465,7 @@ impl Area for State {
             Message::Refresh => return self.probe(),
             Message::View(view) => self.view = view,
             Message::Select(run) => return self.select(run, ctx),
-            Message::Diff(message) => return self.diff.update(message).0.map(Message::Diff),
+            Message::Diff(message) => return self.diff.update(message).map(Message::Diff),
             Message::Apply(run) => return self.apply(run, ctx),
             Message::Applied { run, result } => {
                 self.applying = None;
@@ -470,10 +477,10 @@ impl Area for State {
                 }
             }
             Message::OpenWorker(worker) => ctx.request(Request::OpenSession(worker)),
-            Message::Edit(key, value) => self.draft.edit(key, &value),
+            Message::Edit(key, value) => self.draft.edit(key, value),
             Message::Network(network) => self.draft.network = network,
             Message::Save => return self.save(ctx),
-            Message::PeerFailed(served) => ctx.notify(format!("A sandbox run for peer {} failed on this device: {}", served.peer, served.error)),
+            Message::PeerFailed(peer, error) => ctx.notify(format!("A sandbox run for peer {peer} failed on this device: {error}")),
         }
         Task::none()
     }
@@ -486,14 +493,10 @@ impl Area for State {
         (id == TAB).then(|| self.view(ctx))
     }
 
-    fn host_tools(&self, config: &SessionConfig, target: &Target<'_>, ctx: &Ctx) -> Option<HostToolSet> {
+    fn host_tools(&self, config: &SessionConfig, target: &Target<'_>, ctx: &Ctx) -> Vec<ToolSpec> {
         // The worker runs on the session's harness, through its host tools.
-        if !target.capabilities.host_tools {
-            return None;
-        }
-        let adapter = ctx.runtime.harnesses().registry.get(target.harness)?;
-        let (spec, handler) = self.service.host_tool(adapter, config)?;
-        Some(HostToolSet { specs: vec![spec], handler })
+        let adapter = target.capabilities.host_tools.then(|| ctx.runtime.harnesses().adapter(target.harness)).flatten();
+        adapter.and_then(|adapter| self.service.host_tool(adapter, config)).into_iter().collect()
     }
 
     fn on_session_event(&mut self, event: &SessionEvent, _: &mut Ctx) -> Task<Message> {
@@ -512,7 +515,7 @@ impl Area for State {
         let (events, served) = (Arc::clone(&self.events), Arc::clone(&self.served));
         Subscription::batch([
             watch(PtrKey(&self.events), move || events.resubscribe(), |event| event.ok().map(Message::Event)),
-            watch(PtrKey(&self.served), move || served.resubscribe(), |failure| failure.ok().map(Message::PeerFailed)),
+            watch(PtrKey(&self.served), move || served.resubscribe(), |failure| failure.ok().map(|(peer, error)| Message::PeerFailed(peer, error))),
         ])
     }
 }

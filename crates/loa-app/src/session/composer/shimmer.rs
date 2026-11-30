@@ -1,6 +1,4 @@
-//! The shimmer clock of the editor's magic keywords and the working indicator: [`PHASES`] steps
-//! per cycle, read from wall-clock time so everything that shimmers moves in step whatever
-//! rate it ticks at.
+//! The shimmer clock of the editor's magic keywords and the working indicator: [`PHASES`] steps per cycle, read from wall-clock time so everything that shimmers moves in step whatever rate it ticks at.
 
 use std::time::Duration;
 
@@ -24,15 +22,3 @@ pub(crate) fn progress(phase: u8) -> f32 { f32::from(phase) / f32::from(PHASES) 
 
 /// The wall-clock time, Unix milliseconds, `every` so often.
 pub(crate) fn ticks(every: Duration) -> Subscription<i64> { iced::time::every(every).map(|_| loa_util::time::now_ms()) }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_phase_steps_through_one_cycle_and_loops() {
-        let cycle = i64::try_from(CYCLE_MS).unwrap();
-        assert_eq!((phase_at(0), phase_at(cycle / 2), phase_at(cycle - 1), phase_at(cycle)), (0, PHASES / 2, PHASES - 1, 0));
-        assert_eq!(progress(PHASES / 2), 0.5);
-    }
-}

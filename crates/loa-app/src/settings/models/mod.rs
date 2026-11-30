@@ -1,6 +1,4 @@
-//! The models screen: sign in ([`signin`]), the session's model ([`picker`]) and omp's model
-//! settings ([`settings`]) under one page switch, over the view types of
-//! [`crate::view::settings::models`].
+//! The models screen: sign in, the session's model and omp's model settings under one page switch.
 
 pub mod picker;
 pub mod settings;
@@ -8,10 +6,10 @@ pub mod signin;
 
 use iced::widget::{Space, center, column, container, row, rule};
 use iced::{Alignment, Element, Fill};
+use crate::kit::icons::Icon;
 use crate::kit::style::{self, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
 use crate::kit::widgets::{Tab, icon_button, label, tab_strip};
-use crate::view::theme::Icon;
 
 loa_util::str_enum! {
     /// The pages of the models screen.

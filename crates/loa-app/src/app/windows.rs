@@ -8,9 +8,9 @@ use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{NavItem, card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use crate::kit::icons::tinted;
+use crate::kit::icons::{Icon, tinted};
 use crate::settings::models::Page;
-use crate::view::theme::{Icon, ThemeRef};
+use loa_settings::app::ThemeRef;
 
 use super::{App, Message};
 use crate::area::Area;
@@ -418,11 +418,10 @@ impl App {
     }
 
     fn general_settings(&self) -> Element<'_, Message> {
-        let theme = self.ctx.shell.theme_state();
-        let current = theme.preference().as_str();
-        let choices = theme.themes().into_iter().map(|(id, name)| {
+        let current = self.ctx.shell.appearance().theme.as_str();
+        let choices = crate::kit::theme::THEMES.iter().map(|&(id, name, _)| {
             let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
-            text_button(name, kind, Some(Message::Window(WindowMessage::SetTheme(ThemeRef(id)))))
+            text_button(name, kind, Some(Message::Window(WindowMessage::SetTheme(ThemeRef(id.to_owned())))))
         });
         let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
         let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);

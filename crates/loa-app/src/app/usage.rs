@@ -1,50 +1,38 @@
 //! The Usage window: provider limits and saved resets from `omp usage --json`.
 
 use loa_util::exec::NoWindow;
-use loa_util::time::{ago, now_ms, until};
+use loa_util::time::{ago, now_ms};
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use async_trait::async_trait;
 use iced::widget::{column, container, row, rule, scrollable};
 use iced::{Alignment, Element, Fill, Task};
+use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, collapsible, icon_button, label, meter, section_header, text_button};
-use crate::view::shell::UsageMeter;
-use crate::view::theme::Icon;
+use crate::shell::UsageMeter;
 use serde_json::Value;
 
-/// Where usage comes from and where saved resets are spent.
-#[async_trait]
-pub trait UsageSource: Send + Sync {
-    async fn fetch(&self) -> Result<Usage, String>;
-    /// Spends a saved reset of account `target` (`<provider>/<credential id>`).
-    async fn spend(&self, target: &str) -> Result<(), String>;
-}
-
-/// [`UsageSource`] over the `omp usage` command.
-pub struct OmpUsage;
-
-#[async_trait]
-impl UsageSource for OmpUsage {
-    async fn fetch(&self) -> Result<Usage, String> {
-        parse(&omp(&["usage", "--json"]).await?)
-    }
-
-    async fn spend(&self, target: &str) -> Result<(), String> {
-        omp(&["usage", "reset", target]).await.map(drop)
-    }
-}
-
-/// Runs `omp <args>`; its stdout, or its stderr as the error.
-async fn omp(args: &[&str]) -> Result<String, String> {
+/// Runs `<omp> <args>`; its stdout, or its stderr as the error.
+async fn omp(program: PathBuf, args: &[&str]) -> Result<String, String> {
     let what = args[..2].join(" ");
-    let output = tokio::process::Command::new("omp").no_window().args(args).output().await.map_err(|error| format!("Couldn't run omp {what}: {error}"))?;
+    let output = tokio::process::Command::new(program).no_window().args(args).output().await.map_err(|error| format!("Couldn't run omp {what}: {error}"))?;
     if !output.status.success() {
         return Err(format!("omp {what} failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// "35m", "4h 35m", "2d 12h" for a span of `ms` milliseconds.
+fn until(ms: i64) -> String {
+    let minutes = (ms / 60_000).max(0);
+    let (days, hours, mins) = (minutes / 1440, (minutes / 60) % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{mins}m"),
+        (0, _) => format!("{hours}h {mins}m"),
+        _ => format!("{days}d {hours}h"),
+    }
 }
 
 /// One limit window of an account, e.g. "Claude 7 Day" at 51%.
@@ -178,7 +166,8 @@ pub enum Event {
 }
 
 pub struct State {
-    source: Arc<dyn UsageSource>,
+    /// The omp executable asked.
+    program: PathBuf,
     usage: Option<Result<Usage, String>>,
     loading: bool,
     open: BTreeSet<String>,
@@ -186,15 +175,15 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(source: Arc<dyn UsageSource>) -> Self {
-        Self { source, usage: None, loading: false, open: BTreeSet::new(), spending: None }
+    pub fn new(program: PathBuf) -> Self {
+        Self { program, usage: None, loading: false, open: BTreeSet::new(), spending: None }
     }
 
     /// Starts a fetch.
     pub fn refresh(&mut self) -> Task<Message> {
         self.loading = true;
-        let source = Arc::clone(&self.source);
-        Task::perform(async move { source.fetch().await }, Message::Loaded)
+        let program = self.program.clone();
+        Task::perform(async move { parse(&omp(program, &["usage", "--json"]).await?) }, Message::Loaded)
     }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Event>) {
@@ -214,8 +203,8 @@ impl State {
             }
             Message::Spend(target) => {
                 self.spending = Some(target.clone());
-                let source = Arc::clone(&self.source);
-                (Task::perform(async move { source.spend(&target).await }, Message::Spent), None)
+                let program = self.program.clone();
+                (Task::perform(async move { omp(program, &["usage", "reset", &target]).await.map(drop) }, Message::Spent), None)
             }
             Message::Spent(result) => {
                 self.spending = None;

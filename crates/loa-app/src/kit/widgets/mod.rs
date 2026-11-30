@@ -1,5 +1,4 @@
-//! Shared widgets, all styled through [`crate::kit::style`] recipes and sized by token roles, plus
-//! the component ports screens implement.
+//! Shared widgets, all styled through [`crate::kit::style`] recipes and sized by token roles.
 
 mod form;
 pub mod popover;
@@ -16,48 +15,8 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::widget::{Space, button, column, container, mouse_area, row, rule, text, tooltip};
-use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Subscription, Task, Vector, mouse};
-use crate::view::theme::Icon;
-
-/// A screen or pane: local state with messages in and events out.
-pub trait Component {
-    type Message: Clone;
-    type Event;
-    fn update(&mut self, m: Self::Message) -> (Task<Self::Message>, Option<Self::Event>);
-    fn view(&self) -> Element<'_, Self::Message>;
-    fn subscription(&self) -> Subscription<Self::Message> { Subscription::none() }
-}
-
-/// A right-panel tab the frame lists and draws.
-pub trait PanelPane {
-    type Message;
-    fn id(&self) -> &str;
-    fn title(&self) -> &str;
-    fn icon(&self) -> Icon;
-    fn view(&self) -> Element<'_, Self::Message>;
-}
-
-/// The message convention of screen crates: handled locally, or emitted to the app.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Msg<L, E> {
-    Local(L),
-    Emit(E),
-}
-
-/// A screen over [`Msg`]: `reduce` applies local messages, `guard` admits events the view emits
-/// directly while they still hold for the current state.
-pub trait Screen {
-    type Local;
-    type Event;
-    fn reduce(&mut self, m: Self::Local) -> Option<Self::Event>;
-    fn guard(&self, e: &Self::Event) -> bool;
-    fn update(&mut self, m: Msg<Self::Local, Self::Event>) -> Option<Self::Event> {
-        match m {
-            Msg::Local(l) => self.reduce(l),
-            Msg::Emit(e) => self.guard(&e).then_some(e),
-        }
-    }
-}
+use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Vector, mouse};
+use crate::kit::icons::Icon;
 
 /// `s` at text role `r` in `tone`.
 pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> text::Text<'a> {
@@ -118,18 +77,6 @@ pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
 pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
     let head = row![label(title, TextRole::Heading, Tone::Normal), Space::new().width(Fill)].align_y(Alignment::Center);
     head.extend(actions).spacing(sp(SpaceRole::S)).into()
-}
-
-/// An icon, a label, a toned status word and an optional faint detail.
-pub fn status_row<'a, M: 'a>(icon: Icon, name: &'a str, status: &'a str, tone: Tone, detail: Option<&'a str>) -> Element<'a, M> {
-    let mut r = row![tinted(icon, TextRole::Body, Tone::Muted), label(name, TextRole::Body, Tone::Normal), Space::new().width(Fill)];
-    if let Some(d) = detail { r = r.push(label(d, TextRole::Caption, Tone::Faint)) }
-    r.push(label(status, TextRole::Label, tone)).spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
-}
-
-pub fn empty_state<'a, M: 'a>(icon: Icon, title: &'a str, hint: &'a str) -> Element<'a, M> {
-    let body = column![tinted(icon, TextRole::Title, Tone::Faint), label(title, TextRole::Heading, Tone::Normal), label(hint, TextRole::Label, Tone::Muted)];
-    container(body.spacing(sp(SpaceRole::S)).align_x(Alignment::Center)).center(Fill).into()
 }
 
 /// A chevron header that shows `body` while open.

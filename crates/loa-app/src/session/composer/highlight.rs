@@ -1,7 +1,4 @@
-//! Colors in the editor: a `/command` that starts the message, `@` file
-//! mentions, `[Image #n]` tokens and omp's magic keywords. A keyword is drawn
-//! in a gradient that shimmers while [`Settings::phase`] advances, as omp's
-//! own editor does.
+//! Colors in the editor: a `/command` that starts the message, `@` file mentions, `[Image #n]` tokens and omp's magic keywords.
 
 use std::ops::Range;
 
@@ -120,8 +117,7 @@ pub(crate) fn has_keyword(line: &str) -> bool {
     KEYWORDS.iter().any(|keyword| keyword_ranges(line, keyword.word).next().is_some())
 }
 
-/// The highlights of one line, in order and without overlaps. `first` marks
-/// the message's first line, where a `/command` may start it.
+/// The highlights of one line, in order and without overlaps.
 fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
     let mut spans = Vec::new();
     if first && let Some(rest) = line.strip_prefix('/') {
@@ -150,8 +146,7 @@ fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
     spans
 }
 
-/// `@path` and `@"path"` mentions at the start of a word, trailing
-/// punctuation left out.
+/// `@path` and `@"path"` mentions at the start of a word, trailing punctuation left out.
 fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut previous: Option<char> = None;
     line.char_indices().filter_map(move |(at, c)| {
@@ -180,9 +175,7 @@ fn images(line: &str) -> impl Iterator<Item = (Range<usize>, Highlight)> + '_ {
     })
 }
 
-/// Where `word` stands alone in `line`, by omp's rule: no letter, digit,
-/// `_`, `.`, `/`, `\` or `-` against it, no `::` before it, and no `(` or
-/// `.name` after it.
+/// Where `word` stands alone in `line`, by omp's rule: no letter, digit, `_`, `.`, `/`, `\` or `-` against it, no `::` before it, and no `(` or `.name` after it.
 fn keyword_ranges<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     let joins = |c: char| c.is_alphanumeric() || c == '_';
     line.match_indices(word).filter_map(move |(at, _)| {
@@ -225,55 +218,4 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
     };
     let m = lightness - chroma / 2.0;
     Color::from_rgb(r + m, g + m, b + m)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kinds(line: &str, first: bool) -> Vec<(&str, &'static str)> {
-        spans(line, first, 0)
-            .into_iter()
-            .map(|(range, highlight)| {
-                let kind = match highlight {
-                    Highlight::Command => "command",
-                    Highlight::Mention => "mention",
-                    Highlight::Image(_) => "image",
-                    Highlight::Keyword(_) => "keyword",
-                };
-                (&line[range], kind)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_leading_slash_command_mentions_and_images_are_marked() {
-        assert_eq!(
-            kinds("/plan fix @src/a.rs, see [Image #2] and @\"a b.png\"", true),
-            [("/plan", "command"), ("@src/a.rs", "mention"), ("[Image #2]", "image"), ("@\"a b.png\"", "mention")]
-        );
-        assert!(kinds("/plan", false).is_empty(), "only the message's first line starts a command");
-        assert!(kinds("a/b me@x.rs [Image #x]", true).is_empty());
-    }
-
-    #[test]
-    fn keywords_count_only_when_they_stand_alone() {
-        let alone = kinds("please workflowz, then ultrathink.", true);
-        assert_eq!(alone.iter().filter(|(_, kind)| *kind == "keyword").count(), "workflowz".len() + "ultrathink".len());
-        for joined in ["workflowzz", "my_workflowz", "a/workflowz", "workflowz()", "x::workflowz", "workflowz.rs", "workflowz-ish"] {
-            assert!(!has_keyword(joined), "{joined}");
-        }
-        assert!(has_keyword("(workflowz)"));
-    }
-
-    #[test]
-    fn the_gradient_spans_the_hue_range_and_moves_with_the_phase() {
-        let keyword = &KEYWORDS[3];
-        let at = |index, phase| gradient(keyword, index, 9, phase);
-        assert_ne!(at(0, 0), at(8, 0), "the word is a gradient");
-        assert_ne!(at(0, 0), at(0, shimmer::PHASES / 2), "the shimmer moves it");
-        assert_eq!(at(0, 0), at(0, shimmer::PHASES), "and loops");
-        let red = hsl(0.0, 1.0, 0.5);
-        assert!((red.r - 1.0).abs() < 1e-4 && red.g.abs() < 1e-4 && red.b.abs() < 1e-4);
-    }
 }

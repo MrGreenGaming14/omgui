@@ -4,14 +4,13 @@ mod model;
 mod parse;
 
 pub use model::{FileDiff, FileStatus, Hunk, Line, Row, Tag};
-pub use parse::{ParseError, Result, parse_unified};
+pub use parse::parse_unified;
 
 use crate::panel::{row_height, tint};
 use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
 use iced::{Element, Fill, Font, Padding, Task};
 use crate::kit::icons::muted;
-use crate::view::panel::DiffIntent;
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
 use crate::kit::widgets::label;
@@ -27,9 +26,9 @@ const FILE_LIST_HEIGHT: f32 = 140.0;
 fn file_row_height() -> f32 { ts(T::Label) + 2.0 * sp(Sp::Xs) }
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub enum Mode { #[default] Unified, Split }
-/// `Expand` opens a fold of the selected file, `Open` the file itself; `ToggleCollapsed` hides its lines.
+/// `Expand` opens a fold of the selected file; `ToggleCollapsed` hides its lines.
 #[derive(Debug, Clone)]
-pub enum Message { SelectFile(usize), SetMode(Mode), Expand(usize), Scrolled { offset: f32, height: f32 }, Open, ToggleCollapsed }
+pub enum Message { SelectFile(usize), SetMode(Mode), Expand(usize), Scrolled { offset: f32, height: f32 }, ToggleCollapsed }
 /// The files, the selected one's rows in the current mode, the scroll position and a note replacing "No changes".
 #[derive(Debug)]
 pub struct State {
@@ -60,9 +59,9 @@ impl State {
         let shown = (self.viewport_height / row_height()).ceil().max(1.0) as usize;
         first.saturating_sub(OVERSCAN).min(self.rows.len())..(first + shown + OVERSCAN).min(self.rows.len())
     }
-    pub fn update(&mut self, message: Message) -> (Task<Message>, Option<DiffIntent>) {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::SelectFile(i) if i < self.files.len() && i != self.selected => return (self.select(i), None),
+            Message::SelectFile(i) if i < self.files.len() && i != self.selected => return self.select(i),
             Message::SetMode(mode) if mode != self.mode => {
                 // Rows map to a similar fraction in both modes, so the same part stays in view.
                 let fraction = self.scroll_offset / (self.rows.len().max(1) as f32 * row_height());
@@ -75,10 +74,9 @@ impl State {
                 if self.files.get_mut(self.selected).is_some_and(|f| f.expand(fold)) { self.rebuild_rows() }
             }
             Message::Scrolled { offset, height } => (self.scroll_offset, self.viewport_height) = (offset, height),
-            Message::Open => return (Task::none(), self.selected().map(|f| DiffIntent::OpenFile(f.path().to_owned()))),
             Message::ToggleCollapsed => self.collapsed = !self.collapsed,
         }
-        (Task::none(), None)
+        Task::none()
     }
     fn select(&mut self, index: usize) -> Task<Message> {
         (self.selected, self.collapsed, self.scroll_offset) = (index, false, 0.0);
@@ -102,7 +100,7 @@ impl State {
         let chevron = muted(if self.collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, ts(T::Body));
         let other = if self.mode == Mode::Unified { (Mode::Split, "Split") } else { (Mode::Unified, "Unified") };
         let counts = [label(format!("+{}", file.added()), T::Caption, Tone::Ok), label(format!("-{}", file.removed()), T::Caption, Tone::Danger)].map(Element::from);
-        let head = row![flat(chevron.into(), Message::ToggleCollapsed), flat(text(file.path()).size(ts(T::Body)).wrapping(text::Wrapping::None).into(), Message::Open), space::horizontal()];
+        let head = row![flat(chevron.into(), Message::ToggleCollapsed), flat(text(file.path()).size(ts(T::Body)).wrapping(text::Wrapping::None).into(), Message::ToggleCollapsed), space::horizontal()];
         head.extend(counts).push(flat(label(other.1, T::Caption, Tone::Muted).into(), Message::SetMode(other.0))).spacing(sp(Sp::Xs)).padding([sp(Sp::Xs), sp(Sp::S)]).align_y(iced::Alignment::Center).into()
     }
     fn file_list(&self) -> Element<'_, Message> {
@@ -125,8 +123,6 @@ impl State {
         scrollable(content).id(self.scroll_id.clone()).height(Fill).on_scroll(|v| Message::Scrolled { offset: v.absolute_offset().y, height: v.bounds().height }).into()
     }
 }
-
-panel_pane!("diff", "Diff", GitCompare);
 
 fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { text(content).size(ts(T::Mono)).line_height(1.0).font(Font::MONOSPACE).wrapping(text::Wrapping::None) }
 fn muted_mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { mono(content).style(kit::text(Tone::Muted)) }

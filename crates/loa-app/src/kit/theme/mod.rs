@@ -1,22 +1,17 @@
-//! The token layer: named roles, token sets, theme sources and loaders, the registry, and the
-//! active set that style recipes read. A future theme script only produces data through
-//! [`ThemeSource`]; widget code never changes.
+//! The token layer: named roles, the built-in token sets, the theme table, and the active set
+//! that style recipes read.
 
 mod builtin;
-mod source;
 #[cfg(test)]
 mod tests;
 mod tokens;
 
-pub use builtin::BuiltinTheme;
-pub use source::{ThemeLoader, ThemeRegistry, ThemeSource, pick_variant};
 pub use tokens::{Look, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue};
 
-use iced::{Color, Theme};
+use iced::Theme;
+use loa_settings::app::Appearance;
+use loa_util::error::{Errc, Error};
 use std::sync::{Arc, LazyLock, RwLock};
-
-/// Theme config overrides: a TOML table of dotted token keys.
-pub type Overrides = toml::Table;
 
 /// A role enum: `str_enum!` names plus the override prefix (`color`, `space`, ..).
 pub trait Role: Copy + 'static {
@@ -25,7 +20,7 @@ pub trait Role: Copy + 'static {
     fn index(self) -> usize;
 }
 
-/// Declares role enums with stable dotted names used by overrides and scripts.
+/// Declares role enums with stable dotted names used by overrides.
 macro_rules! roles {
     ($($kind:literal $name:ident { $($v:ident = $s:literal),+ $(,)? })+) => {$(
         loa_util::str_enum! { pub $name { $($v => $s),+ } }
@@ -58,7 +53,7 @@ roles! {
 }
 
 loa_util::str_enum! {
-    /// Light or dark; a source offers one or both.
+    /// Light or dark.
     pub Variant { Light => "light", Dark => "dark" }
 }
 
@@ -72,19 +67,24 @@ impl ColorRole {
     pub fn term(n: usize) -> Self { Self::ALL[Self::Term0 as usize + n.min(15)] }
 }
 
-/// Why a theme or an override could not be used.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-pub enum ThemeError {
-    #[error("unknown theme `{0}`")]
-    UnknownTheme(String),
-    #[error("unknown theme key `{0}`")]
-    UnknownKey(String),
-    #[error("bad value for `{0}`: {1}")]
-    BadValue(String, String),
-    #[error("theme `{0}` does not offer the {1} variant")]
-    NoVariant(String, Variant),
-    #[error("{0}")]
-    Load(String),
+/// The themes a config may name: `(id, label, variants offered)`.
+pub const THEMES: &[(&str, &str, &[Variant])] = &[("dark", "Dark", &[Variant::Dark]), ("light", "Light", &[Variant::Light]), ("system", "System", &[Variant::Dark, Variant::Light])];
+
+/// The tokens `a` asks for in `preferred` lightness with its overrides applied. An unknown theme
+/// falls back to `system`; every failure is returned beside the tokens.
+pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
+    let mut errors = Vec::new();
+    let variant = match THEMES.iter().find(|(id, ..)| *id == a.theme.as_str()) {
+        Some((_, _, offered)) if !offered.contains(&preferred) => offered[0],
+        Some(_) => preferred,
+        None => {
+            errors.push(Error::new(Errc::NotFound, format!("unknown theme `{}`", a.theme.as_str())));
+            preferred
+        }
+    };
+    let mut set = (*builtin::tokens(variant)).clone();
+    errors.extend(set.apply_table(&a.overrides));
+    (set, errors)
 }
 
 static ACTIVE: LazyLock<RwLock<(u64, Arc<TokenSet>)>> = LazyLock::new(|| RwLock::new((0, builtin::tokens(Variant::Dark))));
@@ -120,20 +120,10 @@ pub fn set_active(t: TokenSet) -> u64 {
     active.0
 }
 
-/// The tokens behind `theme`: the active set when it built `theme`, else the builtin set of
-/// the same lightness (tests and iced's stock themes).
+/// The tokens behind `theme`: the active set when it built `theme`, else the builtin set of the
+/// same lightness (tests and iced's stock themes).
 pub fn for_theme(theme: &Theme) -> Arc<TokenSet> {
     let active = tokens();
     if active.palette() == theme.palette() { return active }
     builtin::tokens(if theme.extended_palette().is_dark { Variant::Dark } else { Variant::Light })
-}
-
-/// WCAG contrast ratio of two colours (1..=21).
-pub fn contrast(a: Color, b: Color) -> f32 {
-    let lum = |c: Color| {
-        let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
-    };
-    let (la, lb) = (lum(a), lum(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }

@@ -3,7 +3,7 @@
 pub mod ellipsis;
 pub mod fuzzy;
 
-pub use ellipsis::{ELLIPSIS, EllipsisMode, ellipsize_text, ellipsize_with, measure_text_width};
+pub use ellipsis::{EllipsisMode, ellipsize_text, measure_text_width};
 pub use fuzzy::{Class, Match, Matcher, highlight_runs};
 
 /// Indices of `candidates` matching `query`, best first (class, score, shorter, earlier), at
@@ -50,14 +50,6 @@ pub fn truncate_trailing(s: &str, max: usize) -> String {
     }
 }
 
-/// `s` cut to its last `max` chars, starting with `…` when cut (paths keep their file name).
-pub fn truncate_leading(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max { return s.to_owned() }
-    let skip = s.char_indices().nth(n + 1 - max.max(1)).map_or(s.len(), |(i, _)| i);
-    format!("…{}", &s[skip..])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,8 +61,7 @@ mod tests {
         let b = [(512, "512 B"), (1536, "1.5 KB"), (3 << 20, "3.0 MB"), (5 << 40, "5120.0 GB")];
         b.iter().for_each(|&(n, s)| assert_eq!(format_bytes(n), s));
         assert_eq!((truncate_trailing("abcdef", 4), truncate_trailing("ab", 4)), ("abc…".into(), "ab".into()));
-        assert_eq!((truncate_leading("src/main.rs", 7), truncate_leading("ab", 4)), ("…ain.rs".into(), "ab".into()));
-        assert_eq!(filter("main", ["crates/composer/src/model.rs", "src/main.rs"], 10), [1]);
         assert_eq!(filter("", ["b", "a", "c"], 2), [0, 1]);
+        assert_eq!(filter("main", ["crates/composer/src/model.rs", "src/main.rs"], 10), [1]);
     }
 }

@@ -1,16 +1,12 @@
 //! Parser for unified diffs, plain (`diff -u`) or git style, with one or many files.
 
 use super::model::{Builder, FileDiff, Tag};
+use loa_util::error::{Errc, Error, Result};
 
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum ParseError {
-    #[error("line {line}: malformed hunk header")] HunkHeader { line: usize },
-    #[error("line {line}: hunk or file header outside a file")] Orphan { line: usize },
-    #[error("line {line}: hunk has more lines than its header says")] Overflow { line: usize },
-    #[error("line {line}: hunk ends with {old} old and {new} new lines missing")] Truncated { line: usize, old: u32, new: u32 },
-}
-
-pub type Result<T, E = ParseError> = std::result::Result<T, E>;
+/// A parse failure at 1-based input line `line`.
+fn bad(line: usize, what: impl std::fmt::Display) -> Error { Error::new(Errc::Parse, format!("line {line}: {what}")) }
+fn orphan(line: usize) -> Error { bad(line, "hunk or file header outside a file") }
+fn truncated(line: usize, h: &Hunk) -> Error { bad(line, format!("hunk ends with {} old and {} new lines missing", h.left[0], h.left[1])) }
 
 /// A file being collected; `git` when `diff --git` started it, so `---`/`+++` belong to it.
 #[derive(Default)]
@@ -30,7 +26,7 @@ pub fn parse_unified(input: &str) -> Result<Vec<FileDiff>> {
         let (number, line) = (index + 1, raw.trim_end_matches('\n').trim_end_matches('\r'));
         last = number;
         if let Some(h) = hunk.as_mut().filter(|h| h.left != [0, 0]) {
-            hunk_line(&mut current.as_mut().ok_or(ParseError::Orphan { line: number })?.builder, h, line, number)?;
+            hunk_line(&mut current.as_mut().ok_or_else(|| orphan(number))?.builder, h, line, number)?;
             continue;
         }
         hunk = None;
@@ -45,10 +41,10 @@ pub fn parse_unified(input: &str) -> Result<Vec<FileDiff>> {
                 _ => files.extend(current.replace(Pending { old_path: header_path(rest, "a/"), ..Pending::default() }).map(Pending::finish)),
             }
         } else if let Some(rest) = line.strip_prefix("+++ ") {
-            current.as_mut().ok_or(ParseError::Orphan { line: number })?.new_path = header_path(rest, "b/");
+            current.as_mut().ok_or_else(|| orphan(number))?.new_path = header_path(rest, "b/");
         } else if let Some(rest) = line.strip_prefix("@@ ") {
-            let f = current.as_mut().ok_or(ParseError::Orphan { line: number })?;
-            let (h, section) = hunk_header(rest).ok_or(ParseError::HunkHeader { line: number })?;
+            let f = current.as_mut().ok_or_else(|| orphan(number))?;
+            let (h, section) = hunk_header(rest).ok_or_else(|| bad(number, "malformed hunk header"))?;
             f.builder.hunk_break(section);
             (f.has_hunks, hunk) = (true, Some(h));
         } else if let Some(f) = current.as_mut() {
@@ -66,7 +62,7 @@ pub fn parse_unified(input: &str) -> Result<Vec<FileDiff>> {
             }
         }
     }
-    if let Some(h) = hunk.filter(|h| h.left != [0, 0]) { return Err(ParseError::Truncated { line: last, old: h.left[0], new: h.left[1] }) }
+    if let Some(h) = hunk.filter(|h| h.left != [0, 0]) { return Err(truncated(last, &h)) }
     files.extend(current.map(Pending::finish));
     Ok(files)
 }
@@ -80,10 +76,10 @@ fn hunk_line(b: &mut Builder, h: &mut Hunk, line: &str, number: usize) -> Result
         "+" => (Tag::Insert, [false, true]),
         // "\ No newline at end of file"
         "\\" => return Ok(()),
-        _ => return Err(ParseError::Truncated { line: number, old: h.left[0], new: h.left[1] }),
+        _ => return Err(truncated(number, h)),
     };
     for (left, _) in h.left.iter_mut().zip(sides).filter(|s| s.1) {
-        *left = left.checked_sub(1).ok_or(ParseError::Overflow { line: number })?;
+        *left = left.checked_sub(1).ok_or_else(|| bad(number, "hunk has more lines than its header says"))?;
     }
     b.push(tag, sides[0].then_some(h.next[0]), sides[1].then_some(h.next[1]), text);
     h.next = [0, 1].map(|side| h.next[side] + u32::from(sides[side]));

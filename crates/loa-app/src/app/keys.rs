@@ -1,6 +1,5 @@
-//! The app's own commands (#78, #82): session and view actions, panel tabs,
-//! themes, the shortcuts the keymap binds and a palette command for every
-//! sidebar and composer control, so nothing needs a pointer.
+//! The app's own commands: session and view actions, panel tabs, themes, the shortcuts the
+//! keymap binds and a palette command for every sidebar and composer control.
 
 use iced::Task;
 use iced::keyboard::{Modifiers, key::Named};
@@ -28,7 +27,7 @@ const fn command(id: &'static str, title: &'static str, section: &'static str, r
 
 /// Every app command, in palette order. Area commands follow them.
 pub(crate) const APP_COMMANDS: &[AppCommand] = &[
-    command("session.new", "New session", "Commands", |app, _| app.lifecycle(|s, ctx, areas| s.run(ctx, areas, crate::runtime::lifecycle::Command::Start { prompt: None })))
+    command("session.new", "New session", "Commands", |app, _| app.run(crate::runtime::lifecycle::Command::Start { prompt: None }))
         .slash("new", "Start a new session"),
     command("panel.toggle", "Toggle right panel", "Commands", |app, _| {
         app.ctx.shell.set_panel_open(!app.ctx.shell.panel_open());
@@ -47,14 +46,12 @@ pub(crate) const APP_COMMANDS: &[AppCommand] = &[
     command(TAB_COMMAND, "", "Commands", |app, tab| app.open_tab(tab))
         .listed(Listed::Each(|app, _| app.tabs().into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id, format!("Open {} tab", tab.title))).collect())),
     command("theme.", "", "Theme", |app, theme| {
-        if !app.ctx.shell.theme_state().themes().iter().any(|(key, _)| key == theme) {
+        if !crate::kit::theme::THEMES.iter().any(|(key, ..)| *key == theme) {
             return app.unknown("theme.", theme);
         }
-        app.update(Message::Shell(shell::Message::SetTheme(crate::view::theme::ThemeRef(theme.to_owned()))))
+        app.update(Message::Shell(shell::Message::SetTheme(loa_settings::app::ThemeRef(theme.to_owned()))))
     })
-    .listed(Listed::Each(|app, _| {
-        app.ctx.shell.theme_state().themes().into_iter().map(|(key, label)| (key.to_string(), format!("Theme: {label}"))).collect()
-    })),
+    .listed(Listed::Each(|_, _| crate::kit::theme::THEMES.iter().map(|(key, label, _)| ((*key).to_owned(), format!("Theme: {label}"))).collect())),
     command("session.next", "Next session", "Commands", |app, _| app.step_session(true)),
     command("session.previous", "Previous session", "Commands", |app, _| app.step_session(false)),
     command("project.tab.next", "Next project tab", "Commands", |app, _| app.step_project_tab(true)),

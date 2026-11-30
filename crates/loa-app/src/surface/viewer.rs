@@ -44,7 +44,7 @@ impl canvas::Program<Message> for Viewer<'_> {
                         tracking.dragging += 1;
                         Some(pointer(PointerInput::Button { at, button, pressed: true }).and_capture())
                     }
-                    None => self.0.focused().then(|| Action::publish(Message::Blur)),
+                    None => self.0.focused.then(|| Action::publish(Message::Blur)),
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(button)) => {
@@ -60,15 +60,15 @@ impl canvas::Program<Message> for Viewer<'_> {
                 Some(pointer(PointerInput::Scroll { at, dx, dy }).and_capture())
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => Some(Action::publish(Message::Modifiers(convert_modifiers(*modifiers)))),
-            Event::Keyboard(key) if self.0.focused() => KeyInput::from_event(key).map(|key| Action::publish(Message::Key(key)).and_capture()),
-            Event::Window(_) if panel != self.0.panel() => Some(Action::publish(Message::Panel(panel))),
+            Event::Keyboard(key) if self.0.focused => KeyInput::from_event(key).map(|key| Action::publish(Message::Key(key)).and_capture()),
+            Event::Window(_) if panel != self.0.panel => Some(Action::publish(Message::Panel(panel))),
             _ => None,
         }
     }
 
     fn draw(&self, _: &Tracking, renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        if let Some(local) = self.0.cursor().filter(|c| c.on_surface.is_some()) {
+        if let Some(local) = self.0.cursor.filter(|c| c.on_surface.is_some()) {
             // A ring the size of the medium space around the tip, filled while a button is held.
             let t = for_theme(theme);
             let (ring_color, line) = (t.color(C::CursorRing), t.space(SpaceRole::Xs) / 2.0);
@@ -86,7 +86,7 @@ impl canvas::Program<Message> for Viewer<'_> {
 
     fn mouse_interaction(&self, _: &Tracking, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
         // The cursor is drawn by `draw`; the system one would double it.
-        let drawn = self.0.cursor().is_some_and(|c| c.on_surface.is_some());
+        let drawn = self.0.cursor.is_some_and(|c| c.on_surface.is_some());
         if drawn && cursor.is_over(bounds) { mouse::Interaction::Hidden } else { mouse::Interaction::default() }
     }
 }

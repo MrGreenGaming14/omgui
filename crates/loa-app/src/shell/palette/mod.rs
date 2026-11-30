@@ -8,7 +8,7 @@ use iced::keyboard::{self, key::Named};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, scrollable, space, span, text, text_input};
 use iced::{Element, Fill, Font, Padding, Subscription, Task, font};
 use crate::kit::icons::tinted;
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::fuzzy::{Matcher, highlight_runs};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};

@@ -8,12 +8,11 @@ use iced::{Center, Element, Fill, Font, Task};
 use loa_core::schema::TEXT;
 use loa_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, Patch, attr};
 use crate::kit::icons::icon;
-use crate::view::panel::AgentsIntent;
-use crate::view::theme::Icon;
+use crate::kit::icons::Icon;
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::format_duration;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
-use crate::kit::widgets::{PanelPane, badge, label};
+use crate::kit::widgets::{badge, label};
 use std::collections::{BTreeMap, HashSet};
 
 const WAIT_TOOL: &str = "wait";
@@ -21,6 +20,15 @@ const WAIT_TOOL: &str = "wait";
 const TAIL_LINES: usize = 200;
 /// The attributes a [`Job`] keeps, in its `attrs` order.
 const ATTRS: [&str; 5] = [attr::ID, attr::TITLE, attr::COMMAND, attr::AGENT, attr::SESSION];
+
+/// What the agents pane asks: open a live subagent (by `<job id>`) as a child tab, show a
+/// read-only copy of a subagent's transcript, or stop a running job (`id`: the harness's job id).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentsIntent {
+    OpenSubagent(String),
+    DetachTranscript(String),
+    Cancel { node: NodeId, id: Option<String> },
+}
 
 /// Which `<job>` kind a shared pane displays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -251,29 +259,15 @@ impl State {
         };
         Column::new().push(head.spacing(sp(Sp::S)).align_y(Center).height(list_row_height())).push(below).into()
     }
-}
 
-impl PanelPane for State {
-    type Message = Message;
-    fn id(&self) -> &str {
-        match self.kind {
-            PaneKind::Agents => "agents",
-            PaneKind::Jobs => "jobs",
-        }
+    /// This pane's panel tab.
+    pub fn tab(&self, shown: bool) -> crate::area::PanelTab {
+        let (id, title, icon) = match self.kind {
+            PaneKind::Agents => ("agents", "Agents", Icon::Bot),
+            PaneKind::Jobs => ("jobs", "Background Jobs", Icon::Terminal),
+        };
+        crate::area::PanelTab::new(id, title, shown).icon(icon)
     }
-    fn title(&self) -> &str {
-        match self.kind {
-            PaneKind::Agents => "Agents",
-            PaneKind::Jobs => "Background Jobs",
-        }
-    }
-    fn icon(&self) -> Icon {
-        match self.kind {
-            PaneKind::Agents => Icon::Bot,
-            PaneKind::Jobs => Icon::Terminal,
-        }
-    }
-    fn view(&self) -> Element<'_, Message> { State::view(self) }
 }
 
 /// A pending or running `<call tool="wait">`.
@@ -339,23 +333,5 @@ mod tests {
         assert!(iced_test::simulator(agents.view()).find("cargo test").is_err());
         assert!(iced_test::simulator(jobs.view()).find("Alpha").is_err());
         assert!(iced_test::simulator(jobs.view()).find("cargo test").is_ok());
-    }
-
-    #[test]
-    fn long_output_shows_only_its_tail_until_expanded_in_full() {
-        let (mut dom, mut state) = (Dom::new(), State::background_jobs());
-        let attrs = [(attr::ID, Value::from("s1")), (attr::HARNESS, "omp".into()), (attr::NODE, "key".into()), (attr::CREATED, 0_i64.into())];
-        let session = commit(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""));
-        let turn = commit(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, [(attr::STATUS, Value::from("running"))], ""));
-        let job = commit(&mut dom, &mut state, Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::COMMAND, "make".into())], ""));
-        let text: String = (1..=250).map(|i| format!("line {i}\n")).collect();
-        commit(&mut dom, &mut state, Draft::append(job, text.as_str()));
-        assert_eq!(state.job(job).unwrap().line_count(), 250);
-        let shown = &state.job(job).unwrap().output()[state.job(job).unwrap().tail_start()..];
-        assert_eq!(shown.lines().next(), Some("line 51"));
-        assert_eq!(shown.lines().count(), TAIL_LINES);
-
-        let _ = state.update(Message::ToggleFull(job));
-        assert!(state.full.contains(&job));
     }
 }

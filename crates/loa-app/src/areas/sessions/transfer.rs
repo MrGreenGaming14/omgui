@@ -1,5 +1,4 @@
-//! The import and export screen: native sessions found on this machine, a path field for any
-//! session file, and export of the active session as a native file or as debugging XML.
+//! The import and export screen: native sessions found on this machine, a path field for any session file, and export of the active session as a native file or as debugging XML.
 
 use loa_util::time::ago;
 use std::path::{Path, PathBuf};
@@ -73,9 +72,8 @@ impl Sessions {
     /// Reads the native session file at `path` into a new session and opens it.
     fn import(&mut self, ctx: &mut Ctx, path: &Path) {
         let (services, runtime) = (&ctx.services, &ctx.runtime);
-        let result = native::harness_of(path)
-            .ok_or_else(|| format!("{} isn't a session file of a known harness", path.display()))
-            .and_then(|harness| runtime.harnesses().registry.get(harness).filter(|adapter| adapter.capabilities().import).ok_or_else(|| format!("This app can't import {harness} sessions")))
+        let result = native::harness_of(path).ok_or_else(|| format!("{} isn't a session file of a known harness", path.display()))
+            .and_then(|harness| runtime.harnesses().adapter(harness).filter(|adapter| adapter.capabilities().import).ok_or_else(|| format!("This app can't import {harness} sessions")))
             .and_then(|adapter| {
                 let id = new_session_id();
                 runtime.library().import(adapter.as_ref(), path, &id, &services.node.key).map(|_| id).map_err(|error| error.to_string())
@@ -107,7 +105,7 @@ impl Sessions {
             if xml {
                 return library.export_xml(&id, &path).map_err(|error| error.to_string());
             }
-            let adapter = runtime.harnesses().registry.get(&harness).filter(|adapter| adapter.capabilities().export);
+            let adapter = runtime.harnesses().adapter(&harness).filter(|adapter| adapter.capabilities().export);
             let adapter = adapter.ok_or_else(|| format!("{} sessions can't be exported", runtime.harnesses().label(&harness)))?;
             library.export(adapter.as_ref(), &id, &path).map_err(|error| error.to_string())
         });
@@ -171,8 +169,5 @@ fn found_row(session: &NativeSession, now: i64) -> Element<'_, Message> {
     };
     let text = column![label(name, TextRole::Body, Tone::Normal).wrapping(text::Wrapping::None), label(detail, TextRole::Caption, Tone::Muted).wrapping(text::Wrapping::None)];
     row![badge(harness, Tone::Normal), text.width(Fill), text_button("Import", ButtonKind::Secondary, Some(Message::Import(session.path.clone())))]
-        .spacing(sp(SpaceRole::S))
-        .padding(sp(SpaceRole::Xs))
-        .align_y(Alignment::Center)
-        .into()
+        .spacing(sp(SpaceRole::S)).padding(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }

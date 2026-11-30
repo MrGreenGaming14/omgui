@@ -1,5 +1,4 @@
-//! Rules and the advisor for harnesses without their own: rules join each prompt, the small
-//! model reviews each finished turn.
+//! Rules and the advisor for harnesses without their own: rules join each prompt, the small model reviews each finished turn.
 
 use loa_util::LockExt;
 use std::path::{Path, PathBuf};
@@ -48,7 +47,7 @@ impl State {
         }
         let rules = self.hooks.locked().get(session.as_str()).and_then(|hooks| hooks.rules().map(str::to_owned));
         let (dom, id) = (open.dom().clone(), session.clone());
-        perform(async move { Advisor::new(small.on(Some(SMALL_MODEL)).0).review(&dom, turn, rules.as_deref()).await }, move |result| {
+        perform(async move { Advisor::new(small(Some(SMALL_MODEL)).0).review(&dom, turn, rules.as_deref()).await }, move |result| {
             Message::Advised { session: id.clone(), turn, result }
         })
     }

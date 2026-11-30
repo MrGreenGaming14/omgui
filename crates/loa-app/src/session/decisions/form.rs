@@ -1,5 +1,4 @@
-//! Form cards: fields declared as a JSON Schema object, filled in, validated and answered as one
-//! JSON object.
+//! Form cards: fields declared as a JSON Schema object, filled in, validated and answered as one JSON object.
 
 use serde_json::{Map, Number, Value as Json};
 
@@ -20,8 +19,7 @@ impl std::fmt::Display for FormError {
     }
 }
 
-/// A field's type, which picks its input widget. Enum and multi `labels[i]` show `values[i]`;
-/// multi is an array of an enum, answered as a JSON array in option order.
+/// A field's type, which picks its input widget.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldType {
     String,
@@ -72,8 +70,7 @@ pub struct Form {
 }
 
 impl Form {
-    /// Parses `properties`, `required` and per property `type`, `enum`, `default`, `title`,
-    /// `description`, filling in the defaults.
+    /// Parses `properties`, `required` and per property `type`, `enum`, `default`, `title`, `description`, filling in the defaults.
     pub fn parse(schema: &str) -> Result<Self, FormError> {
         let schema: Json = serde_json::from_str(schema).map_err(|e| FormError::Json(e.to_string()))?;
         let properties = schema.get("properties").and_then(Json::as_object).ok_or(FormError::NotObject)?;
@@ -106,8 +103,7 @@ impl Form {
         }
     }
 
-    /// The answer when every field is valid: one JSON object of typed values, leaving out empty
-    /// optional fields. Otherwise records the errors.
+    /// The answer when every field is valid: one JSON object of typed values, leaving out empty optional fields.
     pub fn submit(&mut self) -> Option<String> {
         let mut object = Map::new();
         for ((field, value), error) in self.fields.iter().zip(&self.values).zip(&mut self.errors) {

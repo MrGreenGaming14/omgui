@@ -8,8 +8,7 @@ use iced::Task;
 use loa_bus::SessionId;
 use loa_contracts::harness::{Answer, Feature, Prompt};
 use loa_core::{Dom, Draft, NodeId, PatchSink, SessionMode, answer, attr};
-use loa_session::PlanPermit;
-use loa_session::plan::{self as plan_mode, Outcome, Verdict};
+use loa_session::plan::{self as plan_mode, Outcome, Permit, Verdict};
 
 use super::{Message, State, asks_first, capabilities, mode};
 use crate::area::{Ctx, Request, perform};
@@ -23,7 +22,7 @@ pub enum PlanNext {
 
 /// A plan permit carried by a message.
 #[derive(Clone)]
-pub struct Held(Arc<Mutex<Option<Box<dyn PlanPermit>>>>);
+pub struct Held(Arc<Mutex<Option<Permit>>>);
 
 impl fmt::Debug for Held {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -34,7 +33,7 @@ impl fmt::Debug for Held {
 /// A session in app plan mode.
 pub(super) struct Plan {
     /// Keeps the read-only gate on.
-    permit: Box<dyn PlanPermit>,
+    permit: Permit,
     /// The open plan step; `None` while a plan waits for review.
     step: Option<NodeId>,
 }
@@ -125,7 +124,7 @@ impl State {
         let (Some(step), Some(open)) = (plan.step, ctx.runtime.sessions().get(session.as_str())) else { return };
         let dom = open.dom();
         let (Some(root), Some(text)) = (dom.root().map(|root| root.id), plan_mode::plan_text(dom, turn)) else { return };
-        let submitted = loa_session::submit_plan(open.writer().as_ref(), root, step, text);
+        let submitted = plan_mode::submit(open.writer().as_ref(), root, step, text);
         if ctx.report("Can't raise the plan review", submitted).is_some() {
             plan.step = None;
         }

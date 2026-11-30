@@ -1,5 +1,4 @@
-//! Feeds read until they end: broadcast and watch channels, queues and
-//! session writers.
+//! Feeds read until they end: broadcast and watch channels, queues and session writers.
 
 use tokio::sync::{broadcast, mpsc, watch};
 

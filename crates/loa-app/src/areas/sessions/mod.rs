@@ -1,5 +1,4 @@
-//! Session features around the chat: the Agents and Session tree tabs, branching, plan mode,
-//! rules and the advisor, model roles, import and export.
+//! Session features around the chat: the Agents, Background jobs and Session tree tabs, subagent tabs, branching, plan mode, rules and the advisor, model roles, import and export.
 
 mod branch;
 mod hooks;
@@ -7,8 +6,6 @@ mod plan;
 mod subagents;
 mod transfer;
 mod tree;
-#[cfg(test)]
-mod tests;
 
 use loa_util::LockExt;
 use std::cell::RefCell;
@@ -19,21 +16,21 @@ use std::time::{Duration, SystemTime};
 
 use iced::{Element, Subscription, Task};
 use loa_bus::SessionId;
-use loa_contracts::harness::{Answer, Capabilities, Prompt, SessionConfig, SubagentTranscript};
+use loa_contracts::harness::{Answer, Capabilities, Prompt, SessionConfig};
+use loa_contracts::session::SessionSummary;
 use loa_core::{Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
 use loa_session::hooks::TurnHooks;
 use loa_session::plan::{self as plan_mode, PlanGate};
-use loa_settings::models::login::UrlOpener;
-use crate::panel::{agents, session_tree};
-use crate::session::transcript as chat;
-use crate::view::session::composer::{Command, ModelOption};
-use crate::view::session::transcript;
-use crate::view::panel::{AgentsIntent, SessionTreeIntent};
-use loa_contracts::session::SessionSummary;
+use loa_util::error::{Errc, Error, fail};
 
-use crate::area::{Area, AreaCommand, AreaMessage, Ctx, Listed, PanelTab, Request, Target, perform};
+use crate::area::{Area, AreaCommand, Ctx, Listed, PanelTab, Request, Target, perform};
+use crate::panel::agents::{self, AgentsIntent};
+use crate::panel::session_tree::{self, SessionTreeIntent};
 use crate::runtime::session::{Session, SessionEvent};
+use crate::session::composer::{Command, ModelOption};
+use crate::session::transcript as chat;
 pub use plan::{Held, PlanNext};
+pub use subagents::SubagentMsg;
 
 /// Model or omp role of the app's small-model calls: compaction summaries and advisor notes.
 const SMALL_MODEL: &str = "@smol";
@@ -44,29 +41,10 @@ const TICK: Duration = Duration::from_secs(1);
 pub enum Message {
     Agents(agents::Message),
     Jobs(agents::Message),
-    SubagentSelect(Option<String>),
-    SubagentClose(String),
-    SubagentChat(String, String, chat::Message),
-    SubagentDraft(String, String, String),
-    SubagentSend(String, String),
-    /// A child tab's transcript read finished; `generation` names the tab that asked.
-    SubagentTranscriptLoaded {
-        parent: String,
-        child: String,
-        generation: u64,
-        result: Result<SubagentTranscript, String>,
-    },
-    /// A message to a subagent was delivered or refused; `generation` names the tab that sent it.
-    SubagentMessageSent {
-        parent: String,
-        child: String,
-        generation: u64,
-        text: String,
-        result: Result<(), subagents::SendError>,
-    },
+    Subagent(SubagentMsg),
     Tree(session_tree::Message),
     /// Something the user did in the transcript.
-    Chat(transcript::Intent),
+    Chat(chat::Intent),
     /// The user picked a mode in the composer.
     Mode(SessionMode),
     /// Delete a session and its journal.
@@ -74,25 +52,23 @@ pub enum Message {
     /// Answer to a plan review the app raised, from the decision card.
     AnswerPlan { session: SessionId, decision: NodeId, answer: Answer },
     PlanAnswered { session: SessionId, decision: NodeId, result: Result<PlanNext, String> },
-    /// The advisor reviewed `turn`.
     Advised { session: SessionId, turn: NodeId, result: Result<Option<String>, String> },
     /// A role switch finished: the role and what it switched to.
     RoleSet { session: String, result: Result<(String, loa_session::RoleSelected), String> },
-    /// Where omp's `config.yml` is, for the model roles `/role` and the palette offer.
+    /// Where omp's `config.yml` is, for `/role` and the palette's roles.
     ConfigLocated(Result<PathBuf, String>),
     Transfer(transfer::Message),
     /// Current time, unix ms, for the Agents tab.
     Tick(i64),
     /// A harness call returned.
     Done(Result<(), String>),
-    /// A Session tree read off the UI thread finished.
     TreeLoaded(Box<tree::Loaded>),
 }
 
 pub struct State {
-    pub(crate) agents: agents::State,
-    pub(crate) jobs: agents::State,
-    pub(crate) subagents: subagents::SubagentTabs,
+    agents: agents::State,
+    jobs: agents::State,
+    subagents: subagents::SubagentTabs,
     active_parent: Option<String>,
     active_subagent_messages: bool,
     tree: tree::Tree,
@@ -103,13 +79,11 @@ pub struct State {
     /// Rules and advisor state per session whose harness lacks them.
     hooks: Mutex<HashMap<String, TurnHooks>>,
     /// The small model; `None` when omp, which runs it, isn't installed.
-    small: Option<Arc<dyn loa_projects::Summarizers>>,
+    small: Option<loa_projects::Summarizers>,
     /// Home directory: native sessions, omp's rules and config.
-    pub(crate) home: PathBuf,
+    home: PathBuf,
     /// Compacted successor id -> the session it replaces.
     compacted: HashMap<String, String>,
-    /// Opens links clicked in the transcript.
-    pub(crate) opener: Arc<dyn UrlOpener>,
     /// The fork or rewind being started, to show the Session tab once it is active.
     branching: Option<String>,
     /// Roles picked while the session ran a turn or switched roles: applied once it is idle.
@@ -132,22 +106,21 @@ impl State {
     /// Rebuilds from the active session.
     fn reload(&mut self, ctx: &mut Ctx) -> Task<Message> {
         let empty = Dom::new();
-        let dom = ctx.runtime.sessions().active().map_or(&empty, |session| session.dom());
-        self.agents.reset(dom);
-        self.jobs.reset(dom);
+        let dom = ctx.runtime.sessions().active().map_or(&empty, Session::dom);
         let now = loa_core::now_ms();
-        let _ = self.agents.update(agents::Message::Tick(now));
-        let _ = self.jobs.update(agents::Message::Tick(now));
-        self.sync_active_parent(ctx);
+        for pane in [&mut self.agents, &mut self.jobs] {
+            pane.reset(dom);
+            let _ = pane.update(agents::Message::Tick(now));
+        }
         ctx.composer.set_mode(mode(dom));
-        ctx.composer.set_commands(composer_commands(&ctx.slash, ctx.runtime.sessions().active().map(|session| session.dom())));
+        ctx.composer.set_commands(composer_commands(&ctx.slash, ctx.runtime.sessions().active().map(Session::dom)));
+        self.sync_active_parent(ctx);
         let task = self.tree.refresh(ctx);
         self.restore_plan(ctx);
-        let child = self.refresh_selected_subagent_on_activate(ctx);
-        Task::batch([task, child])
+        Task::batch([task, self.refresh_selected(ctx, false)])
     }
 
-    /// A streamed append to session `id`; only the Agents and Background Jobs tabs follow those.
+    /// A streamed append to session `id`; only the Agents and Background jobs tabs follow those.
     pub(crate) fn on_append(&mut self, id: &SessionId, patch: &Patch, ctx: &Ctx) {
         if let Some(session) = ctx.runtime.sessions().get(id.as_str()).filter(|_| ctx.runtime.sessions().is_active(id.as_str())) {
             self.agents.apply(session.dom(), patch);
@@ -155,24 +128,44 @@ impl State {
         }
     }
 
-    pub(crate) fn role_switch_pending(&self, id: &str) -> bool {
-        self.pending_roles.contains_key(id) || self.switching_roles.contains(id)
-    }
-
     /// At the end of `id`'s turn: holds its queued prompts while a role switch is due for it.
     pub(crate) fn hold(&mut self, id: &str) -> bool {
-        let due = self.role_switch_pending(id);
+        let due = self.pending_roles.contains_key(id) || self.switching_roles.contains(id);
         if due {
             self.held.insert(id.to_owned());
         }
         due
     }
 
-    /// The role switches of `id` are over, whatever their outcome: the prompts held for them go out.
+    /// The role switches of `id` are over: the prompts held for them go out.
     fn release(&mut self, ctx: &mut Ctx, id: &str) {
         if self.held.remove(id) {
             ctx.request(Request::ReleaseRoleQueue(id.to_owned()));
         }
+    }
+
+    /// A job pane's message; a cancel interrupts the turn that runs the job.
+    fn pane(&mut self, jobs: bool, message: agents::Message, ctx: &mut Ctx) -> Task<Message> {
+        let (task, event) = if jobs { self.jobs.update(message) } else { self.agents.update(message) };
+        let wrap: fn(agents::Message) -> Message = if jobs { Message::Jobs } else { Message::Agents };
+        let task = task.map(wrap);
+        let follow = match event {
+            Some(AgentsIntent::OpenSubagent(child)) => self.open_child(ctx, child),
+            Some(AgentsIntent::DetachTranscript(path)) => {
+                self.detach_child_transcript(ctx, path);
+                Task::none()
+            }
+            // Harnesses stop jobs only with the turn that runs them.
+            Some(AgentsIntent::Cancel { .. }) => match ctx.runtime.sessions().active().and_then(|session| session.harness().cloned()) {
+                Some(harness) => {
+                    ctx.notify("Interrupting the turn that runs this job");
+                    perform(async move { harness.interrupt().await }, Message::Done)
+                }
+                None => Task::none(),
+            },
+            None => Task::none(),
+        };
+        Task::batch([task, follow])
     }
 
     /// omp's model roles, read again when `config.yml` changed; `None` until it is located.
@@ -187,7 +180,7 @@ impl State {
         {
             return Some(Ok(roles.clone()));
         }
-        let roles = model_roles(path);
+        let roles = model_roles(path).map_err(|e| e.msg);
         if let (Some(mtime), Ok(roles)) = (mtime, &roles) {
             *self.roles.borrow_mut() = Some((mtime, roles.clone()));
         }
@@ -196,18 +189,12 @@ impl State {
 
     fn locate_config(ctx: &Ctx) -> Task<Message> {
         let backend = ctx.backends.models.clone();
-        Task::perform(async move { backend.files().await.map(|files| files.config()) }, Message::ConfigLocated)
+        Task::perform(async move { backend.files().await.map(|files| files.config()).map_err(|e| e.msg) }, Message::ConfigLocated)
     }
 
     fn delete(&mut self, ctx: &mut Ctx, id: &str) -> Task<Message> {
         self.tree.forget(id);
-        self.plans.remove(id);
-        self.hooks.locked().remove(id);
-        self.subagents.remove_parent(id);
-        if self.active_parent.as_deref() == Some(id) {
-            self.active_parent = None;
-            self.active_subagent_messages = false;
-        }
+        self.forget(id);
         if ctx.runtime.sessions().get(id).is_some() {
             ctx.discard_session(id);
         } else {
@@ -227,9 +214,23 @@ impl State {
         Task::none()
     }
 
+    /// Drops the per-session state of a closed or deleted session.
+    fn forget(&mut self, id: &str) {
+        self.plans.remove(id);
+        self.hooks.locked().remove(id);
+        self.pending_roles.remove(id);
+        self.switching_roles.remove(id);
+        self.held.remove(id);
+        self.role_notes.remove(id);
+        self.subagents.remove_parent(id);
+        if self.active_parent.as_deref() == Some(id) {
+            (self.active_parent, self.active_subagent_messages) = (None, false);
+        }
+    }
+
     /// Switches the active session to one of omp's model roles.
     fn role(&mut self, ctx: &mut Ctx, role: String) -> Task<Message> {
-        let Some((id, running, busy)) = ctx.runtime.sessions().active().map(|session| (session.id().to_string(), session.harness().is_some(), session.is_busy())) else {
+        let Some((id, running, busy)) = ctx.runtime.sessions().active().map(|s| (s.id().to_string(), s.harness().is_some(), s.is_busy())) else {
             ctx.notify("Open a session to switch its model role");
             return Task::none();
         };
@@ -237,25 +238,18 @@ impl State {
             ctx.notify("Model roles switch a running session: send a message to resume it first");
             return Task::none();
         }
-        match self.roles() {
-            Some(Err(error)) => {
-                ctx.notify(error);
-                return Task::none();
-            }
+        let problem = match self.roles() {
+            Some(Err(error)) => Some(error),
             Some(Ok(roles)) if !roles.iter().any(|(name, _)| *name == role) => {
                 let names: Vec<&str> = roles.iter().map(|(name, _)| name.as_str()).collect();
-                ctx.notify(if role.is_empty() {
-                    format!("Name a model role: /role <{}>", names.join("|"))
-                } else {
-                    format!("omp has no model role {role}; its roles: {}", names.join(", "))
-                });
-                return Task::none();
+                Some(if role.is_empty() { format!("Name a model role: /role <{}>", names.join("|")) } else { format!("omp has no model role {role}; its roles: {}", names.join(", ")) })
             }
-            None if role.is_empty() => {
-                ctx.notify("Name a model role: /role <name>");
-                return Task::none();
-            }
-            _ => {}
+            None if role.is_empty() => Some("Name a model role: /role <name>".to_owned()),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            ctx.notify(problem);
+            return Task::none();
         }
         if self.switching_roles.contains(&id) || busy {
             self.pending_roles.insert(id, role);
@@ -279,22 +273,21 @@ impl State {
         let capabilities = capabilities(ctx, harness.harness());
         let backend = ctx.backends.models.clone();
         self.switching_roles.insert(id.clone());
-        Task::perform(async move {
-            let files = backend.files().await?;
-            let roles = model_roles(&files.config())?;
+        let switch = async move {
+            let roles = model_roles(&backend.files().await?.config())?;
             let Some((_, candidates)) = roles.iter().find(|(name, _)| *name == role) else {
                 let names: Vec<&str> = roles.iter().map(|(name, _)| name.as_str()).collect();
-                return Err(format!("omp has no model role {role}; its roles: {}", names.join(", ")));
+                return fail(Errc::NotFound, format!("omp has no model role {role}; its roles: {}", names.join(", ")));
             };
-            loa_session::select_role(harness.as_ref(), &capabilities, writer.as_ref(), root, &role, candidates)
-                .await.map(|selected| (role, selected)).map_err(|error| error.to_string())
-        }, move |result| Message::RoleSet { session: id.clone(), result })
+            loa_session::select_role(harness.as_ref(), &capabilities, writer.as_ref(), root, &role, candidates).await.map(|selected| (role, selected))
+        };
+        Task::perform(switch, move |result| Message::RoleSet { session: id.clone(), result: result.map_err(|e| e.msg) })
     }
 
     fn open_link(&self, ctx: &mut Ctx, link: &str) {
         if !(link.starts_with("https://") || link.starts_with("http://")) {
             ctx.notify(format!("Only web links open in the browser: {link}"));
-        } else if let Err(error) = self.opener.open_url(link) {
+        } else if let Err(error) = ctx.backends.opener.open_url(link) {
             ctx.notify(format!("Can't open {link}: {error}"));
         }
     }
@@ -330,7 +323,7 @@ fn title_of(dom: &Dom) -> String {
 }
 
 fn capabilities(ctx: &Ctx, harness: &str) -> Capabilities {
-    ctx.runtime.harnesses().registry.get(harness).map(|adapter| adapter.capabilities()).unwrap_or_default()
+    ctx.runtime.harnesses().adapter(harness).map(|adapter| adapter.capabilities()).unwrap_or_default()
 }
 
 /// Whether `harness` runs on an approval mode that asks before tools that write or execute.
@@ -338,19 +331,31 @@ fn asks_first(ctx: &Ctx, harness: &str) -> bool {
     !ctx.runtime.harnesses().traits(harness).approval_modes.is_empty()
 }
 
+/// The small model: `omp -p` on the given model, `@smol` by default.
+pub fn small_model(oneshot: loa_harness::omp::OneShot) -> loa_projects::Summarizers {
+    Arc::new(move |model| {
+        let model = oneshot.pick(model).to_owned();
+        let name = model.trim_start_matches('@').to_owned();
+        (oneshot.clone().with_model(model).summarize(), Some(name))
+    })
+}
+
 /// Reads omp's model roles, candidates in order, from `config.yml` alone.
-pub(crate) fn model_roles(path: &Path) -> Result<Roles, String> {
-    let config = loa_settings::models::config::OmpConfig::load(&path).map_err(|error| format!("Can't read {}: {error}", path.display()))?;
-    let roles = config.model_roles().map_err(|error| format!("Can't read the model roles in {}: {error}", path.display()))?;
+pub(crate) fn model_roles(path: &Path) -> loa_util::error::Result<Roles> {
+    let parse = |what: String| move |error: Error| Error::new(Errc::Parse, format!("{what}: {error}"));
+    let config = loa_settings::models::config::OmpConfig::load(path).map_err(parse(format!("Can't read {}", path.display())))?;
+    let roles = config.model_roles().map_err(parse(format!("Can't read the model roles in {}", path.display())))?;
     Ok(roles.into_iter().map(|role| (role.role, role.candidates.iter().map(ToString::to_string).collect())).collect())
 }
 
-impl AreaMessage for Message {
-    type Area = State;
+/// A command listed in the palette when a session is open.
+const fn session_command(id: &'static str, title: &'static str, run: fn(&mut State, &str, &mut Ctx) -> Task<Message>) -> AreaCommand<State> {
+    AreaCommand::<State>::new(id, title, "Session", run).listed(Listed::Session)
 }
 
 impl Area for State {
     const ID: &'static str = "sessions";
+    // Entries sharing an id run the same command, listed once in the palette's and once in the `/` list's order.
     const COMMANDS: &'static [AreaCommand<Self>] = &[
         AreaCommand::<Self>::new("sessions.model", "", "", |_, model, ctx| {
             if model.is_empty() {
@@ -360,68 +365,54 @@ impl Area for State {
                 ctx.request(Request::Forward(Box::new(crate::app::Message::area(crate::areas::models::Message::Model(option)))));
             }
             Task::none()
-        })
-        .listed(Listed::Never)
-        .slash("model", "Switch this session's model: /model <provider/model>"),
-        AreaCommand::<Self>::new("sessions.role", "", "", |state, role, ctx| state.role(ctx, role.to_owned()))
-            .listed(Listed::Never)
+        }).listed(Listed::Never).slash("model", "Switch this session's model: /model <provider/model>"),
+        AreaCommand::<Self>::new("sessions.role", "", "", |state, role, ctx| state.role(ctx, role.to_owned())).listed(Listed::Never)
             .slash("role", "Switch to one of omp's model roles: /role <name>"),
-        // Entries sharing an id run the same command, listed once in the palette's and once in the `/` list's order.
         AreaCommand::<Self>::new("sessions.import", "Import native session…", "Session", |state, _, ctx| {
             state.show_import(ctx);
             Task::none()
         }),
-        AreaCommand::<Self>::new("sessions.compact", "", "", |state, instructions, ctx| state.compact(ctx, instructions))
-            .listed(Listed::Never)
+        AreaCommand::<Self>::new("sessions.compact", "", "", |state, instructions, ctx| state.compact(ctx, instructions)).listed(Listed::Never)
             .slash("compact", "Summarize the session and continue with the summary"),
-        AreaCommand::<Self>::new("sessions.fork", "Fork session", "Session", |state, _, ctx| {
+        session_command("sessions.fork", "Fork session", |state, _, ctx| {
             state.fork_active(ctx);
             Task::none()
-        })
-        .listed(Listed::Session)
-        .slash("fork", "Fork the session into a new one"),
-        AreaCommand::<Self>::new("sessions.compact", "Compact session", "Session", |state, instructions, ctx| state.compact(ctx, instructions)).listed(Listed::Session),
+        }).slash("fork", "Fork the session into a new one"),
+        session_command("sessions.compact", "Compact session", |state, instructions, ctx| state.compact(ctx, instructions)),
         AreaCommand::<Self>::new("sessions.plan", "", "Session", |state, _, ctx| {
             let next = if state.in_plan(ctx) { SessionMode::Normal } else { SessionMode::Plan };
             state.pick_mode(next, ctx)
-        })
-        .listed(Listed::When(|state, ctx| {
+        }).listed(Listed::When(|state, ctx| {
             let session = ctx.runtime.sessions().active()?;
             let plan = state.in_plan(ctx) || mode(session.dom()) == SessionMode::Plan;
             Some(if plan { "Leave plan mode" } else { "Enter plan mode" })
         })),
-        AreaCommand::<Self>::new("sessions.mode.plan", "", "", |state, _, ctx| state.pick_mode(SessionMode::Plan, ctx))
-            .listed(Listed::Never)
+        AreaCommand::<Self>::new("sessions.mode.plan", "", "", |state, _, ctx| state.pick_mode(SessionMode::Plan, ctx)).listed(Listed::Never)
             .slash("plan", "Plan mode: read only until you approve a plan"),
-        AreaCommand::<Self>::new("sessions.mode.normal", "", "", |state, _, ctx| state.pick_mode(SessionMode::Normal, ctx))
-            .listed(Listed::Never)
+        AreaCommand::<Self>::new("sessions.mode.normal", "", "", |state, _, ctx| state.pick_mode(SessionMode::Normal, ctx)).listed(Listed::Never)
             .slash("normal", "Leave plan mode"),
-        AreaCommand::<Self>::new("sessions.delete", "Delete session", "Session", |state, _, ctx| match ctx.runtime.sessions().active_id().map(ToString::to_string) {
+        session_command("sessions.delete", "Delete session", |state, _, ctx| match ctx.runtime.sessions().active_id().map(ToString::to_string) {
             Some(id) => state.delete(ctx, &id),
             None => Task::none(),
-        })
-        .listed(Listed::Session),
-        AreaCommand::<Self>::new("sessions.export", "Export session as native file", "Session", |state, _, ctx| {
+        }),
+        session_command("sessions.export", "Export session as native file", |state, _, ctx| {
             state.export(ctx, false, None);
             Task::none()
-        })
-        .listed(Listed::Session)
-        .slash("export", "Export the session as a native file"),
-        AreaCommand::<Self>::new("sessions.export-xml", "Export session as XML (debug)", "Session", |state, _, ctx| {
+        }).slash("export", "Export the session as a native file"),
+        session_command("sessions.export-xml", "Export session as XML (debug)", |state, _, ctx| {
             state.export(ctx, true, None);
             Task::none()
-        })
-        .listed(Listed::Session)
-        .slash("export-xml", "Export the session as XML for debugging"),
+        }).slash("export-xml", "Export the session as XML for debugging"),
         AreaCommand::<Self>::new("sessions.import", "", "", |state, _, ctx| {
             state.show_import(ctx);
             Task::none()
-        })
-        .listed(Listed::Never)
-        .slash("import", "Import a native session"),
+        }).listed(Listed::Never).slash("import", "Import a native session"),
         AreaCommand::<Self>::new("sessions.role.", "", "Model roles", |state, role, ctx| state.role(ctx, role.to_owned())).listed(Listed::Each(|state, ctx| {
-            if ctx.runtime.sessions().active().is_none() { return Vec::new(); }
-            state.roles().and_then(Result::ok).unwrap_or_default().into_iter().map(|(role, models)| {
+            if ctx.runtime.sessions().active().is_none() {
+                return Vec::new();
+            }
+            let roles = state.roles().and_then(Result::ok).unwrap_or_default();
+            roles.into_iter().map(|(role, models)| {
                 let title = format!("Model role: {role} ({})", models.first().map_or("no model", String::as_str));
                 (role, title)
             }).collect()
@@ -431,13 +422,8 @@ impl Area for State {
     type Message = Message;
 
     fn new(ctx: &mut Ctx) -> (Self, Task<Message>) {
-        let home = ctx.backends.home.clone();
         // Unit tests never make model calls: no small model.
-        let small = if cfg!(test) {
-            None
-        } else {
-            loa_util::exec::which("omp").map(|omp| Arc::new(crate::adapters::summarizer::OmpSummarizers(loa_harness::omp::OneShot::new(omp, ctx.runtime.cwd().to_path_buf()))) as Arc<dyn loa_projects::Summarizers>)
-        };
+        let small = (!cfg!(test) && loa_util::exec::which("omp").is_some()).then(|| Arc::clone(&ctx.backends.summarizer));
         let state = Self {
             agents: agents::State::agents(),
             jobs: agents::State::background_jobs(),
@@ -450,9 +436,8 @@ impl Area for State {
             plans: HashMap::new(),
             hooks: Mutex::default(),
             small,
-            home,
+            home: ctx.backends.home.clone(),
             compacted: HashMap::new(),
-            opener: Arc::clone(&ctx.backends.opener),
             branching: None,
             pending_roles: HashMap::new(),
             switching_roles: HashSet::new(),
@@ -461,59 +446,14 @@ impl Area for State {
             config: None,
             roles: RefCell::new(None),
         };
-        let task = Self::locate_config(ctx);
-        (state, task)
+        (state, Self::locate_config(ctx))
     }
 
     fn update(&mut self, message: Message, ctx: &mut Ctx) -> Task<Message> {
         match message {
-            Message::Agents(message) => {
-                let (task, event) = self.agents.update(message);
-                let follow = match event {
-                    Some(AgentsIntent::OpenSubagent(child)) => self.open_child_subtab(ctx, child),
-                    Some(AgentsIntent::DetachTranscript(path)) => {
-                        self.detach_child_transcript(ctx, path);
-                        Task::none()
-                    }
-                    // Harnesses stop jobs only with the turn that runs them.
-                    Some(AgentsIntent::Cancel { .. }) => match ctx.runtime.sessions().active().and_then(|session| session.harness().cloned()) {
-                        Some(harness) => {
-                            ctx.notify("Interrupting the turn that runs this job");
-                            perform(async move { harness.interrupt().await }, Message::Done)
-                        }
-                        None => Task::none(),
-                    },
-                    None => Task::none(),
-                };
-                Task::batch([task.map(Message::Agents), follow])
-            }
-            Message::Jobs(message) => {
-                let (task, event) = self.jobs.update(message);
-                let follow = match event {
-                    Some(AgentsIntent::Cancel { .. }) => match ctx.runtime.sessions().active().and_then(|session| session.harness().cloned()) {
-                        Some(harness) => {
-                            ctx.notify("Interrupting the turn that runs this job");
-                            perform(async move { harness.interrupt().await }, Message::Done)
-                        }
-                        None => Task::none(),
-                    },
-                    _ => Task::none(),
-                };
-                Task::batch([task.map(Message::Jobs), follow])
-            }
-            Message::SubagentSelect(child) => self.select_child_subtab(ctx, child),
-            Message::SubagentClose(child) => {
-                self.close_child_subtab(ctx, child);
-                Task::none()
-            }
-            Message::SubagentChat(parent, child, message) => self.update_child_chat(ctx, parent, child, message),
-            Message::SubagentDraft(parent, child, text) => {
-                self.set_child_draft(ctx, &parent, &child, text);
-                Task::none()
-            }
-            Message::SubagentSend(parent, child) => self.send_child_message(ctx, parent, child),
-            Message::SubagentTranscriptLoaded { parent, child, generation, result } => self.on_transcript_loaded(ctx, parent, child, generation, result),
-            Message::SubagentMessageSent { parent, child, generation, text, result } => self.on_message_sent(ctx, parent, child, generation, text, result),
+            Message::Agents(message) => self.pane(false, message, ctx),
+            Message::Jobs(message) => self.pane(true, message, ctx),
+            Message::Subagent(message) => self.update_subagent(ctx, message),
             Message::Tree(message) => {
                 let (task, event) = self.tree.view.update(message);
                 match event {
@@ -524,13 +464,13 @@ impl Area for State {
                 }
                 task.map(Message::Tree)
             }
-            Message::Chat(transcript::Intent::Rewind(node)) => {
+            Message::Chat(chat::Intent::Rewind(node)) => {
                 if let Some(id) = ctx.runtime.sessions().active_id().map(ToString::to_string) {
                     self.rewind(ctx, &id, node);
                 }
                 Task::none()
             }
-            Message::Chat(transcript::Intent::OpenLink(link)) => {
+            Message::Chat(chat::Intent::OpenLink(link)) => {
                 self.open_link(ctx, &link);
                 Task::none()
             }
@@ -569,10 +509,9 @@ impl Area for State {
                 Task::none()
             }
             Message::Tick(now) => {
-                let agents_task = self.agents.update(agents::Message::Tick(now)).0.map(Message::Agents);
-                let jobs_task = self.jobs.update(agents::Message::Tick(now)).0.map(Message::Jobs);
-                let poll_task = self.poll_selected_subagent(ctx);
-                Task::batch([agents_task, jobs_task, poll_task])
+                let agents = self.agents.update(agents::Message::Tick(now)).0.map(Message::Agents);
+                let jobs = self.jobs.update(agents::Message::Tick(now)).0.map(Message::Jobs);
+                Task::batch([agents, jobs, self.refresh_selected(ctx, true)])
             }
             Message::Done(result) => {
                 if let Err(error) = result {
@@ -588,7 +527,7 @@ impl Area for State {
     }
 
     fn panel_tabs(&self) -> Vec<PanelTab> {
-        vec![PanelTab::of(&self.agents, false), PanelTab::of(&self.jobs, false), PanelTab::of(&self.tree.view, false)]
+        vec![self.agents.tab(false), self.jobs.tab(false), self.tree.view.tab(false)]
     }
 
     fn view_tab<'a>(&'a self, id: &str, _: &'a Ctx) -> Option<Element<'a, Message>> {
@@ -635,9 +574,9 @@ impl Area for State {
                     ctx.reveal_tab("session");
                 }
                 let locate = if matches!(self.config, Some(Ok(_))) { Task::none() } else { Self::locate_config(ctx) };
-                return Task::batch([locate, self.reload(ctx)]);
+                Task::batch([locate, self.reload(ctx)])
             }
-            SessionEvent::Loaded(id) if ctx.runtime.sessions().is_active(id.as_str()) => return self.reload(ctx),
+            SessionEvent::Loaded(id) if ctx.runtime.sessions().is_active(id.as_str()) => self.reload(ctx),
             SessionEvent::Patch(id, patch) => {
                 let sessions = ctx.runtime.sessions();
                 if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
@@ -646,72 +585,56 @@ impl Area for State {
                     self.tree.record_turn(id.as_str(), patch.node, patch.seq);
                 }
                 let job_task = self.on_job_patch(ctx, id.as_str(), patch.node);
-                let Some(dom) = sessions.get(id.as_str()).filter(|_| sessions.is_active(id.as_str())).map(|session| session.dom()) else { return job_task };
+                let sessions = ctx.runtime.sessions();
+                let Some(dom) = sessions.get(id.as_str()).filter(|_| sessions.is_active(id.as_str())).map(Session::dom) else { return job_task };
                 self.agents.apply(dom, patch);
                 self.jobs.apply(dom, patch);
-                let ext = |node| dom.get(node).and_then(|node| node.str_attr(attr::TYPE)) == Some(chat::COMMANDS_EXT);
                 match &patch.op {
                     Op::Insert { kind: ElementKind::Job, .. } => match dom.get(patch.node).and_then(|n| n.str_attr(attr::KIND)).and_then(JobKind::parse) {
                         Some(JobKind::Shell) => ctx.reveal_tab("jobs"),
                         Some(JobKind::Subagent) => ctx.reveal_tab("agents"),
                         None => {}
                     },
-                    Op::Insert { kind: ElementKind::Ext, .. } if ext(patch.node) => ctx.composer.set_commands(composer_commands(&ctx.slash, Some(dom))),
+                    Op::Insert { kind: ElementKind::Ext, .. } if dom.get(patch.node).and_then(|node| node.str_attr(attr::TYPE)) == Some(chat::COMMANDS_EXT) => {
+                        ctx.composer.set_commands(composer_commands(&ctx.slash, Some(dom)));
+                    }
                     Op::Set { name, .. } if name == attr::MODE && dom.root().is_some_and(|root| root.id == patch.node) => ctx.composer.set_mode(mode(dom)),
                     _ => {}
                 }
-                return job_task;
+                job_task
             }
             SessionEvent::TurnStarted { session, .. } if ctx.runtime.sessions().is_active(session.as_str()) => {
                 self.sync_active_parent(ctx);
-                let refresh = self.refresh_selected_subagent_on_activate(ctx);
-                return Task::batch([self.tree.refresh(ctx), refresh]);
+                let refresh = self.refresh_selected(ctx, false);
+                Task::batch([self.tree.refresh(ctx), refresh])
             }
             SessionEvent::DecisionWaiting { session, decision } => {
                 let Some(open) = ctx.runtime.sessions().get(session.as_str()) else { return Task::none() };
                 let (Some(node), Some(harness)) = (open.dom().get(*decision), open.harness().cloned()) else { return Task::none() };
-                if let Some(answer) = self.gate.verdict(session.as_str(), node) {
-                    let decision = *decision;
-                    return perform(async move { harness.answer(decision, answer).await }, Message::Done);
-                }
+                let Some(answer) = self.gate.verdict(session.as_str(), node) else { return Task::none() };
+                let decision = *decision;
+                perform(async move { harness.answer(decision, answer).await }, Message::Done)
             }
             SessionEvent::TurnEnded { session, turn, status } => {
                 let switch = self.pending_roles.remove(session.as_str()).map_or_else(Task::none, |role| self.switch_role(ctx, session.to_string(), role));
-                let advice = if *status == TurnStatus::Done {
-                    if self.gate.active(session.as_str()) {
-                        self.submit_plan(ctx, session, *turn);
-                    }
-                    self.advise(ctx, session, *turn)
-                } else {
-                    Task::none()
-                };
-                return Task::batch([switch, advice]);
+                if *status != TurnStatus::Done {
+                    return switch;
+                }
+                if self.gate.active(session.as_str()) {
+                    self.submit_plan(ctx, session, *turn);
+                }
+                Task::batch([switch, self.advise(ctx, session, *turn)])
             }
             SessionEvent::Closed(id) => {
-                self.plans.remove(id.as_str());
-                self.hooks.locked().remove(id.as_str());
-                self.pending_roles.remove(id.as_str());
-                self.switching_roles.remove(id.as_str());
-                self.held.remove(id.as_str());
-                self.role_notes.remove(id.as_str());
-                self.subagents.remove_parent(id.as_str());
-                if self.active_parent.as_deref() == Some(id.as_str()) {
-                    self.active_parent = None;
-                    self.active_subagent_messages = false;
-                }
+                self.forget(id.as_str());
+                Task::none()
             }
-            _ => {}
+            _ => Task::none(),
         }
-        Task::none()
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let running_job = self.agents.jobs().any(|job| job.status() == JobStatus::Running)
-            || self.jobs.jobs().any(|job| job.status() == JobStatus::Running);
-        if running_job || self.should_poll_subagent() {
-            iced::time::every(TICK).map(|_| Message::Tick(loa_core::now_ms()))
-        } else {
-            Subscription::none()
-        }
+        let running = self.agents.jobs().chain(self.jobs.jobs()).any(|job| job.status() == JobStatus::Running);
+        if running || self.should_poll_subagent() { iced::time::every(TICK).map(|_| Message::Tick(loa_core::now_ms())) } else { Subscription::none() }
     }
 }

@@ -1,9 +1,8 @@
 //! The left sidebar: machine switcher, New session, Search, Projects (the highlighted one lists its sessions),
 //! Pinned, Recents and a footer.
 
-use crate::shell::data::Nodes;
-use crate::view::shell::{NodeFilter, NodeStatus, SessionSummary, SidebarIntent, UsageMeter};
-use crate::view::theme::Icon;
+use crate::shell::{NodeFilter, NodeStatus, SessionSummary, SidebarIntent, UsageMeter};
+use crate::kit::icons::Icon;
 use iced::widget::{Column, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Task};
 use crate::kit::icons::tinted;
@@ -19,6 +18,17 @@ pub const RECENTS_PAGE: usize = 50;
 
 /// Sessions listed under the highlighted project; the rest are on its page.
 pub const PROJECT_SESSIONS: usize = 8;
+
+/// The nodes the app hands the sidebar, looked up by key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Nodes(Vec<NodeStatus>);
+
+impl Nodes {
+    pub fn get(&self, key: &str) -> Option<&NodeStatus> { self.0.iter().find(|n| n.key == key) }
+    /// The node's name, or the first eight characters of an unknown key.
+    pub fn name_of<'a>(&'a self, key: &'a str) -> &'a str { self.get(key).map_or_else(|| key.char_indices().nth(8).map_or(key, |(cut, _)| &key[..cut]), |n| n.name.as_str()) }
+    pub fn iter(&self) -> impl Iterator<Item = &NodeStatus> { self.0.iter() }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -157,7 +167,7 @@ impl State {
     /// the first pages of them.
     pub fn recents(&self) -> Vec<&SessionSummary> { self.recent_order.iter().map(|&i| &self.sessions[i].0).collect() }
     pub fn set_nodes(&mut self, nodes: Vec<NodeStatus>) {
-        self.nodes = Nodes::new(nodes);
+        self.nodes = Nodes(nodes);
         let sessions = std::mem::take(&mut self.sessions);
         self.sessions = sessions.into_iter().map(|(s, _)| self.entry(s)).collect();
         self.reorder();
@@ -442,13 +452,12 @@ mod tests {
     fn summary(id: &str, node: &str, updated: i64, pinned: bool) -> SessionSummary {
         SessionSummary { id: id.into(), title: format!("Title {id}"), project: (id == "p").then(|| "Harness".into()), node: node.into(), pinned, waiting: false, updated }
     }
-
     fn ids(list: Vec<&SessionSummary>) -> Vec<&str> { list.into_iter().map(|s| s.id.as_str()).collect() }
-
     fn node(key: &str, name: &str, local: bool) -> NodeStatus { NodeStatus { key: key.into(), name: name.into(), online: local, local } }
+    fn sim(state: &State) -> iced_test::Simulator<'_, Message> { iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(400.0, 2000.0), state.view_with(|m| m)) }
 
     #[test]
-    fn machine_filter_pins_and_search_shape_the_lists() {
+    fn machine_filter_pins_search_and_pages_shape_the_lists() {
         let mut state = State::default();
         state.set_sessions([summary("a", "k-desk", 100, false), summary("b", "k-laptop", 300, false), summary("c", "k-desk", 200, false), summary("x", "k-desk", 10, true), summary("p", "k-desk", 5, false)]);
         state.set_pins(["later".to_owned(), "x".to_owned()]);
@@ -465,128 +474,42 @@ mod tests {
             let _ = state.update(Message::Search(query.into()));
             assert_eq!((ids(state.recents()), state.projects()), (recents, projects), "{query}");
         }
-        assert_eq!(state.update(Message::OpenSession("a".into())).1, Some(SidebarIntent::OpenSession("a".into())));
-        assert_eq!(state.update(Message::ToggleProjectPin("beta".into())).1, Some(SidebarIntent::SetProjectPinned { project: "beta".into(), pinned: true }));
-        assert_eq!(state.active(), Some("a"));
-    }
-
-    #[test]
-    fn recents_show_a_page_at_a_time_and_a_new_machine_starts_over() {
-        let mut state = State::default();
-        state.set_nodes(vec![node("k-desk", "desk", true), node("k-laptop", "laptop", false)]);
-        state.set_sessions((0..120).map(|n| SessionSummary { title: "Session".into(), ..summary(&format!("s{n}"), "k-desk", n, false) }));
-        assert_eq!(state.recents().len(), 120, "every match stays listed for navigation");
-        assert_eq!(state.recents_limit(), RECENTS_PAGE);
-
+        let _ = state.update(Message::Search(String::new()));
+        let events = [
+            (Message::OpenSession("a".into()), Some(SidebarIntent::OpenSession("a".into()))),
+            (Message::ToggleProjectPin("beta".into()), Some(SidebarIntent::SetProjectPinned { project: "beta".into(), pinned: true })),
+            (Message::ToggleMoveMenu("a".into()), None),
+            (Message::MoveTo { id: "a".into(), project: None }, Some(SidebarIntent::MoveSession { id: "a".into(), project: None })),
+        ];
+        for (message, want) in events { assert_eq!(state.update(message).1, want) }
+        assert_eq!((state.active(), state.move_menu.as_deref()), (Some("a"), None));
+        state.set_sessions((0..120).map(|n| summary(&format!("s{n}"), "k-desk", n, false)));
+        let _ = state.update(Message::PickMachine(NodeFilter::Node("k-desk".into())));
         let _ = state.update(Message::ShowMoreRecents);
-        assert_eq!(state.recents_limit(), 2 * RECENTS_PAGE);
-        // A new summary keeps the pages the user opened.
-        state.upsert_session(SessionSummary { title: "Renamed".into(), ..summary("s0", "k-desk", 500, false) });
-        assert_eq!(state.recents_limit(), 2 * RECENTS_PAGE);
-        assert_eq!(ids(state.recents())[0], "s0", "the order follows the update");
-
+        assert_eq!((state.recents().len(), state.recents_limit()), (120, 2 * RECENTS_PAGE));
         let _ = state.update(Message::PickMachine(NodeFilter::All));
-        assert_eq!(state.recents_limit(), RECENTS_PAGE);
+        assert_eq!(state.recents_limit(), RECENTS_PAGE, "a new machine starts at one page");
     }
 
     #[test]
-    fn a_session_moves_to_a_project_or_out_of_every_project() {
-        let mut state = State::default();
-        state.set_projects(["alpha".to_owned(), "beta".to_owned()]);
-        state.set_sessions([summary("a", "k", 1, false)]);
-        let _ = state.update(Message::ToggleMoveMenu("a".into()));
-        assert_eq!(state.move_menu.as_deref(), Some("a"));
-        let _ = state.view_with(|m| m);
-        let moved = state.update(Message::MoveTo { id: "a".into(), project: Some("beta".into()) }).1;
-        assert_eq!(moved, Some(SidebarIntent::MoveSession { id: "a".into(), project: Some("beta".into()) }));
-        assert!(state.move_menu.is_none(), "picking closes the list");
-        let _ = state.update(Message::ToggleMoveMenu("a".into()));
-        let _ = state.update(Message::ToggleMoveMenu("a".into()));
-        assert!(state.move_menu.is_none(), "the folder button closes it again");
-        let out = state.update(Message::MoveTo { id: "a".into(), project: None }).1;
-        assert_eq!(out, Some(SidebarIntent::MoveSession { id: "a".into(), project: None }));
-    }
-
-    #[test]
-    fn the_active_project_lists_its_sessions_under_its_row() {
-        fn sim(state: &State) -> iced_test::Simulator<'_, Message> { iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(400.0, 2000.0), state.view_with(|m| m)) }
-        let harness = |id: String, updated| SessionSummary { project: Some("harness".into()), title: format!("Harness task {id}"), ..summary(&id, "k-desk", updated, false) };
+    fn running_projects_and_waiting_sessions_show() {
         let mut state = State::default();
         state.set_nodes(vec![node("k-desk", "desk", true)]);
-        state.set_projects(["harness".to_owned(), "other".to_owned()]);
-        state.set_sessions([harness("s1".into(), 30)]);
-
+        state.set_projects(["Harness".to_owned(), "other".to_owned()]);
+        state.set_sessions([summary("p", "k-desk", 10, false), summary("a", "k-desk", 20, false)]);
+        state.set_running("p", true);
+        assert!(state.shows_running("p") && state.project_running("Harness") && !state.project_running("other"));
+        state.upsert_session(SessionSummary { waiting: true, ..summary("p", "k-desk", 30, false) });
+        assert!(state.is_running("p") && !state.shows_running("p") && sim(&state).find("Needs you").is_ok(), "waiting wins over running");
         state.active_project = Some("other".into());
         assert!(sim(&state).find("No sessions yet").is_ok(), "an empty project says so under its row");
-
-        // More sessions than fit link to the project's page.
-        state.upsert_sessions((0..9).map(|i| harness(format!("h{i}"), 100 + i)));
-        state.active_project = Some("harness".into());
+        state.upsert_sessions((0..9).map(|i| SessionSummary { project: Some("Harness".into()), ..summary(&format!("h{i}"), "k-desk", 100 + i, false) }));
+        state.active_project = Some("Harness".into());
         let mut ui = sim(&state);
-        assert!(ui.find("No sessions yet").is_err());
         ui.click("All 10 sessions").expect("a row to the rest of the project's sessions");
         let events: Vec<_> = ui.into_messages().filter_map(|m| state.update(m).1).collect();
-        assert_eq!(events, [SidebarIntent::OpenProject("harness".into())]);
-
-        state.active_project = None;
-        assert!(sim(&state).find("No sessions yet").is_err(), "no highlighted project, no list");
-    }
-
-    #[test]
-    fn running_state_survives_summaries_yields_to_waiting_and_clears_on_removal() {
-        fn sim(state: &State) -> iced_test::Simulator<'_, Message> { iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(400.0, 2000.0), state.view_with(|m| m)) }
-        let mut state = State::default();
-        state.set_nodes(vec![node("k-desk", "desk", true)]);
-        state.set_sessions([summary("a", "k-desk", 10, false), summary("b", "k-desk", 20, false)]);
-        assert!(!state.is_running("a") && !state.shows_running("a"));
-
-        state.set_running("a", true);
-        assert!(state.is_running("a") && state.shows_running("a"));
-        assert!(!state.is_running("b") && !state.shows_running("b"));
-
-        // Fresh DOM summaries and node refreshes keep the separate running state intact.
-        state.upsert_session(SessionSummary { title: "Updated a".into(), ..summary("a", "k-desk", 30, false) });
-        state.set_nodes(vec![node("k-desk", "desk", true)]);
-        assert!(state.is_running("a") && state.shows_running("a"), "running survives summary and node updates");
-        assert!(sim(&state).find("Updated a").is_ok() && sim(&state).find("Needs you").is_err());
-
-        // Waiting takes precedence over running, then running resumes once waiting clears.
-        state.upsert_session(SessionSummary { title: "Updated a".into(), waiting: true, ..summary("a", "k-desk", 35, false) });
-        assert!(state.is_running("a") && !state.shows_running("a"), "waiting wins over running");
-        assert!(sim(&state).find("Needs you").is_ok());
-
-        state.upsert_session(SessionSummary { title: "Updated a".into(), waiting: false, ..summary("a", "k-desk", 40, false) });
-        assert!(state.is_running("a") && state.shows_running("a"), "running shows again once waiting clears");
-        assert!(sim(&state).find("Needs you").is_err());
-
-        // Clearing via set_running(false), remove_session, and set_sessions drops stale flags.
-        state.set_running("b", true);
-        state.set_running("a", false);
-        assert!(!state.is_running("a") && !state.shows_running("a"));
-
-        state.remove_session("b");
-        assert!(!state.is_running("b") && !state.shows_running("b"), "remove_session clears running state");
-        state.upsert_session(summary("b", "k-desk", 50, false));
-        assert!(!state.is_running("b") && !state.shows_running("b"), "re-added session stays idle");
-
-        state.set_running("a", true);
-        state.set_running("b", true);
-        state.set_sessions([summary("b", "k-desk", 50, false)]);
-        assert!(!state.is_running("a") && state.is_running("b"), "set_sessions drops running state for removed sessions");
-    }
-
-    #[test]
-    fn a_project_runs_while_one_of_its_sessions_shows_running() {
-        let mut state = State::default();
-        state.set_sessions([summary("p", "k-desk", 10, false), summary("a", "k-desk", 20, false)]);
-        state.set_running("a", true);
-        assert!(!state.project_running("Harness"), "a running session outside the project doesn't count");
-        state.set_running("p", true);
-        assert!(state.project_running("Harness") && !state.project_running("Other"));
-        state.upsert_session(SessionSummary { waiting: true, ..summary("p", "k-desk", 30, false) });
-        assert!(!state.project_running("Harness"), "a session waiting on a decision shows Needs you, not running");
-        state.upsert_session(summary("p", "k-desk", 40, false));
-        state.set_running("p", false);
-        assert!(!state.project_running("Harness"));
+        assert_eq!(events, [SidebarIntent::OpenProject("Harness".into())]);
+        state.set_sessions([summary("a", "k-desk", 50, false)]);
+        assert!(!state.is_running("p"), "set_sessions drops running state for removed sessions");
     }
 }

@@ -1,25 +1,24 @@
-//! The app side of the session lifecycle: hands lifecycle commands to the
-//! runtime, runs its harness calls as tasks, adds every area's part to new
-//! session configs and shows the active session in the chat.
+//! The app side of the session lifecycle: hands lifecycle commands to the runtime, runs its
+//! harness calls as tasks, adds every area's part to new session configs and shows the active
+//! session in the chat.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use iced::{Task, Theme};
 use loa_bus::SessionId;
-use loa_contracts::harness::{HostToolRouter, Prompt, SessionConfig};
+use loa_contracts::harness::{Prompt, SessionConfig};
 use loa_contracts::session::SessionSummary;
 use loa_core::{Dom, Op, Patch, TurnStatus, attr};
 use crate::runtime::lifecycle::{ACCESS, ACCESS_DEFAULT, Command, Completion, Effect, RuntimeEvent, Transition, session_cwd};
 use crate::runtime::session::{Feed, Session, SessionEvent, Sessions, dom_turns};
 use crate::session::composer;
+use crate::session::composer::AccessOption;
 use crate::session::transcript as chat;
-use crate::view::session::composer::AccessOption;
 
 use super::Message as AppMessage;
 use crate::area::{Ctx, Target};
-use crate::areas::Registry;
+use crate::areas::Areas;
 
 #[derive(Clone)]
 pub enum Message {
@@ -82,7 +81,7 @@ impl SessionController {
     }
 
     /// Hands `command` to the runtime, then does what its transition asks of the app.
-    pub fn run(&mut self, ctx: &mut Ctx, areas: &mut Registry, command: Command) -> Task<AppMessage> {
+    pub fn run(&mut self, ctx: &mut Ctx, areas: &mut Areas, command: Command) -> Task<AppMessage> {
         let before_starting = ctx.runtime.sessions().starting().cloned();
         let transition = ctx.runtime.dispatch(command);
         let task = self.apply(ctx, areas, transition);
@@ -94,7 +93,7 @@ impl SessionController {
     }
 
     /// Runs the harness calls of `transition` and reacts to its events, in order.
-    pub fn apply(&mut self, ctx: &mut Ctx, areas: &mut Registry, transition: Transition) -> Task<AppMessage> {
+    pub fn apply(&mut self, ctx: &mut Ctx, areas: &mut Areas, transition: Transition) -> Task<AppMessage> {
         let Transition { effects, events } = transition;
         let mut tasks: Vec<_> = effects.into_iter().map(perform).collect();
         for event in events {
@@ -103,19 +102,19 @@ impl SessionController {
         Task::batch(tasks)
     }
 
-    /// Sends `prompt` to the active session; every area may rewrite it first
-    /// when a harness runs the session. Without one the runtime resumes it,
-    /// and the prompt comes back as [`RuntimeEvent::SendRequested`].
-    pub fn send(&mut self, ctx: &mut Ctx, areas: &mut Registry, mut prompt: Prompt) -> Task<AppMessage> {
+    /// Sends `prompt` to the active session; every area may rewrite it first when a harness
+    /// runs the session. Without one the runtime resumes it, and the prompt comes back as
+    /// [`RuntimeEvent::SendRequested`].
+    pub fn send(&mut self, ctx: &mut Ctx, areas: &mut Areas, mut prompt: Prompt) -> Task<AppMessage> {
         let running = ctx.runtime.sessions().active().filter(|session| session.harness().is_some()).map(|session| session.id().clone());
         if let Some(id) = running {
-            areas.iter_mut().for_each(|area| area.before_send(&id, &mut prompt, ctx));
+            areas.before_send(&id, &mut prompt, ctx);
         }
         self.run(ctx, areas, Command::Send(prompt))
     }
 
     /// Handles a lifecycle message.
-    pub fn update(&mut self, ctx: &mut Ctx, areas: &mut Registry, message: Message) -> Task<AppMessage> {
+    pub fn update(&mut self, ctx: &mut Ctx, areas: &mut Areas, message: Message) -> Task<AppMessage> {
         match message {
             Message::Feed(id, feed) => {
                 let mut batch = ctx.runtime.begin_feed(id, feed);
@@ -130,7 +129,7 @@ impl SessionController {
     }
 
     /// The app's part of one runtime event.
-    fn react(&mut self, ctx: &mut Ctx, areas: &mut Registry, event: RuntimeEvent) -> Task<AppMessage> {
+    fn react(&mut self, ctx: &mut Ctx, areas: &mut Areas, event: RuntimeEvent) -> Task<AppMessage> {
         match event {
             RuntimeEvent::PrepareSession { operation, mut config, harness, resume } => {
                 sync_running(ctx, &SessionId::from(config.session_id.as_str()));
@@ -282,7 +281,7 @@ impl SessionController {
 
     /// The app's own reaction to a session event, then every area's. A streamed append only
     /// reaches the transcripts and the sessions area's Agents tab.
-    pub fn dispatch(&mut self, ctx: &mut Ctx, areas: &mut Registry, event: SessionEvent) -> Task<AppMessage> {
+    pub fn dispatch(&mut self, ctx: &mut Ctx, areas: &mut Areas, event: SessionEvent) -> Task<AppMessage> {
         match &event {
             SessionEvent::Activated(_) => self.present(ctx),
             SessionEvent::Loaded(id) if ctx.runtime.sessions().is_active(id.as_str()) => self.present(ctx),
@@ -318,8 +317,7 @@ impl SessionController {
             }
             _ => {}
         }
-        let tasks: Vec<_> = areas.iter_mut().map(|area| area.on_session_event(&event, ctx)).collect();
-        Task::batch(tasks)
+        areas.on_session_event(&event, ctx)
     }
 
     /// Applies a patch to the session's transcript when it is active.
@@ -368,7 +366,7 @@ impl SessionController {
     }
 
     /// A permission level was picked: it is saved, new sessions start on it and the open one restarts on it.
-    pub fn set_access(&mut self, ctx: &mut Ctx, areas: &mut Registry, id: String) -> Task<AppMessage> {
+    pub fn set_access(&mut self, ctx: &mut Ctx, areas: &mut Areas, id: String) -> Task<AppMessage> {
         if id == ctx.runtime.access().unwrap_or(ACCESS_DEFAULT) {
             return Task::none();
         }
@@ -377,24 +375,13 @@ impl SessionController {
     }
 }
 
-/// Adds every area's contribution to `config`, the runtime's base config of a session on `harness`.
-fn prepare(ctx: &mut Ctx, areas: &Registry, config: &mut SessionConfig, harness: &str, resume: bool) {
-    let capabilities = ctx.runtime.harnesses().registry.get(harness).map(|adapter| adapter.capabilities()).unwrap_or_default();
+/// Adds every area's contribution and host tools to `config`, the runtime's base config of a session on `harness`.
+fn prepare(ctx: &mut Ctx, areas: &Areas, config: &mut SessionConfig, harness: &str, resume: bool) {
+    let capabilities = ctx.runtime.harnesses().adapter(harness).map(|adapter| adapter.capabilities()).unwrap_or_default();
     let target = Target { harness, capabilities: &capabilities, resume };
-    areas.iter().for_each(|area| area.contribute(config, &target, ctx));
-    let mut router = HostToolRouter::new();
-    let mut duplicates = Vec::new();
-    for set in areas.iter().filter_map(|area| area.host_tools(config, &target, ctx)) {
-        for spec in set.specs {
-            if let Err(duplicate) = router.add(spec, Arc::clone(&set.handler)) {
-                duplicates.push(duplicate.0);
-            }
-        }
-    }
-    router.install(config);
-    if !duplicates.is_empty() {
-        ctx.notify(format!("Host tools offered twice, first one kept: {}", duplicates.join(", ")));
-    }
+    areas.contribute(config, &target, ctx);
+    let tools = areas.host_tools(config, &target, ctx);
+    config.host_tools.extend(tools);
 }
 
 /// What `session`'s agent is doing; nothing while no harness runs it.
