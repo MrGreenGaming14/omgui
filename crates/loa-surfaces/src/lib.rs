@@ -1,30 +1,41 @@
-//! Surfaces: what the agent and the user look at and drive.
-//!
-//! - [`browser`]: tabs of the installed Chrome as pixel surfaces
-//! - [`docs`]: PDF, Office and image files as document surfaces
-//! - [`vnc`]: RFB endpoints as pixel surfaces
-//! - [`hub`]: the app's surface service and the `surface_*` agent tools,
-//!   re-exported at the crate root
-//! - [`pixels`] and [`feed`]: the RGBA buffer, codecs and frame fan-out the
-//!   servers and the viewer share
-//! - `proto` (feature `remote-video`): `omp/surface/1` and live video
+//! Surfaces: browser tabs, documents and VNC endpoints the agent and the user look at and drive, served by the
+//! [`SurfaceHub`] with the `surface_*` tools; `proto` (feature `remote-video`) carries them across the network.
 
-#[cfg(feature = "browser")]
 pub mod browser;
-#[cfg(feature = "docs")]
 pub mod docs;
 pub mod feed;
-#[cfg(feature = "hub")]
-pub mod hub;
+mod hub;
 pub mod pixels;
 #[cfg(feature = "remote-video")]
 pub mod proto;
-#[cfg(feature = "testkit")]
-pub mod testkit;
-#[cfg(feature = "vnc")]
 pub mod vnc;
 
-#[cfg(feature = "hub")]
-pub use hub::*;
-#[cfg(not(feature = "hub"))]
-pub use feed::CaptureMode;
+pub use hub::{
+    CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, Origin, SERVER_PREFIX, SurfaceHub, VirtualDisplaySetup,
+    dom, normalize_url,
+};
+#[cfg(feature = "remote-video")]
+pub use hub::{RemoteVideo, VideoConfig};
+
+use loa_contracts::surface::{SurfaceMode, SurfaceUri};
+use loa_util::error::{Errc, Error, Result};
+
+/// Maps a foreign error to an [`Error`] with `code` and its message.
+pub(crate) trait OrErr<T> {
+    fn or_err(self, code: Errc) -> Result<T>;
+}
+
+impl<T, E: std::fmt::Display> OrErr<T> for std::result::Result<T, E> {
+    fn or_err(self, code: Errc) -> Result<T> {
+        self.map_err(|e| Error::new(code, e.to_string()))
+    }
+}
+
+pub(crate) fn not_found(uri: &SurfaceUri) -> Error {
+    Error::new(Errc::NotFound, format!("no surface {uri}"))
+}
+
+/// What a surface in `mode` answers a request only the other mode serves.
+pub(crate) fn mode_error(uri: &SurfaceUri, mode: SurfaceMode) -> Error {
+    Error::new(Errc::Unsupported, format!("{uri} is a {} surface", mode.as_str()))
+}

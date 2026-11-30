@@ -1,23 +1,49 @@
 //! Domain-free helpers shared by every loa crate. No domain types, no iced.
 
-pub mod async_util;
+pub mod error;
 pub mod exec;
 pub mod fs;
-pub mod registry;
 pub mod ssh;
 mod str_enum;
-pub mod sync;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 pub mod text;
 pub mod time;
 
-pub use sync::{LockExt, RwLockExt};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[doc(hidden)]
 pub use serde as __serde;
 
-str_enum! {
-    /// Semantic state for theming; domain status enums map onto it with `fn semantic(&self) -> Semantic`.
-    pub Semantic { Ok => "ok", Warn => "warn", Error => "error", Muted => "muted", Busy => "busy", Accent => "accent", Neutral => "neutral" }
+/// `Mutex::lock` that recovers the guard from a poisoned lock.
+pub trait LockExt<T: ?Sized> {
+    fn locked(&self) -> MutexGuard<'_, T>;
+}
+
+/// `RwLock::read`/`write` that recover the guard from a poisoned lock.
+pub trait RwLockExt<T: ?Sized> {
+    fn read_ok(&self) -> RwLockReadGuard<'_, T>;
+    fn write_ok(&self) -> RwLockWriteGuard<'_, T>;
+}
+
+impl<T: ?Sized> LockExt<T> for Mutex<T> {
+    fn locked(&self) -> MutexGuard<'_, T> { self.lock().unwrap_or_else(PoisonError::into_inner) }
+}
+
+impl<T: ?Sized> RwLockExt<T> for RwLock<T> {
+    fn read_ok(&self) -> RwLockReadGuard<'_, T> { self.read().unwrap_or_else(PoisonError::into_inner) }
+    fn write_ok(&self) -> RwLockWriteGuard<'_, T> { self.write().unwrap_or_else(PoisonError::into_inner) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_locks_still_hand_out_guards() {
+        let (m, rw) = (Mutex::new(1), RwLock::new(1));
+        std::thread::scope(|s| s.spawn(|| { let _held = (m.lock().unwrap(), rw.write().unwrap()); panic!("poison") }).join().unwrap_err());
+        assert!(m.is_poisoned() && rw.is_poisoned());
+        *m.locked() += 1;
+        *rw.write_ok() += 1;
+        assert_eq!((*m.locked(), *rw.read_ok()), (2, 2));
+    }
 }

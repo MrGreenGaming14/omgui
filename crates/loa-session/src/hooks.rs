@@ -1,25 +1,11 @@
-//! Rules and advisor as hooks around each turn, for harnesses that lack
-//! them ([`loa_contracts::harness::Feature::AdvisorRules`] missing).
-//!
-//! What the app runs:
-//! - Rules are the omp rule files: `~/.omp/agent/rules/*.md` and the
-//!   project's `.omp/rules/*.md` (a project rule overrides a global one of
-//!   the same name). A rule with `alwaysApply: true` or no front matter is
-//!   included whole; any other rule is listed by its `description` with the
-//!   path to read when it applies. The rules text goes into the session's
-//!   context at start ([`TurnHooks::start`]); before each turn the hook
-//!   checks the files again and, when they changed, sends the new text with
-//!   the prompt.
-//! - The advisor reviews each finished turn with one small-model call
-//!   ([`Advisor::review`]) against the rules. A note is recorded in the turn
-//!   as `<message role="system" by="advisor">` and sent to the agent with the
-//!   next prompt. A turn that needs no remark gets no note.
+//! Rules and advisor around each turn, for harnesses without `Feature::AdvisorRules`: omp rule files go into the
+//! context (and again when they change); a small model reviews each finished turn and its note rides the next prompt.
 
-use super::{Error, Result, turn_transcript};
-use loa_contracts::Summarizer;
-use std::sync::Arc;
+use super::{append_context, turn_transcript};
+use loa_contracts::Summarize;
 use loa_contracts::harness::SessionConfig;
 use loa_core::{Dom, Draft, ElementKind, MessageStatus, NodeId, PatchSink, Role, Value, attr};
+use loa_util::error::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +25,7 @@ pub struct Rule {
     pub body: String,
 }
 
-/// The rule files that apply in `cwd`, global first, sorted by name.
+/// The rule files in `~/.omp/agent/rules` and `cwd/.omp/rules` (project overrides global by name), sorted by name.
 pub fn discover_rules(cwd: &Path, home: &Path) -> Vec<Rule> {
     let mut rules = BTreeMap::new();
     for dir in [home.join(".omp/agent/rules"), cwd.join(".omp/rules")] {
@@ -76,7 +62,7 @@ fn parse_rule(name: String, path: PathBuf, text: &str) -> Rule {
     Rule { name, path, description, always, body }
 }
 
-/// The context text for `rules`, or `None` without rules.
+/// The context text for `rules`: always-apply rules whole, the others listed with their path; `None` without rules.
 pub fn rules_context(rules: &[Rule]) -> Option<String> {
     if rules.is_empty() {
         return None;
@@ -96,12 +82,10 @@ pub fn rules_context(rules: &[Rule]) -> Option<String> {
     Some(out)
 }
 
-/// The per session state of the hooks.
+/// The per session state of the hooks: the rules text the agent has and the advisor note not sent yet.
 #[derive(Debug, Default)]
 pub struct TurnHooks {
-    /// Rules text the agent has.
     rules: Option<String>,
-    /// Advisor note not sent yet.
     note: Option<String>,
 }
 
@@ -109,23 +93,17 @@ impl TurnHooks {
     /// Hooks of a session starting with `rules`, which go into its context.
     pub fn start(config: &mut SessionConfig, rules: Option<String>) -> Self {
         if let Some(rules) = &rules {
-            let context = config.context.get_or_insert_with(String::new);
-            if !context.is_empty() {
-                context.push_str("\n\n");
-            }
-            context.push_str(rules);
+            append_context(config, rules);
         }
         Self { rules, note: None }
     }
 
-    /// Hooks of a session resumed or reopened whose context already carries
-    /// `rules`.
+    /// Hooks of a resumed session whose context already carries `rules`.
     pub fn resumed(rules: Option<String>) -> Self {
         Self { rules, note: None }
     }
 
-    /// The text to send for the user's `text`, given the rules as they are
-    /// now: changed rules and the pending advisor note go first.
+    /// The text to send for the user's `text` given the current rules: changed rules and the pending note go first.
     pub fn before_turn(&mut self, rules: Option<String>, text: &str) -> String {
         let mut out = String::new();
         if rules != self.rules {
@@ -138,9 +116,6 @@ impl TurnHooks {
         if let Some(note) = self.note.take() {
             out.push_str(&format!("[Advisor note on your last turn]\n{note}\n\n"));
         }
-        if out.is_empty() {
-            return text.to_owned();
-        }
         out.push_str(text);
         out
     }
@@ -148,10 +123,6 @@ impl TurnHooks {
     /// Queues an advisor note for the next prompt.
     pub fn advise(&mut self, note: String) {
         self.note = Some(note);
-    }
-
-    pub fn pending_note(&self) -> Option<&str> {
-        self.note.as_deref()
     }
 
     pub fn rules(&self) -> Option<&str> {
@@ -162,20 +133,17 @@ impl TurnHooks {
 /// Reviews finished turns with one small-model call each.
 #[derive(Clone)]
 pub struct Advisor {
-    model: Arc<dyn Summarizer>,
+    model: Summarize,
 }
 
-/// The advisor's answer for a turn that needs no note.
-const NO_NOTE: &str = "OK";
-
 impl Advisor {
-    pub fn new(model: Arc<dyn Summarizer>) -> Self {
+    pub fn new(model: Summarize) -> Self {
         Self { model }
     }
 
-    /// What the advisor model is asked about `turn`. Plain headings, no XML:
-    /// omp treats some tags in a prompt (`<rules>`, `<turn>`) as its own.
-    pub fn prompt(dom: &Dom, turn: NodeId, rules: Option<&str>) -> String {
+    /// The note on `turn`, or `None` when the model answers OK.
+    pub async fn review(&self, dom: &Dom, turn: NodeId, rules: Option<&str>) -> Result<Option<String>> {
+        // Plain headings, no XML: omp treats some tags in a prompt (`<rules>`, `<turn>`) as its own.
         let mut prompt = String::from(
             "You are the advisor of a coding agent. Check the agent's last turn against the project rules and \
              the user's request: broken rules, bugs, missed parts of the request, risky actions, wrong \
@@ -183,36 +151,17 @@ impl Advisor {
              names it and says what to do. Only if there is no problem at all, answer with the single word OK.\n",
         );
         if let Some(rules) = rules {
-            prompt.push_str("\nProject rules:\n");
-            prompt.push_str(rules.trim_end());
-            prompt.push('\n');
+            prompt.push_str(&format!("\nProject rules:\n{}\n", rules.trim_end()));
         }
-        prompt.push_str("\nThe agent's last turn:\n");
-        prompt.push_str(&turn_transcript(dom, turn));
-        prompt.push_str("\nEnd of the turn. Now give your note to the agent, or the single word OK.\n");
-        prompt
-    }
-
-    /// The note on `turn`, or `None` when it needs none.
-    pub async fn review(&self, dom: &Dom, turn: NodeId, rules: Option<&str>) -> Result<Option<String>> {
-        let answer = self.model.summarize("", &Self::prompt(dom, turn, rules)).await.map_err(Error::Port)?;
+        prompt.push_str(&format!("\nThe agent's last turn:\n{}\nEnd of the turn. Now give your note to the agent, or the single word OK.\n", turn_transcript(dom, turn)));
+        let answer = (self.model)(String::new(), prompt).await?;
         let note = answer.trim().trim_end_matches('.').trim();
-        Ok((!note.is_empty() && !note.eq_ignore_ascii_case(NO_NOTE)).then(|| answer.trim().to_owned()))
+        Ok((!note.is_empty() && !note.eq_ignore_ascii_case("OK")).then(|| answer.trim().to_owned()))
     }
 }
 
 /// Records an advisor note at the end of `turn`.
 pub fn record_note(sink: &dyn PatchSink, turn: NodeId, note: &str) -> Result<NodeId> {
-    Ok(sink
-        .commit(Draft::insert(
-            turn,
-            ElementKind::Message,
-            [
-                (attr::ROLE, Value::from(Role::System)),
-                (attr::BY, Value::from(ADVISOR)),
-                (attr::STATUS, Value::from(MessageStatus::Done)),
-            ],
-            note,
-        ))?
-        .node)
+    let attrs = [(attr::ROLE, Value::from(Role::System)), (attr::BY, Value::from(ADVISOR)), (attr::STATUS, Value::from(MessageStatus::Done))];
+    Ok(sink.commit(Draft::insert(turn, ElementKind::Message, attrs, note))?.node)
 }

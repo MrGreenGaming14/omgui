@@ -1,54 +1,30 @@
-//! Document surfaces: PDF, XLSX, DOCX, PPTX and images.
-//!
-//! [`FORMATS`] registers each format (MIME type, extensions, magic, parser); a
-//! parsed file is a [`Paged`] document the viewer renders locally and the
-//! [`DocsServer`] (`surface://docs/<id>`) serves and queries.
+//! Document surfaces: PDF, XLSX, DOCX, PPTX and images, parsed into [`Paged`] documents the viewer renders
+//! locally and the [`DocsServer`] (`surface://docs/<id>`) serves and queries.
 
 pub mod docx;
-pub mod images;
+mod images;
 mod ooxml;
 pub mod pdf;
 pub mod pptx;
 pub mod raster;
-pub mod server;
+mod server;
 pub mod xlsx;
 
 pub use raster::{DocPalette, DocTypography, Fonts, RenderOpts};
 pub use server::{DataQuery, DocSurface, DocsServer, SERVER_NAME};
 
 use ::image::ImageFormat;
+use loa_util::error::{Errc, Error, Result};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-#[derive(Debug, thiserror::Error)]
-pub enum DocsError {
-    #[error("reading {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("invalid {format} file: {message}")]
-    Invalid { format: Format, message: String },
-    #[error("page {index} is out of range, the document has {count}")]
-    PageRange { index: usize, count: usize },
-    #[error("unsupported file type `{0}`")]
-    Unsupported(String),
-    /// A query that doesn't fit the document (unknown sheet, bad range).
-    #[error("{0}")]
-    Request(String),
-    #[error(transparent)]
-    Pixels(#[from] crate::pixels::PixelError),
-    #[error(transparent)]
-    Surface(#[from] loa_contracts::surface::SurfaceError),
+pub(crate) fn invalid(format: Format, message: impl std::fmt::Display) -> Error {
+    Error::new(Errc::Parse, format!("invalid {format} file: {message}"))
 }
 
-pub type Result<T, E = DocsError> = std::result::Result<T, E>;
-
-impl DocsError {
-    pub(crate) fn invalid(format: Format, message: impl std::fmt::Display) -> Self {
-        Self::Invalid { format, message: message.to_string() }
-    }
+/// A query or render request that doesn't fit the document (unknown sheet, bad range or scale).
+pub(crate) fn request(message: impl Into<String>) -> Error {
+    Error::new(Errc::InvalidArgument, message)
 }
 
 /// The file formats the `docs` server opens.
@@ -76,15 +52,13 @@ pub enum Sniff {
     Image(ImageFormat),
 }
 
-pub type Opener = fn(Format, &[u8]) -> Result<Box<dyn Paged>>;
-
 pub struct DocFormat {
     pub format: Format,
     pub name: &'static str,
     pub mime: &'static str,
     pub exts: &'static [&'static str],
     pub sniff: Sniff,
-    pub open: Opener,
+    pub open: fn(Format, &[u8]) -> Result<Box<dyn Paged>>,
 }
 
 macro_rules! formats {
@@ -128,14 +102,11 @@ impl Format {
         FORMATS.iter().find(|f| f.mime.eq_ignore_ascii_case(mime)).map(|f| f.format)
     }
 
-    /// From a file extension, case insensitive.
-    pub fn from_extension(ext: &str) -> Option<Self> {
-        FORMATS.iter().find(|f| f.exts.iter().any(|e| e.eq_ignore_ascii_case(ext))).map(|f| f.format)
-    }
-
-    /// From the extension of `path`, falling back to the file's magic bytes.
+    /// From the extension of `path` (case insensitive), falling back to the file's magic bytes.
     pub fn detect(path: &Path, bytes: &[u8]) -> Option<Self> {
-        path.extension().and_then(|e| e.to_str()).and_then(Self::from_extension).or_else(|| Self::sniff(bytes))
+        let ext = path.extension().and_then(|e| e.to_str());
+        let by_ext = ext.and_then(|ext| FORMATS.iter().find(|f| f.exts.iter().any(|e| e.eq_ignore_ascii_case(ext))));
+        by_ext.map(|f| f.format).or_else(|| Self::sniff(bytes))
     }
 
     /// From magic bytes; Office files are zip archives told apart by their main part.
@@ -185,16 +156,6 @@ pub trait Paged: Send + Sync {
     /// Size of page `index` (from 0) at scale 1.
     fn page_size(&self, index: usize) -> Result<PageSize>;
 
-    /// Page count for the supplied rendering options.
-    fn page_count_with_opts(&self, _opts: &RenderOpts) -> usize {
-        self.page_count()
-    }
-
-    /// Page size for the supplied rendering options.
-    fn page_size_with_opts(&self, index: usize, _opts: &RenderOpts) -> Result<PageSize> {
-        self.page_size(index)
-    }
-
     /// Renders page `index` at `scale` (1.0 = one pixel per point) with `opts`.
     fn render(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts) -> Result<Rgba>;
 
@@ -209,12 +170,13 @@ pub trait Paged: Send + Sync {
 }
 
 pub(crate) fn json<T: serde::Serialize + ?Sized>(value: &T) -> Result<Value> {
-    serde_json::to_value(value).map_err(|e| DocsError::Request(e.to_string()))
+    Ok(serde_json::to_value(value)?)
 }
 
-/// Page `index` of `pages`, or [`DocsError::PageRange`].
+/// Page `index` of `pages`, or an out of range error.
 pub(crate) fn page_at<T>(pages: &[T], index: usize) -> Result<&T> {
-    pages.get(index).ok_or(DocsError::PageRange { index, count: pages.len() })
+    let count = pages.len();
+    pages.get(index).ok_or_else(|| request(format!("page {index} is out of range, the document has {count}")))
 }
 
 /// Parses a document for local rendering on the viewing side.

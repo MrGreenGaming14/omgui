@@ -1,11 +1,11 @@
-//! The [`PeerDirectory`]: saved peers (`peers.sqlite`) and what this node saw
-//! of every node it met. A sighting is a hint; transports prove the key.
+//! Saved peers (`peers.sqlite`) and what this node saw of every node it met.
 
 use crate::discovery::{NearbyPeer, NearbySource, merge_addresses};
 use crate::transport::TransportKind;
 use crate::wire::{self, Hello};
-use crate::{NodeError, NodeId, Result};
+use crate::{NodeId, protocol};
 use loa_util::LockExt;
+use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_ms;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use std::collections::HashMap;
@@ -45,18 +45,18 @@ struct Seen {
     protocols: HashMap<NodeId, Vec<String>>,
 }
 
-pub struct PeerDirectory {
+pub(crate) struct PeerDirectory {
     db: Mutex<Connection>,
     seen: Mutex<Seen>,
 }
 
 impl PeerDirectory {
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
+        let db = Connection::open(path).map_err(db_error)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS net_peers (key TEXT PRIMARY KEY NOT NULL, name TEXT, addresses TEXT NOT NULL DEFAULT '[]',
              discovery_source TEXT NOT NULL, online INTEGER NOT NULL DEFAULT 0, last_seen_ms INTEGER, app_version TEXT);",
-        )?;
+        ).map_err(db_error)?;
         Ok(Self { db: Mutex::new(db), seen: Mutex::default() })
     }
 
@@ -68,14 +68,14 @@ impl PeerDirectory {
                addresses = CASE WHEN excluded.addresses = '[]' THEN net_peers.addresses ELSE excluded.addresses END,
                discovery_source = excluded.discovery_source",
             params![key.to_string(), name, json(addresses), source.as_str()],
-        )?;
+        ).map_err(db_error)?;
         self.seen.locked().nearby.remove(key);
         Ok(())
     }
 
     /// Saves a nearby node under how it was found.
     pub fn save_nearby(&self, key: &NodeId) -> Result<()> {
-        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| NodeError::UnknownPeer(key.to_string()))?;
+        let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown peer {key}")))?;
         let source = match nearby.source {
             NearbySource::Mdns => DiscoverySource::Mdns,
             NearbySource::Tailscale => DiscoverySource::Tailscale,
@@ -182,10 +182,12 @@ impl PeerDirectory {
     }
 }
 
+fn db_error(e: rusqlite::Error) -> Error { Error::new(Errc::Io, format!("peers database: {e}")) }
+
 fn json(addresses: &[SocketAddr]) -> String { serde_json::to_string(addresses).unwrap_or_else(|_| "[]".into()) }
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PeerInfo> {
-    let invalid = |i, e: String| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, NodeError::Protocol(e).into());
+    let invalid = |i, e: String| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, protocol(e).into());
     let (key, addresses, source): (String, String, String) = (row.get(0)?, row.get(2)?, row.get(3)?);
     Ok(PeerInfo {
         key: key.parse::<NodeId>().map_err(|e| invalid(0, e.to_string()))?,

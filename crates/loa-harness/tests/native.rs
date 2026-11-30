@@ -1,6 +1,8 @@
-//! Native session discovery and recognition across the harness codecs.
+//! Native sessions: discovery and recognition across the harness codecs, and lossless round trips.
 
 use loa_harness::native;
+use loa_harness::testing::round_trip;
+use std::path::Path;
 
 #[test]
 fn native_sessions_are_found_and_recognized() {
@@ -27,4 +29,12 @@ fn native_sessions_are_found_and_recognized() {
     let mut kinds: Vec<_> = found.iter().map(|s| (s.harness, s.project.as_deref(), s.title.as_deref())).collect();
     kinds.sort();
     assert_eq!(kinds, [("claude-code", Some("-home-a"), None), ("codex", None, None), ("omp", Some("-Projects-a"), Some("Sorter"))]);
+}
+
+#[test]
+fn native_sessions_round_trip() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    round_trip::<loa_harness::claude::native::ClaudeNative>(&fixtures.join("claude/native/11111111-2222-4333-8444-555555555555.jsonl"));
+    round_trip::<loa_harness::codex::rollout::CodexNative>(&fixtures.join("codex/rollout-basic.jsonl"));
+    round_trip::<loa_harness::opencode::OpenCodeNative>(&fixtures.join("opencode/native.json"));
 }

@@ -1,19 +1,6 @@
-//! OpenSSH config: the `Host` alias scan (following `Include`) and `ssh -G` resolution.
+//! OpenSSH config: the `Host` alias scan (following `Include`) and its wildcard match.
 
-use crate::exec::NoWindow;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-/// What `ssh -G` reports for one host.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ResolvedHost {
-    pub hostname: String,
-    pub user: String,
-    pub port: u16,
-    pub proxy_jump: Option<String>,
-    pub identity_agent: Option<String>,
-}
 
 /// Concrete (no wildcard, not negated) `Host` aliases of `config` and its includes, lowercased, in file order.
 pub fn aliases(config: &Path) -> Vec<String> {
@@ -89,53 +76,12 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == b'*')
 }
 
-/// Resolves `alias` with the `ssh` on `PATH` (`ssh -G alias`).
-pub fn resolve(alias: &str) -> io::Result<ResolvedHost> {
-    resolve_with(Path::new("ssh"), &[], alias)
-}
-
-/// Runs `program -G args.. -- host` and parses its output; a missing program is a clear `NotFound`.
-pub fn resolve_with(program: &Path, args: &[String], host: &str) -> io::Result<ResolvedHost> {
-    let output = Command::new(program).no_window().arg("-G").args(args).arg("--").arg(host).output().map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => io::Error::new(
-            e.kind(),
-            format!("no OpenSSH client found (`{}` is not installed or not on PATH); install OpenSSH to use Remote hosts", program.display()),
-        ),
-        _ => e,
-    })?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("ssh -G {host}: {}", String::from_utf8_lossy(&output.stderr).trim())));
-    }
-    let resolved = parse(&String::from_utf8_lossy(&output.stdout));
-    if resolved.hostname.is_empty() || resolved.port == 0 {
-        return Err(io::Error::other(format!("ssh -G {host} printed no hostname or port")));
-    }
-    Ok(resolved)
-}
-
-/// Parses `ssh -G` output (`key value` lines); `none` means unset.
-pub fn parse(text: &str) -> ResolvedHost {
-    let mut out = ResolvedHost::default();
-    for (key, value) in text.lines().filter_map(|l| l.trim().split_once(' ')) {
-        let set = (!value.eq_ignore_ascii_case("none")).then(|| value.to_owned());
-        match key {
-            "hostname" => out.hostname = value.to_owned(),
-            "user" => out.user = value.to_owned(),
-            "port" => out.port = value.parse().unwrap_or(0),
-            "proxyjump" => out.proxy_jump = set,
-            "identityagent" => out.identity_agent = set,
-            _ => {}
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn aliases_follow_includes_and_ssh_g_output_parses() {
+    fn aliases_follow_includes() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("conf.d")).unwrap();
         std::fs::write(dir.path().join("conf.d/a.conf"), "Host inc-b inc-a\n").unwrap();
@@ -146,10 +92,5 @@ mod tests {
         for (pattern, text, want) in [("*.lan", "db.lan", true), ("d?", "db", true), ("*.lan", "db.lan.x", false), ("a*b*c", "aXbYc", true)] {
             assert_eq!(wildcard_match(pattern, text), want, "{pattern} {text}");
         }
-        let got = parse("user me\nhostname 10.0.0.1\nport 2222\nproxyjump j1,j2\nidentityagent none\nforwardagent no\n");
-        let want = ResolvedHost { hostname: "10.0.0.1".into(), user: "me".into(), port: 2222, proxy_jump: Some("j1,j2".into()), identity_agent: None };
-        assert_eq!(got, want);
-        let missing = resolve_with(&dir.path().join("no-ssh"), &[], "h").unwrap_err();
-        assert!(missing.to_string().contains("no OpenSSH client"), "{missing}");
     }
 }

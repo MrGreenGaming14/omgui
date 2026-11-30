@@ -11,7 +11,8 @@ use crate::proto::transport::{Datagrams, MessageReader, MessageWriter, Transport
 use crate::proto::wire::{
     Body, Close, KeyframeRequest, Open, RejectCode, StreamInfoMsg, StreamMessage, VERSION, encoding_to_wire,
 };
-use crate::proto::{ProtoError, Result};
+use crate::proto::{closed, protocol};
+use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_us;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,9 +37,9 @@ pub enum Opened {
 /// The next known message body; `Close` and the end of the stream end with an error.
 async fn next_body(reader: &mut MessageReader) -> Result<Body> {
     loop {
-        match reader.next().await?.ok_or_else(|| ProtoError::Closed("the server ended the stream".into()))?.body {
+        match reader.next().await?.ok_or_else(|| closed("the server ended the stream"))?.body {
             None => continue,
-            Some(Body::Close(close)) => return Err(ProtoError::Closed(close.reason)),
+            Some(Body::Close(close)) => return Err(closed(close.reason)),
             Some(body) => return Ok(body),
         }
     }
@@ -52,17 +53,17 @@ pub async fn open(transport: Transport, uri: &SurfaceUri, options: ViewerOptions
         Body::Accept(accept) => accept,
         Body::Reject(reject) => {
             let code = RejectCode::try_from(reject.code).unwrap_or(RejectCode::Unspecified);
-            return Err(ProtoError::Rejected { code, reason: reject.reason });
+            return Err(Error::new(Errc::Rejected, format!("the server rejected the surface ({code:?}): {}", reject.reason)));
         }
-        _ => return Err(ProtoError::Protocol("expected Accept or Reject".into())),
+        _ => return Err(protocol("expected Accept or Reject")),
     };
     if accept.version == 0 {
-        return Err(ProtoError::Protocol("the server accepted with protocol version 0".into()));
+        return Err(protocol("the server accepted with protocol version 0"));
     }
     let info: SurfaceInfo =
-        accept.info.ok_or_else(|| ProtoError::Protocol("Accept without surface info".into()))?.try_into()?;
+        accept.info.ok_or_else(|| protocol("Accept without surface info"))?.try_into()?;
     if &info.uri != uri {
-        return Err(ProtoError::Protocol(format!("asked for {uri}, the server opened {}", info.uri)));
+        return Err(protocol(format!("asked for {uri}, the server opened {}", info.uri)));
     }
     Ok(match info.mode {
         SurfaceMode::Pixel => {
@@ -107,7 +108,7 @@ pub struct PixelViewer {
     stream: Option<StreamInfo>,
     reader: MessageReader,
     /// `None` when frames come on the stream (TCP fallback).
-    datagrams: Option<Arc<dyn Datagrams>>,
+    datagrams: Option<Arc<Datagrams>>,
     reassembler: Reassembler,
     input: InputSender,
 }
@@ -125,20 +126,20 @@ impl PixelViewer {
         self.input.clone()
     }
 
-    /// Cancel safe; ends with [`ProtoError::Closed`] when the server closes.
+    /// Cancel safe; ends with an `Errc::Closed` error when the server closes.
     pub async fn next_event(&mut self) -> Result<ViewerEvent> {
         loop {
             let pushed = tokio::select! {
                 biased;
                 body = next_body(&mut self.reader) => match body? {
                     Body::Frame(frame) => {
-                        let header = frame.header.ok_or_else(|| ProtoError::Protocol("Frame without header".into()))?;
+                        let header = frame.header.ok_or_else(|| protocol("Frame without header"))?;
                         // Unknown encoding: skip it like a lost frame.
                         let Some(frame) = header.into_frame(frame.data) else { continue };
                         self.reassembler.push_frame(frame)
                     }
                     Body::Resize(resize) => return Ok(ViewerEvent::Resized { width: resize.width, height: resize.height }),
-                    _ => return Err(ProtoError::Protocol("unexpected message in pixel mode".into())),
+                    _ => return Err(protocol("unexpected message in pixel mode")),
                 },
                 datagram = recv(self.datagrams.as_deref()), if self.datagrams.is_some() => {
                     self.reassembler.push_datagram(datagram?)
@@ -159,7 +160,7 @@ impl PixelViewer {
     }
 }
 
-async fn recv(datagrams: Option<&dyn Datagrams>) -> Result<Bytes> {
+async fn recv(datagrams: Option<&Datagrams>) -> Result<Bytes> {
     match datagrams {
         Some(d) => Ok(d.recv().await?),
         None => std::future::pending().await,
@@ -176,13 +177,13 @@ impl InputSender {
         let mut state = self.0.locked();
         let (seq, out) = &mut *state;
         let event = InputEvent { seq: *seq, sent_us: now_us(), input };
-        out.send(Body::Input(event.into()).into()).map_err(|_| ProtoError::Closed("the session ended".into()))?;
+        out.send(Body::Input(event.into()).into()).map_err(|_| closed("the session ended"))?;
         *seq += 1;
         Ok(*seq - 1)
     }
 
     fn send_message(&self, body: Body) -> Result<()> {
-        self.0.locked().1.send(body.into()).map_err(|_| ProtoError::Closed("the session ended".into()))
+        self.0.locked().1.send(body.into()).map_err(|_| closed("the session ended"))
     }
 }
 
@@ -196,25 +197,25 @@ impl DocumentViewer {
     /// Receives the file, checks its length and checksum, and closes the session.
     pub async fn receive(mut self) -> Result<Document> {
         let Body::DocumentHeader(header) = next_body(&mut self.reader).await? else {
-            return Err(ProtoError::Protocol("expected DocumentHeader".into()));
+            return Err(protocol("expected DocumentHeader"));
         };
         if header.length > self.max {
             let reason = format!("document of {} bytes exceeds the {} byte limit", header.length, self.max);
-            self.writer.send(Body::Close(Close { reason })).await?;
-            return Err(ProtoError::TooLarge { len: header.length, max: self.max });
+            self.writer.send(Body::Close(Close { reason: reason.clone() })).await?;
+            return Err(protocol(reason));
         }
         let mut data = BytesMut::with_capacity(header.length as usize);
         while (data.len() as u64) < header.length {
             let Body::DocumentChunk(chunk) = next_body(&mut self.reader).await? else {
-                return Err(ProtoError::Protocol("expected DocumentChunk".into()));
+                return Err(protocol("expected DocumentChunk"));
             };
             if chunk.offset != data.len() as u64 || data.len() as u64 + chunk.data.len() as u64 > header.length {
-                return Err(ProtoError::Protocol("document chunk out of place".into()));
+                return Err(protocol("document chunk out of place"));
             }
             data.extend_from_slice(&chunk.data);
         }
         if crc32fast::hash(&data) != header.crc32 {
-            return Err(ProtoError::Checksum);
+            return Err(protocol("document checksum mismatch"));
         }
         self.writer.send(Body::Close(Close { reason: "received".into() })).await?;
         self.writer.finish().await?;

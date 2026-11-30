@@ -1,5 +1,5 @@
-//! Harness adapters. Each harness is a module behind its own cargo feature,
-//! built on the shared protocol machinery in [`kit`].
+//! Harnesses: the [`registry`] table, the shared [`kit`] (engine and dialect contract), and one module per
+//! harness behind its own cargo feature.
 
 pub mod account_support;
 pub mod kit;
@@ -20,5 +20,3 @@ pub mod omp2;
 pub mod opencode;
 #[cfg(feature = "testing")]
 pub mod testing;
-
-pub use registry::{HarnessEnv, factories};

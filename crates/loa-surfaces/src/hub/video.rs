@@ -1,12 +1,11 @@
-//! Live video for viewers across the network (feature `remote-video`):
-//! browser tabs and VMs are coded as H.264/HEVC for peers that decode it.
+//! Live video for viewers across the network: browser tabs and VMs coded as H.264/HEVC for peers that decode it.
 
-use crate::hub::service::{Opened, Origin};
-use crate::hub::Result;
-use loa_contracts::surface::{Surface, SurfaceMode, SurfaceUri};
+use crate::hub::{Opened, Origin};
 use crate::proto::video::ffmpeg::FfmpegConfig;
 use crate::proto::video::{LiveVideo, VideoSurface};
+use loa_contracts::surface::{Surface, SurfaceMode, SurfaceUri};
 use loa_util::LockExt;
+use loa_util::error::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
@@ -47,8 +46,7 @@ impl RemoteVideo {
         }
     }
 
-    /// This machine's encoders, tried on the first call (it starts ffmpeg a
-    /// few times, so it takes a moment).
+    /// This machine's encoders, tried on the first call (it starts ffmpeg a few times, so it takes a moment).
     pub async fn encoders(&self) -> Arc<LiveVideo> {
         let ffmpeg = self.ffmpeg.clone();
         let probe = || async move {
@@ -73,9 +71,7 @@ impl RemoteVideo {
         }
     }
 
-    /// `opened` for a viewer across the network: live pixel surfaces (browser
-    /// tabs, VMs) are coded as video, one encoder per surface; the rest go as
-    /// they are.
+    /// `opened` for a network viewer: live pixel surfaces (tabs, VMs) are coded as video, one encoder each.
     pub(crate) async fn surface(&self, opened: Opened) -> Result<Arc<dyn Surface>> {
         let live = matches!(opened.origin, Origin::Browser | Origin::Vm) && opened.info.mode == SurfaceMode::Pixel;
         let uri = &opened.info.uri;
@@ -98,8 +94,8 @@ impl RemoteVideo {
         Ok(video)
     }
 
-    /// Stops coding `uri`, or every surface for `None`.
-    pub(crate) fn forget(&self, uri: Option<&SurfaceUri>) {
-        self.videos.locked().retain(|(open, _)| uri.is_some_and(|uri| open != uri));
+    /// Stops coding `uri`.
+    pub(crate) fn forget(&self, uri: &SurfaceUri) {
+        self.videos.locked().retain(|(open, _)| open != uri);
     }
 }

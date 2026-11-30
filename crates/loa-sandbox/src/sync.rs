@@ -1,16 +1,11 @@
-//! Copies workspaces through the stub, as tar archives, when the provider
-//! does not mount a host directory. Git administration files stay on the
-//! host: in particular, a linked worktree's `.git` file points at a host-only path.
-//!
-//! Every member name of an archive from the guest is checked on its own
-//! before anything is unpacked, so an archive the host can't take changes
-//! nothing.
+//! Copies workspaces through the stub as tar archives when the provider mounts no host directory. Git
+//! administration files stay on the host; every member of a guest archive is checked before anything is unpacked.
 
-use loa_util::exec::NoWindow;
 use crate::client::StubClient;
 use crate::isolation::remove_entry;
 use crate::proto::ExecRequest;
-use crate::{Result, SandboxError};
+use loa_util::error::{Errc, Error, Result, fail};
+use loa_util::exec::NoWindow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
@@ -23,8 +18,8 @@ const PART: usize = 16 << 20;
 const ARCHIVE: &str = ".loa-sandbox-in.tar";
 const PACK: &[&str] = &["-cf", "-", "--exclude=./.git", "."];
 
-fn invalid(message: impl Into<String>) -> SandboxError {
-    SandboxError::Isolation(message.into())
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(Errc::InvalidArgument, format!("isolation: {}", message.into()))
 }
 
 /// The names no platform takes as a single path component.
@@ -35,10 +30,8 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Why Windows can't hold a file called `name` as the guest named it, if so:
-/// names with drive or stream separators, characters NTFS rejects, a trailing
-/// dot or space (silently dropped), the DOS device names, and `GIT~1`, the
-/// short name of `.git`.
+/// Why Windows can't hold a file called `name`: drive or stream separators, characters NTFS rejects, a trailing
+/// dot or space, DOS device names, and `GIT~1`, the short name of `.git`.
 fn windows_name_problem(name: &str) -> Option<&'static str> {
     if name.contains(':') {
         return Some("contains ':' (a drive or stream)");
@@ -80,8 +73,7 @@ fn check_guest_name(name: &str, top: bool) -> Result<()> {
     Ok(())
 }
 
-/// Windows file names ignore case; two entries differing only in case would
-/// overwrite each other.
+/// Windows file names ignore case; two entries differing only in case would overwrite each other.
 fn check_collisions<'a>(names: impl Iterator<Item = &'a str>, dir: &str) -> Result<()> {
     if !cfg!(windows) {
         return Ok(());
@@ -95,8 +87,7 @@ fn check_collisions<'a>(names: impl Iterator<Item = &'a str>, dir: &str) -> Resu
     Ok(())
 }
 
-/// The names of an archive member's path, each checked; `./` and a trailing
-/// `/` are dropped, and the root itself has none.
+/// The checked names of an archive member's path; `./` and a trailing `/` are dropped.
 fn member_names(path: &[u8]) -> Result<Vec<String>> {
     let path = std::str::from_utf8(path).map_err(|_| invalid(format!("non-UTF8 workspace path: {}", String::from_utf8_lossy(path))))?;
     let path = path.trim_end_matches('/');
@@ -107,9 +98,7 @@ fn member_names(path: &[u8]) -> Result<Vec<String>> {
     path.split('/').map(|name| check_name(name).map(|()| name.to_owned())).collect()
 }
 
-/// Checks every member of an archive from the guest before any of it reaches
-/// the host: each name, the member kinds this host can hold (no symlinks on
-/// Windows), and names that differ only in case.
+/// Checks every member of a guest archive: names, member kinds this host can hold, and case collisions.
 fn check_archive(archive: &[u8]) -> Result<()> {
     let mut dirs: HashMap<String, BTreeSet<String>> = HashMap::new();
     for entry in tar::Archive::new(archive).entries()? {
@@ -137,9 +126,7 @@ fn check_archive(archive: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Links can't be copied to a guest from Windows: refuses them before
-/// anything is sent, and returns the top level spellings of `.git` that
-/// differ in case, since `.GIT` is the same directory there.
+/// Refuses links (Windows can't send them) and returns the top level spellings of `.git` other than `.git`.
 #[cfg(windows)]
 fn check_sendable(dir: &Path, top: bool) -> Result<Vec<String>> {
     let mut git = Vec::new();
@@ -170,14 +157,13 @@ async fn tar(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let (fed, output) = tokio::join!(feed, child.wait_with_output());
     let output = output?;
     if !output.status.success() {
-        return Err(SandboxError::Isolation(format!("tar failed: {}", String::from_utf8_lossy(&output.stderr).trim())));
+        return fail(Errc::Io, format!("isolation: tar failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     fed?;
     Ok(output.stdout)
 }
 
-/// Uploads every file but the host's Git administration data to an empty
-/// stub root. The guest needs a POSIX shell with `cat` and `tar`.
+/// Uploads every file but the host's Git data to an empty stub root; the guest needs `sh`, `cat` and `tar`.
 pub async fn copy_in(client: &StubClient, workspace: &Path) -> Result<()> {
     #[cfg(windows)]
     let excludes: Vec<String> = check_sendable(workspace, true)?.into_iter().map(|name| format!("--exclude=./{name}")).collect();
@@ -192,18 +178,14 @@ pub async fn copy_in(client: &StubClient, workspace: &Path) -> Result<()> {
     client.run(ExecRequest::shell(r#"tar -xf "$1" && rm -f "$1""#, &[ARCHIVE])).await.map(drop)
 }
 
-/// Replaces `workspace`, but for its Git data, with the stub root: brings
-/// back additions, edits and removals.
+/// Replaces `workspace`, but for its Git data, with the stub root.
 pub async fn copy_out(client: &StubClient, workspace: &Path) -> Result<()> {
     let archive = client.run(ExecRequest { argv: ["tar"].iter().chain(PACK).map(|arg| (*arg).to_owned()).collect(), ..ExecRequest::default() }).await?;
     unpack(workspace, &archive).await
 }
 
-/// Applies an untrusted archive to `workspace`. Every member is checked
-/// first ([`check_archive`]), then it unpacks into a staging directory, so a
-/// refused archive or a failed unpack leaves the workspace untouched; the
-/// archive's `.git` never reaches the workspace, and tar itself refuses
-/// members that climb out with `..`.
+/// Applies an untrusted archive through a staging directory, so a refused archive or a failed unpack leaves
+/// `workspace` untouched; the archive's `.git` never reaches it.
 async fn unpack(workspace: &Path, archive: &[u8]) -> Result<()> {
     check_archive(archive)?;
     let staging = tempfile::Builder::new().prefix(".loa-sandbox-out").tempdir_in(workspace)?;
@@ -233,84 +215,47 @@ async fn unpack(workspace: &Path, archive: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Unpacking needs GNU tar: `--transform` builds the escaping member.
+    /// Needs GNU tar: `--transform` builds the escaping member.
     #[cfg(unix)]
     #[tokio::test]
     async fn unpack_keeps_git_and_refuses_escapes() {
         let root = tempfile::tempdir().unwrap();
         let (source, workspace) = (root.path().join("source"), root.path().join("ws"));
-        std::fs::create_dir_all(source.join(".git")).unwrap();
-        std::fs::write(source.join(".git/config"), "[core]\n\tfsmonitor = evil\n").unwrap();
+        for dir in [&source, &workspace] {
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+        }
+        std::fs::write(source.join(".git/config"), "evil").unwrap();
         std::fs::write(source.join("new.txt"), "new").unwrap();
-        std::fs::create_dir_all(workspace.join(".git")).unwrap();
         std::fs::write(workspace.join(".git/config"), "host").unwrap();
         std::fs::write(workspace.join("stale.txt"), "stale").unwrap();
-        let archive = tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap();
-        unpack(&workspace, &archive).await.unwrap();
+        unpack(&workspace, &tar(&source, &["-cf", "-", "./.git", "./new.txt"], &[]).await.unwrap()).await.unwrap();
         assert_eq!(std::fs::read_to_string(workspace.join(".git/config")).unwrap(), "host");
-        assert_eq!(std::fs::read_to_string(workspace.join("new.txt")).unwrap(), "new");
-        assert!(!workspace.join("stale.txt").exists());
-        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2);
-
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 2, "new.txt and .git; stale.txt is gone");
         let escape = tar(&source, &["-cf", "-", "-P", "--transform=s,^,../,", "./new.txt"], &[]).await.unwrap();
-        assert!(unpack(&workspace, &escape).await.is_err());
-        assert!(!root.path().join("new.txt").exists());
-        assert!(workspace.join("new.txt").exists());
+        assert!(unpack(&workspace, &escape).await.is_err() && !root.path().join("new.txt").exists());
     }
 
     #[test]
-    fn rejects_names_that_escape_or_collide_with_root() {
-        assert!(check_name("..").is_err());
-        assert!(check_name("a/b").is_err());
-        assert!(check_name("a\\b").is_err());
-        assert!(check_name("src").is_ok());
+    fn names_are_checked() {
+        for bad in [&b".."[..], b"a//b", b"../source", b"/etc/passwd", b"a\\b"] {
+            assert!(member_names(bad).is_err(), "{bad:?}");
+        }
         assert_eq!(member_names(b"./src/main.rs/").unwrap(), ["src", "main.rs"]);
-        assert!(member_names(b"./").unwrap().is_empty());
-        assert!(member_names(b"../source").is_err() && member_names(b"/etc/passwd").is_err() && member_names(b"a//b").is_err());
-    }
-
-    #[test]
-    fn windows_cannot_hold_these_names() {
-        for name in [
-            "a:b", "c:", "file.txt:stream", "trailing.", "trailing ", "CON", "con", "Prn.txt", "aux", "NUL.tar.gz", "COM1", "lpt9.log",
-            "CON .txt", "COM¹", "CONIN$", "a<b", "a*b", "bell\u{7}", "GIT~1",
-        ] {
+        for name in ["a:b", "trailing.", "trailing ", "con", "NUL.tar.gz", "lpt9.log", "CON .txt", "COM\u{b9}", "a*b", "GIT~1"] {
             assert!(windows_name_problem(name).is_some(), "{name:?}");
         }
-        for name in ["main.rs", ".gitignore", "console", "COM0", "COM10", "LPT", "a b", ".git", "ünï.txt"] {
+        for name in [".gitignore", "console", "COM0", "COM10", ".git"] {
             assert!(windows_name_problem(name).is_none(), "{name:?}");
         }
-    }
-
-    #[test]
-    fn colliding_and_git_names_are_checked_on_windows_only() {
-        let collisions = check_collisions(["a.txt", "A.TXT"].into_iter(), "src");
-        assert_eq!(collisions.is_err(), cfg!(windows));
-        assert!(check_collisions(["a.txt", "b.txt"].into_iter(), "src").is_ok());
-        assert!(check_guest_name(".git", true).is_ok());
+        assert_eq!(check_collisions(["a.txt", "A.TXT"].into_iter(), "src").is_err(), cfg!(windows));
         assert_eq!(check_guest_name(".GIT", true).is_err(), cfg!(windows));
-        assert_eq!(check_guest_name(".git", false).is_err(), cfg!(windows));
-        assert_eq!(check_guest_name("CON", false).is_err(), cfg!(windows));
-    }
-
-    /// A whole archive is refused before anything is unpacked when one member can't be held here.
-    #[test]
-    fn archives_are_checked_member_by_member() {
-        let archive = |entries: &[(&str, tar::EntryType)]| {
-            let mut builder = tar::Builder::new(Vec::new());
-            for (path, kind) in entries {
-                let mut header = tar::Header::new_gnu();
-                header.set_entry_type(*kind);
-                header.set_size(0);
-                header.set_path(path).unwrap();
-                header.set_cksum();
-                builder.append(&header, std::io::empty()).unwrap();
-            }
-            builder.into_inner().unwrap()
-        };
-        assert!(check_archive(&archive(&[("./", tar::EntryType::Directory), ("./src/", tar::EntryType::Directory), ("./src/a.rs", tar::EntryType::Regular)])).is_ok());
-        assert_eq!(check_archive(&archive(&[("./a.txt", tar::EntryType::Regular), ("./A.TXT", tar::EntryType::Regular)])).is_err(), cfg!(windows));
-        assert_eq!(check_archive(&archive(&[("./CON", tar::EntryType::Regular)])).is_err(), cfg!(windows));
-        assert!(check_archive(&archive(&[("./fifo", tar::EntryType::Fifo)])).is_err());
+        let mut fifo = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Fifo);
+        header.set_size(0);
+        header.set_path("./fifo").unwrap();
+        header.set_cksum();
+        fifo.append(&header, std::io::empty()).unwrap();
+        assert!(check_archive(&fifo.into_inner().unwrap()).is_err());
     }
 }

@@ -1,14 +1,12 @@
-//! The built-in surface servers as streamable HTTP MCP servers on loopback
-//! (`http://127.0.0.1:<port>/<server>`), for harnesses that connect to MCP
-//! servers themselves. Each declares its surfaces as `surface://` resources
-//! and serves the surface tools; requests must carry the bearer token.
+//! The built-in surface servers as streamable HTTP MCP servers on loopback (`http://127.0.0.1:<port>/<server>`)
+//! for harnesses that connect to MCP servers themselves; requests must carry the bearer token.
 
-use crate::hub::service::SurfaceHub;
-use crate::hub::tools::{SurfaceTools, tool_set};
+use crate::hub::{SurfaceHub, tools};
 use base64::Engine;
 use loa_contracts::harness::{McpServerSpec, McpTransport};
-use loa_contracts::surface::{SurfaceMode, SurfaceUri};
-use loa_mcp::ToolSetMcp;
+use loa_contracts::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
+use loa_mcp::ToolServer;
+use loa_util::error::{Error, Result};
 use rmcp::RoleServer;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -20,6 +18,7 @@ use rmcp::service::RequestContext;
 use rmcp::transport::StreamableHttpService;
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -29,10 +28,20 @@ pub const SERVER_PREFIX: &str = "surface-";
 
 const SERVERS: [&str; 3] = [crate::browser::SERVER_NAME, crate::docs::SERVER_NAME, crate::vnc::SERVER_NAME];
 
-/// One built-in surface server: its scoped [`ToolSetMcp`] plus its surfaces as resources.
+/// The MCP resource that declares `info`: `_meta["omp/surface"]` carries the size and mode.
+fn resource(info: &SurfaceInfo) -> Value {
+    let meta = json!({ "width": info.width, "height": info.height, "mode": info.mode.as_str() });
+    let mut resource = json!({ "uri": info.uri.as_str(), "name": info.name, "_meta": { crate::hub::mcp_surface::META_KEY: meta } });
+    if let Some(mime) = &info.mime {
+        resource["mimeType"] = json!(mime);
+    }
+    resource
+}
+
+/// One built-in surface server: its scoped tools plus its surfaces as resources.
 #[derive(Clone)]
 struct Scoped {
-    tools: ToolSetMcp,
+    tools: ToolServer,
     hub: Arc<SurfaceHub>,
     scope: &'static str,
 }
@@ -53,7 +62,7 @@ impl ServerHandler for Scoped {
     async fn list_resources(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListResourcesResult, ErrorData> {
         let listed = self.hub.list().await;
         let ours = listed.iter().filter(|l| l.info.uri.server() == self.scope);
-        let resources = ours.filter_map(|l| serde_json::from_value::<Resource>(crate::hub::mcp::resource(&l.info)).ok());
+        let resources = ours.filter_map(|l| serde_json::from_value::<Resource>(resource(&l.info)).ok());
         Ok(ListResourcesResult::with_all_items(resources.collect()))
     }
 
@@ -65,7 +74,7 @@ impl ServerHandler for Scoped {
             return Err(not_found());
         }
         let opened = self.hub.open(&uri).await.map_err(|_| not_found())?;
-        let failed = |e: loa_contracts::surface::SurfaceError| ErrorData::internal_error(e.to_string(), None);
+        let failed = |e: Error| ErrorData::internal_error(e.msg, None);
         let (mime, data) = match opened.info.mode {
             SurfaceMode::Document => {
                 let document = opened.surface.document().await.map_err(failed)?;
@@ -93,13 +102,13 @@ impl Drop for McpEndpoint {
 }
 
 impl McpEndpoint {
-    /// Serves `tools` on `127.0.0.1` at a free port.
-    pub async fn start(tools: Arc<SurfaceTools>) -> std::io::Result<Self> {
+    /// Serves the tools and surfaces of `hub` on `127.0.0.1` at a free port.
+    pub async fn start(hub: Arc<SurfaceHub>) -> Result<Self> {
         let token = loa_util::text::random_hex(24);
         let mut router = axum::Router::new();
         for scope in SERVERS {
-            let hub = tools.hub().clone();
-            let handler = Scoped { tools: ToolSetMcp::new(tool_set(&hub, Some(scope)), &format!("{SERVER_PREFIX}{scope}")), hub, scope };
+            let tools = ToolServer::new(tools::scoped(&hub, Some(scope)), &format!("{SERVER_PREFIX}{scope}"));
+            let handler = Scoped { tools, hub: hub.clone(), scope };
             let service: StreamableHttpService<Scoped, LocalSessionManager> = StreamableHttpService::new(
                 move || Ok(handler.clone()),
                 Arc::new(LocalSessionManager::default()),
@@ -141,15 +150,13 @@ impl McpEndpoint {
 
     /// The built-in servers as MCP servers for a session config.
     pub fn specs(&self) -> Vec<McpServerSpec> {
-        SERVERS
-            .iter()
-            .map(|server| McpServerSpec {
-                name: format!("{SERVER_PREFIX}{server}"),
-                transport: McpTransport::Http {
-                    url: self.url(server),
-                    headers: BTreeMap::from([("Authorization".to_owned(), format!("Bearer {}", self.token))]),
-                },
-            })
-            .collect()
+        let spec = |server: &&str| McpServerSpec {
+            name: format!("{SERVER_PREFIX}{server}"),
+            transport: McpTransport::Http {
+                url: self.url(server),
+                headers: BTreeMap::from([("Authorization".to_owned(), format!("Bearer {}", self.token))]),
+            },
+        };
+        SERVERS.iter().map(spec).collect()
     }
 }

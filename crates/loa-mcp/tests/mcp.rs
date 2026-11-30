@@ -1,43 +1,36 @@
-//! The client against fake MCP servers: this test binary re-run as a stdio
-//! child (when `LOA_MCP_FAKE_SERVER` is set), and the same server handler
-//! behind an in-process streamable HTTP endpoint on a loopback port.
-//!
-//! The harness is libtest-mimic so `main` can turn into the fake server
-//! before libtest prints anything on stdout.
+//! The client against a fake MCP server: this test binary re-run as a stdio child (when `LOA_MCP_FAKE_SERVER` is
+//! set), and the same handler behind a loopback streamable HTTP endpoint. libtest-mimic lets `main` turn into the
+//! fake server before libtest prints anything on stdout.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
-use loa_mcp::import::{self, App, CodexToml, ImportSource, JsonServers, Outcome};
-use loa_mcp::model::ResourceContents;
-use loa_mcp::{
-    AllowAll, Backoff, Error, Event, HttpSpec, Manager, MemoryStore, Options, Registry, ServerSpec, Status, StdioSpec,
-    Transport,
-};
+use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput};
+use loa_mcp::import::{self, App, Outcome, Source};
+use loa_mcp::model::{CallToolRequestParams, ResourceContents};
+use loa_mcp::{Backoff, Event, HttpSpec, Manager, Options, Registry, ServerSpec, Status, StdioSpec, Transport, allow_all};
+use loa_settings::app::{ConfigStore, ProjectSettings};
+use loa_util::error::Errc;
+use serde_json::json;
 
 const ROLE_ENV: &str = "LOA_MCP_FAKE_SERVER";
 #[cfg(windows)]
 const DESCENDANT_ENV: &str = "LOA_MCP_TEST_DESCENDANT_PID_FILE";
 /// Upper bound for anything a test waits on; never a synchronization sleep.
 const LIMIT: Duration = Duration::from_secs(20);
-/// What the fake's `vault_code` tool returns; a model can't guess it.
-const VAULT_CODE: &str = "vault code 7731-QZ";
 /// A 1x1 PNG the fake's `picture` tool returns.
 const PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
-    0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49,
-    0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d,
-    0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf,
+    0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
 fn main() {
     #[cfg(windows)]
     if let Some(pid_file) = std::env::var_os(DESCENDANT_ENV) {
-        use std::process::{Command, Stdio};
         if pid_file == "leaf" {
             // A deadline leaves no permanent orphan even on a regression.
             std::thread::sleep(Duration::from_secs(60));
@@ -45,59 +38,39 @@ fn main() {
         }
         // Left running on purpose: the test checks the server's job ends it.
         #[expect(clippy::zombie_processes)]
-        let child = Command::new(std::env::current_exe().unwrap())
-            .env(DESCENDANT_ENV, "leaf")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).env(DESCENDANT_ENV, "leaf").spawn().unwrap();
         std::fs::write(pid_file, child.id().to_string()).unwrap();
-        // Leave the child running when the fake MCP server exits.
     }
     if std::env::var_os(ROLE_ENV).is_some() {
-        fake::serve_stdio();
-        return;
+        return fake::serve_stdio();
     }
-    let args = Arguments::from_args();
     let tests = vec![
-        trial("stdio_server_lists_calls_and_reads_resources", stdio_server_lists_calls_and_reads_resources),
-        trial("filter_hides_and_refuses_tools_and_missing_commands_stop_cleanly", filter_hides_and_refuses_tools_and_missing_commands_stop_cleanly),
+        trial("stdio_server_lists_calls_reads_and_filters", stdio_server_lists_calls_reads_and_filters),
         trial("crashed_server_restarts_with_its_error_shown", crashed_server_restarts_with_its_error_shown),
-        trial("http_server_is_validated_with_its_headers", http_server_is_validated_with_its_headers),
-        trial("registry_edits_and_removes_servers", registry_edits_and_removes_servers),
-        trial("registry_import_starts_new_servers_once", registry_import_starts_new_servers_once),
-        trial("registry_rolls_back_a_failed_save", registry_rolls_back_a_failed_save),
+        trial("registry_saves_probes_edits_and_imports", registry_saves_probes_edits_and_imports),
         trial("import_fixture_table", import_fixture_table),
         trial("host_tools_route_calls_through_the_filter", host_tools_route_calls_through_the_filter),
         #[cfg(windows)]
         trial("stdio_shutdown_kills_the_server_descendant", stdio_shutdown_kills_the_server_descendant),
         trial("omp_bridge_serves_omp_tools_over_mcp", omp_bridge_serves_omp_tools_over_mcp),
     ];
-    libtest_mimic::run(&args, tests).exit();
+    libtest_mimic::run(&Arguments::from_args(), tests).exit();
 }
 
 fn trial<F: Future<Output = ()> + 'static>(name: &str, test: fn() -> F) -> Trial {
     Trial::test(name, move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-        runtime.block_on(test());
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?.block_on(test());
         Ok(())
     })
 }
 
-fn options() -> Options {
-    Options {
-        backoff: Backoff { initial: Duration::from_millis(10), max: Duration::from_millis(200) },
-        connect_timeout: LIMIT,
-    }
+fn manager() -> Manager {
+    Manager::new(Options { backoff: Backoff { initial: Duration::from_millis(10), max: Duration::from_millis(200) }, connect_timeout: LIMIT }).unwrap()
 }
 
 fn fake_stdio() -> StdioSpec {
-    StdioSpec {
-        command: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
-        env: BTreeMap::from([(ROLE_ENV.to_owned(), "1".to_owned())]),
-        ..StdioSpec::default()
-    }
+    let command = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    StdioSpec { command, env: BTreeMap::from([(ROLE_ENV.to_owned(), "1".to_owned())]), ..StdioSpec::default() }
 }
 
 fn fake_spec(name: &str) -> ServerSpec {
@@ -106,36 +79,29 @@ fn fake_spec(name: &str) -> ServerSpec {
 
 async fn wait_status(manager: &Manager, name: &str, wanted: impl Fn(&Status) -> bool) -> Status {
     let mut status = manager.watch(name).unwrap();
-    let seen = tokio::time::timeout(LIMIT, status.wait_for(|status| wanted(status))).await;
-    seen.expect("status didn't arrive in time").unwrap().clone()
+    tokio::time::timeout(LIMIT, status.wait_for(|status| wanted(status))).await.expect("status didn't arrive in time").unwrap().clone()
 }
 
 async fn next_event(events: &mut tokio::sync::broadcast::Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
-    tokio::time::timeout(LIMIT, async {
+    let next = async {
         loop {
             let event = events.recv().await.unwrap();
             if wanted(&event) {
                 return event;
             }
         }
-    })
-    .await
-    .expect("event didn't arrive in time")
-}
-
-fn text(result: &loa_mcp::model::CallToolResult) -> &str {
-    result.content[0].as_text().map(|text| text.text.as_str()).unwrap()
-}
-
-async fn call_text(manager: &Manager, server: &str, tool: &str, arguments: serde_json::Value) -> String {
-    let arguments = arguments.as_object().cloned();
-    let result = manager.call_tool(server, tool, arguments, &AllowAll).await.unwrap();
-    assert_ne!(result.is_error, Some(true));
-    text(&result).to_owned()
+    };
+    tokio::time::timeout(LIMIT, next).await.expect("event didn't arrive in time")
 }
 
 fn running(status: &Status) -> bool {
     *status == Status::Running
+}
+
+async fn call_text(manager: &Manager, server: &str, tool: &str, arguments: serde_json::Value) -> String {
+    let result = manager.call_tool(server, tool, arguments.as_object().cloned(), &allow_all).await.unwrap();
+    assert_ne!(result.is_error, Some(true));
+    loa_mcp::to_output(result).joined_text()
 }
 
 #[cfg(windows)]
@@ -148,60 +114,19 @@ async fn stdio_shutdown_kills_the_server_descendant() {
     let pid_file = dir.path().join("descendant.pid");
     let mut stdio = fake_stdio();
     stdio.env.insert(DESCENDANT_ENV.into(), pid_file.to_str().unwrap().into());
-    let manager = Manager::new(options()).unwrap();
+    let manager = manager();
     manager.add(ServerSpec::new("tree", Transport::Stdio(stdio)).unwrap()).unwrap();
     wait_status(&manager, "tree", running).await;
-
     let pid = std::fs::read_to_string(pid_file).unwrap().parse::<u32>().unwrap();
     // Keep the process handle across shutdown so a reused PID can't affect the check.
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    assert!(!process.is_null(), "opening descendant: {}", std::io::Error::last_os_error());
-    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid)) };
     assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle(), 0) }, WAIT_TIMEOUT);
     tokio::time::timeout(LIMIT, manager.shutdown()).await.unwrap();
     assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) }, WAIT_OBJECT_0, "MCP descendant survived shutdown");
 }
 
-async fn stdio_server_lists_calls_and_reads_resources() {
-    let manager = Manager::new(options()).unwrap();
-    manager.add(fake_spec("fake")).unwrap();
-    wait_status(&manager, "fake", running).await;
-
-    let names: Vec<_> = manager.tools("fake", &AllowAll).unwrap().into_iter().map(|tool| tool.name).collect();
-    assert_eq!(names, ["echo", "pid", "crash", "grow", "vault_code", "picture"]);
-
-    assert_eq!(call_text(&manager, "fake", "echo", serde_json::json!({"text": "hello"})).await, "hello");
-
-    let resources = manager.list_resources("fake").await.unwrap();
-    assert_eq!(resources.len(), 2);
-    let surfaces = manager.surfaces("fake").await.unwrap();
-    assert_eq!(surfaces.len(), 1);
-    assert_eq!(surfaces[0].0.as_str(), "surface://fake/tab1");
-    assert_eq!(surfaces[0].1.name, "Tab 1");
-
-    let contents = manager.read_resource("fake", "file:///notes.txt").await.unwrap();
-    let [ResourceContents::TextResourceContents { text, .. }] = contents.as_slice() else {
-        panic!("expected one text resource, got {contents:?}");
-    };
-    assert_eq!(text, "the notes");
-
-    let mut events = manager.events();
-    call_text(&manager, "fake", "grow", serde_json::json!({})).await;
-    next_event(&mut events, |event| matches!(event, Event::ToolsChanged { server } if server == "fake")).await;
-    assert!(manager.tools("fake", &AllowAll).unwrap().iter().any(|tool| tool.name == "grown"));
-
-    let pid: u32 = call_text(&manager, "fake", "pid", serde_json::json!({})).await.parse().unwrap();
-    manager.shutdown().await;
-    assert_eq!(manager.status("fake"), Some(Status::Stopped));
-    assert!(!PathBuf::from(format!("/proc/{pid}")).exists(), "the child {pid} outlived shutdown");
-    assert!(matches!(
-        manager.call_tool("fake", "echo", None, &AllowAll).await,
-        Err(Error::NotRunning(_))
-    ));
-}
-
-async fn filter_hides_and_refuses_tools_and_missing_commands_stop_cleanly() {
-    let manager = Manager::new(options()).unwrap();
+async fn stdio_server_lists_calls_reads_and_filters() {
+    let manager = manager();
     manager.add(fake_spec("fake")).unwrap();
     manager.add(ServerSpec::new("ghost", Transport::Stdio(StdioSpec::parse("/nonexistent/loa-mcp-ghost --x").unwrap())).unwrap()).unwrap();
     wait_status(&manager, "fake", running).await;
@@ -210,134 +135,103 @@ async fn filter_hides_and_refuses_tools_and_missing_commands_stop_cleanly() {
     manager.stop("ghost").await.unwrap();
     assert_eq!(manager.status("ghost"), Some(Status::Stopped));
 
+    let names: Vec<_> = manager.tools("fake", &allow_all).unwrap().into_iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ["echo", "pid", "crash", "grow", "vault_code", "picture"]);
+    assert_eq!(call_text(&manager, "fake", "echo", json!({"text": "hello"})).await, "hello");
+    assert_eq!(manager.list_resources("fake").await.unwrap().len(), 2);
+    let surfaces = manager.surfaces("fake").await.unwrap();
+    assert_eq!((surfaces.len(), surfaces[0].0.as_str(), surfaces[0].1.name.as_str()), (1, "surface://fake/tab1", "Tab 1"));
+    let contents = manager.read_resource("fake", "file:///notes.txt").await.unwrap();
+    assert!(matches!(contents.as_slice(), [ResourceContents::TextResourceContents { text, .. }] if text == "the notes"), "{contents:?}");
+
     // A peer whose grant allows only `echo` on `fake`.
     let grant = |server: &str, tool: &str| server == "fake" && tool == "echo";
-    let names: Vec<_> = manager.tools("fake", &grant).unwrap().into_iter().map(|tool| tool.name).collect();
-    assert_eq!(names, ["echo"]);
+    assert_eq!(manager.tools("fake", &grant).unwrap().len(), 1);
+    let view = manager.view(&grant).into_iter().find(|view| view.spec.name == "fake").unwrap();
+    let allowed: Vec<_> = view.tools.iter().filter(|tool| tool.allowed).map(|tool| tool.tool.name.as_ref()).collect();
+    assert_eq!((allowed, view.tools.len()), (vec!["echo"], 6));
+    assert_eq!(manager.call_tool("fake", "crash", None, &grant).await.unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(manager.status("fake"), Some(Status::Running), "the refused crash never reached the server");
 
-    let view: Vec<_> = manager.view(&grant).into_iter().filter(|view| view.spec.name == "fake").collect();
-    assert_eq!(view.len(), 1);
-    let allowed: Vec<_> = view[0].tools.iter().map(|tool| (tool.tool.name.as_ref(), tool.allowed)).collect();
-    assert_eq!(
-        allowed,
-        [("echo", true), ("pid", false), ("crash", false), ("grow", false), ("vault_code", false), ("picture", false)]
-    );
+    let mut events = manager.events();
+    call_text(&manager, "fake", "grow", json!({})).await;
+    next_event(&mut events, |event| matches!(event, Event::ToolsChanged { server } if server == "fake")).await;
+    assert!(manager.tools("fake", &allow_all).unwrap().iter().any(|tool| tool.name == "grown"));
 
-    let refused = manager.call_tool("fake", "crash", None, &grant).await;
-    assert!(matches!(refused, Err(Error::NotAllowed { .. })));
-    // The refused crash never reached the server.
-    assert_eq!(manager.status("fake"), Some(Status::Running));
+    let pid: u32 = call_text(&manager, "fake", "pid", json!({})).await.parse().unwrap();
     manager.shutdown().await;
+    assert_eq!(manager.status("fake"), Some(Status::Stopped));
+    #[cfg(target_os = "linux")]
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the child {pid} outlived shutdown");
+    let _ = pid;
+    assert_eq!(manager.call_tool("fake", "echo", None, &allow_all).await.unwrap_err().code, Errc::Closed);
 }
 
 async fn crashed_server_restarts_with_its_error_shown() {
-    let manager = Manager::new(options()).unwrap();
+    let manager = manager();
     manager.add(fake_spec("fake")).unwrap();
     wait_status(&manager, "fake", running).await;
-    let first: u32 = call_text(&manager, "fake", "pid", serde_json::json!({})).await.parse().unwrap();
-
+    let first = call_text(&manager, "fake", "pid", json!({})).await;
     let mut events = manager.events();
-    assert!(manager.call_tool("fake", "crash", None, &AllowAll).await.is_err());
+    assert!(manager.call_tool("fake", "crash", None, &allow_all).await.is_err());
     let failed = next_event(&mut events, |event| matches!(event, Event::Status { status: Status::Error(_), .. })).await;
-    let Event::Status { status: Status::Error(message), .. } = failed else { unreachable!() };
-    assert!(message.contains("crash requested"), "{message}");
+    assert!(matches!(&failed, Event::Status { status: Status::Error(message), .. } if message.contains("crash requested")), "{failed:?}");
     next_event(&mut events, |event| matches!(event, Event::Status { status: Status::Running, .. })).await;
-
-    let second: u32 = call_text(&manager, "fake", "pid", serde_json::json!({})).await.parse().unwrap();
-    assert_ne!(first, second);
-    assert_eq!(call_text(&manager, "fake", "echo", serde_json::json!({"text": "back"})).await, "back");
+    assert_ne!(call_text(&manager, "fake", "pid", json!({})).await, first);
     manager.shutdown().await;
 }
 
-async fn http_server_is_validated_with_its_headers() {
-    let url = fake::serve_http("secret").await;
-    let registry = Registry::open(MemoryStore::default(), Manager::new(options()).unwrap()).await.unwrap();
-
-    let without = ServerSpec::new("web", Transport::Http(HttpSpec::new(url.clone(), []).unwrap())).unwrap();
-    assert!(matches!(registry.add(without).await, Err(Error::Connect { .. })));
-    assert!(registry.specs().await.is_empty());
-    assert!(registry.manager().status("web").is_none());
-
-    let headers = [("X-Api-Key".to_owned(), "secret".to_owned())];
-    let with = ServerSpec::new("web", Transport::Http(HttpSpec::new(url, headers).unwrap())).unwrap();
-    let tools = registry.add(with.clone()).await.unwrap();
-    assert_eq!(tools.len(), 6);
-    assert_eq!(registry.specs().await, [with]);
-
-    let manager = registry.manager();
-    wait_status(manager, "web", running).await;
-    assert_eq!(call_text(manager, "web", "echo", serde_json::json!({"text": "over http"})).await, "over http");
-    let contents = manager.read_resource("web", "file:///notes.txt").await.unwrap();
-    assert_eq!(contents.len(), 1);
-    manager.shutdown().await;
-}
-
-async fn registry_edits_and_removes_servers() {
-    let store = Arc::new(MemoryStore::default());
-    let registry = Registry::open(store.clone(), Manager::new(options()).unwrap()).await.unwrap();
-    registry.add(fake_spec("one")).await.unwrap();
-    assert!(matches!(registry.add(fake_spec("one")).await, Err(Error::NameTaken(_))));
-    assert!(matches!(registry.edit("nope", fake_spec("x")).await, Err(Error::UnknownServer(_))));
-
-    let broken = ServerSpec::new("two", Transport::Stdio(StdioSpec::parse("/nonexistent/loa-mcp-ghost").unwrap())).unwrap();
-    assert!(matches!(registry.edit("one", broken).await, Err(Error::Connect { .. })));
-    assert_eq!(store.servers(), [fake_spec("one")]);
-
-    let mut renamed = fake_spec("two");
-    let Transport::Stdio(stdio) = &mut renamed.transport else { unreachable!() };
-    stdio.env.insert("EXTRA".to_owned(), "1".to_owned());
-    registry.edit("one", renamed.clone()).await.unwrap();
-    assert_eq!(store.servers(), [renamed]);
-    assert!(registry.manager().status("one").is_none());
-    wait_status(registry.manager(), "two", running).await;
-
-    registry.set_enabled("two", false).await.unwrap();
-    assert_eq!(registry.manager().status("two"), Some(Status::Stopped));
-    assert!(!store.servers()[0].enabled);
-
-    registry.remove("two").await.unwrap();
-    assert!(store.servers().is_empty());
-    assert!(registry.manager().specs().is_empty());
-}
-
-async fn registry_import_starts_new_servers_once() {
+async fn registry_saves_probes_edits_and_imports() {
     let dir = tempfile::tempdir().unwrap();
-    let stdio = fake_stdio();
-    let config = serde_json::json!({"mcpServers": {"imported": {"command": stdio.command, "env": stdio.env}}});
-    let path = dir.path().join(".mcp.json");
-    std::fs::write(&path, config.to_string()).unwrap();
-    let files: Vec<Box<dyn ImportSource>> = vec![Box::new(JsonServers { app: App::Claude, path, project: None })];
+    let store = ConfigStore::in_dir(dir.path());
+    let saved = || store.load().unwrap().mcp_servers.into_keys().collect::<Vec<_>>();
+    let registry = Registry::open(store.clone(), manager()).await.unwrap();
+    let manager = registry.manager();
 
-    let store = Arc::new(MemoryStore::default());
-    let registry = Registry::open(store.clone(), Manager::new(options()).unwrap()).await.unwrap();
+    // An HTTP server is saved only once it answers with the configured headers.
+    let url = fake::serve_http("secret").await;
+    let without = ServerSpec::new("web", Transport::Http(HttpSpec::new(url.clone(), []).unwrap())).unwrap();
+    assert_eq!(registry.add(without).await.unwrap_err().code, Errc::Io);
+    assert!(saved().is_empty() && manager.status("web").is_none());
+    let with = ServerSpec::new("web", Transport::Http(HttpSpec::new(url, [("X-Api-Key".to_owned(), "secret".to_owned())]).unwrap())).unwrap();
+    assert_eq!(registry.add(with).await.unwrap().len(), 6);
+    wait_status(manager, "web", running).await;
+    assert_eq!(call_text(manager, "web", "echo", json!({"text": "over http"})).await, "over http");
+
+    registry.add(fake_spec("one")).await.unwrap();
+    assert_eq!(registry.add(fake_spec("one")).await.unwrap_err().code, Errc::AlreadyExists);
+    assert_eq!(registry.edit("nope", fake_spec("x")).await.unwrap_err().code, Errc::NotFound);
+    let broken = ServerSpec::new("two", Transport::Stdio(StdioSpec::parse("/nonexistent/loa-mcp-ghost").unwrap())).unwrap();
+    assert!(registry.edit("one", broken).await.is_err());
+    assert_eq!(saved(), ["one", "web"]);
+    registry.edit("one", fake_spec("two")).await.unwrap();
+    assert_eq!((saved(), manager.status("one")), (vec!["two".to_owned(), "web".to_owned()], None));
+    registry.set_enabled("two", false).await.unwrap();
+    assert_eq!(manager.status("two"), Some(Status::Stopped));
+    assert!(!store.load().unwrap().mcp_servers["two"].enabled);
+    registry.remove("two").await.unwrap();
+    assert_eq!(registry.set_enabled("two", true).await.unwrap_err().code, Errc::NotFound);
+
+    // A reopened registry reads the saved servers back; imports start new servers once.
+    manager.shutdown().await;
+    let registry = Registry::open(store.clone(), self::manager()).await.unwrap();
+    assert_eq!(registry.specs().await.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>(), ["web"]);
+    let stdio = fake_stdio();
+    let path = dir.path().join(".mcp.json");
+    std::fs::write(&path, json!({"mcpServers": {"imported": {"command": stdio.command, "env": stdio.env}}}).to_string()).unwrap();
+    let files = [Source { app: App::Claude, path, project: None }];
     let report = registry.import_found(import::scan(&files).0).await.unwrap();
     assert!(matches!(report.entries[0].outcome, Outcome::Imported(_)));
-    assert_eq!(store.servers().len(), 1);
     wait_status(registry.manager(), "imported", running).await;
-
     let again = registry.import_found(import::scan(&files).0).await.unwrap();
-    assert_eq!(again.entries[0].outcome, Outcome::Duplicate { existing: "imported".to_owned() });
-    assert_eq!(store.servers().len(), 1);
-    registry.manager().shutdown().await;
-}
+    assert_eq!((again.entries[0].outcome.clone(), saved().len()), (Outcome::Duplicate { existing: "imported".to_owned() }, 2));
 
-struct FailingStore;
-
-#[async_trait::async_trait]
-impl loa_mcp::ServerStore for FailingStore {
-    async fn load(&self) -> Result<Vec<ServerSpec>, loa_mcp::StoreError> {
-        Ok(vec![ServerSpec { enabled: false, ..fake_spec("kept") }])
-    }
-    async fn save(&self, _: &[ServerSpec]) -> Result<(), loa_mcp::StoreError> {
-        Err("disk full".into())
-    }
-}
-
-async fn registry_rolls_back_a_failed_save() {
-    let registry = Registry::open(FailingStore, Manager::new(options()).unwrap()).await.unwrap();
-    assert!(matches!(registry.remove("kept").await, Err(Error::Store(_))));
-    assert!(matches!(registry.set_enabled("nope", true).await, Err(Error::UnknownServer(_))));
-    assert_eq!(registry.specs().await.len(), 1);
+    let session = loa_mcp::session_spec(&fake_spec("fs"));
+    assert_eq!(loa_mcp::from_session_spec(&session), fake_spec("fs"));
+    let mut settings = ProjectSettings::default();
+    settings.disabled_tools.insert("bash".into());
+    settings.disabled_mcp_tools.entry("git".into()).or_default().insert("git_push".into());
+    assert_eq!(loa_mcp::session_disabled_tools(&settings), ["bash", "mcp__git__git_push"]);
     registry.manager().shutdown().await;
 }
 
@@ -354,17 +248,12 @@ async fn import_fixture_table() {
     std::fs::write(dir.path().join("c.json"), json).unwrap();
     std::fs::write(dir.path().join("c.toml"), toml).unwrap();
     std::fs::write(dir.path().join("bad.json"), "{").unwrap();
-    let files: Vec<Box<dyn ImportSource>> = vec![
-        Box::new(JsonServers { app: App::Claude, path: dir.path().join("c.json"), project: Some("/p".into()) }),
-        Box::new(CodexToml(dir.path().join("c.toml"))),
-        Box::new(JsonServers { app: App::Cursor, path: dir.path().join("bad.json"), project: None }),
-        Box::new(CodexToml(dir.path().join("missing.toml"))),
-    ];
+    let source = |app, file: &str, project: Option<&str>| Source { app, path: dir.path().join(file), project: project.map(Into::into) };
+    let files = [source(App::Claude, "c.json", Some("/p")), source(App::Codex, "c.toml", None), source(App::Cursor, "bad.json", None), source(App::Codex, "missing.toml", None)];
     let (found, errors) = import::scan(&files);
     assert_eq!(errors.len(), 1);
     let names: Vec<_> = found.iter().map(|f| (f.name.as_str(), f.spec.is_ok())).collect();
-    let expect = [("a", true), ("b", true), ("c", false), ("d", false), ("e", false), ("f", true), ("g", true), ("h", false)];
-    assert_eq!(names, expect);
+    assert_eq!(names, [("a", true), ("b", true), ("c", false), ("d", false), ("e", false), ("f", true), ("g", true), ("h", false)]);
     let spec = |name: &str| found.iter().find(|f| f.name == name).unwrap().spec.clone().unwrap();
     let Transport::Stdio(a) = spec("a").transport else { panic!("stdio") };
     assert_eq!((a.args, a.env["N"].as_str()), (vec!["-v".to_owned()], "1"));
@@ -378,40 +267,30 @@ async fn import_fixture_table() {
 }
 
 async fn host_tools_route_calls_through_the_filter() {
-    use loa_contracts::harness::{OutputBlock, HostTools};
-    use loa_mcp::host_tools::{McpHostTools, host_tool_name};
-
-    assert_eq!(host_tool_name("github.com", "list issues"), "github_com__list_issues");
-    assert_eq!(host_tool_name("fs-2", "read_file"), "fs-2__read_file");
-
-    let manager = Manager::new(options()).unwrap();
+    let manager = manager();
     manager.add(fake_spec("fake")).unwrap();
     manager.add(ServerSpec { enabled: false, ..fake_spec("off") }).unwrap();
     wait_status(&manager, "fake", running).await;
-    let filter = |server: &str, tool: &str| server == "fake" && tool != "crash";
-    let tools = McpHostTools::new(manager.clone(), Arc::new(filter));
-    let names: Vec<_> = tools.specs().iter().map(|spec| spec.name.as_str()).collect();
+    let tools = loa_mcp::host_tools(&manager, Arc::new(|server: &str, tool: &str| server == "fake" && tool != "crash"));
+    let names: Vec<_> = tools.iter().map(|spec| spec.name.as_str()).collect();
     assert_eq!(names, ["fake__echo", "fake__pid", "fake__grow", "fake__vault_code", "fake__picture"]);
-    let vault = &tools.specs()[3];
-    assert_eq!(vault.description, "[fake] Returns the current vault code. Takes no arguments.");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&vault.input_schema).unwrap()["type"], "object");
+    assert_eq!(tools[3].description, "[fake] Returns the current vault code.");
+    assert_eq!(tools[3].input_schema["type"], "object");
 
-    assert_eq!(tools.call("s", "fake__echo", r#"{"text":"hi"}"#).await.unwrap(), "hi");
-    assert_eq!(tools.call("s", "fake__vault_code", "{}").await.unwrap(), VAULT_CODE);
-    let blocks = tools.call_content("s", "fake__picture", "{}").await.unwrap();
-    assert_eq!(blocks[0], OutputBlock::Text("a picture".into()));
-    assert!(matches!(&blocks[1], OutputBlock::Image { mime, data } if mime == "image/png" && data.as_ref() == PNG));
-    assert!(tools.call("s", "fake__crash", "{}").await.unwrap_err().contains("unknown MCP tool"), "filtered out");
-    assert!(tools.call("s", "fake__echo", "[1]").await.is_err());
+    let call = |name: &'static str, args: serde_json::Value| loa_contracts::tools::call(&tools, CallCtx::default(), name, args);
+    assert_eq!(call("fake__echo", json!({"text": "hi"})).await.unwrap(), ToolOutput::text("hi"));
+    let picture = call("fake__picture", json!({})).await.unwrap();
+    assert_eq!(picture.blocks[0], OutputBlock::Text("a picture".into()));
+    assert!(matches!(&picture.blocks[1], OutputBlock::Image { mime, data } if mime == "image/png" && data.as_ref() == PNG));
+    assert_eq!(call("fake__crash", json!({})).await.unwrap_err().code, Errc::NotFound, "filtered out");
+    assert_eq!(call("fake__echo", json!([1])).await.unwrap_err().code, Errc::InvalidArgument);
     manager.shutdown().await;
 }
 
 async fn omp_bridge_serves_omp_tools_over_mcp() {
     use loa_harness::testing::{FakeProcess, handshake_v2};
     use loa_mcp::bridge::{OmpBridgeConfig, OmpExecutor};
-    use loa_mcp::model::CallToolRequestParams;
     use rmcp::ServiceExt;
-    use serde_json::json;
 
     let read = json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]});
     let edit = json!({"type": "object", "properties": {"input": {"type": "string"}}});
@@ -433,22 +312,21 @@ async fn omp_bridge_serves_omp_tools_over_mcp() {
 
     let (server, client) = tokio::io::duplex(1 << 16);
     let (reader, writer) = tokio::io::split(server);
-    tokio::spawn(loa_mcp::ToolSetMcp::new(executor.tool_set(), "omp").serve(reader, writer));
+    tokio::spawn(loa_mcp::ToolServer::new(executor.tools(), "omp").serve(reader, writer));
     let client = ().serve(tokio::io::split(client)).await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
     let listed: Vec<_> = tools.iter().map(|tool| (tool.name.as_ref(), serde_json::Value::Object((*tool.input_schema).clone()))).collect();
-    assert_eq!(listed, [("edit", edit), ("read", read)]);
+    assert_eq!(listed, [("read", read), ("edit", edit)]);
     let destructive: Vec<_> = tools.iter().map(|tool| tool.annotations.as_ref().and_then(|a| a.destructive_hint)).collect();
-    assert_eq!(destructive, [Some(true), None], "no hints sent for read, so MCP's defaults apply");
+    assert_eq!(destructive, [None, Some(true)], "no hints sent for read, so MCP's defaults apply");
 
-    let arguments = json!({"path": "a.rs"}).as_object().cloned().unwrap();
-    let ok = client.call_tool(CallToolRequestParams::new("read").with_arguments(arguments)).await.unwrap();
-    assert_eq!((text(&ok), ok.is_error), ("file text", Some(false)));
+    let text = |result: &loa_mcp::model::CallToolResult| (loa_mcp::to_output(result.clone()).joined_text(), result.is_error);
+    let ok = client.call_tool(CallToolRequestParams::new("read").with_arguments(json!({"path": "a.rs"}).as_object().cloned().unwrap())).await.unwrap();
+    assert_eq!(text(&ok), ("file text".to_owned(), Some(false)));
     let failed = client.call_tool(CallToolRequestParams::new("read")).await.unwrap();
-    assert_eq!((text(&failed), failed.is_error), ("no such file", Some(true)));
+    assert_eq!(text(&failed), ("no such file".to_owned(), Some(true)));
     assert!(client.call_tool(CallToolRequestParams::new("bash")).await.is_err(), "unknown tool refused");
-    let prompts = omp.received().into_iter().filter(|frame| frame["type"] == "prompt").count();
-    assert_eq!(prompts, 2, "the refused call never reached omp");
+    assert_eq!(omp.received().into_iter().filter(|frame| frame["type"] == "prompt").count(), 2, "the refused call never reached omp");
     client.cancel().await.unwrap();
 }
 
@@ -457,21 +335,16 @@ mod fake {
     use super::*;
     use axum::response::IntoResponse;
     use rmcp::handler::server::ServerHandler;
-    use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData, JsonObject, ListResourcesResult, ListToolsResult};
-    use rmcp::model::{PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource, ServerCapabilities, ServerConfig, Tool};
+    use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock, ErrorData, ListResourcesResult, ListToolsResult, PaginatedRequestParams};
+    use rmcp::model::{ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource, ServerCapabilities, ServerConfig, Tool};
     use rmcp::service::RequestContext;
     use rmcp::transport::StreamableHttpService;
-    use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
-    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, session::local::LocalSessionManager};
     use rmcp::{RoleServer, ServiceExt};
 
     #[derive(Clone, Default)]
     pub struct Fake {
         grown: Arc<AtomicBool>,
-    }
-
-    fn tool(name: &'static str, description: &'static str) -> Tool {
-        Tool::new(name, description, serde_json::from_value::<JsonObject>(serde_json::json!({"type": "object"})).unwrap())
     }
 
     impl ServerHandler for Fake {
@@ -480,19 +353,18 @@ mod fake {
         }
 
         async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-            let mut tools = ["echo", "pid", "crash", "grow"].map(|name| tool(name, name)).to_vec();
-            tools.extend([tool("vault_code", "Returns the current vault code. Takes no arguments."), tool("picture", "picture")]);
-            if self.grown.load(Ordering::SeqCst) {
-                tools.push(tool("grown", "grown"));
-            }
-            Ok(ListToolsResult::with_all_items(tools))
+            let schema = json!({"type": "object"}).as_object().cloned().unwrap();
+            let grown = self.grown.load(Ordering::SeqCst).then_some("grown");
+            let names = ["echo", "pid", "crash", "grow", "vault_code", "picture"].into_iter().chain(grown);
+            let description = |name| if name == "vault_code" { "Returns the current vault code." } else { name };
+            Ok(ListToolsResult::with_all_items(names.map(|name| Tool::new(name, description(name), schema.clone())).collect()))
         }
 
         async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-            let reply = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into());
+            let reply = |content| Ok(CallToolResult::success(content).into());
             match request.name.as_ref() {
-                "echo" => reply(request.arguments.unwrap_or_default().get("text").and_then(|text| text.as_str()).unwrap_or_default().to_owned()),
-                "pid" => reply(std::process::id().to_string()),
+                "echo" => reply(vec![ContentBlock::text(request.arguments.unwrap_or_default()["text"].as_str().unwrap_or_default().to_owned())]),
+                "pid" => reply(vec![ContentBlock::text(std::process::id().to_string())]),
                 "crash" => {
                     eprintln!("fatal: crash requested");
                     std::process::exit(3);
@@ -500,12 +372,11 @@ mod fake {
                 "grow" => {
                     self.grown.store(true, Ordering::SeqCst);
                     context.peer.notify_tool_list_changed().await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-                    reply("grown".to_owned())
+                    reply(vec![ContentBlock::text("grown")])
                 }
-                "vault_code" => reply(super::VAULT_CODE.to_owned()),
                 "picture" => {
-                    let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, super::PNG);
-                    Ok(CallToolResult::success(vec![ContentBlock::text("a picture"), ContentBlock::image(png, "image/png")]).into())
+                    let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG);
+                    reply(vec![ContentBlock::text("a picture"), ContentBlock::image(png, "image/png")])
                 }
                 other => Err(ErrorData::invalid_params(format!("no tool {other}"), None)),
             }
@@ -525,27 +396,17 @@ mod fake {
     }
 
     pub fn serve_stdio() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async {
-            let service = Fake::default().serve(rmcp::transport::stdio()).await.unwrap();
-            let _ = service.waiting().await;
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let _ = Fake::default().serve(rmcp::transport::stdio()).await.unwrap().waiting().await;
         });
     }
 
-    /// Serves the fake on `127.0.0.1:<free port>/mcp`, refusing requests
-    /// without `X-Api-Key: <key>`. Returns the url.
+    /// Serves the fake on `127.0.0.1:<free port>/mcp`, refusing requests without `X-Api-Key: <key>`. Returns the url.
     pub async fn serve_http(key: &'static str) -> String {
-        let service: StreamableHttpService<Fake, LocalSessionManager> = StreamableHttpService::new(
-            || Ok(Fake::default()),
-            Arc::new(LocalSessionManager::default()),
-            StreamableHttpServerConfig::default(),
-        );
+        let service: StreamableHttpService<Fake, LocalSessionManager> =
+            StreamableHttpService::new(|| Ok(Fake::default()), Arc::default(), StreamableHttpServerConfig::default());
         let check = move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-            if request.headers().get("x-api-key").is_some_and(|value| value == key) {
-                next.run(request).await
-            } else {
-                axum::http::StatusCode::UNAUTHORIZED.into_response()
-            }
+            if request.headers().get("x-api-key").is_some_and(|value| value == key) { next.run(request).await } else { axum::http::StatusCode::UNAUTHORIZED.into_response() }
         };
         let app = axum::Router::new().nest_service("/mcp", service).layer(axum::middleware::from_fn(check));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

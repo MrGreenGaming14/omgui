@@ -1,12 +1,15 @@
-//! Grant tokens: minting, attenuating, verifying and authorizing. The Datalog
-//! is generated from [`KINDS`].
+//! Grant tokens: minting, attenuating, verifying and authorizing, with Datalog generated from [`KINDS`].
+//! The root-signed authority block holds right facts and an expiry check on `time_ms`; each re-share appends a
+//! third-party block signed by the previous holder with only checks, so it narrows but never widens. Every
+//! block's context names the grant, its holder, its expiry and whether it may be re-shared. Times are unix ms.
 
+use crate::GrantStore;
 use crate::key::{Challenge, NodeIdentity, Proof, PublicKey, proof_valid};
 use crate::scope::{Action, KINDS, Request, SANDBOX, Scope, Target, folder_ancestors};
-use crate::{Result, TrustError};
 use biscuit_auth::builder::{Fact, Term, fact, int, set, string};
 use biscuit_auth::error::{FailedCheck, Logic, Token as BiscuitError};
 use biscuit_auth::{AuthorizerBuilder, AuthorizerLimits, Biscuit, BiscuitBuilder, BlockBuilder};
+use loa_util::error::{Errc, Error, Result, fail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
@@ -61,24 +64,21 @@ impl Chain {
 
     pub fn expires_ms(&self) -> i64 { self.links.iter().map(|l| l.expires_ms).min().unwrap_or(i64::MIN) }
     /// Verifies the signatures against `root` and walks the holder chain.
-    pub fn parse(token: &[u8], root: &PublicKey) -> Result<Self, Denied> {
-        let bad = |e: String| Denied::BadToken(e);
-        let key = biscuit_auth::PublicKey::try_from(*root).map_err(|e| bad(e.to_string()))?;
+    pub fn parse(token: &[u8], root: &PublicKey) -> Result<Self> {
+        let bad = |e: String| Error::new(Errc::PermissionDenied, format!("the token doesn't parse or isn't signed by this node: {e}"));
+        let key = biscuit_auth::PublicKey::try_from(*root).map_err(|e| bad(e.msg))?;
         let biscuit = Biscuit::from(token, key).map_err(|e| bad(e.to_string()))?;
         let mut links: Vec<Link> = Vec::new();
         for (block, (context, signer)) in biscuit.context().iter().zip(biscuit.external_public_keys()).enumerate() {
-            let broken = Denied::BrokenChain { block };
-            let context: BlockContext = context.as_deref().and_then(|c| serde_json::from_str(c).ok()).ok_or(broken.clone())?;
-            let holder = PublicKey::from_hex(&context.h).map_err(|_| broken.clone())?;
+            let broken = || Error::new(Errc::PermissionDenied, format!("block {block} isn't signed by the holder before it"));
+            let context: BlockContext = context.as_deref().and_then(|c| serde_json::from_str(c).ok()).ok_or_else(broken)?;
+            let holder = PublicKey::from_hex(&context.h).map_err(|_| broken())?;
             let issuer = match links.last() {
                 None => *root,
                 Some(previous) => {
-                    let signer = signer.as_ref().and_then(|s| PublicKey::try_from(s).ok()).ok_or(broken.clone())?;
-                    if signer != previous.holder {
-                        return Err(broken);
-                    }
+                    let signer = signer.as_ref().and_then(|s| PublicKey::try_from(s).ok()).filter(|s| *s == previous.holder).ok_or_else(broken)?;
                     if !previous.reshare {
-                        return Err(Denied::ReshareForbidden { block });
+                        return denied(format!("block {block} re-shares a grant that may not be re-shared"));
                     }
                     signer
                 }
@@ -86,57 +86,58 @@ impl Chain {
             links.push(Link { grant: context.g, holder, issuer, expires_ms: context.e, reshare: context.r });
         }
         if links.is_empty() {
-            return Err(Denied::BrokenChain { block: 0 });
+            return denied("the token has no authority block");
         }
         Ok(Self { biscuit, links })
     }
 }
 
-/// Builds the original token: the scopes as right facts, an expiry check and
-/// the chain context, signed by `issuer`.
+fn denied<T>(msg: impl Into<String>) -> Result<T> { fail(Errc::PermissionDenied, msg) }
+
+fn engine(e: BiscuitError) -> Error { Error::new(Errc::Internal, format!("biscuit: {e}")) }
+
+/// Builds the original token: the scopes as right facts, an expiry check and the chain context, signed by `issuer`.
 pub(crate) fn mint(issuer: &NodeIdentity, grant: &GrantId, holder: &PublicKey, scopes: &[Scope], expires_ms: i64, reshare: bool) -> Result<Vec<u8>> {
     let mut builder = BiscuitBuilder::new();
     for scope in scopes {
         let (kind, values) = scope.resource.parts();
         for action in &scope.actions {
             let terms: Vec<Term> = values.iter().cloned().chain([string(action.as_str())]).collect();
-            builder = builder.fact(fact(kind.right, &terms))?;
+            builder = builder.fact(fact(kind.right, &terms)).map_err(engine)?;
         }
     }
-    builder = builder.code_with_params(EXPIRY_CHECK, expiry_param(expires_ms), HashMap::new())?;
-    builder = builder.context(context_json(grant, holder, expires_ms, reshare)?);
-    Ok(builder.build(&issuer.biscuit()?)?.to_vec()?)
+    let builder = builder.code_with_params(EXPIRY_CHECK, expiry_param(expires_ms), HashMap::new()).map_err(engine)?;
+    let builder = builder.context(context_json(grant, holder, expires_ms, reshare)?);
+    builder.build(&issuer.biscuit()?).and_then(|b| b.to_vec()).map_err(engine)
 }
 
 /// Appends a re-share block signed by `holder`, the chain's current last holder.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, new_holder: &PublicKey, scopes: Option<&[Scope]>, expires_ms: i64, reshare: bool) -> Result<Vec<u8>> {
-    let mut block = BlockBuilder::new().code_with_params(EXPIRY_CHECK, expiry_param(expires_ms), HashMap::new())?;
+    let mut block = BlockBuilder::new().code_with_params(EXPIRY_CHECK, expiry_param(expires_ms), HashMap::new()).map_err(engine)?;
     if let Some(scopes) = scopes {
         let (source, params) = narrowing_check(scopes);
-        block = block.code_with_params(source, params, HashMap::new())?;
+        block = block.code_with_params(source, params, HashMap::new()).map_err(engine)?;
     }
-    block = block.context(context_json(grant, new_holder, expires_ms, reshare)?);
+    let block = block.context(context_json(grant, new_holder, expires_ms, reshare)?);
     let pair = holder.biscuit()?;
-    let signed = parent.biscuit.third_party_request()?.create_block(&pair.private(), block)?;
-    Ok(parent.biscuit.append_third_party(pair.public(), signed)?.to_vec()?)
+    let signed = parent.biscuit.third_party_request().and_then(|r| r.create_block(&pair.private(), block)).map_err(engine)?;
+    parent.biscuit.append_third_party(pair.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
 }
 
-/// The rights a token's root signed into its first block, as scopes. Re-share
-/// blocks only narrow these and are not reflected. For display; authorization
-/// goes through [`Verifier`].
-pub fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {
-    let biscuit = Biscuit::from(token, biscuit_auth::PublicKey::try_from(*root)?)?;
-    let mut authorizer = AuthorizerBuilder::new().build(&biscuit)?;
+/// The rights a token's root signed into its first block, as scopes; re-share narrowing is not reflected.
+pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {
+    let biscuit = Biscuit::from(token, biscuit_auth::PublicKey::try_from(*root)?).map_err(engine)?;
+    let mut authorizer = AuthorizerBuilder::new().build(&biscuit).map_err(engine)?;
     let mut scopes: Vec<Scope> = Vec::new();
     for kind in &KINDS {
         let vars = kind.vars();
-        let rights: Vec<Fact> = authorizer.query(format!("r({vars}$a) <- {}({vars}$a)", kind.right).as_str())?;
+        let rights: Vec<Fact> = authorizer.query(format!("r({vars}$a) <- {}({vars}$a)", kind.right).as_str()).map_err(engine)?;
         for right in rights {
-            let malformed = || TrustError::Malformed(format!("bad {} right {right}", kind.name));
+            let malformed = || Error::new(Errc::Parse, format!("bad {} right {right}", kind.name));
             let (action, values) = right.predicate.terms.split_last().ok_or_else(malformed)?;
             let action = if let Term::Str(a) = action { Action::parse(a) } else { None }.ok_or_else(malformed)?;
-            let resource = kind.build(values).ok_or_else(malformed)?;
+            let resource = (kind.build)(values).ok_or_else(malformed)?;
             match scopes.iter_mut().find(|s| s.resource == resource) {
                 Some(scope) => _ = scope.actions.insert(action),
                 None => scopes.push(Scope { resource, actions: BTreeSet::from([action]) }),
@@ -154,8 +155,7 @@ fn context_json(grant: &GrantId, holder: &PublicKey, expires_ms: i64, reshare: b
     Ok(serde_json::to_string(&BlockContext { g: grant.clone(), h: holder.to_string(), e: expires_ms, r: reshare })?)
 }
 
-/// One check that passes when the request falls in any of `scopes`. Values go
-/// in as parameters, so names can't inject Datalog.
+/// One check that passes when the request falls in any of `scopes`. Values are parameters, so names can't inject Datalog.
 fn narrowing_check(scopes: &[Scope]) -> (String, HashMap<String, Term>) {
     let mut params = HashMap::new();
     let mut bodies = Vec::with_capacity(scopes.len());
@@ -178,57 +178,20 @@ static RULES: LazyLock<String> = LazyLock::new(|| {
     rules.chain(["allow if action($a), granted($a);".to_owned()]).collect()
 });
 
-/// Grant ids this node knows to be revoked.
-pub trait Revocations {
-    fn is_revoked(&self, grant: &GrantId) -> bool;
-}
-
-impl<R: Revocations + ?Sized> Revocations for &R { fn is_revoked(&self, grant: &GrantId) -> bool { (**self).is_revoked(grant) } }
-
-/// Why a token or a request was refused.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Denied {
-    #[error("the token doesn't parse or isn't signed by this node: {0}")] BadToken(String),
-    #[error("block {block} isn't signed by the holder before it")] BrokenChain { block: usize },
-    #[error("block {block} re-shares a grant that may not be re-shared")] ReshareForbidden { block: usize },
-    #[error("the token was issued to {holder}, not to {requester}")] NotHolder { holder: PublicKey, requester: PublicKey },
-    #[error("the holder's proof doesn't match the challenge")] BadProof,
-    #[error("grant {0} is revoked")] Revoked(GrantId),
-    #[error("the token expired at {expired_ms}")] Expired { expired_ms: i64 },
-    #[error("the grant has no `{action}` right on this {resource}")] NotGranted { action: Action, resource: &'static str },
-    #[error("re-share {block} narrowed `{action}` on this {resource} away")] Narrowed { action: Action, resource: &'static str, block: usize },
-    #[error("authorization failed: {0}")] Engine(String),
-}
-
-/// A token presented by a peer, with its proof over the verifier's challenge.
-#[derive(Clone, Copy, Debug)]
-pub struct Presented<'a> {
-    pub token: &'a [u8],
-    pub proof: &'a Proof,
-}
-
-/// Checks tokens presented to the node that issued them (the root).
-pub struct Verifier<R> {
-    root: PublicKey,
-    revocations: R,
-}
-
-impl<R: Revocations> Verifier<R> {
-    pub fn new(root: PublicKey, revocations: R) -> Self { Self { root, revocations } }
-    /// Checks signatures, the holder chain, that `requester` is the last
-    /// holder and signed `challenge`, revocation and expiry. Once per
-    /// connection; then [`VerifiedGrant::authorize`] per request.
-    pub fn verify(&self, presented: Presented<'_>, requester: &PublicKey, challenge: &Challenge, now_ms: i64) -> Result<VerifiedGrant, Denied> {
-        let chain = Chain::parse(presented.token, &self.root)?;
+impl GrantStore {
+    /// Checks a token presented to this node (`root`): signatures, the holder chain, that `requester` is the last
+    /// holder and signed `challenge`, revocation and expiry. Once per connection; then [`VerifiedGrant::authorize`].
+    pub fn verify(&self, root: &PublicKey, token: &[u8], proof: &Proof, requester: &PublicKey, challenge: &Challenge, now_ms: i64) -> Result<VerifiedGrant> {
+        let chain = Chain::parse(token, root)?;
         let holder = chain.last().holder;
         if holder != *requester {
-            return Err(Denied::NotHolder { holder, requester: *requester });
+            return denied(format!("the token was issued to {holder}, not to {requester}"));
         }
-        if !proof_valid(requester, challenge, presented.token, presented.proof) {
-            return Err(Denied::BadProof);
+        if !proof_valid(requester, challenge, token, proof) {
+            return fail(Errc::Auth, "the holder's proof doesn't match the challenge");
         }
-        if let Some(link) = chain.links.iter().find(|l| self.revocations.is_revoked(&l.grant)) {
-            return Err(Denied::Revoked(link.grant.clone()));
+        if let Some(link) = chain.links.iter().find(|l| self.is_revoked(&l.grant)) {
+            return denied(format!("grant {} is revoked", link.grant));
         }
         let grant = VerifiedGrant { chain };
         grant.live(now_ms)?;
@@ -247,13 +210,11 @@ impl VerifiedGrant {
     pub fn chain(&self) -> &[Link] { &self.chain.links }
     /// When the token stops working: the earliest expiry in the chain.
     pub fn expires_ms(&self) -> i64 { self.chain.expires_ms() }
-    fn live(&self, now_ms: i64) -> Result<(), Denied> {
-        let expired_ms = self.expires_ms();
-        if now_ms >= expired_ms { Err(Denied::Expired { expired_ms }) } else { Ok(()) }
-    }
+    fn expired(&self) -> Error { Error::new(Errc::PermissionDenied, format!("the token expired at {}", self.expires_ms())) }
+    fn live(&self, now_ms: i64) -> Result<()> { if now_ms >= self.expires_ms() { Err(self.expired()) } else { Ok(()) } }
 
     /// Allows or denies `request` at `now_ms`.
-    pub fn authorize(&self, request: &Request<'_>, now_ms: i64) -> Result<(), Denied> {
+    pub fn authorize(&self, request: &Request<'_>, now_ms: i64) -> Result<()> {
         self.live(now_ms)?;
         let action = request.action;
         let resource = match request.target {
@@ -264,7 +225,7 @@ impl VerifiedGrant {
             Target::Sandbox => "sandbox",
             Target::Folder { .. } => "folder",
         };
-        let not_granted = Denied::NotGranted { action, resource };
+        let not_granted = || Error::new(Errc::PermissionDenied, format!("the grant has no `{action}` right on this {resource}"));
         let mut facts = vec![fact("action", &[string(action.as_str())]), fact("time_ms", &[int(now_ms)])];
         match request.target {
             Target::Session { session, turn } => {
@@ -272,19 +233,15 @@ impl VerifiedGrant {
                 facts.extend(session.project.iter().map(|project| fact("project", &[string(project)])));
                 if let Some(turn) = turn {
                     // Ids above i64::MAX are in no grant (see `Scope::new`).
-                    facts.push(fact("turn", &[int(i64::try_from(turn.0).map_err(|_| not_granted.clone())?)]));
+                    facts.push(fact("turn", &[int(i64::try_from(turn.0).map_err(|_| not_granted())?)]));
                 }
             }
             Target::Ssh { host } => facts.push(fact("ssh_host", &[string(host)])),
             Target::Surface { uri } => facts.push(fact("surface", &[string(uri)])),
             Target::Sandbox => facts.push(fact("sandbox", &[string(SANDBOX)])),
             // The folder and every folder above it: a grant on any covers it.
-            Target::Folder { path } => {
-                let ancestors = folder_ancestors(path).ok_or(not_granted.clone())?;
-                facts.extend(ancestors.iter().map(|folder| fact("folder", &[string(folder)])));
-            }
+            Target::Folder { path } => facts.extend(folder_ancestors(path).ok_or_else(not_granted)?.iter().map(|folder| fact("folder", &[string(folder)]))),
         }
-        let engine = |e: BiscuitError| Denied::Engine(e.to_string());
         let limits = AuthorizerLimits { max_facts: 1000, max_iterations: 100, max_time: Duration::from_millis(250) };
         let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(limits);
         for f in facts {
@@ -293,16 +250,14 @@ impl VerifiedGrant {
         match builder.build(&self.chain.biscuit).map_err(engine)?.authorize() {
             Ok(_) => Ok(()),
             // The allow policy didn't match: the original grant lacks the right.
-            Err(BiscuitError::FailedLogic(Logic::NoMatchingPolicy { .. })) => Err(not_granted),
-            // Expiry was checked above, so a failed re-share block check is
-            // its narrowing; a failed authority check is expiry.
-            Err(BiscuitError::FailedLogic(Logic::Unauthorized { checks, .. })) => Err(checks
-                .iter()
-                .find_map(|c| match c {
-                    FailedCheck::Block(b) if b.block_id > 0 => Some(Denied::Narrowed { action, resource, block: b.block_id as usize }),
-                    _ => None,
-                })
-                .unwrap_or(Denied::Expired { expired_ms: self.expires_ms() })),
+            Err(BiscuitError::FailedLogic(Logic::NoMatchingPolicy { .. })) => Err(not_granted()),
+            // Expiry was checked above, so a failed re-share block check is its narrowing; a failed authority check is expiry.
+            Err(BiscuitError::FailedLogic(Logic::Unauthorized { checks, .. })) => {
+                match checks.iter().find_map(|c| if let FailedCheck::Block(b) = c { (b.block_id > 0).then_some(b.block_id) } else { None }) {
+                    Some(block) => denied(format!("re-share {block} narrowed `{action}` on this {resource} away")),
+                    None => Err(self.expired()),
+                }
+            }
             Err(e) => Err(engine(e)),
         }
     }

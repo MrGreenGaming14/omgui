@@ -1,36 +1,49 @@
-//! Subscriptions over shared feeds: broadcast and watch channels, queues and
-//! session writers.
+//! Subscriptions over async feeds: a feed read item by item, keyed so it runs once per source.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use iced::Subscription;
 use iced::futures::{Stream, stream};
-use loa_bus::{Policy, SessionId};
-use loa_runtime::feed::Source;
-use loa_runtime::session::{Feed, Sessions, WriterFeed};
 use loa_util::LockExt;
 
-/// Undelivered patches a session feed may hold before it resubscribes.
-const FEED_CAPACITY: usize = 4096;
+/// A feed read item by item until it ends.
+pub trait Source: Send + 'static {
+    type Item: Send + 'static;
+    fn next(&mut self) -> impl Future<Output = Option<Self::Item>> + Send;
+}
 
-/// A subscription key naming a shared value by its address: clones of one
-/// `Arc` are the same feed, a new value is a new one.
-pub struct PtrKey<'a, T: ?Sized>(pub &'a Arc<T>);
-
-impl<T: ?Sized> Hash for PtrKey<'_, T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        std::ptr::hash(Arc::as_ptr(self.0).cast::<()>(), state);
+impl<T: Clone + Send + 'static> Source for tokio::sync::broadcast::Receiver<T> {
+    /// `Err(skipped)` after the receiver fell behind.
+    type Item = Result<T, u64>;
+    async fn next(&mut self) -> Option<Result<T, u64>> {
+        match self.recv().await {
+            Ok(item) => Some(Ok(item)),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => Some(Err(skipped)),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+        }
     }
 }
 
-/// The items of the feed `open` returns, as `map` turns them into messages
-/// (`None` skips one).
-pub fn watch<S: Source, M: Send + 'static>(
-    key: impl Hash,
-    open: impl FnOnce() -> S + Send + 'static,
-    map: fn(S::Item) -> Option<M>,
-) -> Subscription<M> {
+impl<T: Send + Sync + 'static> Source for tokio::sync::watch::Receiver<T> {
+    type Item = ();
+    async fn next(&mut self) -> Option<()> { self.changed().await.ok() }
+}
+
+impl<T: Send + 'static> Source for tokio::sync::mpsc::UnboundedReceiver<T> {
+    type Item = T;
+    async fn next(&mut self) -> Option<T> { self.recv().await }
+}
+
+/// A subscription key naming a shared value by its address.
+pub struct PtrKey<'a, T: ?Sized>(pub &'a Arc<T>);
+
+impl<T: ?Sized> Hash for PtrKey<'_, T> {
+    fn hash<H: Hasher>(&self, state: &mut H) { std::ptr::hash(Arc::as_ptr(self.0).cast::<()>(), state) }
+}
+
+/// The items of the feed `open` returns, mapped to messages (`None` skips one).
+pub fn watch<S: Source, M: Send + 'static>(key: impl Hash, open: impl FnOnce() -> S + Send + 'static, map: fn(S::Item) -> Option<M>) -> Subscription<M> {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
     (map as usize).hash(&mut hasher);
@@ -44,9 +57,7 @@ struct Watch<S: Source, M> {
 }
 
 impl<S: Source, M> Hash for Watch<S, M> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.key.hash(state);
-    }
+    fn hash<H: Hasher>(&self, state: &mut H) { self.key.hash(state) }
 }
 
 fn items<S: Source, M: Send + 'static>(watch: &Watch<S, M>) -> impl Stream<Item = M> + use<S, M> {
@@ -60,13 +71,4 @@ fn items<S: Source, M: Send + 'static>(watch: &Watch<S, M>) -> impl Stream<Item 
             }
         }
     })
-}
-
-/// One feed per open session: the writer's DOM, then every patch.
-pub fn sessions(sessions: &Sessions) -> Subscription<(SessionId, Feed)> {
-    Subscription::batch(sessions.iter().map(|session| {
-        let writer = Arc::clone(session.writer());
-        let open = move || WriterFeed::new(writer, Policy::coalescing(FEED_CAPACITY));
-        watch(PtrKey(session.writer()), open, |feed| (!matches!(feed, Feed::Ended)).then_some(feed)).with(session.id().clone())
-    }))
 }

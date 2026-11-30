@@ -55,18 +55,6 @@ impl Draft {
         Draft::Insert { parent, index: None, kind, attrs, text: text.into() }
     }
 
-    /// Like [`Draft::insert`] at a position among the parent's children.
-    pub fn insert_at<N: Into<String>>(
-        parent: NodeId,
-        index: u32,
-        kind: ElementKind,
-        attrs: impl IntoIterator<Item = (N, Value)>,
-        text: impl Into<String>,
-    ) -> Self {
-        let attrs = attrs.into_iter().map(|(name, value)| (name.into(), value)).collect();
-        Draft::Insert { parent, index: Some(index), kind, attrs, text: text.into() }
-    }
-
     pub fn set(node: NodeId, name: impl Into<String>, value: impl Into<Value>) -> Self {
         Draft::Set { node, name: name.into(), value: Some(value.into()) }
     }

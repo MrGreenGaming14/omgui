@@ -1,33 +1,20 @@
 //! The write side of a session: everything that changes a session hands a
 //! [`Draft`] to its one [`PatchSink`], which orders, applies and returns it.
 
-use loa_util::LockExt;
-use crate::dom::{ApplyError, Dom};
+use crate::dom::Dom;
 use crate::patch::{Draft, Patch};
+use loa_util::LockExt;
+use loa_util::error::Result;
 use std::sync::Mutex;
-
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-pub enum CommitError {
-    #[error(transparent)]
-    Apply(#[from] ApplyError),
-    /// This node doesn't own the session, so it can't order patches for it.
-    #[error("only the owner node writes this session")]
-    NotWriter,
-    #[error("the session is closed")]
-    Closed,
-    #[error("journal write failed: {0}")]
-    Journal(String),
-}
 
 /// Commits drafts to one session. Implementations are cheap to call from any
 /// thread and never block on subscribers.
 pub trait PatchSink: Send + Sync {
-    /// Commits `draft` with timestamp `ts` (unix milliseconds). Imports use it
-    /// to keep the original times.
-    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch, CommitError>;
+    /// Commits `draft` with timestamp `ts` (unix milliseconds); imports keep original times.
+    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch>;
 
     /// Commits `draft` stamped with the current time.
-    fn commit(&self, draft: Draft) -> Result<Patch, CommitError> {
+    fn commit(&self, draft: Draft) -> Result<Patch> {
         self.commit_at(draft, now_ms())
     }
 }
@@ -35,8 +22,7 @@ pub trait PatchSink: Send + Sync {
 /// Unix milliseconds.
 pub use loa_util::time::now_ms;
 
-/// A sink that keeps the DOM and every patch in memory. For tests and for
-/// building a DOM without a journal (imports, previews).
+/// A sink that keeps the DOM and every patch in memory, for building a DOM without a journal.
 #[derive(Debug, Default)]
 pub struct MemorySink {
     state: Mutex<(Dom, Vec<Patch>)>,
@@ -55,7 +41,7 @@ impl MemorySink {
 }
 
 impl PatchSink for MemorySink {
-    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch, CommitError> {
+    fn commit_at(&self, draft: Draft, ts: i64) -> Result<Patch> {
         let mut state = self.state.locked();
         let patch = state.0.commit(draft, ts)?;
         state.1.push(patch.clone());

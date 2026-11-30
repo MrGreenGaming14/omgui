@@ -1,12 +1,8 @@
-//! Isolated checkouts and their changes relative to the opening snapshot.
-//!
-//! A [`CheckoutBackend`] makes the checkout: a `git worktree`, a clone where
-//! worktrees can't be made, or ovnfs (feature `ovnfs`) when it is installed.
-//! No Git command here changes the source index, HEAD or working tree; the
-//! checkout owns its own index.
+//! Isolated checkouts and their patch against the opening snapshot. No Git command here changes the source
+//! index, HEAD or working tree.
 
+use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::exec::NoWindow;
-use crate::{Result, SandboxError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn error(message: impl Into<String>) -> SandboxError {
-    SandboxError::Isolation(message.into())
+fn error(message: impl Into<String>) -> Error {
+    Error::new(Errc::Io, format!("isolation: {}", message.into()))
 }
 
 /// Runs `cmd` and returns its stdout, or fails with its stderr.
@@ -30,24 +26,16 @@ fn output(cmd: &mut Command) -> Result<Vec<u8>> {
 
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.no_window();
-    cmd.current_dir(dir);
+    cmd.no_window().current_dir(dir);
     cmd
 }
 
 fn toplevel(dir: &Path) -> Result<PathBuf> {
     let out = output(git(dir).args(["rev-parse", "--show-toplevel"]))?;
-    canonical(Path::new(String::from_utf8_lossy(&out).trim_end()))
+    Ok(loa_util::fs::canonicalize(String::from_utf8_lossy(&out).trim_end())?)
 }
 
-/// Canonical form of `path`. Windows' `\\?\` verbatim prefix is dropped so
-/// the result compares with the plain paths Git reports and prints.
-fn canonical(path: &Path) -> Result<PathBuf> {
-    Ok(loa_util::fs::canonicalize(path)?)
-}
-
-/// Whether `meta` describes a link: a symlink anywhere, and on Windows also
-/// a junction or any other reparse point, which `is_symlink` does not report.
+/// A symlink, or on Windows any reparse point (junctions too).
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -61,95 +49,80 @@ pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
 }
 
 /// Makes and removes checkouts of a repository's HEAD.
-pub trait CheckoutBackend: Send + Sync {
-    fn name(&self) -> &'static str;
+struct Backend {
+    name: &'static str,
     /// Makes the checkout `name` of `repo` and returns its root.
-    fn create(&self, repo: &Path, name: &str) -> Result<PathBuf>;
-    fn remove(&self, repo: &Path, name: &str, checkout: &Path) -> Result<()>;
+    create: fn(repo: &Path, name: &str) -> Result<PathBuf>,
+    remove: fn(repo: &Path, name: &str, checkout: &Path) -> Result<()>,
 }
 
-pub struct GitWorktree;
-pub struct GitClone;
-
-impl CheckoutBackend for GitWorktree {
-    fn name(&self) -> &'static str { "git worktree" }
-    fn create(&self, repo: &Path, name: &str) -> Result<PathBuf> {
+const WORKTREE: Backend = Backend {
+    name: "git worktree",
+    create: |repo, name| {
         let dst = std::env::temp_dir().join(name);
-        output(git(repo).args(["worktree", "add", "--detach", "--"]).arg(&dst).arg("HEAD"))?;
-        Ok(dst)
-    }
-    fn remove(&self, repo: &Path, _: &str, checkout: &Path) -> Result<()> {
-        output(git(repo).args(["worktree", "remove", "--force", "--"]).arg(checkout)).map(drop)
-    }
-}
+        output(git(repo).args(["worktree", "add", "--detach", "--"]).arg(&dst).arg("HEAD")).map(|_| dst)
+    },
+    remove: |repo, _, checkout| output(git(repo).args(["worktree", "remove", "--force", "--"]).arg(checkout)).map(drop),
+};
 
-/// A clone has a private Git directory, so it can be made where a linked worktree can't.
-impl CheckoutBackend for GitClone {
-    fn name(&self) -> &'static str { "git clone" }
-    fn create(&self, repo: &Path, name: &str) -> Result<PathBuf> {
+/// A clone has a private Git directory, so it works where a linked worktree can't.
+const CLONE: Backend = Backend {
+    name: "git clone",
+    create: |repo, name| {
         let dst = std::env::temp_dir().join(name);
-        output(git(&std::env::temp_dir()).args(["clone", "--no-hardlinks", "--"]).arg(repo).arg(&dst))?;
-        Ok(dst)
-    }
-    fn remove(&self, _: &Path, _: &str, checkout: &Path) -> Result<()> { Ok(fs::remove_dir_all(checkout)?) }
-}
-
-/// An ovnfs checkout, which owns its Git directory too.
-#[cfg(feature = "ovnfs")]
-pub struct Ovnfs;
+        output(git(&std::env::temp_dir()).args(["clone", "--no-hardlinks", "--"]).arg(repo).arg(&dst)).map(|_| dst)
+    },
+    remove: |_, _, checkout| Ok(fs::remove_dir_all(checkout)?),
+};
 
 #[cfg(feature = "ovnfs")]
-impl CheckoutBackend for Ovnfs {
-    fn name(&self) -> &'static str { "ovnfs" }
-    fn create(&self, repo: &Path, name: &str) -> Result<PathBuf> {
+const OVNFS: Backend = Backend {
+    name: "ovnfs",
+    create: |repo, name| {
         let root = PathBuf::from(String::from_utf8_lossy(&output(Command::new("ovnfs").args(["new", "--name", name]).current_dir(repo))?).trim());
         if !root.is_dir() {
-            let _ = self.remove(repo, name, &root);
+            let _ = output(Command::new("ovnfs").args(["rm", name]).current_dir(repo));
             return Err(error("ovnfs returned no checkout directory"));
         }
         Ok(root)
-    }
-    fn remove(&self, repo: &Path, name: &str, _: &Path) -> Result<()> {
-        output(Command::new("ovnfs").args(["rm", name]).current_dir(repo)).map(drop)
-    }
-}
+    },
+    remove: |repo, name, _| output(Command::new("ovnfs").args(["rm", name]).current_dir(repo)).map(drop),
+};
 
-/// The backends to try, in order. An installed ovnfs is authoritative: its
-/// failure must not silently degrade to another isolation mechanism. ovnfs
-/// is a Linux filesystem: Windows always isolates with a worktree.
-fn backends() -> &'static [&'static dyn CheckoutBackend] {
+/// The backends to try, in order. An installed ovnfs (Linux only) is authoritative: its failure must not
+/// silently degrade to another isolation mechanism.
+fn backends() -> &'static [&'static Backend] {
     #[cfg(feature = "ovnfs")]
     if cfg!(unix) && loa_util::exec::which("ovnfs").is_some() {
-        return &[&Ovnfs];
+        return &[&OVNFS];
     }
-    &[&GitWorktree, &GitClone]
+    &[&WORKTREE, &CLONE]
 }
 
 /// The isolation [`IsolatedCheckout::create`] uses on this machine.
 pub fn backend_name() -> &'static str {
-    backends()[0].name()
+    backends()[0].name
 }
 
-/// An isolated checkout, removed when dropped. [`IsolatedCheckout::patch`]
-/// includes unstaged, staged and new files relative to its opening snapshot.
-pub struct IsolatedCheckout {
+/// An isolated checkout, removed when dropped.
+pub(crate) struct IsolatedCheckout {
     repo: PathBuf,
     name: String,
     root: PathBuf,
     path: PathBuf,
     baseline: String,
-    backend: &'static dyn CheckoutBackend,
+    backend: &'static Backend,
 }
 
 impl IsolatedCheckout {
-    pub fn create(workspace: &Path) -> Result<Self> {
-        let source = canonical(workspace)?;
+    pub(crate) fn create(workspace: &Path) -> Result<Self> {
+        let source = loa_util::fs::canonicalize(workspace)?;
         let repo = toplevel(&source)?;
         let relative = source.strip_prefix(&repo).map_err(|e| error(e.to_string()))?.to_path_buf();
         let name = format!("loa-sandbox-{}-{:x}-{}", std::process::id(), loa_util::time::now_ms(), NEXT.fetch_add(1, Ordering::Relaxed));
         let mut failure = error("no checkout backend");
         for &backend in backends() {
-            match backend.create(&repo, &name) {
+            match (backend.create)(&repo, &name) {
                 Ok(root) => {
                     let mut checkout = Self { path: root.join(&relative), root, repo, name, baseline: String::new(), backend };
                     overlay(&checkout.repo, &checkout.root)?;
@@ -162,7 +135,7 @@ impl IsolatedCheckout {
         Err(failure)
     }
 
-    pub fn path(&self) -> &Path { &self.path }
+    pub(crate) fn path(&self) -> &Path { &self.path }
 
     /// Stages everything in the checkout, then runs `git args` there.
     fn stage(&self, args: &[&str]) -> Result<Vec<u8>> {
@@ -170,24 +143,22 @@ impl IsolatedCheckout {
         output(git(&self.root).args(args))
     }
 
-    /// A binary capable unified Git patch of the changes since the checkout was made.
-    pub fn patch(&self) -> Result<Vec<u8>> {
+    /// A binary capable Git patch of the unstaged, staged and new files since the checkout was made.
+    pub(crate) fn patch(&self) -> Result<Vec<u8>> {
         self.stage(&["diff", "--cached", "--binary", "--no-ext-diff", &self.baseline, "--"])
-    }
-
-    fn remove(&self) -> Result<()> {
-        if self.root.exists() { self.backend.remove(&self.repo, &self.name, &self.root) } else { Ok(()) }
     }
 }
 
 impl Drop for IsolatedCheckout {
-    fn drop(&mut self) { let _ = self.remove(); }
+    fn drop(&mut self) {
+        if self.root.exists() {
+            let _ = (self.backend.remove)(&self.repo, &self.name, &self.root);
+        }
+    }
 }
 
-/// Replaces `dst` with a copy of `src` (a file, symlink or directory tree).
-/// `boundary` is the canonical source workspace: on Windows, where symlinks
-/// can't be recreated, a link is copied as the file it points to when that
-/// file is inside the workspace and refused otherwise.
+/// Replaces `dst` with a copy of `src`. On Windows, where symlinks can't be recreated, a link to a file inside
+/// `boundary` (the canonical workspace) is copied as that file; any other link is refused.
 fn copy_entry(src: &Path, dst: &Path, boundary: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(src)?;
     remove_entry(dst)?;
@@ -202,10 +173,8 @@ fn copy_entry(src: &Path, dst: &Path, boundary: &Path) -> Result<()> {
         }
         #[cfg(not(unix))]
         {
-            // Only a link to a file inside the workspace is copied, as that
-            // file. A directory link (symlink or junction) could lead back
-            // into the tree, so it is never followed.
-            let resolved = canonical(src).map_err(|e| error(format!("link {} can't be resolved: {e}", src.display())))?;
+            // A directory link could lead back into the tree, so it is never followed.
+            let resolved = loa_util::fs::canonicalize(src).map_err(|e| error(format!("link {} can't be resolved: {e}", src.display())))?;
             if !resolved.starts_with(boundary) {
                 return Err(error(format!("link {} points outside the workspace; refusing to copy it", src.display())));
             }
@@ -237,17 +206,13 @@ pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Overlays the tracked and untracked source files onto the clean checkout;
-/// files Git lists but the source deleted are removed from it.
+/// Overlays the tracked and untracked source files onto the clean checkout; files the source deleted are removed.
 fn overlay(source: &Path, checkout: &Path) -> Result<()> {
-    let boundary = canonical(source)?;
+    let boundary = loa_util::fs::canonicalize(source)?;
     let files = output(git(source).args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]))?;
     for path in files.split(|b| *b == 0).filter(|path| !path.is_empty()) {
         #[cfg(unix)]
-        let path = {
-            use std::os::unix::ffi::OsStrExt;
-            Path::new(std::ffi::OsStr::from_bytes(path))
-        };
+        let path = Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path));
         #[cfg(not(unix))]
         let path = Path::new(std::str::from_utf8(path).map_err(|e| error(e.to_string()))?);
         let (from, to) = (source.join(path), checkout.join(path));
@@ -256,19 +221,16 @@ fn overlay(source: &Path, checkout: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Applies a patch from [`IsolatedCheckout::patch`] to the repository that
-/// holds `workspace`. Checks the whole patch first, so a patch that doesn't
-/// apply cleanly changes nothing.
+/// Applies an isolated run's patch to the repository holding `workspace`; a patch that doesn't apply cleanly changes nothing.
 pub fn apply_patch(workspace: &Path, patch: &[u8]) -> Result<()> {
     let root = toplevel(workspace)?;
     for check in [true, false] {
-        let mut cmd = git(&root);
-        cmd.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut child = git(&root).arg("apply").args(check.then_some("--check")).args(["--binary", "-"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
         let out = child.wait_with_output()?;
         if !out.status.success() {
-            return Err(error(format!("git apply: {}", String::from_utf8_lossy(&out.stderr).trim())));
+            return fail(Errc::Conflict, format!("git apply: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
     }
     Ok(())

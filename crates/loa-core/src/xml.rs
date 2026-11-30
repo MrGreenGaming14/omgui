@@ -1,8 +1,5 @@
-//! Deterministic XML export of a session DOM for debugging (export only).
-//! Elements carry `nid` then attributes sorted by name; non-string values add a
-//! `.int`/`.float`/`.bool`/`.bytes`/`.list` suffix (bytes as base64, lists as
-//! `[1, 'str', bytes(..)]`); odd name characters become `_x<hex>_`; text is
-//! escaped verbatim before any children, which indent by two spaces.
+//! Deterministic XML export of a session DOM for debugging: `nid`, then attributes by name with a
+//! `.int`/`.float`/`.bool`/`.bytes`/`.list` suffix on non-strings; odd name characters become `_x<hex>_`.
 
 use crate::{Dom, ElementKind, NodeId, SCHEMA_VERSION, Value};
 use base64::Engine as _;
@@ -22,8 +19,7 @@ enum Step {
     Close(ElementKind, usize),
 }
 
-/// Writes the XML export of `dom` to `out`.
-pub fn write(dom: &Dom, out: &mut impl Write) -> fmt::Result {
+fn write(dom: &Dom, out: &mut impl Write) -> fmt::Result {
     out.write_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
     writeln!(out, "<!-- loa session dom: schema {SCHEMA_VERSION}, seq {}, next nid {} -->", dom.seq(), dom.next_id())?;
     let mut scratch = String::new();

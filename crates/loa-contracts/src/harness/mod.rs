@@ -1,61 +1,27 @@
-//! The harness port: adapters start sessions that write the harness's activity into the DOM.
+//! Harnesses: adapters start sessions that write the harness's activity into the DOM.
 
 mod account;
+mod availability;
 mod capabilities;
-mod host_tools;
 
-pub use crate::availability::{Availability, AvailabilityStatus};
-pub use crate::tools::OutputBlock;
 pub use account::{
-    CommandSpec, HarnessAccount, HarnessFactory, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate,
-    ModelSettings, SignInMethod, SignInState, UrlOpener,
+    CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
+    SignInMethod, SignInState, UrlOpener,
 };
+pub use availability::{Availability, AvailabilityStatus};
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
-pub use host_tools::{DuplicateHostTool, HostToolRouter};
 
+use crate::tools::ToolSpec;
 use async_trait::async_trait;
 use loa_core::{Dom, NodeId, PatchSink, SessionMode};
+use loa_util::error::{Errc, Error, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Semver of this interface: major on breaking changes, minor on additions.
-pub const INTERFACE_VERSION: &str = "0.5.0";
-
-#[derive(Debug, thiserror::Error)]
-pub enum AdapterError {
-    #[error("{harness} doesn't support {what}")]
-    Unsupported { harness: &'static str, what: &'static str },
-    #[error("a turn is already running")]
-    Busy,
-    #[error("the harness executable `{0}` wasn't found")]
-    NotInstalled(String),
-    #[error("{harness} version mismatch: {detail}")]
-    Version { harness: &'static str, detail: String },
-    #[error("the session is closed")]
-    Closed,
-    #[error("unknown decision {0}")]
-    UnknownDecision(NodeId),
-    #[error("harness protocol error: {0}")]
-    Protocol(String),
-    /// The target (a subagent) exists but no longer takes messages; the text says why.
-    #[error("{0}")]
-    NotAddressable(String),
-    /// The target turned this one request down but still takes others; the text says why.
-    #[error("{0}")]
-    Rejected(String),
-    #[error("malformed native session: {0}")]
-    Format(String),
-    #[error(transparent)]
-    Commit(#[from] loa_core::CommitError),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-}
-
-pub type Result<T, E = AdapterError> = std::result::Result<T, E>;
-
-fn unsupported(harness: &'static str, what: &'static str) -> AdapterError {
-    AdapterError::Unsupported { harness, what }
+/// `Errc::Unsupported`: `harness` doesn't support `what`.
+pub fn unsupported(harness: &str, what: &str) -> Error {
+    Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
 }
 
 /// How an MCP server is reached.
@@ -70,25 +36,6 @@ pub enum McpTransport {
 pub struct McpServerSpec {
     pub name: String,
     pub transport: McpTransport,
-}
-
-/// A tool the app serves to the harness; `input_schema` is JSON Schema text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostToolSpec {
-    pub name: String,
-    pub description: String,
-    pub input_schema: String,
-}
-
-/// Runs host tool calls coming from the harness; `Err` reaches the model as a tool error.
-#[async_trait]
-pub trait HostTools: Send + Sync {
-    async fn call(&self, session_id: &str, tool: &str, args: &str) -> Result<String, String>;
-
-    /// Like `call`, keeping images as image blocks.
-    async fn call_content(&self, session_id: &str, tool: &str, args: &str) -> Result<Vec<OutputBlock>, String> {
-        self.call(session_id, tool, args).await.map(|text| vec![OutputBlock::Text(text)])
-    }
 }
 
 /// Everything needed to start or attach a session.
@@ -108,20 +55,16 @@ pub struct SessionConfig {
     pub approval_mode: Option<String>,
     /// Project context, delivered as `Capabilities::context_delivery` declares.
     pub context: Option<String>,
-    /// Additional system instructions, independent of project context. Only the omp adapter
-    /// delivers them (`--append-system-prompt`); omp2 refuses them like `context`, the other
-    /// adapters ignore them.
+    /// Extra system instructions; omp delivers them, omp2 refuses them, others ignore them.
     pub instructions: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
-    pub host_tools: Vec<HostToolSpec>,
-    /// Required when `host_tools` isn't empty.
-    pub host_tool_handler: Option<Arc<dyn HostTools>>,
+    /// Tools the app serves to the harness.
+    pub host_tools: Vec<ToolSpec>,
     pub disabled_tools: Vec<String>,
     pub env: BTreeMap<String, String>,
     /// Executable to run instead of the one on `PATH` (the updater tests staged versions).
     pub executable: Option<PathBuf>,
-    /// The app names the session itself (forks, rewinds, compactions), so a harness that
-    /// generates titles leaves it alone.
+    /// The app names the session itself, so a harness that generates titles leaves it alone.
     pub named: bool,
 }
 
@@ -230,7 +173,7 @@ pub struct SubagentTranscript {
 /// One running session; `&self` methods so the UI can interrupt or answer mid turn.
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
-    /// Starts a turn once the harness accepts it; `Busy` if it can't queue.
+    /// Starts a turn once the harness accepts it; `Errc::Busy` if it can't queue.
     async fn send(&self, prompt: Prompt) -> Result<()>;
 
     /// Stops the running turn; no-op when idle.
@@ -252,16 +195,12 @@ pub trait HarnessSession: Send + Sync {
     /// Compacts the context, recording a `<compaction>`.
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
 
-    /// The conversation of subagent `id` (the `<job id>` of a `kind="subagent"` job) as its own
-    /// `<session>` DOM, and whether it still accepts [`Self::message_subagent`].
+    /// Subagent `id`'s (`<job id>`) conversation as its own `<session>` DOM, and whether it is addressable.
     async fn subagent_transcript(&self, _id: &str) -> Result<SubagentTranscript> {
         Err(unsupported(self.harness(), "reading subagent conversations"))
     }
 
-    /// Sends `text` to running subagent `id` as its user: it steers a running turn or starts the
-    /// next one, and is recorded in the subagent's own conversation, not this session's.
-    /// `NotAddressable` once the subagent no longer accepts messages; `Rejected` when it turned
-    /// down this message but stays reachable.
+    /// Sends `text` to subagent `id` as its user; `Errc::Closed` once it takes no messages, `Errc::Rejected` for this one only.
     async fn message_subagent(&self, _id: &str, _text: String) -> Result<()> {
         Err(unsupported(self.harness(), "messaging subagents"))
     }
@@ -276,6 +215,3 @@ pub trait HarnessSession: Send + Sync {
     /// Stops the harness process; the session can be resumed later.
     async fn shutdown(&self) -> Result<()>;
 }
-
-/// The adapters built into the app, by harness id.
-pub type Registry = loa_util::registry::Registry<dyn Adapter>;

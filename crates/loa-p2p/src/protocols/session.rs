@@ -1,19 +1,19 @@
-//! `omp/session/1`: peers list, view, drive and prompt the sessions their
-//! grants reach; this node stays their single writer.
+//! `omp/session/1`: peers list, view, drive and prompt the sessions their grants reach; this node
+//! stays their single writer.
 
-use super::projection::{Access, Mirror, Projection, Update};
-use crate::auth::{GrantGate, Refuse, target};
+use crate::auth::{GrantAccess, Refuse, target};
 use crate::node::{Node, NodeEvent};
-use crate::sessions::LocalSessions;
+use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
-use crate::wire::{self, Ack, Envelope, Answer, Body, Drive, DriveResult, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
-use crate::{NodeError, NodeId, Result};
-use loa_bus::{Event, NodeKey, Persist, PersistError, Policy, RequestError, SessionId, SessionWriter, WriterConfig};
+use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
+use crate::{NodeId, protocol, refused};
+use loa_bus::{Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
 use loa_core::{DecisionStatus, Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
 use loa_trust::{Action, PublicKey, SessionFacts};
 use loa_util::LockExt;
+use loa_util::error::{Errc, Result};
 use loa_util::time::now_ms;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -35,19 +35,13 @@ pub struct RemoteSession {
     pub last_seq: u64,
 }
 
-/// This node's sessions peers may reach, and the peers' sessions last listed.
-pub struct SessionShare {
-    pub local: Arc<dyn LocalSessions>,
-    pub remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
-}
-
 fn key(peer: NodeId) -> NodeKey { PublicKey::from(peer).into() }
 
 async fn send(tx: &mut SendHalf, body: Body) -> Result<()> { wire::send(tx, &Frame::from(body)).await }
 
-fn refused(error: impl ToString) -> Body { Body::Ack(Ack { error: error.to_string() }) }
+fn refusal(error: impl ToString) -> Body { Body::Ack(Ack { error: error.to_string() }) }
 
-fn ack(result: Result<()>) -> Body { refused(result.err().map(|e| e.to_string()).unwrap_or_default()) }
+fn ack(result: Result<()>) -> Body { refusal(result.err().map(|e| e.to_string()).unwrap_or_default()) }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> Result<()> {
     let peer = conn.remote();
@@ -57,13 +51,13 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
         Some(Body::ListSessions(_)) => send(&mut stream.send, Body::SessionList(SessionList { sessions: visible(&node, peer) })).await,
         Some(Body::Prompt(prompt)) => send(&mut stream.send, ack(prompted(&node, peer, prompt))).await,
         Some(Body::Subscribe(subscribe)) => subscription(&node, peer, subscribe, stream).await,
-        _ => send(&mut stream.send, refused("not a request")).await,
+        _ => send(&mut stream.send, refusal("not a request")).await,
     }
 }
 
 fn visible(node: &Node, peer: NodeId) -> Vec<SessionEntry> {
     let (access, peer) = (&node.0.grants.access, key(peer));
-    let sessions = node.0.share.local.sessions().into_iter().filter_map(|session| {
+    let sessions = node.0.sessions.list().into_iter().filter_map(|session| {
         let actions = access.session_actions(&peer, &session.facts);
         let partial = actions.is_empty() && session.turns.iter().any(|t| access.turn_visible(&peer, &session.facts, t.id));
         (!actions.is_empty() || partial).then(|| SessionEntry {
@@ -80,12 +74,12 @@ fn visible(node: &Node, peer: NodeId) -> Vec<SessionEntry> {
 }
 
 fn prompted(node: &Node, peer: NodeId, prompt: Prompt) -> Result<()> {
-    let writer = node.0.share.local.writer(&prompt.session).ok_or_else(|| NodeError::Refused("no such session".into()))?;
+    let writer = node.0.sessions.writer(&prompt.session).ok_or_else(|| refused("no such session"))?;
     if !writer.with_dom(|dom| node.0.grants.access.allows_in(&key(peer), dom, Action::Drive, None)) {
-        return Err(NodeError::Refused("the grant does not allow driving this session".into()));
+        return Err(refused("the grant does not allow driving this session"));
     }
     if prompt.text.trim().is_empty() {
-        return Err(NodeError::Refused("empty prompt".into()));
+        return Err(refused("empty prompt"));
     }
     node.emit(NodeEvent::PromptRequested { peer, session: prompt.session, text: prompt.text });
     Ok(())
@@ -93,7 +87,7 @@ fn prompted(node: &Node, peer: NodeId, prompt: Prompt) -> Result<()> {
 
 /// Checks a peer's answer to a waiting decision and hands it to the app.
 fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, writer: &SessionWriter, answer: Answer) -> Result<()> {
-    let refuse = |text: &str| Err(NodeError::Refused(text.into()));
+    let refuse = |text: &str| Err(refused(text));
     if answer.session != session {
         return refuse("an answer on this stream must name its session");
     }
@@ -112,20 +106,20 @@ fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, w
     }
 }
 
-/// Streams the requester's projection of a session and applies its requests
-/// in order, until either side ends or its grants do.
+/// Streams the requester's projection of a session and applies its requests in order, until either side ends or its grants do.
 async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: Stream) -> Result<()> {
     let Stream { send: mut tx, recv: mut rx } = stream;
     let access = Arc::clone(&node.0.grants.access);
-    let (writer, key) = (node.0.share.local.writer(&subscribe.session), key(peer));
-    let readable = |dom: &Dom| access.allows_in(&key, dom, Action::View, None) || dom.iter().any(|n| n.kind == ElementKind::Turn && access.allows_in(&key, dom, Action::View, Some(n.id)));
-    let Some(writer) = writer.filter(|w| w.is_writer()) else { return send(&mut tx, refused("no such session")).await };
+    let (writer, key) = (node.0.sessions.writer(&subscribe.session), key(peer));
+    let allows = |dom: &Dom, action, node| access.allows_in(&key, dom, action, node);
+    let readable = |dom: &Dom| allows(dom, Action::View, None) || dom.iter().any(|n| n.kind == ElementKind::Turn && allows(dom, Action::View, Some(n.id)));
+    let Some(writer) = writer else { return send(&mut tx, refusal("no such session")).await };
     if !writer.with_dom(readable) {
-        return send(&mut tx, refused(format!("no view grant on {}", subscribe.session))).await;
+        return send(&mut tx, refusal(format!("no view grant on {}", subscribe.session))).await;
     }
     let (dom, mut events) = writer.subscribe(Policy::every_patch(SUBSCRIBER_QUEUE));
     let actions = SessionFacts::from_dom(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
-    let (mut projection, seed) = Projection::seeded(key, &dom, &*access)?;
+    let (mut projection, seed) = Projection::seeded(&dom, &allows)?;
     send(&mut tx, Body::Seed(Seed::new(dom.seq(), &seed, &actions))).await?;
     drop(dom);
     // Frames are read on their own task: reading is not cancel safe.
@@ -141,8 +135,8 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
         let answer = tokio::select! {
             event = events.recv() => match event {
                 Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
-                    let update = projection.accept(&patch, &*access)?;
-                    Body::Update(WireUpdate { source_seq: update.source_seq, patch: update.patch.as_ref().map(Into::into) })
+                    let visible = projection.accept(&patch, &allows)?;
+                    Body::Update(WireUpdate { source_seq: patch.seq, patch: visible.as_ref().map(Into::into) })
                 }
                 Some(Event::Patch(_)) => break Some("the grant ended"),
                 Some(Event::Lagged { .. }) => break Some("fell behind; open the session again"),
@@ -150,11 +144,11 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
                 None => break Some("the session closed"),
             },
             request = requests.recv() => match request {
-                Some(Body::Drive(drive)) => Body::DriveResult(driven(&writer, &projection, &*access, key, drive)),
-                Some(Body::Prompt(prompt)) if prompt.session != subscribe.session => refused("a prompt on this stream must name its session"),
+                Some(Body::Drive(drive)) => Body::DriveResult(driven(&writer, &projection, &access, key, drive)),
+                Some(Body::Prompt(prompt)) if prompt.session != subscribe.session => refusal("a prompt on this stream must name its session"),
                 Some(Body::Prompt(prompt)) => ack(prompted(node, peer, prompt)),
                 Some(Body::Answer(answer)) => ack(answered(node, peer, &subscribe.session, &projection, &writer, answer)),
-                Some(_) => refused("not a request on a subscription"),
+                Some(_) => refusal("not a request on a subscription"),
                 None => break None,
             },
         };
@@ -162,50 +156,37 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     };
     reader.abort();
     if let Some(reason) = ended {
-        let _ = send(&mut tx, refused(reason)).await;
+        let _ = send(&mut tx, refusal(reason)).await;
     }
     let _ = tokio::io::AsyncWriteExt::shutdown(&mut tx).await;
     Ok(())
 }
 
-fn driven(writer: &SessionWriter, projection: &Projection, access: &dyn Access, peer: NodeKey, drive: Drive) -> DriveResult {
+fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess, peer: NodeKey, drive: Drive) -> DriveResult {
     let failed = |error: String| DriveResult { patch: None, conflict_current: None, error };
     let draft = match serde_json::from_slice::<Draft>(&drive.draft) {
         Ok(draft) => draft,
         Err(error) => return failed(error.to_string()),
     };
     let Some(draft) = projection.source_draft(draft) else { return failed("the change names a node outside the grant".into()) };
-    if !writer.with_dom(|dom| access.allows(peer, dom, Action::Drive, Some(target(&draft)))) {
+    if !writer.with_dom(|dom| access.allows_in(&peer, dom, Action::Drive, Some(target(&draft)))) {
         return failed(format!("no drive grant on {}", writer.session()));
     }
     match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },
-        Err(RequestError::Conflict { actual, .. }) => DriveResult { patch: None, conflict_current: Some(actual), error: "the session moved on".into() },
+        Err(error) if error.code == Errc::Conflict => DriveResult { patch: None, conflict_current: Some(writer.seq()), error: "the session moved on".into() },
         Err(error) => failed(error.to_string()),
     }
 }
 
 /// The requester side: a stream with `request` sent and grants presented.
-async fn request(node: &Node, peer: NodeId, request: Body) -> Result<(Connection, Stream)> {
-    let conn = node.dial(peer, wire::SESSION).await?;
-    let mut stream = conn.open_stream().await?;
-    send(&mut stream.send, request).await?;
-    node.0.grants.present(peer, &mut stream).await?;
-    Ok((conn, stream))
-}
-
-/// One request and its answer on a fresh stream.
-async fn once(node: &Node, peer: NodeId, body: Body) -> Result<Option<Body>> {
-    let (conn, mut stream) = request(node, peer, body).await?;
-    let answer = wire::expect::<Frame>(&mut stream.recv).await;
-    conn.close(0, b"done");
-    Ok(answer?.body)
-}
+async fn request(node: &Node, peer: NodeId, request: Body) -> Result<(Connection, Stream)> { super::open(node, peer, wire::SESSION, &Frame::from(request)).await }
 
 pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>> {
-    let Some(Body::SessionList(list)) = once(node, peer, Body::ListSessions(ListSessions {})).await? else {
-        return Err(NodeError::Protocol("expected the session list".into()));
-    };
+    let (conn, mut stream) = request(node, peer, Body::ListSessions(ListSessions {})).await?;
+    let answer = wire::expect::<Frame>(&mut stream.recv).await;
+    conn.close(0, b"done");
+    let Some(Body::SessionList(list)) = answer?.body else { return Err(protocol("expected the session list")) };
     Ok(list.sessions.into_iter().map(|entry| RemoteSession {
         peer,
         actions: wire::actions(&entry.actions),
@@ -218,15 +199,11 @@ pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>
     }).collect())
 }
 
-pub(crate) async fn prompt(node: &Node, peer: NodeId, session: &str, text: &str) -> Result<()> {
-    once(node, peer, Body::Prompt(Prompt { session: session.to_owned(), text: text.to_owned() })).await.map(drop)
-}
-
 /// Keeps the mirror's own patches, so a fork can copy them.
 struct Recorder(Arc<Mutex<Vec<Patch>>>);
 
 impl Persist for Recorder {
-    fn append(&mut self, patch: &Patch) -> Result<(), PersistError> {
+    fn append(&mut self, patch: &Patch) -> Result<()> {
         self.0.locked().push(patch.clone());
         Ok(())
     }
@@ -243,8 +220,7 @@ pub enum DriveOutcome {
 
 type Pending = Arc<Mutex<VecDeque<oneshot::Sender<Result<Body>>>>>;
 
-/// A live, read-only mirror of a peer's session. Changes go to the owner as
-/// drive requests; this node never writes the session itself.
+/// A live, read-only mirror of a peer's session. Changes go to the owner as drive requests; this node never writes the session itself.
 pub struct RemoteView {
     peer: NodeId,
     session: String,
@@ -275,7 +251,7 @@ impl std::fmt::Debug for RemoteView {
 pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<RemoteView> {
     let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0 })).await?;
     let Stream { send: tx, recv: mut rx } = stream;
-    let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut rx).await?.body else { return Err(NodeError::Protocol("expected the session seed".into())) };
+    let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut rx).await?.body else { return Err(protocol("expected the session seed")) };
     let patches = Arc::new(Mutex::new(Vec::new()));
     let writer = Arc::new(SessionWriter::new(WriterConfig {
         session: SessionId::from(session),
@@ -285,14 +261,17 @@ pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<Rem
         persist: Box::new(Recorder(Arc::clone(&patches))),
         authorize: Arc::new(Refuse),
     }));
-    let mirror = Mirror::seeded(Arc::clone(&writer), seed.source_seq, wire::patches(seed.patches)?)?;
+    for patch in wire::patches(seed.patches)? {
+        writer.replicate(patch)?;
+    }
     let (source_seq, pending, ended) = (Arc::new(AtomicU64::new(seed.source_seq)), Pending::default(), Arc::new(Mutex::new(None)));
-    let pump = tokio::spawn(pump(rx, mirror, Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
+    let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
     let actions = wire::actions(&seed.actions);
     Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
 }
 
-async fn pump(mut rx: RecvHalf, mut mirror: Mirror, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
+/// Applies the owner's patches in order, gaps refused, and hands answers to their callers.
+async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
     let reason = loop {
         let body = match wire::recv::<Frame>(&mut rx).await {
             Ok(Some(Frame { body: Some(body) })) => body,
@@ -300,11 +279,15 @@ async fn pump(mut rx: RecvHalf, mut mirror: Mirror, source: Arc<AtomicU64>, pend
             Err(error) => break error.to_string(),
         };
         if let Body::Update(update) = body {
-            let applied = wire::patches(update.patch.into_iter().collect()).and_then(|patch| mirror.receive(Update { source_seq: update.source_seq, patch: patch.into_iter().next() }));
+            let last = source.load(Ordering::Acquire);
+            if update.source_seq != last + 1 {
+                break format!("patch {} is not next after {last}", update.source_seq);
+            }
+            let applied = wire::patches(update.patch.into_iter().collect()).and_then(|patches| patches.into_iter().try_for_each(|patch| writer.replicate(patch)));
             if let Err(error) = applied {
                 break error.to_string();
             }
-            source.store(mirror.source_seq(), Ordering::Release);
+            source.store(update.source_seq, Ordering::Release);
             continue;
         }
         let answer = Frame::from(body).into_ack().map(|frame| frame.body.expect("an ack has a body"));
@@ -316,7 +299,7 @@ async fn pump(mut rx: RecvHalf, mut mirror: Mirror, source: Arc<AtomicU64>, pend
     };
     *ended.locked() = Some(reason);
     pending.locked().clear();
-    mirror.writer().close();
+    writer.close();
 }
 
 impl RemoteView {
@@ -339,12 +322,12 @@ impl RemoteView {
         {
             let mut send_half = self.send.lock().await;
             if let Some(reason) = self.ended() {
-                return Err(NodeError::Refused(reason));
+                return Err(refused(reason));
             }
             self.pending.locked().push_back(tx);
             send(&mut send_half, body).await?;
         }
-        rx.await.map_err(|_| NodeError::Refused(self.ended().unwrap_or_else(|| "the view closed".into())))?
+        rx.await.map_err(|_| refused(self.ended().unwrap_or_else(|| "the view closed".into())))?
     }
 
     /// Asks the owner to apply `draft`, written against this view, on the owner state it has seen.
@@ -352,12 +335,12 @@ impl RemoteView {
 
     /// [`RemoteView::drive`] on an explicit owner sequence.
     pub async fn drive_at(&self, base_seq: u64, draft: Draft) -> Result<DriveOutcome> {
-        let draft = serde_json::to_vec(&draft).map_err(|e| NodeError::Protocol(e.to_string()))?;
+        let draft = serde_json::to_vec(&draft)?;
         match self.call(Body::Drive(Drive { session: self.session.clone(), base_seq, draft, ts: now_ms() })).await? {
             Body::DriveResult(DriveResult { conflict_current: Some(current), .. }) => Ok(DriveOutcome::Conflict { current }),
             Body::DriveResult(DriveResult { patch: Some(patch), .. }) => Ok(DriveOutcome::Applied { source_seq: patch.seq }),
-            Body::DriveResult(result) => Err(NodeError::Refused(result.error)),
-            _ => Err(NodeError::Protocol("expected a drive result".into())),
+            Body::DriveResult(result) => Err(refused(result.error)),
+            _ => Err(protocol("expected a drive result")),
         }
     }
 

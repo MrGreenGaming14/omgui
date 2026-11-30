@@ -45,6 +45,7 @@ impl FileNote {
         Self { path: path.to_owned(), note: note.to_owned() }
     }
 
+    /// The `"path: note"` form, or just the path without a note.
     pub fn encode(&self) -> String {
         if self.note.is_empty() { self.path.clone() } else { format!("{}: {}", self.path, self.note) }
     }
@@ -63,11 +64,7 @@ pub struct DigestContent {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum DigestState {
-    Missing,
-    Fresh,
-    Stale,
-}
+pub enum DigestState { Missing, Fresh, Stale }
 
 /// One session on the project screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,13 +81,9 @@ pub struct SessionRow {
     pub digest_model: Option<String>,
 }
 
-/// A project's ideas notes as read: their text, empty when there are none, and the file as seen then, so saving
-/// them refuses to replace an edit made outside since.
+/// A project's ideas notes (empty when there are none) and the file as read, so a save refuses to replace an outside edit.
 #[derive(Clone, Debug)]
-pub struct Ideas {
-    pub text: String,
-    pub file: Snapshot,
-}
+pub struct Ideas { pub text: String, pub file: Snapshot }
 
 /// Everything the project screen shows; sessions newest activity first.
 #[derive(Clone, Debug)]

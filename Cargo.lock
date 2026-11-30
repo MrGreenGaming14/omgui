@@ -4632,6 +4632,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 name = "loa-app"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "arboard",
  "async-trait",
  "bytes",
@@ -4640,6 +4641,7 @@ dependencies = [
  "iced_futures",
  "iced_runtime",
  "iced_test",
+ "ignore",
  "image",
  "loa-bus",
  "loa-contracts",
@@ -4650,29 +4652,22 @@ dependencies = [
  "loa-p2p",
  "loa-projects",
  "loa-remote",
- "loa-runtime",
  "loa-sandbox",
  "loa-session",
  "loa-settings",
  "loa-surfaces",
  "loa-trust",
- "loa-ui-kit",
- "loa-ui-panel",
- "loa-ui-session",
- "loa-ui-settings",
- "loa-ui-shell",
- "loa-ui-surface",
- "loa-ui-terminal",
  "loa-updater",
  "loa-util",
- "loa-view",
  "notify-rust",
- "rust_xlsxwriter",
+ "portable-pty",
  "semver",
  "serde_json",
+ "similar",
  "tempfile",
  "tokio",
  "toml",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4680,12 +4675,10 @@ name = "loa-bus"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "loa-bus",
  "loa-core",
  "loa-util",
  "prost 0.14.6",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4695,13 +4688,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "futures",
  "loa-core",
  "loa-util",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4712,7 +4705,6 @@ dependencies = [
  "base64 0.22.1",
  "loa-util",
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4746,7 +4738,6 @@ dependencies = [
 name = "loa-mcp"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -4764,12 +4755,10 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rustls",
- "schemars",
  "serde",
  "serde_json",
  "shlex",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "toml",
@@ -4784,7 +4773,6 @@ dependencies = [
 name = "loa-models"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "loa-contracts",
  "loa-settings",
  "loa-util",
@@ -4797,7 +4785,6 @@ dependencies = [
 name = "loa-p2p"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "ed25519-dalek 2.2.0",
  "futures",
  "iroh",
@@ -4814,7 +4801,6 @@ dependencies = [
  "rustls",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -4826,7 +4812,6 @@ dependencies = [
 name = "loa-projects"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "loa-bus",
  "loa-contracts",
  "loa-core",
@@ -4836,7 +4821,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -4845,11 +4829,9 @@ dependencies = [
 name = "loa-remote"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
  "base64 0.22.1",
  "bytes",
- "futures",
  "hmac 0.12.1",
  "http",
  "loa-contracts",
@@ -4867,27 +4849,10 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "loa-runtime"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures",
- "loa-bus",
- "loa-contracts",
- "loa-core",
- "loa-harness",
- "loa-session",
- "loa-util",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -4904,7 +4869,6 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
 ]
@@ -4924,13 +4888,13 @@ name = "loa-session"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "loa-bus",
  "loa-contracts",
  "loa-core",
  "loa-settings",
  "loa-util",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4948,7 +4912,6 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml",
  "yaml-rust2",
@@ -4976,7 +4939,6 @@ dependencies = [
  "loa-contracts",
  "loa-core",
  "loa-mcp",
- "loa-surfaces",
  "loa-util",
  "prost 0.14.6",
  "quick-xml 0.42.0",
@@ -4987,7 +4949,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "x11rb",
@@ -5006,131 +4967,28 @@ dependencies = [
  "iroh-base",
  "keyring",
  "loa-bus",
- "loa-contracts",
  "loa-core",
  "loa-util",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "loa-ui-kit"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_runtime",
- "iced_test",
- "loa-util",
- "loa-view",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "loa-ui-panel"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_test",
- "ignore",
- "loa-core",
- "loa-ui-kit",
- "loa-view",
- "shell-words",
- "similar",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "loa-ui-session"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_test",
- "loa-core",
- "loa-ui-kit",
- "loa-ui-panel",
- "loa-util",
- "loa-view",
- "serde_json",
- "tempfile",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "loa-ui-settings"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_test",
- "loa-ui-kit",
- "loa-util",
- "loa-view",
-]
-
-[[package]]
-name = "loa-ui-shell"
-version = "0.1.0"
-dependencies = [
- "iced",
- "iced_test",
- "loa-ui-kit",
- "loa-view",
-]
-
-[[package]]
-name = "loa-ui-surface"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "iced",
- "iced_runtime",
- "iced_test",
- "image",
- "loa-ui-kit",
- "loa-util",
- "loa-view",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "loa-ui-terminal"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "async-trait",
- "bytes",
- "futures",
- "iced",
- "iced_runtime",
- "iced_test",
- "loa-ui-kit",
- "loa-util",
- "loa-view",
- "portable-pty",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
 name = "loa-updater"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
  "base64 0.22.1",
  "ed25519-dalek 3.0.0",
  "flate2",
  "futures",
  "hex",
+ "loa-contracts",
+ "loa-harness",
  "loa-settings",
  "loa-util",
  "reqwest",
@@ -5141,7 +4999,6 @@ dependencies = [
  "sha2 0.11.1",
  "tar",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "webpki-roots",
@@ -5159,21 +5016,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
-]
-
-[[package]]
-name = "loa-view"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "loa-contracts",
- "loa-core",
- "loa-util",
- "quote",
- "syn 2.0.119",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]

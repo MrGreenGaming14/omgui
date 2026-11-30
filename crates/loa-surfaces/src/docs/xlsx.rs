@@ -1,7 +1,7 @@
 //! XLSX workbooks: cell queries for the agent, and a grid renderer with one page per worksheet.
 
 use crate::docs::raster::{Canvas, Fonts, TextStyle};
-use crate::docs::{DataQuery, DocsError, Format, PageSize, Paged, RenderOpts, Result, Rgba, json, page_at};
+use crate::docs::{DataQuery, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at, request};
 use calamine::{CellType, Data, Dimensions as Area, Range, Reader, SheetType, Xlsx};
 use std::borrow::Cow;
 use std::io::Cursor;
@@ -133,7 +133,7 @@ pub struct CellBlock {
 
 impl XlsxDoc {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let invalid = |e: calamine::XlsxError| DocsError::invalid(Format::Xlsx, e);
+        let invalid = |e: calamine::XlsxError| invalid(Format::Xlsx, e);
         let mut book: Xlsx<Cursor<&[u8]>> = calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(invalid)?;
         let worksheets = book.sheets_metadata().iter().filter(|s| s.typ == SheetType::WorkSheet);
         let names: Vec<String> = worksheets.map(|s| s.name.clone()).collect();
@@ -166,7 +166,7 @@ impl XlsxDoc {
         area.end = (area.end.0.min(last_row).max(area.start.0), area.end.1.min(last_col).max(area.start.1));
         if area.len() > MAX_BLOCK_CELLS {
             let (name, len) = (area_name(area), area.len());
-            return Err(DocsError::Request(format!("range {name} has {len} cells, request at most {MAX_BLOCK_CELLS} at a time")));
+            return Err(request(format!("range {name} has {len} cells, request at most {MAX_BLOCK_CELLS} at a time")));
         }
         let rows = (area.start.0..=area.end.0)
             .map(|row| {
@@ -185,13 +185,13 @@ impl XlsxDoc {
     /// The sheet called `name` (exact match first, then ignoring case), or the first sheet when `None`.
     fn sheet(&self, name: Option<&str>) -> Result<&Sheet> {
         let Some(name) = name else {
-            return self.sheets.first().ok_or_else(|| DocsError::Request("the workbook has no sheets".into()));
+            return self.sheets.first().ok_or_else(|| request("the workbook has no sheets"));
         };
         let lower = name.to_lowercase();
         let exact = self.sheets.iter().find(|s| s.name == name);
         exact.or_else(|| self.sheets.iter().find(|s| s.name.to_lowercase() == lower)).ok_or_else(|| {
             let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
-            DocsError::Request(format!("no sheet named `{name}`, the sheets are: {}", names.join(", ")))
+            request(format!("no sheet named `{name}`, the sheets are: {}", names.join(", ")))
         })
     }
 }
@@ -304,7 +304,7 @@ fn parse_cell(text: &str) -> Result<Pos> {
     let row = digits.parse::<u32>().ok().filter(|_| digits.bytes().all(|b| b.is_ascii_digit()));
     match row {
         Some(row @ 1..=MAX_ROWS) if (1..=MAX_COLUMNS).contains(&col) => Ok((row - 1, col - 1)),
-        _ => Err(DocsError::Request(format!("`{text}` is not a cell in A1 notation such as B3"))),
+        _ => Err(request(format!("`{text}` is not a cell in A1 notation such as B3"))),
     }
 }
 
@@ -380,6 +380,7 @@ fn fit(text: &str, max: f32, width_of: impl Fn(&str) -> f32) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loa_util::error::Errc;
     use rust_xlsxwriter::{Format as CellFormat, Formula, Workbook};
 
     #[test]
@@ -421,7 +422,7 @@ mod tests {
         let wide = doc.cells(Some("Offset"), "A1:Z1000").unwrap();
         assert_eq!((wide.range.as_str(), &wide.rows[2][3].value), ("A1:E4", &Cell::String("origin".into())));
         for (sheet, range) in [(Some("Missing"), "A1"), (None, "B"), (None, "12"), (None, "A0"), (None, "XFE1")] {
-            assert!(matches!(doc.cells(sheet, range), Err(DocsError::Request(_))), "{sheet:?} {range}");
+            assert_eq!(doc.cells(sheet, range).err().map(|e| e.code), Some(Errc::InvalidArgument), "{sheet:?} {range}");
         }
         assert_eq!([0, 25, 26, 701, 702].map(column_name), ["A", "Z", "AA", "ZZ", "AAA"]);
 
@@ -432,7 +433,7 @@ mod tests {
         // Inside cell A1, empty, and D3, which holds `origin`.
         assert!(!dark(41, 21) && dark(233, 61));
         assert_ne!(image.pixel(ROW_HEADER_WIDTH as u32 + 3, 3), Some([255; 4]));
-        assert!(matches!(doc.render_page(2, 1.0, &Fonts::none()), Err(DocsError::PageRange { index: 2, count: 2 })));
-        assert!(matches!(XlsxDoc::parse(b"PK\x03\x04 not a workbook"), Err(DocsError::Invalid { .. })));
+        assert_eq!(doc.render_page(2, 1.0, &Fonts::none()).unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(XlsxDoc::parse(b"PK\x03\x04 not a workbook").err().map(|e| e.code), Some(Errc::Parse));
     }
 }

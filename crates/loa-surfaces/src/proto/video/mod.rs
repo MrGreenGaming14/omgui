@@ -1,27 +1,25 @@
-//! Live video: [`VideoSurface`] codes a surface's pictures as H.264/HEVC with a
-//! probed hardware encoder (software H.264 bridging), or passes them on.
+//! Live video: [`VideoSurface`] codes a surface's pictures as H.264/HEVC with a probed hardware encoder
+//! (software H.264 bridging), or passes them on.
 
 pub mod decode;
 pub mod encode;
 pub mod ffmpeg;
 
 use crate::pixels::RgbaImage;
-use crate::proto::{ProtoError, Result};
 use async_trait::async_trait;
 use bytes::Bytes;
 use decode::FrameDecoder;
 use encode::{Codec, EncoderInfo, LiveEncoder, ProbeResult, SoftwareH264, VideoEncoder, software_info};
 use ffmpeg::FfmpegConfig;
-use loa_contracts::surface::{
-    self as contract, Document, Encoding, Frame, Input, InputEvent, StreamInfo, Surface, SurfaceError, SurfaceInfo,
-};
+use loa_contracts::surface::{Document, Encoding, Frame, InputEvent, StreamInfo, Surface, SurfaceInfo};
 use loa_util::LockExt;
+use loa_util::error::{Context, Errc, Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
-pub(crate) fn video_error(message: impl Into<String>) -> ProtoError {
-    ProtoError::Video(message.into())
+pub(crate) fn video_error(message: impl Into<String>) -> Error {
+    Error::new(Errc::Io, message)
 }
 
 /// The encoders this machine has, each tried once for real.
@@ -32,21 +30,17 @@ pub struct LiveVideo {
 }
 
 impl LiveVideo {
-    /// Tries every known ffmpeg hardware encoder (blocking).
+    /// Tries every known ffmpeg hardware encoder (blocking); `None` offers software H.264 only.
     pub fn probe(ffmpeg: Option<FfmpegConfig>) -> Self {
         Self { probed: encode::probe(ffmpeg.as_ref()), ffmpeg }
-    }
-
-    pub fn with_probed(ffmpeg: Option<FfmpegConfig>, probed: Vec<ProbeResult>) -> Self {
-        Self { ffmpeg, probed }
     }
 
     pub fn encoders(&self) -> &[ProbeResult] {
         &self.probed
     }
 
-    /// The first `accepted` codec with working hardware, else software H.264
-    /// if accepted, else `None` (source frames pass on).
+    /// The first `accepted` codec with working hardware, else software H.264 if accepted, else `None` (source
+    /// frames pass on).
     pub fn choose(&self, accepted: &[Encoding]) -> Option<EncoderInfo> {
         let hardware = |codec| {
             let found = self.probed.iter().find(|p| p.works() && p.info.accel.is_hardware() && p.info.codec == codec);
@@ -93,14 +87,7 @@ struct Shared {
     enabled: AtomicBool,
     /// What the last viewer to negotiate decodes.
     accepted: Mutex<Vec<Encoding>>,
-    warming: Mutex<Option<Warming>>,
     stop: AtomicBool,
-}
-
-struct Warming {
-    info: EncoderInfo,
-    size: (u32, u32),
-    ready: mpsc::Receiver<Result<LiveEncoder>>,
 }
 
 impl Shared {
@@ -114,46 +101,6 @@ impl Shared {
             });
         }
     }
-
-    /// Starts `info` for `size` on its own thread (one size at a time), then
-    /// asks the source for its picture so the encoder takes over at once.
-    fn warm(self: &Arc<Self>, info: &EncoderInfo, size: (u32, u32)) {
-        let mut warming = self.warming.locked();
-        if warming.as_ref().is_some_and(|w| w.info == *info && w.size == size) {
-            return;
-        }
-        let (done, ready) = mpsc::channel();
-        let (shared, opening) = (self.clone(), info.clone());
-        let started = std::thread::Builder::new().name("surface-video-open".into()).spawn(move || {
-            // Device setup happens on the first picture (~100 ms with VA-API): code a blank one.
-            let primed = shared.live.open(&opening, size).and_then(|mut encoder| {
-                encoder.encode(&vec![0; size.0 as usize * size.1 as usize * 4], 0, 0)?;
-                encoder.request_keyframe();
-                Ok(encoder)
-            });
-            // The worker may have moved on to another size; then nobody waits.
-            if done.send(primed).is_ok() {
-                shared.source_keyframe();
-            }
-        });
-        match started {
-            Ok(_) => *warming = Some(Warming { info: info.clone(), size, ready }),
-            Err(error) => tracing::warn!(%error, "starting the video encoder opening thread"),
-        }
-    }
-
-    /// The encoder [`warm`](Self::warm) started for `info` at `size`, once it is up (or failed).
-    fn warmed(&self, info: &EncoderInfo, size: (u32, u32)) -> Option<Result<LiveEncoder>> {
-        let mut warming = self.warming.locked();
-        let current = warming.as_ref().filter(|w| w.info == *info && w.size == size)?;
-        let result = match current.ready.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err(video_error("the encoder opening thread died")),
-        };
-        *warming = None;
-        Some(result)
-    }
 }
 
 /// Frames are rebuilt and coded by a worker thread; the rest goes to `inner`.
@@ -166,7 +113,7 @@ pub struct VideoSurface {
 impl VideoSurface {
     /// Passes source frames on until a viewer negotiates video while
     /// `enabled`. Needs a Tokio runtime.
-    pub fn new(inner: Arc<dyn Surface>, live: Arc<LiveVideo>, enabled: bool) -> contract::Result<Arc<Self>> {
+    pub fn new(inner: Arc<dyn Surface>, live: Arc<LiveVideo>, enabled: bool) -> Result<Arc<Self>> {
         let source = inner.frames()?;
         let shared = Arc::new(Shared {
             live,
@@ -177,7 +124,6 @@ impl VideoSurface {
             keyframe: AtomicBool::new(true),
             enabled: AtomicBool::new(enabled),
             accepted: Mutex::new(Vec::new()),
-            warming: Mutex::new(None),
             stop: AtomicBool::new(false),
         });
         let (frames, _) = broadcast::channel(8);
@@ -189,15 +135,12 @@ impl VideoSurface {
             encoder: None,
             seq: 0,
         };
-        std::thread::Builder::new()
-            .name("surface-video".into())
-            .spawn(move || worker.run(source))
-            .map_err(|e| SurfaceError::Backend(format!("starting the video encoder thread: {e}")))?;
+        std::thread::Builder::new().name("surface-video".into()).spawn(move || worker.run(source)).context("starting the video encoder thread")?;
         Ok(Arc::new(Self { inner, shared, frames }))
     }
 
     /// Turns video on or off, redoing the last negotiation.
-    pub async fn set_video(&self, enabled: bool) -> contract::Result<Option<StreamInfo>> {
+    pub async fn set_video(&self, enabled: bool) -> Result<Option<StreamInfo>> {
         self.shared.enabled.store(enabled, Ordering::Release);
         let accepted = self.shared.accepted.locked().clone();
         if accepted.is_empty() {
@@ -220,41 +163,32 @@ impl Surface for VideoSurface {
     }
 
     /// A new subscriber gets the current picture without asking: the source is asked for a keyframe.
-    fn frames(&self) -> contract::Result<broadcast::Receiver<Arc<Frame>>> {
+    fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
         let frames = self.frames.subscribe();
         self.shared.keyframe.store(true, Ordering::Release);
         self.shared.source_keyframe();
         Ok(frames)
     }
 
-    async fn request_keyframe(&self) -> contract::Result<()> {
+    async fn request_keyframe(&self) -> Result<()> {
         self.shared.keyframe.store(true, Ordering::Release);
         // The worker codes on source frames: the source must resend its picture.
         self.inner.request_keyframe().await
     }
 
-    /// A resize warms the hardware encoder for the new size up right away.
-    async fn input(&self, event: InputEvent) -> contract::Result<()> {
-        if let &Input::Resize { width, height } = &event.input
-            && width.is_multiple_of(2)
-            && height.is_multiple_of(2)
-            && self.frames.receiver_count() > 0
-            && let Some(wanted) = self.shared.wanted.locked().clone().filter(|w| w.accel.is_hardware())
-        {
-            self.shared.warm(&wanted, (width, height));
-        }
+    async fn input(&self, event: InputEvent) -> Result<()> {
         self.inner.input(event).await
     }
 
-    async fn document(&self) -> contract::Result<Document> {
+    async fn document(&self) -> Result<Document> {
         self.inner.document().await
     }
 
-    async fn screenshot(&self) -> contract::Result<Bytes> {
+    async fn screenshot(&self) -> Result<Bytes> {
         self.inner.screenshot().await
     }
 
-    async fn negotiate(&self, accepted: &[Encoding]) -> contract::Result<Option<StreamInfo>> {
+    async fn negotiate(&self, accepted: &[Encoding]) -> Result<Option<StreamInfo>> {
         *self.shared.accepted.locked() = accepted.to_vec();
         let chosen = self.shared.enabled.load(Ordering::Acquire).then(|| self.shared.live.choose(accepted)).flatten();
         let stream = match &chosen {
@@ -351,12 +285,10 @@ impl Worker {
     fn encode(&mut self, wanted: EncoderInfo, last: &Frame) {
         let size = (self.canvas.width, self.canvas.height);
         if !self.encoder.as_ref().is_some_and(|(info, encoder)| *info == wanted && encoder.size() == size) {
-            match self.switch(&wanted, size) {
-                Ok(true) => {}
-                // No encoder this viewer decodes is up yet.
-                Ok(false) => {
-                    self.encoder = None;
-                    return self.pass_on(last);
+            match self.shared.live.open(&wanted, size) {
+                Ok(encoder) => {
+                    *self.shared.stream.locked() = Some(stream_info(&wanted));
+                    self.encoder = Some((wanted, encoder));
                 }
                 Err(error) => return self.fall_back(&wanted, &error.to_string(), last),
             }
@@ -374,37 +306,6 @@ impl Worker {
                 self.fall_back(&info, &error.to_string(), last);
             }
         }
-    }
-
-    /// Puts `wanted` in place for `size` once up, bridging with software
-    /// H.264 meanwhile. `Ok(false)` when the viewer decodes no H.264 and
-    /// `wanted` isn't up yet.
-    fn switch(&mut self, wanted: &EncoderInfo, size: (u32, u32)) -> Result<bool> {
-        let opened = match self.shared.warmed(wanted, size) {
-            Some(warmed) => Some(warmed?),
-            None if !wanted.accel.is_hardware() => Some(self.shared.live.open(wanted, size)?),
-            None => None,
-        };
-        if let Some(encoder) = opened {
-            self.use_encoder(wanted.clone(), encoder);
-            return Ok(true);
-        }
-        self.shared.warm(wanted, size);
-        let bridge = software_info();
-        if self.encoder.as_ref().is_some_and(|(info, encoder)| *info == bridge && encoder.size() == size) {
-            return Ok(true);
-        }
-        if !self.shared.accepted.locked().contains(&Encoding::H264) {
-            return Ok(false);
-        }
-        let encoder = self.shared.live.open(&bridge, size)?;
-        self.use_encoder(bridge, encoder);
-        Ok(true)
-    }
-
-    fn use_encoder(&mut self, info: EncoderInfo, encoder: LiveEncoder) {
-        *self.shared.stream.locked() = Some(stream_info(&info));
-        self.encoder = Some((info, encoder));
     }
 
     /// `failed` can't code: hardware falls back to software H.264, software to the source frames.

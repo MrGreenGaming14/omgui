@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use loa_core::SurfaceMode;
+use loa_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -12,22 +13,6 @@ pub const ALPN: &[u8] = b"omp/surface/1";
 
 /// URI scheme of surface resources.
 pub const SCHEME: &str = "surface";
-
-#[derive(Debug, thiserror::Error)]
-pub enum SurfaceError {
-    #[error("`{0}` isn't a surface://<server>/<name> uri")]
-    Uri(String),
-    #[error("no surface {0}")]
-    NotFound(SurfaceUri),
-    #[error("{uri} is a {mode} surface")]
-    Mode { uri: SurfaceUri, mode: SurfaceMode },
-    #[error("the surface is closed")]
-    Closed,
-    #[error("{0}")]
-    Backend(String),
-}
-
-pub type Result<T, E = SurfaceError> = std::result::Result<T, E>;
 
 /// `surface://<server>/<name>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -43,13 +28,13 @@ impl SurfaceUri {
 }
 
 impl std::str::FromStr for SurfaceUri {
-    type Err = SurfaceError;
+    type Err = Error;
 
     fn from_str(text: &str) -> Result<Self> {
         let rest = text.strip_prefix(SCHEME).and_then(|r| r.strip_prefix("://"));
         match rest.and_then(|r| r.split_once('/')) {
             Some((server, name)) if !server.is_empty() && !name.is_empty() => Ok(Self(text.to_owned())),
-            _ => Err(SurfaceError::Uri(text.to_owned())),
+            _ => Err(Error::new(Errc::InvalidArgument, format!("`{text}` isn't a surface://<server>/<name> uri"))),
         }
     }
 }
@@ -185,15 +170,4 @@ pub trait Surface: Send + Sync {
     async fn negotiate(&self, _accepted: &[Encoding]) -> Result<Option<StreamInfo>> { Ok(None) }
 
     fn stream(&self) -> Option<StreamInfo> { None }
-}
-
-/// A source of surfaces: the browser, a document viewer, a VM.
-#[async_trait]
-pub trait SurfaceServer: Send + Sync {
-    /// Server part of its uris, e.g. `browser`.
-    fn name(&self) -> &str;
-
-    async fn list(&self) -> Result<Vec<SurfaceInfo>>;
-
-    async fn open(&self, uri: &SurfaceUri) -> Result<Arc<dyn Surface>>;
 }

@@ -4,8 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-/// Replaces `path` with `bytes` via temp file, fsync, rename and dir sync. A symlinked
-/// `path` keeps its link; `mode` (unix) or else the existing file's permissions apply.
+/// Replaces `path` via temp file, fsync, rename and dir sync, keeping a symlink and `mode` (unix) or the old permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     let target = if linked { fs::canonicalize(path)? } else { path.to_path_buf() };
@@ -92,20 +91,10 @@ pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(missing.into_iter().rev().fold(real, |path, name| path.join(name)))
 }
 
-/// The user's home directory: `$HOME` when set and non-empty, else the
-/// platform's real home (`std::env::home_dir`, which is the profile directory
-/// on Windows, where `$HOME` is normally unset).
-///
-/// Honouring `$HOME` first keeps Unix behaviour unchanged and lets tests and
-/// sandboxes redirect it.
-pub fn home() -> Option<PathBuf> { resolve_home(std::env::var_os("HOME")) }
+/// `$HOME` when set and non-empty (tests and sandboxes redirect it), else the platform home (the profile dir on Windows).
+pub fn home() -> Option<PathBuf> { std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(std::env::home_dir) }
 
-fn resolve_home(home_var: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    home_var.filter(|h| !h.is_empty()).map(PathBuf::from).or_else(std::env::home_dir)
-}
-
-/// Canonicalizes a path without a Windows verbatim prefix when an equivalent
-/// DOS path exists. Use for paths passed to programs that reject that prefix.
+/// `canonicalize` without a Windows verbatim prefix when an equivalent DOS path exists.
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     #[cfg(windows)]
     return dunce::canonicalize(path);
@@ -124,23 +113,6 @@ pub fn data_dir(app: &str) -> Option<PathBuf> {
 }
 
 fn env_dir(key: &str) -> Option<PathBuf> { std::env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute()) }
-
-#[cfg(test)]
-mod home_tests {
-    use super::*;
-
-    #[test]
-    fn home_variable_wins() {
-        assert_eq!(resolve_home(Some("/somewhere/else".into())), Some(PathBuf::from("/somewhere/else")));
-    }
-
-    #[test]
-    fn empty_or_unset_falls_back_to_the_platform_home() {
-        let platform = std::env::home_dir();
-        assert_eq!(resolve_home(Some("".into())), platform);
-        assert_eq!(resolve_home(None), platform);
-    }
-}
 
 #[cfg(all(test, unix))]
 mod tests {

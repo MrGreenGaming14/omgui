@@ -1,58 +1,37 @@
-//! Reports credential *sources* without exposing their values. Omp owns all
-//! credential resolution and login storage; this module never handles keys.
+//! Where omp would read a provider's API key from, by name only: no key value passes through here.
 
-use crate::models::models_yml::{ApiKeySetting, ModelsYml};
+use super::models_yml::{ApiKeySetting, ModelsYml};
 
-/// A source omp is configured to consult for a provider key.
+/// A source omp consults for a provider key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySource {
     /// `models.yml` names an environment variable.
     ConfigEnvironment(String),
-    /// `models.yml` runs a secret command; its text and output stay private.
+    /// `models.yml` runs a secret command.
     SecretCommand,
-    /// `models.yml` contains an inline value, which is never returned.
+    /// `models.yml` holds an inline key, never returned.
     ConfigEntry,
-    /// Omp's built-in provider variable is present.
+    /// omp's built-in variable for the provider is set.
     Environment(String),
-    /// No configured source detected. Stored omp credentials are not inspected.
     NotConfigured,
 }
 
-/// Checks presence only, never yields the environment variable's contents.
-pub trait EnvironmentPresence {
-    fn contains(&self, name: &str) -> bool;
+/// Whether environment variable `name` is set and non-empty; its value never leaves here.
+pub fn env_present(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
-/// Presence from the current process environment; no values leave this method.
-pub struct ProcessEnvironment;
-impl EnvironmentPresence for ProcessEnvironment {
-    fn contains(&self, name: &str) -> bool {
-        std::env::var_os(name).is_some_and(|v| !v.is_empty())
+/// The source omp would use for `provider`: `models.yml` first, then the first of `environment_names` `has_env` reports.
+pub fn credential_source(models: &ModelsYml, provider: &str, environment_names: &[&str], has_env: &dyn Fn(&str) -> bool) -> KeySource {
+    match models.provider(provider).and_then(|p| p.api_key) {
+        Some(ApiKeySetting::EnvVar(name)) => KeySource::ConfigEnvironment(name),
+        Some(ApiKeySetting::Command) => KeySource::SecretCommand,
+        Some(ApiKeySetting::Literal) => KeySource::ConfigEntry,
+        None => environment_names.iter().find(|name| has_env(name)).map_or(KeySource::NotConfigured, |name| KeySource::Environment((*name).to_owned())),
     }
 }
 
-/// Built-in credential environment names from omp's provider catalog. Custom
-/// providers can pass their own variable names in `environment_names`.
-/// A provider's OAuth or key stored in omp's agent.db is not inspected by this
-/// read-only interface; `get_login_providers` reports signed-in OAuth state.
-pub fn credential_source(
-    models: &ModelsYml,
-    provider: &str,
-    environment_names: &[&str],
-    env: &dyn EnvironmentPresence,
-) -> KeySource {
-    if let Some(key) = models.provider(provider).and_then(|p| p.api_key) {
-        return match key {
-            ApiKeySetting::EnvVar(name) => KeySource::ConfigEnvironment(name),
-            ApiKeySetting::Command => KeySource::SecretCommand,
-            ApiKeySetting::Literal => KeySource::ConfigEntry,
-        };
-    }
-    environment_names.iter().find(|name| env.contains(name))
-        .map_or(KeySource::NotConfigured, |name| KeySource::Environment((*name).to_owned()))
-}
-
-/// Human-readable setup directions for the selected source, without a key.
+/// Setup directions for `source`, without a key.
 pub fn key_instructions(provider: &str, source: &KeySource, environment_names: &[&str]) -> String {
     match source {
         KeySource::SecretCommand => "Configured through an omp models.yml secret command. Manage the credential with the command's own secret manager; omp runs it when making a request.".into(),
@@ -64,57 +43,38 @@ pub fn key_instructions(provider: &str, source: &KeySource, environment_names: &
     }
 }
 
-/// Known provider key names, in omp's credential fallback order. An empty
-/// slice means the provider uses its own login or has no ordinary API key.
+#[rustfmt::skip]
+static BUILTIN_KEYS: &[(&str, &[&str])] = &[
+    ("anthropic", &["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]), ("openai", &["OPENAI_API_KEY"]), ("openai-codex", &["OPENAI_CODEX_OAUTH_TOKEN"]),
+    ("google", &["GEMINI_API_KEY"]), ("groq", &["GROQ_API_KEY"]), ("openrouter", &["OPENROUTER_API_KEY"]), ("mistral", &["MISTRAL_API_KEY"]),
+    ("xai", &["XAI_API_KEY"]), ("deepseek", &["DEEPSEEK_API_KEY"]), ("together", &["TOGETHER_API_KEY"]), ("fireworks", &["FIREWORKS_API_KEY"]),
+    ("cerebras", &["CEREBRAS_API_KEY"]), ("ollama", &["OLLAMA_API_KEY"]), ("lm-studio", &["LM_STUDIO_API_KEY"]), ("llama.cpp", &["LLAMA_CPP_API_KEY"]),
+    ("litellm", &["LITELLM_API_KEY"]), ("bifrost", &["BIFROST_API_KEY"]), ("typesafe", &["TYPESAFE_API_KEY"]), ("azure", &["AZURE_OPENAI_API_KEY"]),
+    ("github-copilot", &["COPILOT_GITHUB_TOKEN"]), ("cursor", &["CURSOR_ACCESS_TOKEN"]), ("zai", &["ZAI_API_KEY"]),
+    ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]), ("minimax", &["MINIMAX_API_KEY"]), ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
+    ("amazon-bedrock", &["AWS_BEARER_TOKEN_BEDROCK"]), ("google-vertex", &["GOOGLE_CLOUD_API_KEY"]),
+];
+
+/// omp's built-in key variables for `provider`, in its fallback order; empty when it has none.
 pub fn builtin_environment_names(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "anthropic" => &["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
-        "openai" => &["OPENAI_API_KEY"],
-        "openai-codex" => &["OPENAI_CODEX_OAUTH_TOKEN"],
-        "google" => &["GEMINI_API_KEY"],
-        "groq" => &["GROQ_API_KEY"],
-        "openrouter" => &["OPENROUTER_API_KEY"],
-        "mistral" => &["MISTRAL_API_KEY"],
-        "xai" => &["XAI_API_KEY"],
-        "deepseek" => &["DEEPSEEK_API_KEY"],
-        "together" => &["TOGETHER_API_KEY"],
-        "fireworks" => &["FIREWORKS_API_KEY"],
-        "cerebras" => &["CEREBRAS_API_KEY"],
-        "ollama" => &["OLLAMA_API_KEY"],
-        "lm-studio" => &["LM_STUDIO_API_KEY"],
-        "llama.cpp" => &["LLAMA_CPP_API_KEY"],
-        "litellm" => &["LITELLM_API_KEY"],
-        "bifrost" => &["BIFROST_API_KEY"],
-        "typesafe" => &["TYPESAFE_API_KEY"],
-        "azure" => &["AZURE_OPENAI_API_KEY"],
-        "github-copilot" => &["COPILOT_GITHUB_TOKEN"],
-        "cursor" => &["CURSOR_ACCESS_TOKEN"],
-        "zai" => &["ZAI_API_KEY"],
-        "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "minimax" => &["MINIMAX_API_KEY"],
-        "huggingface" => &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"],
-        "amazon-bedrock" => &["AWS_BEARER_TOKEN_BEDROCK"],
-        "google-vertex" => &["GOOGLE_CLOUD_API_KEY"],
-        _ => &[],
-    }
+    BUILTIN_KEYS.iter().find(|(id, _)| *id == provider).map(|&(_, names)| names).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
-    struct Env(HashSet<String>);
-    impl EnvironmentPresence for Env { fn contains(&self, name: &str) -> bool { self.0.contains(name) } }
+
     #[test]
-    fn key_sources_never_include_the_inline_secret_or_environment_value() {
+    fn key_sources_never_carry_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("models.yml");
-        std::fs::write(&path, "providers:\n  gateway:\n    apiKey: sk-supersecret-example\n  proxy:\n    apiKey: '!op read private'\n").unwrap();
+        std::fs::write(&path, "providers:\n  gw:\n    apiKey: sk-supersecret\n  px:\n    apiKey: '!op read x'\n  ev:\n    apiKey: GW_KEY\n").unwrap();
         let models = ModelsYml::load(&path).unwrap();
-        let env = Env(["OPENAI_API_KEY".into()].into());
-        assert_eq!(credential_source(&models, "gateway", &[], &env), KeySource::ConfigEntry);
-        assert_eq!(credential_source(&models, "proxy", &[], &env), KeySource::SecretCommand);
-        assert_eq!(credential_source(&models, "openai", &["OPENAI_API_KEY"], &env), KeySource::Environment("OPENAI_API_KEY".into()));
-        assert!(!format!("{:?}", credential_source(&models, "gateway", &[], &env)).contains("sk-supersecret"));
+        let env = |name: &str| name == "OPENAI_API_KEY";
+        let environment = |name: &str| KeySource::Environment(name.into());
+        for (provider, expected) in [("gw", KeySource::ConfigEntry), ("px", KeySource::SecretCommand), ("openai", environment("OPENAI_API_KEY")), ("groq", KeySource::NotConfigured)] {
+            assert_eq!(credential_source(&models, provider, builtin_environment_names(provider), &env), expected, "{provider}");
+        }
+        assert_eq!(credential_source(&models, "ev", &[], &env), KeySource::ConfigEnvironment("GW_KEY".into()));
     }
 }

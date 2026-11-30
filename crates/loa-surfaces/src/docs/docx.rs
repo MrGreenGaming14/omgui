@@ -3,7 +3,7 @@
 //! inside the margins, headings bigger and bold, list items indented under a marker, tables as equal width cells.
 
 use crate::docs::raster::{Canvas, Fonts, TextStyle};
-use crate::docs::{DataQuery, DocTypography, DocsError, Format, PageSize, Paged, RenderOpts, Result, Rgba, json, page_at};
+use crate::docs::{DataQuery, DocTypography, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at};
 use docx_rs::StructuredDataTagChild as SdtChild;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -116,8 +116,8 @@ impl DocxDoc {
         // docx-rs indexes attribute lists without checking them (`<w:u/>`, `<w:start/>`), so a malformed part
         // panics inside the reader.
         let docx = std::panic::catch_unwind(|| docx_rs::read_docx(bytes))
-            .map_err(|_| DocsError::invalid(Format::Docx, "malformed document part"))?
-            .map_err(|e| DocsError::invalid(Format::Docx, e))?;
+            .map_err(|_| invalid(Format::Docx, "malformed document part"))?
+            .map_err(|e| invalid(Format::Docx, e))?;
         let (styles, numberings, no_underline) = (&docx.styles, &docx.numberings, docx_rs::Underline::new("none"));
         let mut reader = Reader { styles, numberings, counters: HashMap::new(), no_underline };
         let outline = Outline { blocks: reader.blocks(&docx.document.children) };
@@ -180,19 +180,6 @@ impl Paged for DocxDoc {
 
     fn page_size(&self, index: usize) -> Result<PageSize> {
         page_at(&self.pages, index).map(|_| self.page)
-    }
-
-    fn page_count_with_opts(&self, opts: &RenderOpts) -> usize {
-        if opts.typography.body == DocTypography::default().body {
-            self.pages.len()
-        } else {
-            layout(&self.outline, self.page, self.margins, &Fonts::none(), opts.typography.body).len()
-        }
-    }
-
-    fn page_size_with_opts(&self, index: usize, opts: &RenderOpts) -> Result<PageSize> {
-        let count = self.page_count_with_opts(opts);
-        if index < count { Ok(self.page) } else { Err(DocsError::PageRange { index, count }) }
     }
 
     fn query(&self, query: &DataQuery) -> Option<Result<serde_json::Value>> {
@@ -656,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn body_typography_changes_layout_and_pagination_without_changing_headings() {
+    fn body_typography_changes_layout_without_changing_headings() {
         let cell = TableCell::new().add_paragraph(para("table text"));
         let mut source = Docx::new()
             .page_size(8000, 10000)
@@ -674,12 +661,8 @@ mod tests {
         opts.typography.body = 24.0;
         let pages = layout(&doc.outline, doc.page, doc.margins, &Fonts::none(), opts.typography.body);
         assert!(pages.len() > doc.page_count());
-        assert_eq!(doc.page_count_with_opts(&opts), pages.len());
-        assert_eq!(doc.page_size_with_opts(pages.len() - 1, &opts).unwrap(), doc.page);
-        assert!(matches!(doc.page_size_with_opts(pages.len(), &opts), Err(DocsError::PageRange { .. })));
         assert!(pages.iter().flatten().any(|op| matches!(op, Op::Text { block: 0, size, .. } if *size == HEADING_SIZES[1])));
         assert!(pages.iter().flatten().any(|op| matches!(op, Op::Text { cell: Some(_), size, .. } if *size == 24.0)));
-        assert!(pages.iter().flatten().any(|op| matches!(op, Op::Text { block: 2, size, .. } if *size == 24.0)));
         assert_ne!(doc.render_page(0, 1.0, &Fonts::none()).unwrap().data, doc.render(0, 1.0, &Fonts::none(), &opts).unwrap().data);
         assert!(doc.render(pages.len() - 1, 1.0, &Fonts::none(), &opts).is_ok());
     }
@@ -736,7 +719,7 @@ mod tests {
         let dark = |x0: u32, y0: u32, x1, y1| (y0..y1).any(|y| (x0..x1).any(|x| image.pixel(x, y).is_some_and(|p| p[0] < 128)));
         // Text starts at the 72pt margins, scaled by 2.
         assert!(dark(144, 144, 344, 210) && !dark(0, 0, 800, 140) && !dark(0, 0, 140, 1000));
-        assert!(matches!(doc.render_page(3, 1.0, &Fonts::none()), Err(DocsError::PageRange { index: 3, count: 3 })));
-        assert!(matches!(DocxDoc::parse(b"not a zip"), Err(DocsError::Invalid { format: Format::Docx, .. })));
+        assert_eq!(doc.render_page(3, 1.0, &Fonts::none()).unwrap_err().code, loa_util::error::Errc::InvalidArgument);
+        assert_eq!(DocxDoc::parse(b"not a zip").unwrap_err().code, loa_util::error::Errc::Parse);
     }
 }

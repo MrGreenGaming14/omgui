@@ -1,9 +1,8 @@
-//! The TCP adapter: mutually authenticated TLS 1.3 with the node's Ed25519
-//! key as a self-signed certificate, and yamux streams.
+//! TCP: mutually authenticated TLS 1.3 with the node's Ed25519 key as a self-signed certificate, and yamux streams.
 
-use super::{Connection, PeerConnection, Router, Stream, Transport, TransportKind, check_alpn};
-use crate::{NodeError, NodeId, Result, net};
-use async_trait::async_trait;
+use super::{Connection, Router, Stream, check_alpn};
+use crate::{NodeId, net};
+use loa_util::error::{Errc, Error, Result, fail};
 use ed25519_dalek::pkcs8::EncodePrivateKey;
 use futures::future::poll_fn;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
@@ -28,10 +27,10 @@ const QUEUE: usize = 64;
 const STREAM_FRAME: u8 = 0;
 const ED25519_SPKI_PREFIX: &[u8] = &[0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 
-/// A TCP listener and dialer keyed by the same seed as the QUIC endpoint.
-pub struct Tcp {
-    addr: SocketAddr,
-    listener: tokio::task::JoinHandle<()>,
+/// A TCP listener and dialer.
+pub(super) struct Tcp {
+    pub addr: SocketAddr,
+    pub listener: tokio::task::JoinHandle<()>,
     cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
 }
@@ -69,7 +68,7 @@ impl Tcp {
         Ok(Self { addr, listener, cert, key })
     }
 
-    async fn connect(&self, expected: Option<NodeId>, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> {
+    pub async fn connect(&self, expected: Option<NodeId>, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> {
         let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(net)?
@@ -78,7 +77,7 @@ impl Tcp {
             .with_client_auth_cert(vec![self.cert.clone()], PrivateKeyDer::Pkcs8(self.key.clone_key()))
             .map_err(net)?;
         config.alpn_protocols = vec![alpn.to_vec()];
-        let failed = |e: &dyn std::fmt::Display| NodeError::InvalidAddress(addr.to_string(), e.to_string());
+        let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Io, format!("connecting to {addr}: {e}"));
         let socket = TcpStream::connect(addr).await.map_err(|e| failed(&e))?;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("localhost").expect("static DNS name"), socket)
@@ -86,38 +85,29 @@ impl Tcp {
             .map_err(|e| failed(&e))?;
         let peer = peer_of(tls.get_ref().1.peer_certificates())?;
         if let Some(expected) = expected.filter(|e| *e != peer) {
-            return Err(NodeError::WrongPeer(expected, peer));
+            return fail(Errc::Auth, format!("expected node {expected}, the peer proved {peer}"));
         }
         check_alpn(peer, alpn, tls.get_ref().1.alpn_protocol())?;
         Ok(start(tls, peer, alpn.to_vec(), Mode::Client))
     }
-}
 
-#[async_trait]
-impl Transport for Tcp {
-    async fn dial(&self, peer: &NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
-        let mut last = NodeError::Connect(*peer, "no TCP address hints".into());
+    /// Dials `peer` at each hint in turn; the handshake must prove its key.
+    pub async fn dial(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
+        let mut last = Error::new(Errc::Io, format!("connecting to {peer}: no TCP address hints"));
         for addr in hints {
-            match self.connect(Some(*peer), *addr, alpn).await {
+            match self.connect(Some(peer), *addr, alpn).await {
                 Ok(conn) => return Ok(conn),
-                Err(NodeError::InvalidAddress(_, reason)) => last = NodeError::Connect(*peer, reason),
                 Err(error) => last = error,
             }
         }
         Err(last)
     }
-
-    async fn dial_any(&self, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> { self.connect(None, addr, alpn).await }
-
-    fn local_addrs(&self) -> Vec<SocketAddr> { vec![self.addr] }
-
-    async fn close(&self) { self.listener.abort(); }
 }
 
 async fn accept(socket: TcpStream, acceptor: TlsAcceptor, router: Router) -> Result<()> {
     let tls = acceptor.accept(socket).await?;
     let peer = peer_of(tls.get_ref().1.peer_certificates())?;
-    let alpn = tls.get_ref().1.alpn_protocol().ok_or_else(|| NodeError::Protocol("no shared ALPN".into()))?.to_vec();
+    let alpn = tls.get_ref().1.alpn_protocol().ok_or_else(|| Error::new(Errc::Protocol, "no shared ALPN"))?.to_vec();
     let conn = start(tls, peer, alpn, Mode::Server);
     router.dispatch(conn.clone()).await;
     // Keep the mux alive until the peer closes, so queued answers are flushed.
@@ -129,12 +119,12 @@ async fn accept(socket: TcpStream, acceptor: TlsAcceptor, router: Router) -> Res
 fn certificate_id(cert: &CertificateDer<'_>) -> Result<NodeId> {
     let parsed = ParsedCertificate::try_from(cert).map_err(net)?;
     let key: [u8; 32] = parsed.subject_public_key_info().as_ref().strip_prefix(ED25519_SPKI_PREFIX).and_then(|b| b.try_into().ok())
-        .ok_or_else(|| NodeError::InvalidKey("not an Ed25519 node certificate".into()))?;
-    NodeId::from_bytes(&key).map_err(|e| NodeError::InvalidKey(e.to_string()))
+        .ok_or_else(|| Error::new(Errc::Auth, "not an Ed25519 node certificate"))?;
+    NodeId::from_bytes(&key).map_err(|e| Error::new(Errc::Auth, e.to_string()))
 }
 
 fn peer_of(certs: Option<&[CertificateDer<'_>]>) -> Result<NodeId> {
-    certificate_id(certs.and_then(|c| c.first()).ok_or_else(|| NodeError::Net("the peer sent no certificate".into()))?)
+    certificate_id(certs.and_then(|c| c.first()).ok_or_else(|| Error::new(Errc::Auth, "the peer sent no certificate"))?)
 }
 
 /// The one verifier of both sides: a single Ed25519 leaf, of `expected` when set.
@@ -188,15 +178,15 @@ impl ClientCertVerifier for NodeVerifier {
 
 type Yamux = Compat<yamux::Stream>;
 
-struct TcpConnection {
-    peer: NodeId,
-    alpn: Vec<u8>,
+pub(crate) struct TcpConnection {
+    pub peer: NodeId,
+    pub alpn: Vec<u8>,
     open: mpsc::Sender<oneshot::Sender<Result<Yamux>>>,
     inbound: Mutex<mpsc::Receiver<Stream>>,
     done: watch::Sender<Option<String>>,
 }
 
-fn closed() -> NodeError { NodeError::Net("TCP connection ended".into()) }
+fn closed() -> Error { Error::new(Errc::Closed, "TCP connection ended") }
 
 fn split(stream: Yamux) -> Stream {
     let (recv, send) = tokio::io::split(stream);
@@ -209,7 +199,7 @@ fn start<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(tls: T, peer: NodeI
     let (done, _) = watch::channel(None);
     let mux = yamux::Connection::new(tls.compat(), Config::default(), mode);
     tokio::spawn(drive(mux, requests, streams, done.clone()));
-    Arc::new(TcpConnection { peer, alpn, open, inbound: Mutex::new(inbound), done })
+    Connection::Tcp(Arc::new(TcpConnection { peer, alpn, open, inbound: Mutex::new(inbound), done }))
 }
 
 /// Runs the mux: opens requested streams, hands out inbound ones, until either side closes.
@@ -246,21 +236,17 @@ where T: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'stat
     done.send_replace(Some(reason));
 }
 
-#[async_trait]
-impl PeerConnection for TcpConnection {
-    fn remote(&self) -> NodeId { self.peer }
-    fn alpn(&self) -> &[u8] { &self.alpn }
-    fn kind(&self) -> TransportKind { TransportKind::Tcp }
-    async fn open_stream(&self) -> Result<Stream> {
+impl TcpConnection {
+    pub async fn open_stream(&self) -> Result<Stream> {
         let (reply, rx) = oneshot::channel();
         self.open.send(reply).await.map_err(|_| closed())?;
         let mut stream = rx.await.map_err(|_| closed())??;
         stream.write_all(&[STREAM_FRAME]).await?;
         Ok(split(stream))
     }
-    async fn accept_stream(&self) -> Result<Stream> { self.inbound.lock().await.recv().await.ok_or_else(closed) }
-    fn close(&self, code: u32, reason: &[u8]) { self.done.send_replace(Some(format!("{code}: {}", String::from_utf8_lossy(reason)))); }
-    async fn closed(&self) -> String {
+    pub async fn accept_stream(&self) -> Result<Stream> { self.inbound.lock().await.recv().await.ok_or_else(closed) }
+    pub fn close(&self, code: u32, reason: &[u8]) { self.done.send_replace(Some(format!("{code}: {}", String::from_utf8_lossy(reason)))); }
+    pub async fn closed(&self) -> String {
         let mut done = self.done.subscribe();
         loop {
             if let Some(reason) = done.borrow_and_update().clone() {

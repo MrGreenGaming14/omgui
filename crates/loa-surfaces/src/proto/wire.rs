@@ -7,7 +7,8 @@ use loa_contracts::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, SurfaceInfo, SurfaceMode,
 };
 
-use crate::proto::{ProtoError, Result};
+use crate::proto::protocol;
+use loa_util::error::{Error, Result};
 
 /// Minor revision within the ALPN's major version.
 pub const VERSION: u32 = 1;
@@ -220,10 +221,10 @@ impl From<&SurfaceInfo> for SurfaceInfoMsg {
 }
 
 impl TryFrom<SurfaceInfoMsg> for SurfaceInfo {
-    type Error = ProtoError;
+    type Error = Error;
 
     fn try_from(msg: SurfaceInfoMsg) -> Result<Self> {
-        let mode = mode_from_wire(msg.mode).ok_or_else(|| ProtoError::Protocol(format!("unknown surface mode {}", msg.mode)))?;
+        let mode = mode_from_wire(msg.mode).ok_or_else(|| protocol(format!("unknown surface mode {}", msg.mode)))?;
         Ok(Self { uri: msg.uri.parse()?, name: msg.name, width: msg.width, height: msg.height, mode, mime: msg.mime })
     }
 }

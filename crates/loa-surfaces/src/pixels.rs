@@ -1,29 +1,11 @@
-//! RGBA pictures and the still codecs every surface and viewer shares.
-//!
-//! Pixels are 8 bit RGBA, straight alpha, row major, no padding: the layout
-//! of [`Encoding::Rgba`].
+//! RGBA pictures (8 bit, straight alpha, row major, no padding) and the still codecs every surface and viewer shares.
 
 use bytes::Bytes;
 use loa_contracts::surface::{Encoding, Frame, Rect};
+use loa_util::error::{Errc, Error, Result, fail};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum PixelError {
-    #[error("region {region:?} is outside the {width}x{height} picture")]
-    OutOfBounds { region: Rect, width: u32, height: u32 },
-    #[error("region needs {expected} bytes of RGBA, got {actual}")]
-    Length { expected: usize, actual: usize },
-    #[error("a {width}x{height} picture needs {expected} bytes, it has {actual}")]
-    Target { width: u32, height: u32, expected: usize, actual: usize },
-    #[error("decoded picture is {got_width}x{got_height}, its region is {width}x{height}")]
-    Size { got_width: u32, got_height: u32, width: u32, height: u32 },
-    #[error("{0:?} is not a still encoding")]
-    NotStill(Encoding),
-    #[error("{format}: {message}")]
-    Codec { format: &'static str, message: String },
-}
-
-fn codec(format: &'static str) -> impl Fn(String) -> PixelError {
-    move |message| PixelError::Codec { format, message }
+fn codec(format: &'static str) -> impl Fn(String) -> Error {
+    move |message| Error::new(Errc::Parse, format!("{format}: {message}"))
 }
 
 /// Bytes of a `width` by `height` RGBA picture, `None` on overflow.
@@ -39,18 +21,18 @@ pub fn region_fits(region: Rect, width: u32, height: u32) -> bool {
 
 /// Copies the RGBA rows of `src` into `region` of `dst`, a `width` by
 /// `height` picture. Nothing is written when the sizes don't match.
-pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -> Result<(), PixelError> {
+pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -> Result<()> {
     let expected = rgba_len(width, height).unwrap_or(usize::MAX);
     if dst.len() != expected {
-        return Err(PixelError::Target { width, height, expected, actual: dst.len() });
+        return fail(Errc::InvalidArgument, format!("a {width}x{height} picture needs {expected} bytes, it has {}", dst.len()));
     }
     if !region_fits(region, width, height) {
-        return Err(PixelError::OutOfBounds { region, width, height });
+        return fail(Errc::InvalidArgument, format!("region {region:?} is outside the {width}x{height} picture"));
     }
     // The region fits inside a picture whose byte length fits in usize.
     let row = region.width as usize * 4;
     if src.len() != row * region.height as usize {
-        return Err(PixelError::Length { expected: row * region.height as usize, actual: src.len() });
+        return fail(Errc::InvalidArgument, format!("region needs {} bytes of RGBA, got {}", row * region.height as usize, src.len()));
     }
     if row == 0 {
         return Ok(());
@@ -63,8 +45,7 @@ pub fn blit(dst: &mut [u8], width: u32, height: u32, src: &[u8], region: Rect) -
     Ok(())
 }
 
-/// The first and last row that differ between two pictures of `width`, or
-/// `None` when they are equal.
+/// The first and last row that differ between two pictures of `width`, `None` when equal.
 pub fn changed_rows(previous: &[u8], current: &[u8], width: u32) -> Option<(u32, u32)> {
     let row = (width as usize * 4).max(1);
     let rows = current.len() / row;
@@ -106,7 +87,7 @@ impl RgbaImage {
     }
 
     /// Writes `src`, RGBA rows covering `region`.
-    pub fn blit(&mut self, region: Rect, src: &[u8]) -> Result<(), PixelError> {
+    pub fn blit(&mut self, region: Rect, src: &[u8]) -> Result<()> {
         blit(&mut self.data, self.width, self.height, src, region)
     }
 
@@ -124,20 +105,7 @@ impl RgbaImage {
         out.into()
     }
 
-    /// Paints `region`, clipped to the picture, with `pixel`.
-    pub fn fill(&mut self, region: Rect, pixel: [u8; 4]) {
-        let x1 = (region.x.saturating_add(region.width)).min(self.width) as usize;
-        let y1 = (region.y.saturating_add(region.height)).min(self.height) as usize;
-        for y in region.y as usize..y1 {
-            let row = y * self.width as usize;
-            for x in region.x as usize..x1 {
-                self.data[(row + x) * 4..(row + x + 1) * 4].copy_from_slice(&pixel);
-            }
-        }
-    }
-
-    /// Copies the `region` sized area at `(src_x, src_y)` to `region`. Both
-    /// lie inside the picture and may overlap.
+    /// Copies the `region` sized area at `(src_x, src_y)` to `region`; both inside, may overlap.
     pub fn copy_rect(&mut self, src_x: u32, src_y: u32, region: Rect) {
         let (row, stride) = (region.width as usize * 4, self.width as usize * 4);
         let mut copy = |i: usize| {
@@ -152,13 +120,13 @@ impl RgbaImage {
         }
     }
 
-    pub fn to_png(&self) -> Result<Vec<u8>, PixelError> {
+    pub fn to_png(&self) -> Result<Vec<u8>> {
         encode_png(self.width, self.height, &self.data)
     }
 }
 
 /// Encodes RGBA pixels as PNG.
-pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, PixelError> {
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     use image::ImageEncoder;
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out)
@@ -167,17 +135,15 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Pixel
     Ok(out)
 }
 
-pub fn decode_png(data: &[u8]) -> Result<RgbaImage, PixelError> {
+pub fn decode_png(data: &[u8]) -> Result<RgbaImage> {
     let image = image::load_from_memory_with_format(data, image::ImageFormat::Png)
         .map_err(|e| codec("PNG")(e.to_string()))?
         .into_rgba8();
     Ok(RgbaImage { width: image.width(), height: image.height(), data: image.into_raw() })
 }
 
-/// Decodes a JPEG with `jpeg-decoder`: image 0.25's own JPEG backend
-/// mis-decodes baseline JPEGs with one scan per component, which is how
-/// Chrome encodes some screencast frames.
-pub fn decode_jpeg(data: &[u8]) -> Result<RgbaImage, PixelError> {
+/// Decodes a JPEG with `jpeg-decoder`, which reads Chrome's one-scan-per-component frames right.
+pub fn decode_jpeg(data: &[u8]) -> Result<RgbaImage> {
     let error = codec("JPEG");
     let mut decoder = jpeg_decoder::Decoder::new(data);
     let pixels = decoder.decode().map_err(|e| error(e.to_string()))?;
@@ -208,19 +174,18 @@ pub fn decode_jpeg(data: &[u8]) -> Result<RgbaImage, PixelError> {
 /// Encodings [`apply_still`] decodes.
 pub const STILL_ENCODINGS: [Encoding; 3] = [Encoding::Rgba, Encoding::Png, Encoding::Jpeg];
 
-/// Applies an RGBA, PNG or JPEG frame at its region onto `dst`, a `width`
-/// by `height` picture. `dst` is left unchanged on error.
-pub fn apply_still(dst: &mut [u8], width: u32, height: u32, frame: &Frame) -> Result<(), PixelError> {
+/// Applies an RGBA, PNG or JPEG frame at its region onto `dst`, a `width` by `height` picture; unchanged on error.
+pub fn apply_still(dst: &mut [u8], width: u32, height: u32, frame: &Frame) -> Result<()> {
     let region = frame.region;
     let picture = match frame.encoding {
         Encoding::Rgba => return blit(dst, width, height, &frame.data, region),
         Encoding::Png => decode_png(&frame.data)?,
         Encoding::Jpeg => decode_jpeg(&frame.data)?,
-        video => return Err(PixelError::NotStill(video)),
+        video => return fail(Errc::Unsupported, format!("{video:?} is not a still encoding")),
     };
     if (picture.width, picture.height) != (region.width, region.height) {
-        let (got_width, got_height) = (picture.width, picture.height);
-        return Err(PixelError::Size { got_width, got_height, width: region.width, height: region.height });
+        let (w, h) = (picture.width, picture.height);
+        return fail(Errc::Parse, format!("decoded picture is {w}x{h}, its region is {}x{}", region.width, region.height));
     }
     blit(dst, width, height, &picture.data, region)
 }
@@ -235,7 +200,7 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Width and height of any image format the build decodes, from its header.
-pub fn image_size(data: &[u8]) -> Result<(u32, u32), PixelError> {
+pub fn image_size(data: &[u8]) -> Result<(u32, u32)> {
     let error = codec("image");
     image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
@@ -253,7 +218,7 @@ mod tests {
         let img = RgbaImage::filled(3, 2, [10, 20, 30, 255]);
         let png = img.to_png().unwrap();
         assert_eq!(png_size(&png), Some((3, 2)));
-        assert_eq!(image_size(&png), Ok((3, 2)));
+        assert_eq!(image_size(&png).unwrap(), (3, 2));
         assert_eq!(decode_png(&png).unwrap(), img);
         assert_eq!(png_size(b"GIF89a"), None);
     }

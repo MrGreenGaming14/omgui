@@ -1,7 +1,6 @@
-//! [`NativeCodec`]: a harness's own session files, read into and written
-//! from the DOM, and found on disk.
+//! [`NativeCodec`]: a harness's own session files, read into and written from the DOM, and found on disk.
 
-use loa_contracts::harness::Result;
+use loa_util::error::Result;
 use loa_core::{Dom, PatchSink};
 use std::path::{Path, PathBuf};
 

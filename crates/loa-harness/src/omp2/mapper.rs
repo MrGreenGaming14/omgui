@@ -3,9 +3,10 @@
 
 use super::HARNESS;
 use super::wire::{BODY, DomEvent, Frame, Handle, Input, NodeSpec, Op, ROOT, Reply, Snapshot, SnapshotNode, StreamOp, Tag};
+use crate::kit::TurnLedger;
 use crate::kit::rpc::id_key;
-use crate::kit::{EventMapper, TurnLedger};
-use loa_contracts::harness::{AdapterError, Answer, Prompt, Result};
+use loa_contracts::harness::{Answer, Prompt};
+use loa_util::error::{Errc, Error, Result};
 use loa_core::schema::{self, TEXT};
 use loa_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, answer, attr};
 use serde_json::Value as Json;
@@ -137,8 +138,8 @@ fn element_write(e: Element, prop: &str, v: &Json) -> (String, Option<Value>) {
 
 fn x(prop: &str) -> String { format!("{}{prop}", schema::EXTENSION_PREFIX) }
 fn handle_value(h: Handle) -> Value { Value::Int(i64::try_from(h.0).unwrap_or(i64::MAX)) }
-fn bad(what: &str) -> AdapterError { AdapterError::Protocol(format!("malformed omp2 event: {what}")) }
-fn unknown(h: Handle) -> AdapterError { AdapterError::Protocol(format!("omp2 named node {}, which it never inserted", h.0)) }
+fn bad(what: &str) -> Error { Error::new(Errc::Protocol, format!("malformed omp2 event: {what}")) }
+fn unknown(h: Handle) -> Error { Error::new(Errc::Protocol, format!("omp2 named node {}, which it never inserted", h.0)) }
 
 /// Where an omp2 node went: not yet anywhere, the root, flattened, the assistant, or an app node (`None` is `<ext>`).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -162,7 +163,7 @@ enum Pending { Approval { prompt_id: String, allow_session: bool }, Select { id:
 
 /// The DOM side of one omp2 session.
 pub struct Omp2Mapper {
-    ledger: TurnLedger<String>,
+    pub(crate) ledger: TurnLedger<String>,
     high_water: u64,
     tree: HashMap<Handle, Node>,
     ids: HashMap<Handle, NodeId>,
@@ -614,7 +615,7 @@ impl Omp2Mapper {
             Target::Node(id, Some(e)) => return self.write(w, id, e, prop, value),
             Target::Node(id, None) => (id, x(prop)),
         };
-        w.commit(Draft::Set { node: target, name, value: to_value(value) }).map(drop).map_err(Into::into)
+        w.commit(Draft::Set { node: target, name, value: to_value(value) }).map(drop)
     }
 
     /// Props of `<assistant>` reach its content blocks; its `text` and `thinking` aggregate them and are skipped.
@@ -636,7 +637,7 @@ impl Omp2Mapper {
     }
 
     fn stream(&mut self, w: &DomWriter, sid: u32, op: StreamOp, bound: Option<(Handle, String)>, text: Option<String>) -> Result<()> {
-        let missing = || AdapterError::Protocol(format!("omp2 used stream {sid}, which isn't open"));
+        let missing = || Error::new(Errc::Protocol, format!("omp2 used stream {sid}, which isn't open"));
         match op {
             StreamOp::Open => {
                 let (h, prop) = bound.ok_or_else(|| bad("stream open without node and prop"))?;
@@ -727,22 +728,19 @@ impl Omp2Mapper {
         }
         kids.into_iter().try_for_each(|kid| self.reconcile(w, kid))
     }
-}
 
-impl EventMapper for Omp2Mapper {
-    type Event = Input;
-    type Reply = Reply;
-
-    fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
+    /// Applies one stdout line of omp2.
+    pub fn input(&mut self, w: &DomWriter, input: Input) -> Result<()> {
         match input {
-            Input::Dom(event) => self.dom(w, event)?,
-            Input::Frame(frame) => self.frame(w, frame)?,
+            Input::Dom(event) => self.dom(w, event),
+            Input::Frame(frame) => self.frame(w, frame),
         }
-        Ok(Vec::new())
     }
 
-    fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
-        let reply = match self.decisions.remove(&decision).ok_or(AdapterError::UnknownDecision(decision))? {
+    /// Records the answer to `decision` and returns the reply omp2 waits for.
+    pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Reply> {
+        let pending = self.decisions.remove(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
+        let reply = match pending {
             Pending::Approval { prompt_id, allow_session } => {
                 let (approved, scope) = match answer.values.first().map(String::as_str) {
                     Some(answer::ALLOW_ONCE) => (true, "once"),
@@ -767,9 +765,6 @@ impl EventMapper for Omp2Mapper {
         if self.decisions.is_empty() && let Some(turn) = self.turn {
             w.set(turn, attr::STATUS, TurnStatus::Running)?;
         }
-        Ok(Some(reply))
+        Ok(reply)
     }
-
-    fn ledger(&self) -> &TurnLedger<String> { &self.ledger }
-    fn ledger_mut(&mut self) -> &mut TurnLedger<String> { &mut self.ledger }
 }

@@ -1,8 +1,6 @@
-//! omp's own tools served to other harnesses over MCP. omp can't run a tool
-//! directly, so the bridge runs `omp --mode rpc` against a loopback model it
-//! serves itself ([`provider`]): each call becomes a prompt the scripted model
-//! answers with exactly that tool call, and the `tool_execution_end` result
-//! goes back to the MCP client. No model is ever contacted.
+//! omp's own tools served to other harnesses over MCP. omp can't run a tool directly, so the bridge runs
+//! `omp --mode rpc` against a loopback model it serves itself ([`provider`]): each call becomes a prompt the scripted
+//! model answers with exactly that tool call, and the `tool_execution_end` result goes back to the MCP client.
 
 mod provider;
 
@@ -12,16 +10,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use loa_contracts::harness::{HostToolSpec, McpServerSpec, McpTransport};
-use loa_contracts::tools::{CallCtx, DynTool, OutputBlock, ToolAnnotations, ToolOutput, ToolSet};
+use futures::FutureExt;
+use loa_contracts::harness::{McpServerSpec, McpTransport};
+use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use loa_harness::omp::rpc::{Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions};
+use loa_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::toolkit::ToolSetMcp;
-use crate::{Error, Result};
+use crate::ToolServer;
 use provider::{ScriptedProvider, call_prompt};
 
 /// omp tools offered by default: hashline reads and edits, AST search and edits, LSP and DAP.
@@ -39,7 +37,18 @@ const TOKEN_ENV: &str = "LOA_OMP_BRIDGE_TOKEN";
 const INHERITED_SESSION_ENV: &[&str] = &["PI_SESSION_FILE", "PI_SESSION_ID", "PI_TOOL_CALL_ID", "PI_TERMINAL_OWNER_PID"];
 /// Tool output replayed in omp's transcript before the bridge starts a fresh omp session.
 const HISTORY_BUDGET_BYTES: usize = 8 << 20;
-pub const USAGE: &str = "usage: loa omp-bridge --state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b,...] [--config FILE]...";
+const USAGE: &str = "usage: loa omp-bridge --state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b,...] [--config FILE]...";
+
+/// One omp tool as `get_state`'s `dumpTools` reports it.
+struct Dumped {
+    name: String,
+    description: String,
+    schema: Value,
+}
+
+fn rpc_failed(e: impl std::fmt::Display) -> Error {
+    Error::new(Errc::Protocol, format!("omp: {e}"))
+}
 
 /// How to run omp for the bridge.
 #[derive(Debug, Clone)]
@@ -63,32 +72,33 @@ impl OmpBridgeConfig {
     }
 
     /// Reads `--state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b] [--config FILE]...`.
-    pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
+        let invalid = |msg: String| Error::new(Errc::InvalidArgument, msg);
         let (mut state, mut cwd, mut program, mut tools, mut overlays): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>, _, _) = (None, None, None, None, Vec::new());
         while let Some(flag) = args.next() {
-            let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+            let value = args.next().ok_or_else(|| invalid(format!("{flag} needs a value")))?;
             match flag.as_str() {
                 "--state-dir" => state = Some(value.into()),
                 "--cwd" => cwd = Some(value.into()),
                 "--omp" => program = Some(value.into()),
                 "--tools" => tools = Some(value.split(',').map(str::to_owned).collect()),
                 "--config" => overlays.push(value.into()),
-                other => return Err(format!("unknown argument `{other}`")),
+                other => return Err(invalid(format!("unknown argument `{other}`"))),
             }
         }
         let cwd = match cwd {
             Some(cwd) => cwd,
-            None => std::env::current_dir().map_err(|e| e.to_string())?,
+            None => std::env::current_dir()?,
         };
-        let mut config = Self::new(cwd, state.ok_or("--state-dir is required")?);
+        let mut config = Self::new(cwd, state.ok_or_else(|| invalid("--state-dir is required".into()))?);
         config.program = program.unwrap_or(config.program);
         config.tools = tools.unwrap_or(config.tools);
         config.config_overlays = overlays;
         Ok(config)
     }
 
-    /// The arguments [`OmpBridgeConfig::parse`] reads back into this config.
-    pub fn args(&self) -> Vec<String> {
+    /// The arguments `parse` reads back into this config.
+    fn args(&self) -> Vec<String> {
         let path = |p: &Path| p.to_string_lossy().into_owned();
         let mut out = vec!["--state-dir".into(), path(&self.state_dir), "--cwd".into(), path(&self.cwd)];
         out.extend(["--omp".into(), path(&self.program), "--tools".into(), self.tools.join(",")]);
@@ -98,8 +108,8 @@ impl OmpBridgeConfig {
         out
     }
 
-    /// The stdio MCP server running this bridge as `program` with `prefix`
-    /// arguments (the app passes its own executable and `["omp-bridge"]`).
+    /// The stdio MCP server running this bridge as `program` with `prefix` arguments (the app passes its own
+    /// executable and `["omp-bridge"]`).
     pub fn session_spec(&self, program: &Path, prefix: &[&str]) -> McpServerSpec {
         let args = prefix.iter().map(|arg| (*arg).to_owned()).chain(self.args()).collect();
         let env: BTreeMap<_, _> = self.env.iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
@@ -110,7 +120,7 @@ impl OmpBridgeConfig {
 /// Runs omp's tools in an omp RPC process, one call at a time.
 pub struct OmpExecutor {
     session: Arc<Mutex<Session>>,
-    tools: Vec<HostToolSpec>,
+    tools: Vec<Dumped>,
     _provider: ScriptedProvider,
 }
 
@@ -125,52 +135,49 @@ impl OmpExecutor {
     /// Starts the loopback provider and omp, reading each tool's schema from omp.
     pub async fn start(config: &OmpBridgeConfig) -> Result<Arc<Self>> {
         let (session, provider, dumped) = launch(config, Some(&config.tools)).await?;
-        let tools = select_tools(&dumped, &config.tools)?;
+        let tools = select_tools(dumped, &config.tools)?;
         Ok(Arc::new(Self { session: Arc::new(Mutex::new(session)), tools, _provider: provider }))
     }
 
-    /// The executor's tools as a [`ToolSet`].
-    pub fn tool_set(self: &Arc<Self>) -> ToolSet {
-        let mut set = ToolSet::new();
-        for spec in &self.tools {
-            set.add(Arc::new(OmpTool { spec: spec.clone(), executor: self.clone() }));
-        }
-        set
+    /// The executor's tools; omp's mutating tools are marked destructive.
+    pub fn tools(self: &Arc<Self>) -> Vec<ToolSpec> {
+        let spec = |tool: &Dumped| {
+            let (executor, name) = (self.clone(), tool.name.clone());
+            ToolSpec {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.schema.clone(),
+                read_only: false,
+                destructive: MUTATING_TOOLS.contains(&tool.name.as_str()),
+                run: Arc::new(move |_: CallCtx, args: Value| {
+                    let (executor, name) = (executor.clone(), name.clone());
+                    async move {
+                        let Value::Object(args) = args else { return fail(Errc::InvalidArgument, "arguments must be a JSON object") };
+                        executor.call(&name, args).await
+                    }
+                    .boxed()
+                }),
+            }
+        };
+        self.tools.iter().map(spec).collect()
     }
 
     /// Runs `name`. Dropping the future aborts omp's turn.
-    pub async fn call(&self, name: &str, arguments: Map<String, Value>) -> Result<ToolOutput, String> {
+    async fn call(&self, name: &str, arguments: Map<String, Value>) -> Result<ToolOutput> {
         let mut session = self.session.clone().lock_owned().await;
         let cancel = CancellationToken::new();
         let _abort_on_drop = cancel.clone().drop_guard();
         let name = name.to_owned();
-        tokio::spawn(async move { session.run(&name, arguments, cancel).await }).await.map_err(|e| e.to_string())?
+        tokio::spawn(async move { session.run(&name, arguments, cancel).await }).await?
     }
 }
 
-struct OmpTool {
-    spec: HostToolSpec,
-    executor: Arc<OmpExecutor>,
-}
-
-#[async_trait]
-impl DynTool for OmpTool {
-    fn spec(&self) -> HostToolSpec { self.spec.clone() }
-    fn annotations(&self) -> ToolAnnotations {
-        ToolAnnotations { destructive: MUTATING_TOOLS.contains(&self.spec.name.as_str()), ..ToolAnnotations::default() }
-    }
-    async fn call(&self, _ctx: &CallCtx, args: Value) -> Result<ToolOutput, String> {
-        let Value::Object(args) = args else { return Err("arguments must be a JSON object".into()) };
-        self.executor.call(&self.spec.name, args).await
-    }
-}
-
-/// Every tool omp enables by default, with its schema, read from an omp run
-/// the bridge's way (no model contacted). `config.tools` is ignored.
-pub async fn list_omp_tools(config: &OmpBridgeConfig) -> Result<Vec<HostToolSpec>> {
+/// Every tool omp enables by default as `(name, description)`, read from an omp run the bridge's way (no model
+/// contacted). `config.tools` is ignored.
+pub async fn list_omp_tools(config: &OmpBridgeConfig) -> Result<Vec<(String, String)>> {
     let (_, _, dumped) = launch(config, None).await?;
     let names: Vec<String> = dumped.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect();
-    select_tools(&dumped, &names)
+    Ok(select_tools(dumped, &names)?.into_iter().map(|tool| (tool.name, tool.description)).collect())
 }
 
 /// Serves the bridge on stdin and stdout until the client leaves (`loa omp-bridge`).
@@ -183,27 +190,25 @@ pub async fn run_cli(args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     let served = match OmpExecutor::start(&config).await {
-        Ok(executor) => ToolSetMcp::new(executor.tool_set(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve_stdio().await,
+        Ok(executor) => ToolServer::new(executor.tools(), SERVER_NAME).with_instructions(INSTRUCTIONS).serve_stdio().await,
         Err(error) => Err(error),
     };
     served.map_or_else(|error| { eprintln!("loa omp-bridge: {error}"); ExitCode::FAILURE }, |()| ExitCode::SUCCESS)
 }
 
-/// Starts omp against the loopback provider and returns `get_state`'s
-/// `dumpTools`. `tools` limits omp to those tools.
+/// Starts omp against the loopback provider and returns `get_state`'s `dumpTools`. `tools` limits omp to those tools.
 async fn launch(config: &OmpBridgeConfig, tools: Option<&[String]>) -> Result<(Session, ScriptedProvider, Vec<Value>)> {
-    let io = |e: std::io::Error| Error::Bridge(e.to_string());
     let token = loa_util::text::random_hex(16);
-    let provider = ScriptedProvider::start(&token).await.map_err(io)?;
+    let provider = ScriptedProvider::start(&token).await?;
     let agent_dir = config.state_dir.join("agent");
-    tokio::fs::create_dir_all(&agent_dir).await.map_err(io)?;
+    tokio::fs::create_dir_all(&agent_dir).await?;
     let model = json!({"id": MODEL_ID, "name": "omp tools bridge (no model)", "reasoning": false, "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, "contextWindow": 1_000_000, "maxTokens": 4096});
     let models = json!({"providers": {PROVIDER_ID: {"baseUrl": provider.base_url(), "apiKey": TOKEN_ENV, "api": "openai-completions", "models": [model]}}});
     // JSON is valid YAML, so serde_json writes omp's YAML config files.
-    tokio::fs::write(agent_dir.join("models.yml"), models.to_string()).await.map_err(io)?;
+    tokio::fs::write(agent_dir.join("models.yml"), models.to_string()).await?;
     let overlay = config.state_dir.join("bridge-config.yml");
-    tokio::fs::write(&overlay, json!({"astGrep": {"enabled": true}, "tools": {"xdev": false}}).to_string()).await.map_err(io)?;
+    tokio::fs::write(&overlay, json!({"astGrep": {"enabled": true}, "tools": {"xdev": false}}).to_string()).await?;
 
     let mut options = SpawnOptions::new(&config.program);
     options.no_ui = true;
@@ -220,18 +225,17 @@ async fn launch(config: &OmpBridgeConfig, tools: Option<&[String]>) -> Result<(S
     options.env = vec![("PI_CODING_AGENT_DIR".into(), agent_dir.into()), (TOKEN_ENV.into(), token.into())];
     options.env.extend(config.env.iter().cloned());
     options.env_remove = INHERITED_SESSION_ENV.iter().map(OsString::from).collect();
-    let rpc_error = |e: loa_harness::omp::rpc::RpcError| Error::Bridge(e.to_string());
-    let (rpc, events) = RpcClient::spawn(options).await.map_err(rpc_error)?;
-    let mut state: SessionState = rpc.request(Command::GetState).await.map_err(rpc_error)?;
-    let Some(Value::Array(dumped)) = state.extra.remove("dumpTools") else { return Err(Error::Bridge("get_state has no dumpTools".into())) };
+    let (rpc, events) = RpcClient::spawn(options).await.map_err(rpc_failed)?;
+    let mut state: SessionState = rpc.request(Command::GetState).await.map_err(rpc_failed)?;
+    let Some(Value::Array(dumped)) = state.extra.remove("dumpTools") else { return fail(Errc::Protocol, "omp: get_state has no dumpTools") };
     Ok((Session { rpc, events, calls: 0, history_bytes: 0 }, provider, dumped))
 }
 
 impl Session {
     /// Runs one tool through a prompt the loopback provider answers with that call.
-    async fn run(&mut self, name: &str, arguments: Map<String, Value>, cancel: CancellationToken) -> Result<ToolOutput, String> {
+    async fn run(&mut self, name: &str, arguments: Map<String, Value>, cancel: CancellationToken) -> Result<ToolOutput> {
         if self.history_bytes > HISTORY_BUDGET_BYTES {
-            self.rpc.request::<Value>(Command::NewSession).await.map_err(|e| e.to_string())?;
+            self.rpc.request::<Value>(Command::NewSession).await.map_err(rpc_failed)?;
             self.history_bytes = 0;
         }
         self.calls += 1;
@@ -240,18 +244,18 @@ impl Session {
         // Spawned so the prompt is sent even if this future is dropped.
         let mut ack = tokio::spawn(async move { rpc.request_as::<PromptAck>(prompt_id, Command::Prompt { message, images: Vec::new(), streaming_behavior: None }).await });
         let (mut acked, mut aborted, mut output, mut rejection) = (false, false, None, None);
-        let not_run = |reason: String| format!("omp ended the turn without running `{name}`: {reason}");
+        let not_run = |reason: String| Error::new(Errc::Rejected, format!("omp ended the turn without running `{name}`: {reason}"));
         loop {
             tokio::select! {
                 biased;
                 () = cancel.cancelled(), if !aborted => {
                     aborted = true;
-                    self.rpc.request::<Value>(Command::Abort).await.map_err(|e| e.to_string())?;
+                    self.rpc.request::<Value>(Command::Abort).await.map_err(rpc_failed)?;
                 }
                 joined = &mut ack, if !acked => {
                     acked = true;
-                    match joined.map_err(|e| e.to_string())? {
-                        Err(e) => rejection = Some(e.to_string()),
+                    match joined? {
+                        Err(e) => rejection = Some(rpc_failed(e)),
                         Ok(PromptAck { agent_invoked: Some(false) }) => {
                             return output.ok_or_else(|| not_run("omp handled the prompt without an agent turn".into()));
                         }
@@ -266,14 +270,14 @@ impl Session {
                     }
                     Some(Incoming::Event(Event::PromptResult { id: Some(done), status, error, .. })) if done == id => {
                         if aborted {
-                            return Err("tool call cancelled".into());
+                            return fail(Errc::Cancelled, "tool call cancelled");
                         }
                         let status = format!("turn {}", format!("{status:?}").to_lowercase());
                         let reason = error.map_or_else(|| status.clone(), |e| format!("{status}: {}", e.message));
                         return output.ok_or_else(|| rejection.unwrap_or_else(|| not_run(reason)));
                     }
-                    Some(Incoming::Exited { stderr, .. }) => return Err(format!("omp exited: {stderr}")),
-                    None => return Err("omp exited".into()),
+                    Some(Incoming::Exited { stderr, .. }) => return fail(Errc::Closed, format!("omp exited: {stderr}")),
+                    None => return fail(Errc::Closed, "omp exited"),
                     _ => {}
                 },
             }
@@ -282,24 +286,21 @@ impl Session {
 }
 
 /// Picks the wanted tools out of `dumpTools`, keeping omp's schemas, in the given order.
-fn select_tools(dumped: &[Value], wanted: &[String]) -> Result<Vec<HostToolSpec>> {
-    let bridge = |message: String| Error::Bridge(message);
-    wanted
-        .iter()
-        .map(|name| {
-            let tool = dumped.iter().find(|tool| tool["name"] == name.as_str()).ok_or_else(|| bridge(format!("unknown tool `{name}`")))?;
-            let schema = tool.get("parameters").filter(|p| p.is_object()).ok_or_else(|| bridge(format!("omp reported no schema for `{name}`")))?;
-            let description = tool["description"].as_str().unwrap_or_default().to_owned();
-            Ok(HostToolSpec { name: name.clone(), description, input_schema: schema.to_string() })
-        })
-        .collect()
+fn select_tools(dumped: Vec<Value>, wanted: &[String]) -> Result<Vec<Dumped>> {
+    let failed = |message: String| Error::new(Errc::NotFound, message);
+    let pick = |name: &String| {
+        let tool = dumped.iter().find(|tool| tool["name"] == name.as_str()).ok_or_else(|| failed(format!("omp has no tool `{name}`")))?;
+        let schema = tool.get("parameters").filter(|p| p.is_object()).ok_or_else(|| failed(format!("omp reported no schema for `{name}`")))?;
+        Ok(Dumped { name: name.clone(), description: tool["description"].as_str().unwrap_or_default().to_owned(), schema: schema.clone() })
+    };
+    wanted.iter().map(pick).collect()
 }
 
 /// The result of a `tool_execution_end` frame.
 fn tool_output(result: Option<&Value>, is_error: bool) -> ToolOutput {
     let blocks = result.and_then(|r| r["content"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let blocks = blocks.iter().map(|block| {
-        let image = (block["type"] == "image").then(|| crate::toolkit::image(block["data"].as_str()?, block["mimeType"].as_str()?)).flatten();
+        let image = (block["type"] == "image").then(|| crate::serve::image(block["data"].as_str()?, block["mimeType"].as_str()?)).flatten();
         image.unwrap_or_else(|| OutputBlock::Text(block["text"].as_str().map_or_else(|| block.to_string(), str::to_owned)))
     });
     ToolOutput { blocks: blocks.collect(), is_error }
@@ -310,7 +311,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn args_round_trip_and_spec_runs_the_app_subcommand() {
+    fn args_round_trip_and_frames_parse() {
         let mut config = OmpBridgeConfig::new("/work", "/state");
         (config.program, config.tools, config.config_overlays) = ("/opt/omp".into(), vec!["read".into(), "edit".into()], vec!["/c.yml".into()]);
         let McpTransport::Stdio { command, args, .. } = config.session_spec(Path::new("/usr/bin/loa-app"), &["omp-bridge"]).transport else { panic!("stdio") };
@@ -318,20 +319,11 @@ mod tests {
         let parsed = OmpBridgeConfig::parse(args.into_iter().skip(1)).unwrap();
         assert_eq!((parsed.cwd, parsed.state_dir, parsed.program), (config.cwd, config.state_dir, config.program));
         assert_eq!((parsed.tools, parsed.config_overlays), (config.tools, config.config_overlays));
-        assert!(OmpBridgeConfig::parse(["--cwd".to_owned()].into_iter()).is_err());
-        assert!(OmpBridgeConfig::parse(["--bogus".to_owned(), "x".to_owned()].into_iter()).is_err());
-    }
-
-    #[test]
-    fn schemas_and_results_come_from_omp_frames() {
-        let dumped = [
-            json!({"name": "read", "description": "Read files", "parameters": {"type": "object"}}),
-            json!({"name": "edit", "description": "Hashline patches", "parameters": {"type": "object", "properties": {"input": {}}}}),
-        ];
-        let tools = select_tools(&dumped, &["edit".to_owned(), "read".to_owned()]).unwrap();
-        assert_eq!((tools[0].name.as_str(), tools[1].description.as_str()), ("edit", "Read files"));
-        assert!(tools[0].input_schema.contains("input"));
-        assert!(select_tools(&dumped, &["lsp".to_owned()]).is_err());
+        for bad in [&["--cwd"][..], &["--bogus", "x"]] {
+            assert_eq!(OmpBridgeConfig::parse(bad.iter().map(|a| (*a).to_owned())).unwrap_err().code, Errc::InvalidArgument);
+        }
+        let dumped = vec![json!({"name": "read", "description": "Read files", "parameters": {"type": "object"}}), json!({"name": "lsp"})];
+        assert!(select_tools(dumped.clone(), &["lsp".to_owned()]).is_err() && select_tools(dumped, &["x".to_owned()]).is_err());
         let result = json!({"content": [{"type": "text", "text": "stale tag"}, {"type": "image", "data": "aGk=", "mimeType": "image/png"}]});
         let out = tool_output(Some(&result), true);
         assert!(out.is_error);

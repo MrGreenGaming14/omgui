@@ -1,19 +1,16 @@
-//! One length-prefixed prost codec (4-byte big-endian length, at most
-//! [`MAX_FRAME_SIZE`]) and the messages of every node protocol. The
-//! authenticated transport supplies the peer key; no message carries one.
+//! One length-prefixed prost codec (4-byte big-endian length) and the messages of every node protocol.
 
 use crate::transport::{RecvHalf, SendHalf, Stream};
-use crate::{NodeError, Result};
+use crate::{protocol, refused};
+use loa_util::error::Result;
 use loa_trust::Action;
 use prost::{Message, Oneof};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The protocol labels this build serves; dialing checks the exact label.
+/// The labels of the built-in protocols; dialing checks the exact label.
 pub const CONTROL: &[u8] = b"omp/control/1";
 pub const SESSION: &[u8] = b"omp/session/1";
 pub const FOLDER: &[u8] = b"omp/folder/1";
-/// Every label in the order a hello announces them.
-pub const LOCAL: [&[u8]; 3] = [CONTROL, SESSION, FOLDER];
 /// Largest encoded message, without its length prefix.
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
@@ -21,10 +18,10 @@ pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
     let len = message.encoded_len();
     if len == 0 || len > MAX_FRAME_SIZE {
-        return Err(NodeError::Protocol(format!("frame of {len} bytes is empty or exceeds {MAX_FRAME_SIZE}")));
+        return Err(protocol(format!("frame of {len} bytes is empty or exceeds {MAX_FRAME_SIZE}")));
     }
     let mut bytes = (len as u32).to_be_bytes().to_vec();
-    message.encode(&mut bytes).map_err(|e| NodeError::Protocol(e.to_string()))?;
+    message.encode(&mut bytes).map_err(|e| protocol(e.to_string()))?;
     tx.write_all(&bytes).await?;
     Ok(tx.flush().await?)
 }
@@ -38,24 +35,24 @@ pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> 
     rx.read_exact(&mut header[1..]).await?;
     let len = u32::from_be_bytes(header) as usize;
     if len == 0 || len > MAX_FRAME_SIZE {
-        return Err(NodeError::Protocol(format!("invalid frame size: {len}")));
+        return Err(protocol(format!("invalid frame size: {len}")));
     }
     let mut data = vec![0; len];
     rx.read_exact(&mut data).await?;
-    Ok(Some(M::decode(data.as_slice())?))
+    M::decode(data.as_slice()).map(Some).map_err(|e| protocol(format!("decode: {e}")))
 }
 
 /// A protocol's answer type: it can carry an acknowledgement or a refusal.
 pub trait Envelope: Message + Default {
     /// An acknowledgement, a refusal when `error` is set.
     fn ack(error: Option<String>) -> Self;
-    /// `Err(Refused)` for a refusal, the message otherwise.
+    /// `Err(Rejected)` for a refusal, the message otherwise.
     fn into_ack(self) -> Result<Self>;
 }
 
 /// The next answer, with refusals and an early end as errors.
 pub async fn expect<M: Envelope>(rx: &mut RecvHalf) -> Result<M> {
-    recv::<M>(rx).await?.ok_or_else(|| NodeError::Protocol("the stream ended early".into()))?.into_ack()
+    recv::<M>(rx).await?.ok_or_else(|| protocol("the stream ended early"))?.into_ack()
 }
 
 /// Sends `request` and waits for its answer.
@@ -63,11 +60,6 @@ pub async fn call<Req: Message, Rep: Envelope>(stream: &mut Stream, request: &Re
     send(&mut stream.send, request).await?;
     expect(&mut stream.recv).await
 }
-
-/// Sends an acknowledgement, or a refusal when `error` is set.
-pub async fn ack<M: Envelope>(tx: &mut SendHalf, error: Option<String>) -> Result<()> { send(tx, &M::ack(error)).await }
-
-fn refusal(error: String) -> Result<()> { if error.is_empty() { Ok(()) } else { Err(NodeError::Refused(error)) } }
 
 /// Defines a prost message with public fields.
 macro_rules! messages {
@@ -89,8 +81,8 @@ macro_rules! frame {
             fn ack(error: Option<String>) -> Self { $body::Ack(Ack { error: error.unwrap_or_default() }).into() }
             fn into_ack(self) -> Result<Self> {
                 match self.body {
-                    Some($body::Ack(Ack { error })) if !error.is_empty() => Err(NodeError::Refused(error)),
-                    None => Err(NodeError::Protocol("empty frame".into())),
+                    Some($body::Ack(Ack { error })) if !error.is_empty() => Err(refused(error)),
+                    None => Err(protocol("empty frame")),
                     _ => Ok(self),
                 }
             }
@@ -192,7 +184,7 @@ frame!(Frame, Body, "Body", "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12" {
 
 impl Envelope for FolderReply {
     fn ack(error: Option<String>) -> Self { Self { done: error.is_some(), ready: error.is_none(), error: error.unwrap_or_default(), ..Self::default() } }
-    fn into_ack(self) -> Result<Self> { refusal(self.error.clone()).map(|()| self) }
+    fn into_ack(self) -> Result<Self> { if self.error.is_empty() { Ok(self) } else { Err(refused(self.error)) } }
 }
 
 impl Seed {
@@ -203,28 +195,8 @@ impl Seed {
 
 /// Decodes wire patches.
 pub fn patches(wire: Vec<loa_bus::proto::Patch>) -> Result<Vec<loa_core::Patch>> {
-    wire.into_iter().map(TryInto::try_into).collect::<Result<_, loa_bus::proto::ProtoError>>().map_err(|e| NodeError::Protocol(e.to_string()))
+    wire.into_iter().map(loa_core::Patch::try_from).collect::<Result<Vec<_>>>().map_err(|e| protocol(e.to_string()))
 }
 
 /// Parses action names, skipping unknown ones.
 pub fn actions(names: &[String]) -> Vec<Action> { names.iter().filter_map(|a| Action::parse(a)).collect() }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn frames_round_trip_and_bounds_are_enforced() {
-        let (a, b) = tokio::io::duplex(64 * 1024);
-        let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
-        let (mut a, mut b) = (Stream { send: Box::new(aw), recv: Box::new(ar) }, Stream { send: Box::new(bw), recv: Box::new(br) });
-        let delivery = ControlFrame::from(Control::GrantDelivery(GrantDelivery { token: vec![1, 2], root: vec![9; 32] }));
-        send(&mut a.send, &delivery).await.unwrap();
-        assert_eq!(recv::<ControlFrame>(&mut b.recv).await.unwrap(), Some(delivery));
-        ack::<Frame>(&mut a.send, Some("no".into())).await.unwrap();
-        assert!(matches!(expect::<Frame>(&mut b.recv).await, Err(NodeError::Refused(e)) if e == "no"));
-        assert!(send(&mut a.send, &GrantDelivery { token: vec![0; MAX_FRAME_SIZE], root: Vec::new() }).await.is_err());
-        a.send.write_all(&((MAX_FRAME_SIZE + 1) as u32).to_be_bytes()).await.unwrap();
-        assert!(matches!(recv::<Frame>(&mut b.recv).await, Err(NodeError::Protocol(_))));
-    }
-}

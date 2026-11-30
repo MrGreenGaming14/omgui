@@ -1,12 +1,12 @@
-//! [`TurnLedger`]: the open turn of a session and what is open inside it
-//! (messages and calls by harness key, waiting decisions), so every mapper
-//! derives its state and closes turns the same way.
+//! [`TurnLedger`]: the open turn of a session and what is open inside it, so every mapper derives its state
+//! and closes turns the same way.
 
 use loa_contracts::harness::{Prompt, SessionConfig, SessionState};
 use loa_core::{
-    CallStatus, CommitError, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageStatus, Node, NodeId, Role,
-    SCHEMA_VERSION, TurnStatus, Value, attr,
+    CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageStatus, Node, NodeId, Role, SCHEMA_VERSION, TurnStatus,
+    Value, attr,
 };
+use loa_util::error::Result;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -20,17 +20,13 @@ pub struct OpenTurn<K> {
     pub waiting: Vec<NodeId>,
 }
 
-/// What [`TurnLedger::end_turn`] reports to the harness policy, in order:
-/// each child it cancels, then the turn itself.
+/// What [`TurnLedger::end_turn`] reports, in order: each child it cancels, then the turn.
 #[derive(Debug)]
 pub enum EndEvent<'a, K> {
     /// An open message or call, closed as cancelled (or as the turn's error).
     Child { key: &'a K, node: NodeId },
     /// A waiting decision, cancelled.
     Decision(NodeId),
-    /// The turn, closed with `status`. Policies hook here to drain after an
-    /// interrupt (claude), adopt self-started turns (codex), start the next
-    /// queued follow-up (omp) or skip replayed history (acp).
     Turn { node: NodeId, status: TurnStatus },
 }
 
@@ -47,9 +43,7 @@ impl<K: Hash + Eq> TurnLedger<K> {
         Self { session, turn: None, closed: false }
     }
 
-    /// Rebuilds the ledger of a resumed session: the root, and its last turn
-    /// when that is still open (its children can't be keyed again, so they
-    /// are cancelled when the turn ends).
+    /// The ledger of a resumed session: the root and its last turn when still open (its children are cancelled at its end).
     pub fn from_dom(dom: &Dom) -> Self {
         let session = dom.root().map_or(NodeId::DOCUMENT, |root| root.id);
         let open = |n: &&Node| matches!(n.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting));
@@ -79,18 +73,18 @@ impl<K: Hash + Eq> TurnLedger<K> {
     }
 
     /// Opens a turn with the user's message.
-    pub fn begin(&mut self, w: &DomWriter, p: &Prompt) -> Result<NodeId, CommitError> {
+    pub fn begin(&mut self, w: &DomWriter, p: &Prompt) -> Result<NodeId> {
         self.begin_with(w, Some(p))
     }
 
     /// Opens a turn, with the user's message when there is one (harness-started turns have none).
-    pub fn begin_with(&mut self, w: &DomWriter, prompt: Option<&Prompt>) -> Result<NodeId, CommitError> {
+    pub fn begin_with(&mut self, w: &DomWriter, prompt: Option<&Prompt>) -> Result<NodeId> {
         let node = w.insert(self.session, E::Turn, [(attr::STATUS, TurnStatus::Running.as_str())], "")?;
         if let Some(p) = prompt {
             let by = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())];
             w.insert(node, E::Message, by, p.text.as_str())?;
         }
-        self.turn = Some(OpenTurn { node, open: HashMap::new(), waiting: Vec::new() });
+        self.adopt(node);
         Ok(node)
     }
 
@@ -127,9 +121,8 @@ impl<K: Hash + Eq> TurnLedger<K> {
         }
     }
 
-    /// Ends the open turn: cancels what is still open inside it (as `error`
-    /// when the turn failed), closes the turn and reports each step to `hook`.
-    pub fn end_turn(&mut self, w: &DomWriter, status: TurnStatus, mut hook: impl FnMut(EndEvent<'_, K>)) -> Result<(), CommitError> {
+    /// Ends the open turn: cancels what is open inside it (as `error` when the turn failed), closes it, reports each step to `hook`.
+    pub fn end_turn(&mut self, w: &DomWriter, status: TurnStatus, mut hook: impl FnMut(EndEvent<'_, K>)) -> Result<()> {
         let Some(turn) = self.turn.take() else { return Ok(()) };
         let failed = status == TurnStatus::Error;
         for (key, node) in &turn.open {
@@ -153,11 +146,11 @@ impl<K: Hash + Eq> TurnLedger<K> {
 }
 
 /// Inserts the `<session>` root of a new session from its config.
-pub fn insert_root(w: &DomWriter, harness: &str, config: &SessionConfig) -> loa_contracts::harness::Result<NodeId> {
+pub fn insert_root(w: &DomWriter, harness: &str, config: &SessionConfig) -> Result<NodeId> {
     let mut attrs = vec![(attr::ID, Value::from(config.session_id.as_str())), (attr::HARNESS, harness.into()), (attr::NODE, config.node.as_str().into())];
     attrs.extend([(attr::CREATED, Value::Int(w.now())), (attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::CWD, config.cwd.to_string_lossy().as_ref().into())]);
     let optional = [(attr::PROJECT, &config.project), (attr::MODEL, &config.model), (attr::MODEL_ROLE, &config.model_role), (attr::EFFORT, &config.effort)];
     attrs.extend(optional.into_iter().filter_map(|(name, value)| Some((name, value.as_deref()?.into()))));
     attrs.extend(config.mode.map(|mode| (attr::MODE, mode.into())));
-    Ok(w.insert(NodeId::DOCUMENT, E::Session, attrs, "")?)
+    w.insert(NodeId::DOCUMENT, E::Session, attrs, "")
 }

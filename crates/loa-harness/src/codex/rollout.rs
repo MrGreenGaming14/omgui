@@ -1,21 +1,18 @@
-//! Codex rollout files (`~/.codex/sessions/**/rollout-*.jsonl`). Every line becomes one node that records
-//! its line number in `x-line`; the fields the node models are taken out of the line and the rest is kept in
-//! `x-codex`. Lines with no DOM shape become `<ext>` holding the raw line. Export puts the fields back,
-//! orders lines by `x-line`, and writes nodes of live sessions in the shapes Codex writes.
+//! Codex rollout files (`~/.codex/sessions/**/rollout-*.jsonl`). Every line becomes one node that records its line number in
+//! `x-line`; the fields the node models are taken out of the line and the rest is kept in `x-codex`. Lines with no DOM shape become
+//! `<ext>` holding the raw line. Export puts the fields back, orders lines by `x-line`, and writes nodes of live sessions in the
+//! shapes Codex writes.
 
 use super::{HARNESS, canonical, str_at};
 use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
-use std::path::Path;
-use loa_contracts::harness::{AdapterError, Result};
-use loa_core::{
-    CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role,
-    SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr,
-};
+use loa_core::{CallStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::time::{format_iso_ms, parse_iso_ms};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 type Attrs = Vec<(&'static str, Value)>;
 type Obj = Map<String, Json>;
@@ -34,17 +31,19 @@ const LOA_KEY: &str = "x-loa";
 const TEXT_PARTS: &[&str] = &["input_text", "output_text", "summary_text", "reasoning_text", "text"];
 const REASONING: &str = "\n\n";
 /// Starts of user-role messages Codex injects itself.
-const INJECTED: &[&str] =
-    &["<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>", "<turn_aborted>"];
+const INJECTED: &[&str] = &["<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>", "<turn_aborted>"];
 
-fn format_error(line: usize, detail: impl std::fmt::Display) -> AdapterError {
-    AdapterError::Format(format!("line {}: {detail}", line + 1))
+fn format_error(line: usize, detail: impl std::fmt::Display) -> Error {
+    Error::new(Errc::Parse, format!("line {}: {detail}", line + 1))
 }
 
 fn take_str(obj: &mut Obj, key: &str) -> Option<String> {
-    match obj.get(key)? {
-        Json::String(_) => obj.remove(key).and_then(|v| if let Json::String(s) = v { Some(s) } else { None }),
-        _ => None,
+    match obj.remove(key)? {
+        Json::String(s) => Some(s),
+        other => {
+            obj.insert(key.to_owned(), other);
+            None
+        }
     }
 }
 
@@ -64,8 +63,7 @@ fn take_parts(payload: &mut Obj, keys: &[&str], separator: &str) -> (String, Vec
 
 /// Puts `text` back into the parts [`take_parts`] emptied; edited text all goes to the first part.
 fn restore_parts(payload: &mut Obj, keys: &[&str], separator: &str, text: &str, lengths: &[Value]) {
-    let mut arrays: Vec<(usize, &mut Json)> =
-        payload.iter_mut().filter_map(|(k, v)| Some((keys.iter().position(|key| key == k)?, v))).collect();
+    let mut arrays: Vec<(usize, &mut Json)> = payload.iter_mut().filter_map(|(k, v)| Some((keys.iter().position(|key| key == k)?, v))).collect();
     arrays.sort_by_key(|(index, _)| *index);
     let parts = arrays.into_iter().filter_map(|(_, v)| v.as_array_mut()).flatten().filter_map(Json::as_object_mut);
     let mut slots: Vec<&mut Obj> = parts.filter(|p| !p.contains_key("text") && is_text_part(p)).collect();
@@ -76,7 +74,6 @@ fn restore_parts(payload: &mut Obj, keys: &[&str], separator: &str, text: &str, 
     }
 }
 
-/// Reads a rollout into the empty `sink`; `node` is written to `<session node>`.
 /// Codex's [`NativeCodec`]: `~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl`; imports are owned by `""`.
 pub struct CodexNative;
 
@@ -99,20 +96,9 @@ impl NativeCodec for CodexNative {
     }
 }
 
-pub fn import(reader: impl BufRead, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    let mut importer = Importer {
-        sink,
-        node,
-        ts: 0,
-        session: None,
-        turn: None,
-        calls: HashMap::new(),
-        turns: Vec::new(),
-        covered: 0,
-        model: None,
-        effort: None,
-        mode: None,
-    };
+/// Reads a rollout into the empty `sink`; `node` is written to `<session node>`.
+pub(super) fn import(reader: impl BufRead, sink: &dyn PatchSink, node: &str) -> Result<()> {
+    let mut importer = Importer { sink, node, ts: 0, session: None, turn: None, calls: HashMap::new(), turns: Vec::new(), covered: 0, model: None, effort: None, mode: None };
     for (index, line) in reader.lines().enumerate() {
         let line = line?;
         if !line.trim().is_empty() {
@@ -120,7 +106,7 @@ pub fn import(reader: impl BufRead, sink: &dyn PatchSink, node: &str) -> Result<
         }
     }
     if importer.session.is_none() {
-        return Err(AdapterError::Format("the rollout has no session_meta line".to_owned()));
+        return fail(Errc::Parse, "the rollout has no session_meta line");
     }
     importer.close_turn(TurnStatus::Cancelled)
 }
@@ -179,13 +165,11 @@ impl<'a> Importer<'a> {
     /// Inserts the node of line `l`, recording its number and residual.
     fn put(&self, parent: NodeId, kind: E, mut attrs: Attrs, text: String, l: Line) -> Result<NodeId> {
         attrs.extend([(X_LINE, l.at.into()), (X_CODEX, l.residual().into())]);
-        Ok(self.w().insert(parent, kind, attrs, text)?)
+        self.w().insert(parent, kind, attrs, text)
     }
 
     fn line(&mut self, index: usize, raw: &str) -> Result<()> {
-        let Json::Object(mut rest) = serde_json::from_str(raw).map_err(|e| format_error(index, e))? else {
-            return Err(format_error(index, "not a JSON object"));
-        };
+        let Json::Object(mut rest) = serde_json::from_str(raw).map_err(|e| format_error(index, e))? else { return Err(format_error(index, "not a JSON object")) };
         if let Some(ts) = rest.get("timestamp").and_then(Json::as_str).and_then(parse_iso_ms) {
             self.ts = ts;
         }
@@ -196,20 +180,12 @@ impl<'a> Importer<'a> {
             if kind != "session_meta" {
                 return Err(format_error(index, "the rollout doesn't start with session_meta"));
             }
-            let Some(Json::Object(mut payload)) = rest.remove("payload") else {
-                return Err(format_error(index, "session_meta without payload"));
-            };
+            let Some(Json::Object(mut payload)) = rest.remove("payload") else { return Err(format_error(index, "session_meta without payload")) };
             let created = payload.get("timestamp").and_then(Json::as_str).and_then(parse_iso_ms).unwrap_or(self.ts);
             let native = take_str(&mut payload, "id").ok_or_else(|| format_error(index, "session_meta without id"))?;
-            let cwd = take_str(&mut payload, "cwd");
-            let mut attrs: Attrs = vec![
-                (attr::ID, native.as_str().into()),
-                (attr::HARNESS, HARNESS.into()),
-                (attr::NODE, self.node.into()),
-                (attr::CREATED, created.into()),
-                (attr::SCHEMA, i64::from(SCHEMA_VERSION).into()),
-            ];
-            attrs.extend(cwd.map(|cwd| (attr::CWD, cwd.into())));
+            let mut attrs: Attrs = vec![(attr::ID, native.as_str().into()), (attr::HARNESS, HARNESS.into()), (attr::NODE, self.node.into())];
+            attrs.extend([(attr::CREATED, created.into()), (attr::SCHEMA, i64::from(SCHEMA_VERSION).into())]);
+            attrs.extend(take_str(&mut payload, "cwd").map(|cwd| (attr::CWD, cwd.into())));
             attrs.push((attr::NATIVE_ID, native.into()));
             self.session = Some(self.put(NodeId::DOCUMENT, E::Session, attrs, String::new(), Line { at, payload, rest })?);
             return Ok(());
@@ -242,22 +218,20 @@ impl<'a> Importer<'a> {
         let parent = self.turn.as_ref().map_or(session, |t| t.node);
         let ty = sub.map_or_else(|| kind.clone(), |sub| format!("{kind}:{sub}"));
         let attrs: Attrs = vec![(attr::HARNESS, HARNESS.into()), (attr::TYPE, ty.into()), (X_LINE, at.into())];
-        self.w().insert(parent, E::Ext, attrs, raw)?;
-        Ok(())
+        self.w().insert(parent, E::Ext, attrs, raw).map(drop)
     }
 
     /// The open turn, opening an implicit one when the file has no turn markers.
     fn turn_for(&mut self, prompt: bool, replied: bool) -> Result<NodeId> {
         if self.turn.as_ref().is_none_or(|t| prompt && t.implicit && t.replied) {
             self.close_turn(TurnStatus::Done)?;
-            let session = self.session.ok_or_else(|| AdapterError::Format("no session".to_owned()))?;
-            let attrs: Attrs =
-                vec![(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, self.ts.into()), (X_IMPLICIT, true.into())];
+            let Some(session) = self.session else { return fail(Errc::Parse, "no session") };
+            let attrs: Attrs = vec![(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, self.ts.into()), (X_IMPLICIT, true.into())];
             let node = self.w().insert(session, E::Turn, attrs, "")?;
             self.turns.push(node);
             self.turn = Some(Turn { node, id: None, implicit: true, replied: false, open_calls: Vec::new() });
         }
-        let turn = self.turn.as_mut().ok_or_else(|| AdapterError::Format("no turn".to_owned()))?;
+        let Some(turn) = self.turn.as_mut() else { return fail(Errc::Parse, "no turn") };
         turn.replied |= replied;
         Ok(turn.node)
     }
@@ -268,7 +242,7 @@ impl<'a> Importer<'a> {
         for call in &turn.open_calls {
             self.w().set(*call, attr::STATUS, CallStatus::Cancelled)?;
         }
-        Ok(self.w().set(turn.node, attr::STATUS, if turn.implicit { TurnStatus::Done } else { status })?)
+        self.w().set(turn.node, attr::STATUS, if turn.implicit { TurnStatus::Done } else { status })
     }
 
     fn message(&mut self, mut l: Line, thinking: bool) -> Result<bool> {
@@ -340,9 +314,7 @@ impl<'a> Importer<'a> {
             None => String::new(),
         };
         let is_error = l.rest.get(LOA_KEY).and_then(|x| x.get("is_error")).and_then(Json::as_bool) == Some(true);
-        if is_error {
-            attrs.push((attr::IS_ERROR, true.into()));
-        }
+        attrs.extend(is_error.then(|| (attr::IS_ERROR, true.into())));
         self.put(call, E::Result, attrs, text, l)?;
         self.w().close(call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         self.turn.iter_mut().for_each(|t| t.open_calls.retain(|c| *c != call));
@@ -404,9 +376,7 @@ impl<'a> Importer<'a> {
     }
 
     fn token_count(&mut self, l: Line) -> Result<bool> {
-        let (Some(usage), Some(turn)) = (l.payload.get("info").and_then(|i| i.get("last_token_usage")), &self.turn) else {
-            return Ok(false);
-        };
+        let (Some(usage), Some(turn)) = (l.payload.get("info").and_then(|i| i.get("last_token_usage")), &self.turn) else { return Ok(false) };
         let names = [
             ("input_tokens", attr::INPUT_TOKENS),
             ("output_tokens", attr::OUTPUT_TOKENS),
@@ -419,11 +389,8 @@ impl<'a> Importer<'a> {
 }
 
 /// Writes `dom` as a rollout.
-pub fn export(dom: &Dom, out: &mut impl Write) -> Result<()> {
-    let root = dom.root().ok_or_else(|| AdapterError::Format("the DOM is empty".to_owned()))?;
-    if root.kind != E::Session {
-        return Err(AdapterError::Format("the DOM root isn't a <session>".to_owned()));
-    }
+fn export(dom: &Dom, out: &mut impl Write) -> Result<()> {
+    let Some(root) = dom.root().filter(|root| root.kind == E::Session) else { return fail(Errc::Parse, "the DOM root isn't a <session>") };
     let mut exporter = Exporter { dom, lines: Vec::new(), key: -1, ts: root.int_attr(attr::CREATED).unwrap_or(0) };
     exporter.node(root)?;
     exporter.lines.sort_by_key(|(key, _)| *key);
@@ -447,7 +414,7 @@ fn residual(node: &Node, name: &str) -> Result<Option<Obj>> {
     match node.str_attr(name).map(serde_json::from_str::<Json>) {
         None => Ok(None),
         Some(Ok(Json::Object(obj))) => Ok(Some(obj)),
-        Some(_) => Err(AdapterError::Format(format!("node {} has a malformed {name}", node.id))),
+        Some(_) => fail(Errc::Parse, format!("node {} has a malformed {name}", node.id)),
     }
 }
 
@@ -526,13 +493,8 @@ impl Exporter<'_> {
         let id = node.str_attr(attr::NATIVE_ID).or(node.str_attr(attr::ID)).unwrap_or_default();
         let mut line = self.line_or(node, "session_meta", || {
             json!({
-                "session_id": id,
-                "timestamp": format_iso_ms(self.ts),
-                "cwd": "",
-                "originator": "loa",
-                "cli_version": env!("CARGO_PKG_VERSION"),
-                "source": "cli",
-                "model_provider": null,
+                "session_id": id, "timestamp": format_iso_ms(self.ts), "cwd": "", "originator": "loa",
+                "cli_version": env!("CARGO_PKG_VERSION"), "source": "cli", "model_provider": null,
             })
         })?;
         let payload = payload_mut(&mut line);
@@ -550,8 +512,7 @@ impl Exporter<'_> {
         let turn_id = id.map_or_else(|| format!("loa-turn-{}", node.id), str::to_owned);
         let implicit = node.bool_attr(X_IMPLICIT) == Some(true);
         if !implicit {
-            let fresh = || json!({ "type": "task_started", "turn_id": turn_id, "model_context_window": null });
-            let mut line = self.line_or(node, "event_msg", fresh)?;
+            let mut line = self.line_or(node, "event_msg", || json!({ "type": "task_started", "turn_id": turn_id, "model_context_window": null }))?;
             if let Some(id) = id {
                 insert(payload_mut(&mut line), "turn_id", id);
             }
@@ -571,9 +532,7 @@ impl Exporter<'_> {
             None if implicit => None,
             None => {
                 let payload = match status {
-                    Some(TurnStatus::Done | TurnStatus::Error) => {
-                        json!({ "type": "task_complete", "turn_id": turn_id, "last_agent_message": null })
-                    }
+                    Some(TurnStatus::Done | TurnStatus::Error) => json!({ "type": "task_complete", "turn_id": turn_id, "last_agent_message": null }),
                     Some(TurnStatus::Cancelled) => json!({ "type": "turn_aborted", "turn_id": turn_id, "reason": "interrupted" }),
                     _ => return Ok(()),
                 };
@@ -591,19 +550,15 @@ impl Exporter<'_> {
 
     fn message(&mut self, node: &Node, at: Option<i64>) -> Result<()> {
         let thinking = node.str_attr(attr::KIND) == Some(MessageKind::Thinking.as_str());
-        let id = node.str_attr(attr::ID);
         let mut line = match residual(node, X_CODEX)? {
             Some(mut line) => {
-                let payload = payload_mut(&mut line);
                 let lengths = node.attr(X_PARTS).and_then(Value::as_list).unwrap_or_default();
-                let separator = if thinking { REASONING } else { "" };
-                restore_parts(payload, &["summary", "content"], separator, &node.text, lengths);
+                restore_parts(payload_mut(&mut line), &["summary", "content"], if thinking { REASONING } else { "" }, &node.text, lengths);
                 line
             }
             None if thinking => {
                 let summary = if node.text.is_empty() { json!([]) } else { json!([{ "type": "summary_text", "text": node.text }]) };
-                let payload = json!({ "type": "reasoning", "summary": summary, "content": null, "encrypted_content": null });
-                self.line_of("response_item", payload)
+                self.line_of("response_item", json!({ "type": "reasoning", "summary": summary, "content": null, "encrypted_content": null }))
             }
             None => {
                 let (role, part) = match node.str_attr(attr::ROLE).and_then(Role::parse) {
@@ -614,7 +569,7 @@ impl Exporter<'_> {
                 self.line_of("response_item", json!({ "type": "message", "role": role, "content": [{ "type": part, "text": node.text }] }))
             }
         };
-        if let Some(id) = id {
+        if let Some(id) = node.str_attr(attr::ID) {
             insert(payload_mut(&mut line), "id", id);
         }
         self.push_line(at, line);
@@ -651,9 +606,7 @@ impl Exporter<'_> {
             insert(payload, "name", tool);
         }
         match input.map(|i| i.text.as_str()) {
-            Some(input) if kind == CallLine::LocalShell => {
-                insert(payload, field, serde_json::from_str(input).unwrap_or_else(|_| Json::from(input)))
-            }
+            Some(input) if kind == CallLine::LocalShell => insert(payload, field, serde_json::from_str(input).unwrap_or_else(|_| Json::from(input))),
             Some(input) => insert(payload, field, input),
             None if is_live && kind == CallLine::Function => insert(payload, field, "{}"),
             None => {}
@@ -663,10 +616,7 @@ impl Exporter<'_> {
         }
         self.push_line(at, line);
         self.stamp(node, attr::ENDED);
-        for result in self.dom.children_of_kind(node.id, E::Result) {
-            self.result(result, node, kind)?;
-        }
-        Ok(())
+        self.dom.children_of_kind(node.id, E::Result).try_for_each(|result| self.result(result, node, kind))
     }
 
     fn result(&mut self, node: &Node, call: &Node, kind: CallLine) -> Result<()> {
@@ -679,11 +629,10 @@ impl Exporter<'_> {
             (_, None) => insert(payload, "output", node.text.as_str()),
             _ => {}
         }
-        if node.bool_attr(attr::IS_ERROR) == Some(true) {
-            let extension = line.entry(LOA_KEY).or_insert_with(|| json!({}));
-            if let Some(fields) = extension.as_object_mut() {
-                insert(fields, "is_error", true);
-            }
+        if node.bool_attr(attr::IS_ERROR) == Some(true)
+            && let Some(fields) = line.entry(LOA_KEY).or_insert_with(|| json!({})).as_object_mut()
+        {
+            insert(fields, "is_error", true);
         }
         self.push_line(node.int_attr(X_LINE), line);
         Ok(())
@@ -700,11 +649,8 @@ impl Exporter<'_> {
         let count = |name| node.int_attr(name).unwrap_or(0);
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
         let mut usage = json!({
-            "input_tokens": input,
-            "cached_input_tokens": count(attr::CACHE_READ_TOKENS),
-            "output_tokens": output,
-            "reasoning_output_tokens": 0,
-            "total_tokens": input + output,
+            "input_tokens": input, "cached_input_tokens": count(attr::CACHE_READ_TOKENS), "output_tokens": output,
+            "reasoning_output_tokens": 0, "total_tokens": input + output,
         });
         if let (Some(write), Some(obj)) = (node.int_attr(attr::CACHE_WRITE_TOKENS), usage.as_object_mut()) {
             insert(obj, "cache_write_input_tokens", write);

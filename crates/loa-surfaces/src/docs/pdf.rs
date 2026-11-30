@@ -1,7 +1,7 @@
 //! PDF pages rendered and read with `hayro`.
 
 use crate::docs::raster::Fonts;
-use crate::docs::{DataQuery, DocsError, Format, PageSize, Paged, RenderOpts, Result, Rgba, json, page_at};
+use crate::docs::{DataQuery, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at, request};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::util::TransformExt;
@@ -26,8 +26,8 @@ impl PdfDoc {
     /// Parses a PDF file. Encrypted files that need a password are rejected.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Pdf::new(bytes.to_vec()).map(|pdf| Self { pdf }).map_err(|e| match e {
-            LoadPdfError::Decryption(e) => DocsError::invalid(Format::Pdf, format!("cannot decrypt the document ({e:?})")),
-            LoadPdfError::Invalid => DocsError::invalid(Format::Pdf, "not a readable PDF document"),
+            LoadPdfError::Decryption(e) => invalid(Format::Pdf, format!("cannot decrypt the document ({e:?})")),
+            LoadPdfError::Invalid => invalid(Format::Pdf, "not a readable PDF document"),
         })
     }
 
@@ -61,13 +61,13 @@ impl Paged for PdfDoc {
     fn render(&self, index: usize, scale: f32, _: &Fonts, _: &RenderOpts) -> Result<Rgba> {
         let (page, size) = (page_at(self.pdf.pages(), index)?, self.page_size(index)?);
         if !(scale.is_finite() && scale > 0.0) {
-            return Err(DocsError::Request(format!("invalid render scale {scale}")));
+            return Err(request(format!("invalid render scale {scale}")));
         }
         let (width, height) = size.pixels(scale);
         let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
             let max = u16::MAX;
             let message = format!("page {index} at scale {scale} is {width} x {height} pixels, the limit is {max} x {max}");
-            return Err(DocsError::Request(message));
+            return Err(request(message));
         };
 
         let cache = RenderCache::new();
@@ -272,10 +272,11 @@ mod tests {
         assert_eq!((image.width, image.height, image.pixel(25, 25)), (792, 612, Some([255, 0, 0, 255])));
         assert_eq!(doc.render_page(0, 1.3, &Fonts::none()).map(|i| (i.width, i.height)).unwrap(), (796, 1030));
 
-        let page_text = doc.query(&DataQuery::Text { page: Some(3) });
-        assert!(matches!(page_text, Some(Err(DocsError::PageRange { index: 3, count: 3 }))));
-        assert!(matches!(doc.render_page(0, 200.0, &Fonts::none()), Err(DocsError::Request(_))));
-        assert!(matches!(doc.render_page(0, 0.0, &Fonts::none()), Err(DocsError::Request(_))));
-        assert!(matches!(PdfDoc::parse(b"not a pdf"), Err(DocsError::Invalid { format: Format::Pdf, .. })));
+        use loa_util::error::Errc;
+        let code = |r: Result<Rgba>| r.unwrap_err().code;
+        assert_eq!(doc.query(&DataQuery::Text { page: Some(3) }).unwrap().unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(code(doc.render_page(0, 200.0, &Fonts::none())), Errc::InvalidArgument);
+        assert_eq!(code(doc.render_page(0, 0.0, &Fonts::none())), Errc::InvalidArgument);
+        assert_eq!(PdfDoc::parse(b"not a pdf").err().map(|e| e.code), Some(Errc::Parse));
     }
 }
