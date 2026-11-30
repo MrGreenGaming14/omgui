@@ -130,5 +130,21 @@ pub const IMAGE_COLORS: [iced::Color; 5] = [
 /// The composer's `@` mention color.
 pub const MENTION: iced::Color = iced::Color::from_rgb8(0x79, 0xc0, 0xff);
 
+/// Maps Iced Markdown's fixed Base16 Ocean syntax colors to the active theme roles.
+pub fn syntax_color(color: iced::Color, tokens: &TokenSet) -> iced::Color {
+    let role = match color.into_rgba8() {
+        [0x65, 0x73, 0x7e, _] => ColorRole::Text3,
+        [0xbf, 0x61, 0x6a, _] => ColorRole::Term1,
+        [0xa3, 0xbe, 0x8c, _] => ColorRole::Term2,
+        [0xeb, 0xcb, 0x8b, _] => ColorRole::Term3,
+        [0x8f, 0xa1, 0xb3, _] => ColorRole::Term4,
+        [0xb4, 0x8e, 0xad, _] => ColorRole::Term5,
+        [0x96, 0xb5, 0xb4, _] => ColorRole::Term6,
+        [0xd0, 0x87, 0x70, _] | [0xab, 0x79, 0x67, _] => ColorRole::Warn,
+        _ => ColorRole::Text,
+    };
+    tokens.color(role)
+}
+
 /// A color from computed components (the composer's keyword gradients).
 pub fn rgb(r: f32, g: f32, b: f32) -> iced::Color { iced::Color::from_rgb(r, g, b) }

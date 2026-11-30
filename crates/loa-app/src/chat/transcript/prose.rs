@@ -6,11 +6,13 @@ use super::Message;
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
-use iced::widget::{checkbox, column, container, row, scrollable, span, text};
+use iced::widget::{checkbox, column, container, row, scrollable, space, span, text};
 use iced::{Background, Element, Fill, Font, Padding, border};
 use crate::kit::style::{self as kit, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp};
+use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
+use crate::kit::widgets::label;
 use std::cell::Cell;
+use std::fmt::Write as _;
 
 /// Line height of body text, relative to its size.
 pub(crate) const LINE_HEIGHT: f32 = 1.6;
@@ -75,6 +77,30 @@ fn code_text(code: &str) -> String {
         }
     }
     result
+}
+
+fn code_spans(settings: Settings, code: &str, lines: &[Text]) -> Vec<iced::widget::text::Span<'static, markdown::Uri>> {
+    let tokens = tokens();
+    let mut spans = Vec::new();
+    for (index, line) in code.split('\n').enumerate() {
+        if index > 0 { spans.push(span("\n")); }
+        let mut remaining = line.len();
+        if let Some(styled) = lines.get(index) {
+            for token in styled.spans(settings.style).iter() {
+                if remaining == 0 { break; }
+                let mut token = token.clone();
+                let len = remaining.min(token.text.len());
+                // The parser sees synthetic hard-break spaces; the code does not.
+                if len < token.text.len() { token.text.to_mut().truncate(len); }
+                if let Some(font) = &mut token.font { font.family = settings.style.code_block_font.family; }
+                token.color = token.color.map(|color| syntax_color(color, &tokens));
+                remaining -= len;
+                spans.push(token);
+            }
+        }
+        if remaining > 0 { spans.push(span(line[line.len() - remaining..].to_owned())); }
+    }
+    spans
 }
 
 /// Colour-taking widget settings of one token generation; rebuilt when it changes.
@@ -175,10 +201,18 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         })).spacing(settings.spacing * 0.25).padding(pad_x(Sp::S)).into()
     }
 
-    fn code_block(&self, settings: Settings, _language: Option<&'a str>, code: &'a str, _lines: &'a [Text]) -> Element<'a, Message> {
-        let lines = self.selection.text(vec![span(code_text(code))], settings.code_size, LineHeight::default(), settings.style.code_block_font);
-        let bar = scrollable::Scrollbar::default().width(4).scroller_width(4);
-        let body = scrollable(container(lines).padding(sp(Sp::M))).direction(scrollable::Direction::Horizontal(bar));
+    fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> Element<'a, Message> {
+        let plain = code_text(code);
+        let plain = plain.strip_suffix('\n').unwrap_or(&plain);
+        let mut numbers = String::new();
+        for number in 1..=plain.split('\n').count() { writeln!(numbers, "{number}").unwrap(); }
+        numbers.pop();
+        let numbers = text(numbers).size(settings.code_size).font(settings.style.code_block_font)
+            .line_height(LineHeight::default()).align_x(iced::alignment::Horizontal::Right).style(kit::text(Tone::Muted));
+        let content = self.selection.text(code_spans(settings, plain, lines), settings.code_size, LineHeight::default(), settings.style.code_block_font);
+        let rail = sp(Sp::Xs);
+        let bar = scrollable::Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
+        let body = row![numbers, scrollable(content).direction(scrollable::Direction::Horizontal(bar))].spacing(sp(Sp::M)).padding(sp(Sp::M));
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
@@ -187,6 +221,54 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
             let mut index = index;
             take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))
         });
-        container(column![copy, body]).width(Fill).style(kit::container(Surface::Well)).into()
+        let header = row![label(language.unwrap_or("text"), T::Caption, Tone::Muted), space::horizontal(), copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
+        container(column![header, body]).width(Fill).style(kit::container(Surface::Well)).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::{Event, Point, Size, keyboard, mouse};
+
+    #[test]
+    fn code_selection_and_copy_exclude_line_numbers() {
+        let raw = "fn main() {\n    let café = \"🦀\"; // This deliberately long comment checks horizontal scrolling, the fixed gutter, and selection beside the scrollbar.  \n\n    println!(\"{café}\");\n}\n";
+        let look = Look::new(&crate::kit::theme::builtin_tokens(crate::kit::theme::Variant::Dark));
+        for (language, closing) in [("rust", ""), ("rust", "```"), ("unknown", "```"), ("", "```")] {
+            let source = format!("```{language}\n{raw}{closing}");
+            let mut streamed = Streamed::default();
+            for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
+            for target in ["gutter", "code", "last line"] {
+                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(streamed.items(), &source, look));
+                ui.find(if language.is_empty() { "text" } else { language }).unwrap();
+                let bounds = if target == "gutter" {
+                    ui.find("1\n2\n3\n4\n5").unwrap().bounds()
+                } else {
+                    ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
+                        iced_test::selector::Candidate::Text { bounds, content, .. } if content.starts_with("fn") => Some(bounds),
+                        _ => None,
+                    }).unwrap()
+                };
+                let y = if target == "last line" { bounds.y + bounds.height - 1.0 } else { bounds.y + 1.0 };
+                ui.point_at(Point::new(bounds.x + 1.0, y));
+                ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+                let end = if target == "last line" { Point::new(bounds.x + 20.0, y) } else { Point::new(bounds.x + bounds.width - 1.0, bounds.y + bounds.height + 1.0) };
+                ui.point_at(end);
+                ui.simulate([
+                    Event::Mouse(mouse::Event::CursorMoved { position: end }),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Character("c".into()), modified_key: keyboard::Key::Character("c".into()),
+                        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+                        location: keyboard::Location::Standard, modifiers: keyboard::Modifiers::COMMAND, repeat: false, text: None,
+                    }),
+                ]);
+                ui.click("Copy code block").unwrap();
+                let copied: Vec<_> = ui.into_messages().filter_map(|message| if let Message::Copy(text) = message { Some(text) } else { None }).collect();
+                let expected = match target { "gutter" => vec![raw], "last line" => vec!["}", raw], _ => vec![raw.strip_suffix('\n').unwrap(), raw] };
+                assert_eq!(copied, expected, "language={language:?}, closing={closing:?}, target={target}");
+            }
+        }
     }
 }
