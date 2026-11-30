@@ -1,5 +1,3 @@
-//! [`Node`]: the facade the app drives over the transports, the peer directory, grants and shared sessions.
-
 use crate::auth::{GrantInfo, GrantService};
 use crate::discovery::{Availability, Mdns, NearbyPeer, scan_tailnet};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
@@ -27,34 +25,35 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-/// How the panel names [`Resource::Sandbox`].
-pub const SANDBOX_LABEL: &str = "Sandbox on this node";
-/// How long one dial or control request may take.
+pub fn resource_label(resource: &Resource) -> String {
+    match resource {
+        Resource::FutureSessions { .. } => "Every future session".into(),
+        Resource::Project { id } => format!("Project {id}"),
+        Resource::Folder { path } => format!("Folder {path}"),
+        Resource::Sandbox => "Sandbox on this node".into(),
+        Resource::Ssh { host } => format!("SSH {host}"),
+        Resource::Surface { uri } => format!("Surface {uri}"),
+        Resource::Session { id } => format!("Session {id}"),
+        Resource::Prompt { session, turn } => format!("Prompt {} of session {session}", turn.0),
+    }
+}
+
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The protocol labels this node announces in its hello.
 pub fn local_protocols() -> Vec<String> { PROTOCOLS.iter().map(|p| String::from_utf8_lossy(p.label).into_owned()).collect() }
 
-/// Default directory of the node's stores inside the app data directory.
 pub fn data_dir(app_data: &Path) -> PathBuf { app_data.join("node") }
 
-/// How the node runs. [`NodeConfig::new`] gives the app defaults.
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
-    /// Where `peers.sqlite` lives.
     pub data_dir: PathBuf,
-    /// UDP and TCP listening address; port 0 picks free ports (tests).
     pub bind: SocketAddr,
     pub relay: RelayConfig,
     pub mdns: bool,
-    /// The `tailscale` executable; `None` when not installed or turned off.
     pub tailscale: Option<PathBuf>,
-    /// The name peers see.
     pub name: String,
     pub app_version: String,
-    /// How often peers are probed and held grants renewed.
     pub presence_interval: Duration,
-    /// Held grants renew this long before they expire.
     pub renew_margin_ms: i64,
 }
 
@@ -74,7 +73,6 @@ impl NodeConfig {
     }
 }
 
-/// State of the endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     Stopped,
@@ -83,7 +81,6 @@ pub enum Endpoint {
     Failed(String),
 }
 
-/// What the node is and how it is reachable.
 #[derive(Clone, Debug)]
 pub struct NodeStatus {
     pub key: NodeId,
@@ -95,18 +92,13 @@ pub struct NodeStatus {
     pub tailscale: Availability,
 }
 
-/// Something the app should react to.
 #[derive(Clone, Debug)]
 pub enum NodeEvent {
-    /// Peers, grants, status or remote sessions changed.
     Changed,
-    /// A peer with drive access asks this node's harness to run a prompt.
     PromptRequested { peer: NodeId, session: String, text: String },
-    /// A peer with drive access answers decision `decision` (this node's id) of `session`.
     AnswerRequested { peer: NodeId, session: String, decision: loa_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
 
-/// The running node. Cheap to clone; every clone is the same node.
 #[derive(Clone)]
 pub struct Node(pub(crate) Arc<Inner>);
 
@@ -116,7 +108,6 @@ pub(crate) struct Inner {
     pub(crate) peers: PeerDirectory,
     pub(crate) grants: GrantService,
     pub(crate) sessions: Sessions,
-    /// Peers' sessions as last listed, for Recents.
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
     state: Mutex<State>,
@@ -125,8 +116,6 @@ pub(crate) struct Inner {
 
 struct State {
     status: NodeStatus,
-    resources: Vec<(Resource, String)>,
-    /// Protocols the app added; served from the next start.
     added: Vec<AddedProtocol>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -136,7 +125,6 @@ fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} ti
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
 
 impl Node {
-    /// Opens the peer store under `config.data_dir` over the app's sessions and grant store. Nothing touches the network until [`Node::start`].
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
         let key = NodeId::try_from(identity.public_key()).map_err(|e| Error::new(Errc::InvalidArgument, format!("not a node key: {e}")))?;
@@ -155,7 +143,7 @@ impl Node {
             config,
             key,
             net: Mutex::new(None),
-            state: Mutex::new(State { status, resources: Vec::new(), added: Vec::new(), tasks: Vec::new() }),
+            state: Mutex::new(State { status, added: Vec::new(), tasks: Vec::new() }),
             events: broadcast::channel(256).0,
         })))
     }
@@ -163,10 +151,8 @@ impl Node {
     pub fn key(&self) -> NodeId { self.0.key }
     pub fn config(&self) -> &NodeConfig { &self.0.config }
     pub fn status(&self) -> NodeStatus { self.0.state.locked().status.clone() }
-    /// The `Authorize` every session writer this node owns must use.
     pub fn authorizer(&self) -> Arc<dyn loa_bus::Authorize> { self.0.grants.access.clone() }
     pub fn grant_store(&self) -> &Arc<GrantStore> { &self.0.grants.store }
-    /// Changes and requests, for the app's subscription.
     pub fn events(&self) -> broadcast::Receiver<NodeEvent> { self.0.events.subscribe() }
     pub(crate) fn emit(&self, event: NodeEvent) { let _ = self.0.events.send(event); }
     pub(crate) fn changed(&self) { self.emit(NodeEvent::Changed) }
@@ -177,7 +163,6 @@ impl Node {
         self.changed();
     }
 
-    /// Binds both transports and starts discovery, presence and renewal; a running node does nothing.
     pub async fn start(&self) -> Result<()> {
         if self.0.net.locked().is_some() {
             return Ok(());
@@ -223,7 +208,6 @@ impl Node {
         Ok(())
     }
 
-    /// Stops discovery and closes the endpoint.
     pub async fn stop(&self) {
         std::mem::take(&mut self.0.state.locked().tasks).iter().for_each(JoinHandle::abort);
         let net = self.0.net.locked().take();
@@ -239,14 +223,12 @@ impl Node {
         });
     }
 
-    /// Parses a node key: 64 hex or 52 base32 characters, or the Biscuit form `ed25519/<hex>`.
     pub fn parse_key(text: &str) -> Result<NodeId> {
         let text = text.trim();
         let key = PublicKey::from_str(text.strip_prefix("ed25519/").unwrap_or(text)).ok().and_then(|key| NodeId::try_from(key).ok());
         key.ok_or_else(|| Error::new(Errc::InvalidArgument, format!("not a node key: {text:?}")))
     }
 
-    /// Saves a peer by key, with an optional `host[:port]` to reach it, then probes it.
     pub async fn add_peer(&self, key: &str, address: Option<&str>) -> Result<()> {
         let key = Self::parse_key(key)?;
         if key == self.0.key {
@@ -263,7 +245,6 @@ impl Node {
         Ok(())
     }
 
-    /// Saves a node found on the LAN, the tailnet or that connected here.
     pub async fn add_nearby(&self, key: &str) -> Result<()> {
         let key = Self::parse_key(key)?;
         self.0.peers.save_nearby(&key)?;
@@ -274,7 +255,6 @@ impl Node {
 
     pub fn rename_peer(&self, key: &str, name: &str) -> Result<()> { self.known(key, |node, key| node.0.peers.rename(key, name.trim())) }
 
-    /// Forgets a peer. Grants given to it stay until revoked.
     pub fn remove_peer(&self, key: &str) -> Result<()> {
         self.known(key, |node, key| {
             node.0.remote.locked().remove(key);
@@ -293,10 +273,8 @@ impl Node {
 
     pub fn peers(&self) -> Vec<PeerInfo> { self.0.peers.list() }
     pub fn nearby(&self) -> Vec<NearbyPeer> { self.0.peers.nearby() }
-    /// A peer's display name: the user's, its own, or the start of its key.
     pub fn peer_name(&self, key: &NodeId) -> String { self.0.peers.name(key) }
 
-    /// Probes every saved peer, refreshing what each shares and delivering waiting grants.
     pub async fn refresh_presence(&self) {
         let mut probes = tokio::task::JoinSet::new();
         for peer in self.0.peers.keys() {
@@ -316,12 +294,10 @@ impl Node {
         if self.0.grants.holds_from(&peer) {
             let _ = self.list_remote(&peer.to_string()).await;
         } else if self.0.remote.locked().remove(&peer).is_some() {
-            // Its grants ended: its sessions leave Recents.
             self.changed();
         }
     }
 
-    /// Records what a connection's hello showed about `peer`.
     pub(crate) fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind) {
         self.0.peers.observe(peer, hello, kind);
         self.changed();
@@ -335,13 +311,11 @@ impl Node {
         Hello { app_version: self.0.config.app_version.clone(), protocols: protocols.collect(), name: self.0.config.name.clone() }
     }
 
-    /// Dials `peer` on the exact `label`: QUIC first, then TCP, on its address hints.
     pub(crate) async fn dial(&self, peer: NodeId, label: &[u8]) -> Result<Connection> {
         let (net, hints) = (self.network()?, self.0.peers.hints(&peer));
         tokio::time::timeout(CALL_TIMEOUT, net.dial(peer, &hints, label)).await.map_err(|_| timed_out("dialing the peer"))?
     }
 
-    /// One request on `omp/control/1`: hellos both ways, then `request` and its answer.
     pub(crate) async fn control_call(&self, peer: NodeId, request: Control) -> Result<Control> {
         let conn = self.dial(peer, wire::CONTROL).await?;
         let answer = tokio::time::timeout(CALL_TIMEOUT, control::call(self, &conn, request)).await;
@@ -349,7 +323,6 @@ impl Node {
         answer.map_err(|_| timed_out("the control request"))?
     }
 
-    /// Probes every online tailnet machine on this node's port; those that answer show up in [`Node::nearby`]. Returns how many answered.
     pub async fn scan_tailscale(&self) -> Result<usize> {
         let executable = self.0.config.tailscale.clone().ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?;
         let port = match (self.0.config.bind.port(), self.status().endpoint) {
@@ -372,7 +345,6 @@ impl Node {
         found
     }
 
-    /// Grants a peer `scopes` until `until_ms` (`None`: until revoked) and sends it the token; an offline holder gets it when it answers.
     pub async fn issue_grant(&self, holder: &str, scopes: Vec<Scope>, until_ms: Option<i64>, reshare: bool) -> Result<GrantId> {
         let (holder, now) = (Self::parse_key(holder)?, now_ms());
         let ttl_ms = until_ms.map_or(loa_trust::DEFAULT_TTL_MS, |until| (until - now).min(loa_trust::DEFAULT_TTL_MS));
@@ -383,7 +355,6 @@ impl Node {
         Ok(issued.id)
     }
 
-    /// Moves the end of a grant this node issued and sends the holder a fresh token.
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
         let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, now_ms())?;
         self.changed();
@@ -393,7 +364,6 @@ impl Node {
         Ok(())
     }
 
-    /// Revokes a grant this node issued and tells its holder; its streams stop at the next patch.
     pub async fn revoke_grant(&self, id: &GrantId) -> Result<()> {
         let grants = &self.0.grants;
         grants.store.revoke(&grants.key(), id, now_ms())?;
@@ -436,7 +406,6 @@ impl Node {
         }
     }
 
-    /// Renews held grants that expire within the renewal margin: each grant's new expiry, or why it didn't renew.
     pub async fn renew_due(&self) -> Vec<(GrantId, Result<i64>)> {
         let grants = &self.0.grants;
         let key = grants.key();
@@ -448,23 +417,16 @@ impl Node {
         outcomes
     }
 
-    /// Grants this node issued, then grants it holds.
     pub fn grants(&self) -> Vec<GrantInfo> { self.0.grants.infos() }
 
-    /// Resources the app adds to grant pickers: SSH hosts, surfaces.
-    pub fn set_resources(&self, resources: Vec<(Resource, String)>) {
-        self.0.state.locked().resources = resources;
-        self.changed();
-    }
-
-    /// What grants can name here, labelled: future sessions (`after_ms: 0`, set when issued), projects, sessions and prompts, then extra resources.
     pub fn resources(&self) -> Vec<(Resource, String)> {
         let sessions = self.0.sessions.list();
         let mut projects: Vec<&str> = sessions.iter().filter_map(|session| session.facts.project.as_deref()).collect();
         projects.sort_unstable();
         projects.dedup();
-        let mut out = vec![(Resource::FutureSessions { after_ms: 0 }, "Every future session".to_owned())];
-        out.extend(projects.into_iter().map(|id| (Resource::Project { id: id.to_owned() }, format!("Project {id}"))));
+        let labelled = |resource: Resource| { let label = resource_label(&resource); (resource, label) };
+        let mut out = vec![labelled(Resource::FutureSessions { after_ms: 0 })];
+        out.extend(projects.into_iter().map(|id| labelled(Resource::Project { id: id.to_owned() })));
         for session in &sessions {
             let label = session.label();
             out.push((Resource::Session { id: session.facts.id.clone() }, label.clone()));
@@ -474,9 +436,8 @@ impl Node {
         }
         let state = self.0.state.locked();
         if state.added.iter().any(|protocol| protocol.required.0 == Resource::Sandbox) {
-            out.push((Resource::Sandbox, SANDBOX_LABEL.to_owned()));
+            out.push(labelled(Resource::Sandbox));
         }
-        // Folders already granted, to grant again; others are typed into the panel.
         let issued = self.0.grants.store.issued().unwrap_or_default().into_iter().filter(|record| record.revoked_ms.is_none());
         let mut folders: Vec<String> = issued.flat_map(|record| record.scopes.unwrap_or_default()).filter_map(|scope| match scope.resource {
             Resource::Folder { path } => Some(path),
@@ -484,40 +445,35 @@ impl Node {
         }).collect();
         folders.sort_unstable();
         folders.dedup();
-        out.extend(folders.into_iter().map(|path| (Resource::Folder { path: path.clone() }, format!("Folder {path}"))));
-        out.extend(state.resources.iter().cloned());
+        out.extend(folders.into_iter().map(|path| labelled(Resource::Folder { path })));
         out
     }
 
-    /// Serves `protocol` from the next [`Node::start`] to requesters proving a grant for its `required`.
     pub fn add_protocol(&self, protocol: AddedProtocol) {
         let added = &mut self.0.state.locked().added;
         added.retain(|known| known.label() != protocol.label());
         added.push(protocol);
     }
 
-    /// A stream on `name/version` to `peer` past the grant handshake; refused without a covering grant.
     pub async fn open_stream(&self, peer: NodeId, name: &'static str, version: u32) -> Result<Stream> { extra::open(self, peer, name, version).await }
 
-    /// Live received grants, each with the peer that gave it.
-    fn live_received(&self) -> impl Iterator<Item = GrantInfo> {
+    fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
         let now = now_ms();
-        self.grants().into_iter().filter(move |grant| grant.live_received(now))
+        let grants = self.0.grants.store.received_all().unwrap_or_default();
+        grants.into_iter().filter(move |g| g.live(now)).filter_map(|g| Some((NodeId::try_from(g.root).ok()?, g.scopes().unwrap_or_default())))
     }
 
-    /// Online peers whose live grants to this node cover `required`.
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {
         let granting: HashSet<NodeId> = self.live_received()
-            .filter(|grant| grant.scopes.iter().any(|scope| scope.resource == *resource && scope.actions.contains(action)))
-            .map(|grant| grant.peer)
+            .filter(|(_, scopes)| scopes.iter().any(|scope| scope.resource == *resource && scope.actions.contains(action)))
+            .map(|(root, _)| root)
             .collect();
         self.peers().into_iter().filter(|peer| peer.online && granting.contains(&peer.key)).map(|peer| peer.key).collect()
     }
 
-    /// Peers' folders this node's live grants reach, by peer and path.
     pub fn shared_folders(&self) -> Vec<SharedFolder> {
         let mut out: Vec<SharedFolder> = Vec::new();
-        for (peer, scope) in self.live_received().flat_map(|grant| grant.scopes.into_iter().map(move |scope| (grant.peer, scope))) {
+        for (peer, scope) in self.live_received().flat_map(|(root, scopes)| scopes.into_iter().map(move |scope| (root, scope))) {
             let Resource::Folder { path } = scope.resource else { continue };
             let can_write = scope.actions.contains(&Action::Write);
             match out.iter_mut().find(|folder| folder.peer == peer && folder.path == path) {
@@ -529,18 +485,14 @@ impl Node {
         out
     }
 
-    /// The entries of `path` (relative; empty for the folder) in a peer's shared `folder`.
     pub async fn list_folder(&self, peer: &str, folder: &str, path: &str) -> Result<Vec<FolderEntry>> { folder::list_remote(self, Self::parse_key(peer)?, folder, path).await }
 
-    /// A file of a peer's shared folder, up to 16 MiB.
     pub async fn read_folder_file(&self, peer: &str, folder: &str, path: &str) -> Result<Vec<u8>> { folder::read_remote(self, Self::parse_key(peer)?, folder, path).await }
 
-    /// Writes a file in a peer's shared folder (needs a write grant).
     pub async fn write_folder_file(&self, peer: &str, folder: &str, path: &str, bytes: &[u8]) -> Result<()> {
         folder::write_remote(self, Self::parse_key(peer)?, folder, path, bytes).await
     }
 
-    /// Sessions of `peer` this node's grants reach, asked over the network.
     pub async fn list_remote(&self, peer: &str) -> Result<Vec<RemoteSession>> {
         let peer = Self::parse_key(peer)?;
         let sessions = session::list(self, peer).await?;
@@ -549,23 +501,20 @@ impl Node {
         Ok(sessions)
     }
 
-    /// Every peer session last listed, newest first, for Recents.
     pub fn remote_sessions(&self) -> Vec<RemoteSession> {
         let mut out: Vec<_> = self.0.remote.locked().values().flatten().cloned().collect();
         out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| a.id.cmp(&b.id)));
         out
     }
 
-    /// Opens a live view of a peer's session; drive requests go through it.
     pub async fn open_remote(&self, peer: &str, session: &str) -> Result<RemoteView> { session::open(self, Self::parse_key(peer)?, session).await }
 
-    /// Copies a peer's session, as far as the grant shows it, into a new session this node owns (needs fork); returns its id.
     pub async fn fork_remote(&self, peer: &str, session: &str) -> Result<String> {
         let view = self.open_remote(peer, session).await?;
         if !view.can(Action::Fork) {
             return fail(Errc::PermissionDenied, "the grant does not allow forking this session");
         }
-        let new_id = format!("{session}-fork-{}", now_ms());
+        let new_id = loa_util::text::unique(&format!("{session}-fork"));
         projection::fork(self.0.sessions.library.store(), &view.patches(), &new_id, &self.0.key.to_string())?;
         Ok(new_id)
     }
@@ -581,7 +530,6 @@ async fn background(weak: Weak<Inner>, every: Duration) {
     }
 }
 
-/// Feeds the LAN's announcements into the directory while the node lives.
 async fn discover(weak: Weak<Inner>, mut mdns: Mdns) {
     while let Some(found) = mdns.next().await {
         let Some(node) = weak.upgrade().map(Node) else { break };
@@ -590,7 +538,6 @@ async fn discover(weak: Weak<Inner>, mut mdns: Mdns) {
     }
 }
 
-/// Resolves `host[:port]`; the port defaults to [`DEFAULT_PORT`].
 async fn resolve(address: &str) -> Result<Vec<SocketAddr>> {
     if let Ok(addr) = address.parse::<SocketAddr>() {
         return Ok(vec![addr]);

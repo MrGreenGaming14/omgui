@@ -1,20 +1,15 @@
-//! Model settings: roles with their fallback chains, enabled models, provider order, per model
-//! overrides over [`OVERRIDE_FIELDS`], custom providers and the other harnesses' default models.
-
-use crate::kit::widgets::{Field, Form, action, check, errors, field, form_view, label, labeled, list_editor, pick, reorder, scroll, section};
+use crate::kit::widgets::{Field, Form, action, card, check, errors, field, form_view, label, labeled, list_editor, move_item, pick, reorder, scroll, section};
 use iced::widget::{Column, column, container, row};
 use iced::{Alignment, Element, Fill};
 use loa_settings::models::settings::{AuthMode, CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OVERRIDE_FIELDS, OverrideField, RoleChain, ValidationError, is_env_var_name, is_provider_id};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-/// The effort list's entry for "no effort set".
 const HARNESS_DEFAULT: &str = "default";
 type Errors = BTreeMap<&'static str, String>;
 
-/// One kit field per editable override.
 static OVERRIDE_FORM: LazyLock<Vec<Field>> = LazyLock::new(|| {
     let placeholder = |k| match k { FieldKind::Count => "whole number", FieldKind::Flag => "true or false", FieldKind::Text => "" };
     OVERRIDE_FIELDS.iter().map(|&(key, k)| Field { key, label: key, placeholder: placeholder(k) }).collect()
@@ -28,7 +23,6 @@ const PROVIDER_FORM: [Field; 5] = [
     Field { key: "models", label: "Models", placeholder: "model-a, model-b" },
 ];
 
-/// `raw` as the value of override `key`; empty leaves it unset.
 fn parse(kind: FieldKind, raw: &str) -> Result<Option<FieldValue>, String> {
     let raw = raw.trim();
     if raw.is_empty() { return Ok(None) }
@@ -39,7 +33,6 @@ fn parse(kind: FieldKind, raw: &str) -> Result<Option<FieldValue>, String> {
     }))
 }
 
-/// Typed values, parallel to `fields`.
 #[derive(Clone, Debug, PartialEq)]
 struct Values { fields: &'static [Field], values: Vec<String> }
 
@@ -53,7 +46,6 @@ impl Form for Values {
     }
 }
 
-/// An override's values as typed, parallel to [`OVERRIDE_FIELDS`].
 #[derive(Clone, Debug, PartialEq)]
 struct OverrideDraft { selector: String, form: Values }
 
@@ -68,7 +60,6 @@ impl OverrideDraft {
         Self { selector: o.selector.clone(), form: Values { fields: &OVERRIDE_FORM, values: OVERRIDE_FIELDS.iter().map(|(key, _)| raw(key)).collect() } }
     }
 
-    /// The typed values as override fields, and the ones that don't parse.
     fn parsed(&self) -> (Vec<OverrideField>, Errors) {
         let (mut fields, mut errors) = (Vec::new(), Errors::new());
         for (&(key, k), raw) in OVERRIDE_FIELDS.iter().zip(&self.form.values) {
@@ -81,7 +72,6 @@ impl OverrideDraft {
     }
 }
 
-/// A custom provider as typed, parallel to [`PROVIDER_FORM`]; models are comma separated.
 #[derive(Clone, Debug, PartialEq)]
 struct ProviderDraft { form: Values, auth: AuthMode }
 
@@ -100,8 +90,6 @@ impl Form for ProviderDraft {
     fn set(&mut self, key: &str, value: &str) -> Result<(), String> { self.form.set(key, value) }
 }
 
-/// Form problems of a custom provider among `others` that omp's own validation would only
-/// report less clearly. An API key pasted as its variable is refused, so it never reaches a file.
 fn provider_errors(p: &CustomProvider, others: &[CustomProvider]) -> Errors {
     let mut errors = Errors::new();
     let id = p.id.as_str();
@@ -115,7 +103,6 @@ fn provider_errors(p: &CustomProvider, others: &[CustomProvider]) -> Errors {
     errors
 }
 
-/// The editable form of [`ModelSettings`]: `base` holds roles, toggles and harnesses; overrides and custom providers stay as typed text.
 #[derive(Clone, Debug, PartialEq)]
 struct Draft { base: ModelSettings, overrides: Vec<OverrideDraft>, custom: Vec<ProviderDraft> }
 
@@ -127,13 +114,11 @@ impl Draft {
 
     fn providers(&self) -> Vec<CustomProvider> { self.custom.iter().map(ProviderDraft::provider).collect() }
 
-    /// Each provider's form errors.
     fn provider_errors(&self) -> Vec<Errors> {
         let providers = self.providers();
         (0..providers.len()).map(|i| provider_errors(&providers[i], &[&providers[..i], &providers[i + 1..]].concat())).collect()
     }
 
-    /// The settings, or every problem keeping them from being saved.
     fn settings(&self) -> Result<ModelSettings, Vec<String>> {
         let mut problems = Vec::new();
         let roles: Vec<RoleChain> = self.base.roles.iter().map(|r| RoleChain { role: r.role.trim().to_owned(), chain: r.chain.clone() }).collect();
@@ -163,34 +148,26 @@ impl Draft {
 #[derive(Clone, Debug)]
 pub enum Msg {
     NewRole(String), AddRole, RemoveRole(usize), RenameRole(usize, String),
-    /// Chain edits: the typed input, a picked selector or the typed one (`None`), removal, and move (role, from, to).
     ChainInput(usize, String), AddChain(usize, Option<String>), RemoveChain(usize, usize), MoveChain(usize, usize, usize),
     ModelToggled(usize, bool), ProviderToggled(usize, bool), MoveProvider(usize, usize),
-    /// `AddOverride(None)` overrides the typed model.
     NewOverride(String), AddOverride(Option<String>), RemoveOverride(usize), OverrideEdit(usize, &'static str, String),
     AddProvider, RemoveProvider(usize), ProviderEdit(usize, &'static str, String), ProviderAuth(usize, AuthMode),
-    /// [`HARNESS_DEFAULT`] clears the effort.
     HarnessModel(usize, String), HarnessEffort(usize, String),
     Save, Revert,
 }
 
-/// The draft and its baseline, the known selectors, the role, chain and override inputs, the problems the
-/// last Save found and the ones the app reported for the last write.
 #[derive(Clone, Debug)]
 pub struct State { baseline: Draft, draft: Draft, known: Vec<String>, new_role: String, chain_inputs: Vec<String>, new_override: String, local_errors: Vec<String>, app_errors: Vec<ValidationError> }
 
 impl State {
     pub fn new(settings: ModelSettings, known: Vec<String>) -> Self { Self::from_draft(Draft::new(&settings), known) }
 
-    /// `draft` as both baseline and draft, every input and error cleared.
     fn from_draft(draft: Draft, known: Vec<String>) -> Self {
         let chain_inputs = vec![String::new(); draft.base.roles.len()];
         Self { baseline: draft.clone(), draft, known, new_role: String::new(), chain_inputs, new_override: String::new(), local_errors: Vec::new(), app_errors: Vec::new() }
     }
 
-    /// The app wrote `settings`: they become the baseline and the draft.
     pub fn saved(&mut self, settings: ModelSettings) { *self = Self::from_draft(Draft::new(&settings), std::mem::take(&mut self.known)) }
-    /// Shows what the app (or omp) reported for the last write.
     pub fn set_errors(&mut self, errors: Vec<ValidationError>) { self.app_errors = errors }
     pub fn is_dirty(&self) -> bool { self.draft != self.baseline }
 
@@ -219,7 +196,7 @@ impl State {
             let chain = list_editor(&role.chain, Clone::clone, move |j| Msg::RemoveChain(i, j), Some(&moves), self.chain_inputs.get(i).map_or("", String::as_str), move |v| Msg::ChainInput(i, v), Msg::AddChain(i, None));
             let add = pick(self.known.as_slice(), None, "Add model", move |s| Msg::AddChain(i, Some(s)));
             let hint = label("The first model is the primary, the rest its fallbacks in order; type provider/model[:thinking] to add one", TextRole::Caption, Tone::Faint);
-            card(column![name, hint, chain, add])
+            boxed(column![name, hint, chain, add])
         });
         let add = row![field("New role name", &self.new_role, |n| Msg::NewRole(n)).on_submit(Msg::AddRole), action("Add role", ButtonKind::Secondary, Some(Msg::AddRole))];
         Column::with_children(roles).push(add.spacing(sp(SpaceRole::S))).spacing(sp(SpaceRole::M)).into()
@@ -244,7 +221,7 @@ impl State {
     fn overrides(&self) -> Element<'_, Msg> {
         let overrides = self.draft.overrides.iter().enumerate().map(|(i, o)| {
             let head = row![label(o.selector.as_str(), TextRole::Mono, Tone::Normal).width(Fill), action("Remove override", ButtonKind::Danger, Some(Msg::RemoveOverride(i)))];
-            card(column![head.align_y(Alignment::Center), form_view(&o.form, &o.parsed().1, move |k, v| Msg::OverrideEdit(i, k, v), None)])
+            boxed(column![head.align_y(Alignment::Center), form_view(&o.form, &o.parsed().1, move |k, v| Msg::OverrideEdit(i, k, v), None)])
         });
         let add = row![
             pick(self.known.as_slice(), None, "Override a model", |s| Msg::AddOverride(Some(s))),
@@ -259,7 +236,7 @@ impl State {
         let providers = self.draft.custom.iter().zip(errors).enumerate().map(|(i, (p, errors))| {
             let form = form_view(&p.form, &errors, move |k, v| Msg::ProviderEdit(i, k, v), None);
             let auth = labeled("Auth", pick(AuthMode::ALL, Some(p.auth), "", move |a| Msg::ProviderAuth(i, a)));
-            card(column![form, auth, action("Remove provider", ButtonKind::Danger, Some(Msg::RemoveProvider(i)))])
+            boxed(column![form, auth, action("Remove provider", ButtonKind::Danger, Some(Msg::RemoveProvider(i)))])
         });
         Column::with_children(providers).push(action("Add custom provider", ButtonKind::Secondary, Some(Msg::AddProvider))).spacing(sp(SpaceRole::M)).into()
     }
@@ -272,23 +249,19 @@ impl State {
             let effort = if h.effort.is_empty() { HARNESS_DEFAULT.to_owned() } else { h.effort.clone() };
             let name = row![label(h.name.as_str(), TextRole::Body, Tone::Normal), label(h.config_path.as_str(), TextRole::Mono, Tone::Muted)].spacing(sp(SpaceRole::S));
             let model = labeled("Model", field("harness default", &h.model, move |m| Msg::HarnessModel(i, m)));
-            card(column![name, model, labeled("Effort", pick(efforts, Some(effort), "", move |e| Msg::HarnessEffort(i, e)))])
+            boxed(column![name, model, labeled("Effort", pick(efforts, Some(effort), "", move |e| Msg::HarnessEffort(i, e)))])
         })).spacing(sp(SpaceRole::M)).into()
     }
 
-    /// Back to the baseline, every input and error cleared.
     fn reset(&mut self) { *self = Self::from_draft(self.baseline.clone(), std::mem::take(&mut self.known)) }
 }
 
-fn card<'a>(content: Column<'a, Msg>) -> Element<'a, Msg> { container(content.spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(Fill).style(style::container(Surface::Card)).into() }
-/// Moves `items[from]` to `to`; out of range moves nothing.
-fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) { if from < items.len() && to < items.len() { let item = items.remove(from); items.insert(to, item); } }
+fn boxed(c: Column<'_, Msg>) -> Element<'_, Msg> { card(c.spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(Fill).into() }
+
 fn remove<T>(items: &mut Vec<T>, i: usize) { if i < items.len() { items.remove(i); } }
-/// Applies `f` to `items[i]` when it exists.
 fn at<T>(items: &mut [T], i: usize, f: impl FnOnce(&mut T)) { if let Some(item) = items.get_mut(i) { f(item); } }
 
 impl State {
-    /// Applies an edit; Save returns the settings to write once the draft has no problems.
     pub fn update(&mut self, m: Msg) -> Option<ModelSettings> {
         let d = &mut self.draft;
         match m {

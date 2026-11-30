@@ -1,5 +1,3 @@
-//! What a grant covers and what a peer asks for; [`KINDS`] describes each resource kind once.
-
 use biscuit_auth::builder::{Term, int, string};
 use loa_core::{Dom, ElementKind, NodeId, attr};
 use loa_util::error::{Errc, Result, fail};
@@ -7,15 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 loa_util::str_enum! {
-    /// One permission; each resource kind takes some of them.
     pub Action {
-        /// Read the session or watch the surface.
         View => "view",
-        /// Send prompts or edits the owner applies after review.
         Suggest => "suggest",
-        /// Prompt the session, answer its decisions, use its tools; or send input to a surface.
         Drive => "drive",
-        /// Copy the session and run it on the peer's own machine and keys.
         Fork => "fork",
         Read => "read",
         Write => "write",
@@ -24,7 +17,6 @@ loa_util::str_enum! {
 }
 
 impl Action {
-    /// Actions granted along with this one.
     const fn implied(self) -> &'static [Action] {
         match self {
             Action::Drive => &[Action::Suggest, Action::View],
@@ -35,46 +27,31 @@ impl Action {
     }
 }
 
-/// A resource of the issuing node. Its serde form is stored in grant definitions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Resource {
-    /// One session, by its `<session id>`.
     Session { id: String },
-    /// One `<turn>` subtree of a session.
     Prompt { session: String, turn: NodeId },
-    /// Every session whose `<session project>` is this project.
     Project { id: String },
-    /// Every session the node creates at or after `after_ms`.
     FutureSessions { after_ms: i64 },
-    /// One SSH host as named in the Remote hosts list.
     Ssh { host: String },
-    /// One surface, by `surface://server/name` uri.
     Surface { uri: String },
-    /// Running sandbox tasks on the issuing node.
     Sandbox,
-    /// One folder and everything under it, by normalized absolute path.
     Folder { path: String },
 }
 
-/// One kind of [`Resource`]: its name, the actions it takes and its Datalog.
 pub(crate) struct ResourceKind {
     pub name: &'static str,
     pub actions: &'static [Action],
-    /// Predicate of the right fact in the authority block: `right(values.., action)`.
     pub right: &'static str,
-    /// The request facts a right covers; `#i` stands for the right's i-th value.
     covers: &'static str,
-    /// The resource from its right's values; `None` when they don't fit.
     pub build: fn(&[Term]) -> Option<Resource>,
 }
 
 const SESSION: &[Action] = &[Action::View, Action::Suggest, Action::Drive, Action::Fork];
 
-/// The one value sandbox facts carry: the issuing node's sandbox.
 pub(crate) const SANDBOX: &str = "node";
 
-/// Every resource kind, in [`Resource`] variant order. The fact names are the token format: never change them.
 #[rustfmt::skip]
 pub(crate) static KINDS: [ResourceKind; 8] = [
     ResourceKind { name: "session", actions: SESSION, right: "session_right", covers: "session(#0)",
@@ -100,22 +77,17 @@ fn text(values: &[Term], i: usize) -> Option<String> { if let Some(Term::Str(s))
 fn number(values: &[Term], i: usize) -> Option<i64> { if let Some(Term::Integer(n)) = values.get(i) { Some(*n) } else { None } }
 
 impl ResourceKind {
-    /// How many values its right fact carries before the action.
     pub(crate) fn arity(&self) -> usize { self.covers.matches('#').count() }
-    /// `$v0, $v1, ` for the right's values.
     pub(crate) fn vars(&self) -> String { (0..self.arity()).map(|i| format!("$v{i}, ")).collect() }
-    /// [`ResourceKind::covers`] with `#i` replaced by `value(i)`.
     pub(crate) fn covers_with(&self, value: impl Fn(usize) -> String) -> String {
         (0..self.arity()).fold(self.covers.to_owned(), |body, i| body.replace(&format!("#{i}"), &value(i)))
     }
 }
 
 impl Resource {
-    /// Its kind and the values of its right fact.
     pub(crate) fn parts(&self) -> (&'static ResourceKind, Vec<Term>) {
         match self {
             Resource::Session { id } => (&KINDS[0], vec![string(id)]),
-            // `validate` checked the id fits an i64.
             Resource::Prompt { session, turn } => (&KINDS[1], vec![string(session), int(turn.0 as i64)]),
             Resource::Project { id } => (&KINDS[2], vec![string(id)]),
             Resource::FutureSessions { after_ms } => (&KINDS[3], vec![int(*after_ms)]),
@@ -129,7 +101,6 @@ impl Resource {
     pub(crate) fn kind(&self) -> &'static ResourceKind { self.parts().0 }
 }
 
-/// A resource and the actions granted on it, implied actions included.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub resource: Resource,
@@ -137,7 +108,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// Checks the actions fit the resource and adds the implied ones it takes.
     pub fn new(resource: Resource, actions: impl IntoIterator<Item = Action>) -> Result<Self> {
         let takes = resource.kind().actions;
         let mut set = BTreeSet::new();
@@ -150,7 +120,6 @@ impl Scope {
         Ok(scope)
     }
 
-    /// Checks actions, prompt ids (fit an i64) and folder paths (absolute, normalized).
     pub(crate) fn validate(&self) -> Result<()> {
         let kind = self.resource.kind();
         if self.actions.is_empty() {
@@ -169,7 +138,6 @@ impl Scope {
     }
 }
 
-/// Every folder from the root down to `path` (`/`, `/a`, `/a/b`); `None` unless absolute without `.`/`..`.
 pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     use std::path::{Component, Path, PathBuf};
     let path = Path::new(path);
@@ -177,7 +145,6 @@ pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     let mut current = PathBuf::new();
     for component in path.components() {
         match component {
-            // A Windows prefix comes before its root: the first folder is both.
             Component::Prefix(prefix) => current.push(prefix.as_os_str()),
             Component::RootDir | Component::Normal(_) => {
                 current.push(component.as_os_str());
@@ -189,7 +156,6 @@ pub(crate) fn folder_ancestors(path: &str) -> Option<Vec<String>> {
     path.is_absolute().then_some(out)
 }
 
-/// The facts session grant checks need, read by the owner from its own DOM so a peer can't forge them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionFacts {
     pub id: String,
@@ -198,7 +164,6 @@ pub struct SessionFacts {
 }
 
 impl SessionFacts {
-    /// Reads the facts from the `<session>` root; `None` for an empty DOM.
     pub fn from_dom(dom: &Dom) -> Option<Self> {
         let root = dom.root()?;
         let project = root.str_attr(attr::PROJECT).map(str::to_owned);
@@ -206,7 +171,6 @@ impl SessionFacts {
     }
 }
 
-/// The `<turn>` that `node` is in (or is), if any.
 pub fn turn_of(dom: &Dom, node: NodeId) -> Option<NodeId> {
     if dom.get(node)?.kind == ElementKind::Turn {
         return Some(node);
@@ -214,19 +178,15 @@ pub fn turn_of(dom: &Dom, node: NodeId) -> Option<NodeId> {
     dom.ancestors(node).find(|n| n.kind == ElementKind::Turn).map(|n| n.id)
 }
 
-/// What a request acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target<'a> {
-    /// A session; `turn` is the turn the requested element is in, `None` for the whole session.
     Session { session: &'a SessionFacts, turn: Option<NodeId> },
     Ssh { host: &'a str },
     Surface { uri: &'a str },
     Sandbox,
-    /// A folder by normalized absolute path: grants on it or above it cover it.
     Folder { path: &'a str },
 }
 
-/// One thing a peer wants to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request<'a> {
     pub action: Action,
@@ -235,7 +195,6 @@ pub struct Request<'a> {
 
 impl<'a> Request<'a> {
     pub fn session(action: Action, session: &'a SessionFacts) -> Self { Self { action, target: Target::Session { session, turn: None } } }
-    /// `action` on an element inside `turn` of a session.
     pub fn turn(action: Action, session: &'a SessionFacts, turn: NodeId) -> Self {
         Self { action, target: Target::Session { session, turn: Some(turn) } }
     }

@@ -1,9 +1,3 @@
-//! Claude Code transcripts (`~/.claude/projects/<slug>/<session>.jsonl` plus the `<session>/` side directory) to
-//! and from the DOM. Import keeps what the DOM doesn't model so export rewrites the file line for line: `x-claude` the
-//! line without `message.content`; `x-claude-line`/`-part` the line and block index; `x-claude-block` the block without
-//! the fields the element holds; `x-claude-content` how a result or compaction text was encoded (`string`, `texts` +
-//! `x-claude-split` lengths, `json`, `absent`); `x-claude-file` a subagent transcript; `x-path` a side file.
-
 use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{NativeCodec, NativeSession, native, residual};
 use loa_core::{
@@ -30,7 +24,6 @@ const JSON: &str = "json";
 
 type Attrs = Vec<(&'static str, V)>;
 
-/// The side directory of a transcript: its path without extension.
 fn side_dir(transcript: &Path) -> Option<PathBuf> {
     transcript.extension().map(|_| transcript.with_extension(""))
 }
@@ -39,13 +32,11 @@ fn str_field(value: &J, name: &str) -> Option<String> {
     value.get(name)?.as_str().map(str::to_owned)
 }
 
-/// `value` as JSON text with the keys of every object sorted.
 fn sorted_text(mut value: J) -> String {
     value.sort_all_objects();
     value.to_string()
 }
 
-/// `block` without `fields`, as JSON text.
 fn leftover(block: &J, fields: &[&str]) -> String {
     sorted_text(match block {
         J::Object(object) => J::Object(residual::take(&mut object.clone(), fields)),
@@ -53,7 +44,6 @@ fn leftover(block: &J, fields: &[&str]) -> String {
     })
 }
 
-/// The text of a block of type `ty` holding it in the field named `ty`.
 fn block_text<'j>(block: &'j J, ty: &str) -> Option<&'j str> {
     (block["type"] == ty).then(|| block[ty].as_str()).flatten()
 }
@@ -64,8 +54,6 @@ fn message_attrs(role: Role, id: Option<&str>) -> Attrs {
     attrs
 }
 
-/// Result or compaction content as element text and the attributes saying how it was encoded (`format` = json too
-/// when `format`); `texts` content also gives its blocks without their text.
 fn encode(content: Option<&J>, format: bool) -> (String, Attrs, Option<Vec<J>>) {
     let is_text = |b: &J| b["type"] == "text" && b["text"].is_string();
     let (text, kind) = match content {
@@ -83,12 +71,9 @@ fn encode(content: Option<&J>, format: bool) -> (String, Attrs, Option<Vec<J>>) 
     (text, attrs, None)
 }
 
-/// Claude Code's [`NativeCodec`]: `~/.claude/projects/<project>/<uuid>.jsonl`.
 pub struct ClaudeNative;
 
 impl NativeCodec for ClaudeNative {
-    /// Imports one transcript, side files included. The root gets `id` = the session id and `node` = "", which the
-    /// app re-sets; a subagent `<job>` carries `x-claude-file` for the app to import as a child session.
     fn import(path: &Path, sink: &dyn PatchSink) -> Result<()> {
         let source = std::fs::read_to_string(path)?;
         let parse = |text: &str| {
@@ -116,15 +101,11 @@ impl NativeCodec for ClaudeNative {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut importer = Importer::new(sink, &lines, &stem, &files)?;
         for (index, (text, json)) in lines.iter().enumerate() {
-            // A file never holds 2^63 lines.
             importer.line(index as i64, text, json.as_ref())?;
         }
         importer.finish(files)
     }
 
-    /// Writes `dom` as a transcript at `out` (a .jsonl path) plus its side files under `out` without extension.
-    /// Imported elements are grouped by line and rebuilt from their envelope in line order; app-made elements follow
-    /// as fresh lines. Usage, jobs, decisions, todos and turns write nothing.
     fn export(dom: &Dom, out: &Path) -> Result<()> {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
         let mut lines: BTreeMap<i64, Vec<(i64, usize, &Node)>> = BTreeMap::new();
@@ -165,19 +146,17 @@ impl NativeCodec for ClaudeNative {
     }
 
     fn discover(home: &Path) -> Vec<NativeSession> {
-        let files = native::walk(&home.join(".claude/projects"), 1, &|name| name.ends_with(".jsonl"));
+        let files = native::walk(&super::home(home).join("projects"), 1, &|name| name.ends_with(".jsonl"));
         files.into_iter().filter_map(|path| NativeSession::at(HARNESS, path.clone(), native::parent_name(&path), None)).collect()
     }
 }
 
-/// What `subagents/agent-<id>.meta.json` says about one subagent.
 struct Subagent {
     agent_id: String,
     agent_type: Option<String>,
     description: Option<String>,
 }
 
-/// The line the elements being made come from: its index and the line without `message.content` as JSON text.
 struct Origin {
     index: i64,
     envelope: String,
@@ -192,7 +171,6 @@ impl Origin {
         Self { index, envelope: sorted_text(J::Object(envelope)) }
     }
 
-    /// Ties an element to block `part` (`None`: the content isn't an array); the first carries the envelope.
     fn attrs(&self, part: Option<usize>) -> Attrs {
         let mut attrs = vec![(X_LINE, V::Int(self.index))];
         attrs.extend(part.map(|p| (X_PART, V::Int(p as i64))));
@@ -212,19 +190,14 @@ struct CallState {
 struct Importer<'a> {
     sink: &'a dyn PatchSink,
     root: NodeId,
-    /// Every conversation line is a sidechain: the file is a subagent's.
     subagent_file: bool,
-    /// Subagents by the tool use id that started them.
     subagents: HashMap<String, Subagent>,
     side_paths: HashSet<String>,
-    /// Timestamp of the current line, or the last one seen.
     ts: i64,
-    /// The open turn and the time of its last line.
     turn: Option<(NodeId, i64)>,
     uncompacted: Vec<V>,
     calls: Vec<CallState>,
     call_index: HashMap<String, usize>,
-    /// Assistant `message.id`s seen, so usage lands on the first line only.
     messages: HashSet<String>,
     model: Option<String>,
     custom_title: Option<String>,
@@ -296,26 +269,22 @@ impl<'a> Importer<'a> {
         Ok(())
     }
 
-    /// The current turn, or the session before the first turn.
     fn ext_parent(&self) -> NodeId {
         self.turn.map_or(self.root, |(turn, _)| turn)
     }
 
-    /// Keeps a whole line verbatim.
     fn line_ext(&self, index: i64, text: &str, ty: Option<&str>) -> Result<()> {
         let mut attrs: Attrs = vec![(attr::HARNESS, V::from(HARNESS)), (X_LINE, V::Int(index))];
         attrs.extend(ty.map(|ty| (attr::TYPE, V::from(ty))));
         self.w().insert(self.ext_parent(), E::Ext, attrs, text).map(drop)
     }
 
-    /// Keeps one content block verbatim.
     fn block_ext(&self, parent: NodeId, origin: &Origin, part: usize, block: &J) -> Result<NodeId> {
         let mut attrs: Attrs = vec![(attr::HARNESS, V::from(HARNESS)), (attr::TYPE, V::from("block"))];
         attrs.extend(origin.attrs(Some(part)));
         self.w().insert(parent, E::Ext, attrs, block.to_string())
     }
 
-    /// A text block (or the whole string content when `part` is `None`) as a `<message>` of `role`.
     fn text_message(&self, turn: NodeId, role: Role, uuid: Option<&str>, origin: &Origin, part: Option<usize>, (block, text): (&J, &str)) -> Result<NodeId> {
         let mut attrs = message_attrs(role, uuid);
         if part.is_some() {
@@ -502,7 +471,6 @@ impl<'a> Importer<'a> {
         Ok(node)
     }
 
-    /// A subagent `<job>` of `call`, its agent type and title defaulting to the call's input.
     fn job_attrs(&self, id: &str, call: NodeId, input: Option<&J>, agent: Option<String>, title: Option<String>) -> Attrs {
         let from_input = |key| input.and_then(|i| str_field(i, key));
         let mut attrs: Attrs = vec![(attr::KIND, V::from(JobKind::Subagent)), (attr::ID, V::from(id)), (attr::CALL, V::from(call))];
@@ -550,7 +518,6 @@ impl<'a> Importer<'a> {
     }
 }
 
-/// Writes `bytes` to `path`, creating its folder.
 fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -558,12 +525,10 @@ fn write_file(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     Ok(std::fs::write(path, bytes)?)
 }
 
-/// JSON text of an element, or the text as a JSON string when it doesn't parse.
 fn json_or_string(text: &str) -> J {
     serde_json::from_str(text).unwrap_or_else(|_| J::String(text.to_owned()))
 }
 
-/// The `x-claude-block` object of an element, or `{"type": default_type}`.
 fn block_residual(node: &Node, default_type: &str) -> Map<String, J> {
     match node.str_attr(X_BLOCK).map(serde_json::from_str) {
         Some(Ok(J::Object(block))) => block,
@@ -575,18 +540,13 @@ struct Writer<'d> {
     dom: &'d Dom,
     root: &'d Node,
     out: String,
-    /// uuid of the last line in the conversation chain.
     last_uuid: Option<String>,
-    /// uuid of the line each written call came from.
     call_lines: HashMap<NodeId, String>,
-    /// Tool use ids generated for calls without `call_id`.
     call_ids: HashMap<NodeId, String>,
-    /// Turn and `message.id` that the next fresh assistant line continues.
     assistant: Option<(NodeId, String)>,
 }
 
 impl Writer<'_> {
-    /// Appends a line, noting what later fresh lines chain to.
     fn push(&mut self, text: &str, line: Option<&J>) {
         if let Some(line) = line {
             if let Some(uuid) = line["uuid"].as_str().filter(|_| line.get("parentUuid").is_some()) {
@@ -600,14 +560,11 @@ impl Writer<'_> {
         self.out.push('\n');
     }
 
-    /// Writes the elements made from one source line, sorted by block.
     fn group(&mut self, nodes: &[&Node]) -> Result<()> {
         let Some(head) = nodes.iter().find(|n| n.attr(X_ENVELOPE).is_some()) else {
             for node in nodes {
                 match node.kind {
-                    // A whole line kept verbatim.
                     E::Ext if node.attr(X_PART).is_none() => self.push(&node.text, serde_json::from_str::<J>(&node.text).ok().as_ref()),
-                    // Blocks whose envelope element was removed.
                     E::Ext => {}
                     _ => self.fresh(node)?,
                 }
@@ -639,7 +596,6 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// `message.content` of a line whose content wasn't an array.
     fn whole(&self, node: &Node) -> Option<J> {
         match node.kind {
             E::Message => Some(J::String(node.text.clone())),
@@ -648,11 +604,10 @@ impl Writer<'_> {
         }
     }
 
-    /// The content block an element stands for.
     fn block(&self, node: &Node) -> J {
         match node.kind {
             E::Message => {
-                let field = if node.str_attr(attr::KIND) == Some(MessageKind::Thinking.as_str()) { "thinking" } else { "text" };
+                let field = if node.is_thinking() { "thinking" } else { "text" };
                 let mut block = block_residual(node, field);
                 block.insert(field.to_owned(), J::String(node.text.clone()));
                 J::Object(block)
@@ -664,8 +619,6 @@ impl Writer<'_> {
         }
     }
 
-    /// Rebuilds content from element text; `None` for absent content. Text that no longer matches its `texts` split
-    /// becomes one text block.
     fn content(&self, node: &Node, items: Option<J>) -> Option<J> {
         let kind = node.str_attr(X_CONTENT);
         match kind {
@@ -722,14 +675,12 @@ impl Writer<'_> {
         block
     }
 
-    /// Time for a fresh line: the element's own start, else the nearest enclosing one; a result uses its call's end.
     fn fresh_ts(&self, node: &Node) -> i64 {
         let ended = (node.kind == E::Result).then(|| self.dom.get(node.parent)?.int_attr(attr::ENDED)).flatten();
         let started = || std::iter::once(node).chain(self.dom.ancestors(node.id)).find_map(|n| n.int_attr(attr::STARTED).or_else(|| n.int_attr(attr::CREATED)));
         ended.or_else(started).unwrap_or(0)
     }
 
-    /// A fresh assistant `message`; consecutive assistant lines of one turn share `message.id` like one API response.
     fn assistant_message(&mut self, node: &Node, block: Map<String, J>) -> J {
         let id = match &self.assistant {
             Some((turn, id)) if *turn == node.parent => id.clone(),
@@ -744,7 +695,6 @@ impl Writer<'_> {
         message
     }
 
-    /// Writes an element the app created as a new Claude Code line.
     fn fresh(&mut self, node: &Node) -> Result<()> {
         let uuid = Uuid::new_v4().to_string();
         let mut extra = Map::new();

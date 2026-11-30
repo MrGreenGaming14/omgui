@@ -1,6 +1,3 @@
-//! The Surfaces panel tab: browser tabs, documents, VMs and surfaces MCP servers declare as tabs drawn by the surface
-//! renderer, a launcher that opens them, the `<surface>` record in sessions and the `surface_*` tools.
-
 mod pixel;
 mod tab;
 
@@ -12,29 +9,24 @@ use iced::{Center, Element, Fill, Padding, Subscription, Task, Theme};
 use loa_contracts::harness::SessionConfig;
 use loa_contracts::surface::{SurfaceMode, SurfaceUri};
 use loa_contracts::tools::ToolSpec;
-use loa_core::{TurnStatus, attr};
+use loa_surfaces::browser::SERVER_NAME as BROWSER;
+use loa_surfaces::vnc::SERVER_NAME as VM;
 use loa_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
 use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom};
 use loa_util::error::Context;
 
-use crate::app::{App, Message, notice, task};
+use crate::app::{App, Message, task};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::truncate_trailing;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, action, field, label, section, tab_strip};
+use crate::kit::widgets::{Tab, action, badge, field, label, row_button, section, tab_strip};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
-use crate::shell::PanelTab;
 use crate::tools::Shared;
 
 const TAB: &str = "surfaces";
-/// Characters of a surface name shown on its tab.
 const TAB_LABEL_CHARS: usize = 18;
-/// Provider names of the built-in surface servers.
-const BROWSER: &str = "browser";
-const VM: &str = "vm";
 const MCP: &str = "mcp";
 
 #[derive(Clone, Debug)]
@@ -55,13 +47,9 @@ pub enum Msg {
     Opened(Result<Opened, String>),
     Closed,
     Hub(HubEvent),
-    /// The hub's events were missed: take its state again.
     Resync,
-    /// Available surfaces and whether the browser keeps its current capture until the tabs close.
     Listed(Vec<Listed>, bool),
-    /// The MCP servers changed: read the surfaces they declare again.
     Mcp,
-    /// The servers whose surface listing failed.
     Declared(Vec<(String, String)>),
     Endpoint(Shared<McpEndpoint>),
     #[cfg(feature = "remote-video")]
@@ -71,7 +59,6 @@ pub enum Msg {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
 struct OpenTab { server: String, label: String, state: tab::State }
-/// Live video for network viewers: on, what they get (`None` while the encoders are tried), the working hardware encoders.
 #[derive(Default)]
 #[cfg_attr(not(feature = "remote-video"), allow(dead_code))]
 struct Video { enabled: bool, encoder: Option<loa_contracts::surface::StreamInfo>, hardware: Vec<String> }
@@ -81,23 +68,19 @@ pub struct State {
     hub: Option<Arc<SurfaceHub>>,
     endpoint: Option<Arc<McpEndpoint>>,
     tabs: Vec<OpenTab>,
-    /// `None` shows the launcher.
     active: Option<SurfaceUri>,
     available: Vec<Listed>,
     url: String,
     address: String,
     password: String,
-    /// The picker's folder, typed path, entries (path, name, folder) and error.
     dir: PathBuf,
     path: String,
     entries: Vec<(PathBuf, String, bool)>,
     pick_error: Option<String>,
-    /// What is being opened right now, or why opening failed.
     pending: Option<String>,
     error: Option<String>,
     video: Video,
     capture_pending: bool,
-    /// Surfaces opened while no session was shown; recorded in the next one shown.
     unrecorded: Vec<SurfaceUri>,
 }
 
@@ -122,7 +105,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
         if settings.browser_capture == loa_settings::app::BrowserCapture::VirtualDisplay && config.virtual_display.is_ok() { config.capture = CaptureMode::VirtualDisplay; }
     }
     let hub = SurfaceHub::new(config);
-    let cwd = app.cwd().clone();
+    let cwd = app.shell.workspace.cwd.clone();
     enter(&mut app.surfaces, cwd);
     app.surfaces.hub = Some(Arc::clone(&hub));
     #[cfg(feature = "remote-video")]
@@ -133,7 +116,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     };
     #[cfg(not(feature = "remote-video"))]
     let encoders = Task::none();
-    let endpoint = task(async move { McpEndpoint::start(hub).await.map(|endpoint| Shared(Arc::new(endpoint))).context("The surface MCP servers didn't start") }, |e| m(Msg::Endpoint(e)), notice);
+    let endpoint = task(async move { McpEndpoint::start(hub).await.map(|endpoint| Shared(Arc::new(endpoint))).context("The surface MCP servers didn't start") }, |e| m(Msg::Endpoint(e)));
     Task::batch([endpoint, refresh_declared(app), list(app), encoders])
 }
 
@@ -153,7 +136,6 @@ fn start(app: &mut App, what: String, open: impl Future<Output = loa_util::error
     Task::perform(open, |result| m(Msg::Opened(result.map_err(|e| e.to_string()))))
 }
 
-/// Shows a surface the hub opened (by the launcher or an agent) in its tab and records it in the active session.
 fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     let uri = opened.info.uri.clone();
     if !app.sessions.open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
@@ -162,7 +144,8 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     (s.pending, s.active) = (None, Some(uri.clone()));
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
     let (state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
-    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label: truncate_trailing(&state.info.name, TAB_LABEL_CHARS), state });
+    let label = if state.info.name.chars().count() > TAB_LABEL_CHARS { loa_util::text::ellipsize(&state.info.name, TAB_LABEL_CHARS - 1) } else { state.info.name.clone() };
+    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, state });
     task.map(move |msg| m(Msg::Tab(uri.clone(), msg)))
 }
 
@@ -172,7 +155,6 @@ fn detach(s: &mut State, uri: &SurfaceUri) {
     if s.active.as_ref() == Some(uri) { s.active = s.tabs.get(index.saturating_sub(1)).map(|t| t.state.uri().clone()) }
 }
 
-/// Records `<surface>` for `opened` in the active session, under its running turn, or keeps it for the next session shown.
 fn record(app: &mut App, opened: &Opened) {
     let uri = &opened.info.uri;
     let Some(session) = app.sessions.active() else {
@@ -181,7 +163,7 @@ fn record(app: &mut App, opened: &Opened) {
     };
     let Some(root) = session.dom.root().map(|root| root.id) else { return };
     let running = sessions::turns(&session.dom).last()
-        .filter(|turn| matches!(turn.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting)))
+        .filter(|turn| turn.is_open_turn())
         .map(|turn| turn.id);
     match session.commit(dom::opened(running.unwrap_or(root), &opened.info, &opened.origin)) {
         Ok(patch) => {
@@ -193,7 +175,6 @@ fn record(app: &mut App, opened: &Opened) {
     }
 }
 
-/// Detaches `uri` and marks its `<surface>` elements closed in the sessions still open.
 fn closed(app: &mut App, uri: &SurfaceUri) {
     detach(&mut app.surfaces, uri);
     app.surfaces.unrecorded.retain(|open| open != uri);
@@ -228,8 +209,7 @@ fn read_dir(dir: &Path) -> std::io::Result<Vec<(PathBuf, String, bool)>> {
 }
 
 fn supported(path: &Path) -> bool {
-    let formats = || loa_surfaces::docs::FORMATS.iter().flat_map(|f| f.exts);
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats().any(|e| e.eq_ignore_ascii_case(ext)))
+    loa_surfaces::docs::Format::from_path(path).is_some()
 }
 
 fn pick(s: &mut State, pick: Pick) -> Option<PathBuf> {
@@ -314,7 +294,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Closed | Msg::Hub(HubEvent::Declared) => return list(app),
         Msg::Hub(HubEvent::Opened { info, .. }) => {
             let Some(opened) = hub.opened(&info.uri) else { return Task::none() };
-            // Opened by an agent: show it.
             let reveal = if s.tabs.iter().any(|t| t.state.uri() == &info.uri) { Task::none() } else { crate::shell::open_tab(app, TAB) };
             return Task::batch([reveal, show(app, &opened), list(app)]);
         }
@@ -363,7 +342,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn tool_specs(app: &App) -> Vec<ToolSpec> { app.surfaces.hub.as_ref().map(|hub| hub.tools()).unwrap_or_default() }
-pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> { if target.capabilities.host_tools { tool_specs(app) } else { Vec::new() } }
+pub fn host_tools(app: &App, _base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> { if target.capabilities.host_tools { tool_specs(app) } else { Vec::new() } }
 pub fn subscription(app: &App) -> Subscription<Message> {
     let Some(shared) = &app.surfaces.hub else { return Subscription::none() };
     let (hub, mcp, key) = (Arc::clone(shared), app.services.node.mcp.clone(), PtrKey(shared));
@@ -375,9 +354,6 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         }),
     ])
 }
-
-/// The Surfaces tab is one fixed tab; open surfaces are its sub tabs.
-pub fn tabs(_app: &App) -> Vec<PanelTab> { Vec::new() }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
@@ -436,11 +412,10 @@ fn browser_section<'a>(s: &'a State, hub: &'a SurfaceHub) -> Element<'a, Message
         Some(browser) => {
             let sandbox = if browser.sandbox { "" } else { ", without Chrome's sandbox (this kernel restricts user namespaces)" };
             let kind = if capture == CaptureMode::VirtualDisplay { "Headed" } else { "Headless" };
-            hint(format!("{kind} {}{sandbox}", browser_name(&browser.executable)))
+            hint(format!("{kind} {}{sandbox}", loa_surfaces::browser::browser_label(&browser.executable)))
         }
         None => warning("No Chrome or Chromium installed. Install one, or run `npx playwright install chromium`."),
     };
-    // The virtual display is offered only where it runs.
     let missing = hub.config().virtual_display.as_ref().err();
     let choice = |name, mode, enabled: bool| choice(name, capture == mode, enabled.then_some(m(Msg::Capture(mode))));
     let choices = row![hint("Capture"), choice("Headless screencast", CaptureMode::Screencast, true), choice("Headed on a virtual display", CaptureMode::VirtualDisplay, missing.is_none())];
@@ -470,7 +445,7 @@ fn picker_view(s: &State) -> Element<'_, Message> {
     let path = field("Folder or file path", &s.path, |p| m(Msg::Picker(Pick::Path(p)))).size(text_size(TextRole::Label)).padding(field_padding()).on_submit(m(Msg::Picker(Pick::Submit)));
     let rows = s.entries.iter().map(|(path, name, is_dir)| {
         let (glyph, pick) = if *is_dir { (Icon::Folder, Pick::Enter(path.clone())) } else { (Icon::FileText, Pick::Choose(path.clone())) };
-        list_row(row![icon(glyph), body(name)].spacing(sp(Sp::S)).align_y(Center), m(Msg::Picker(pick))).into()
+        row_button(row![icon(glyph), body(name)].spacing(sp(Sp::S)).align_y(Center), false, m(Msg::Picker(pick)))
     });
     let empty = s.entries.is_empty().then(|| container(hint("No folders or documents here")).padding(field_padding()));
     let height = 7.0 * (text_size(TextRole::Label) + 3.0 * sp(Sp::Xs));
@@ -497,21 +472,12 @@ fn available_rows(available: Vec<&Listed>) -> Element<'_, Message> {
     column(available.into_iter().map(|available| {
         let info = &available.info;
         let size = if info.width > 0 { format!("{}×{}", info.width, info.height) } else { info.mode.as_str().to_owned() };
-        let row = row![body(&info.name), chip(available.origin.server(), Tone::Faint), space::horizontal(), hint(size)];
-        list_row(row.spacing(sp(Sp::S)).align_y(Center), m(Msg::OpenAvailable(info.uri.clone()))).into()
+        let row = row![body(&info.name), badge(available.origin.server(), Tone::Faint), space::horizontal(), hint(size)];
+        row_button(row.spacing(sp(Sp::S)).align_y(Center), false, m(Msg::OpenAvailable(info.uri.clone())))
     }))
     .into()
 }
 
-/// How the launcher names the browser: Playwright's builds by their kind, others by their executable name.
-fn browser_name(executable: &Path) -> String {
-    let path = executable.to_string_lossy();
-    if path.contains("ms-playwright/chromium_headless_shell") { return "Chromium headless shell (Playwright)".to_owned() }
-    if path.contains("ms-playwright/chromium") { return "Chromium (Playwright)".to_owned() }
-    executable.file_name().map_or_else(|| path.into_owned(), |n| n.to_string_lossy().into_owned())
-}
-
-/// The icon and launcher title of `provider`'s surfaces; providers without one (MCP servers) go by `mode`.
 fn kind(provider: &str, mode: SurfaceMode) -> (Icon, &'static str) {
     match (provider, mode) {
         (BROWSER, _) => (Icon::Globe, "Browser"),
@@ -527,16 +493,8 @@ fn hint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> { label(s, TextRol
 fn warning<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> { label(s, TextRole::Caption, Tone::Warn) }
 fn icon<'a>(icon: Icon) -> Svg<'a, Theme> { tinted(icon, TextRole::Body, Tone::Muted) }
 fn field_padding() -> Padding { Padding::from([sp(Sp::Xs), sp(Sp::S)]) }
-fn chip<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
-    container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)).style(style::container(Surface::Badge)).into()
-}
-
 fn choice(s: &str, selected: bool, on: Option<Message>) -> Button<'_, Message> {
     button(text(s).size(text_size(TextRole::Caption))).on_press_maybe(on).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected }))
-}
-
-fn list_row<'a>(content: impl Into<Element<'a, Message>>, on: Message) -> Button<'a, Message> {
-    button(content).on_press(on).width(Fill).padding(field_padding()).style(style::button(ButtonKind::Row { selected: false }))
 }
 
 fn document_palette() -> DocPalette {

@@ -1,29 +1,23 @@
-//! Comment-preserving editor for block-mapping YAML (omp's `config.yml`, `models.yml`, agent frontmatter).
-//! An edit rewrites only the touched key's lines, then re-parses the text and refuses any other change.
-
 use std::fmt::Display;
 use std::path::Path;
 
-use loa_util::error::{Errc, Error, Result, fail};
+use loa_util::error::{Context, Errc, Error, Result, fail};
 use loa_util::fs::Snapshot;
 use yaml_rust2::YamlLoader;
 use yaml_rust2::yaml::Hash;
 
 pub use yaml_rust2::Yaml;
 
-use super::files::load_snapshot;
-
 fn unsupported(what: &str, reason: impl Display) -> Error {
     Error::new(Errc::Unsupported, format!("cannot edit {what}: {reason}"))
 }
 
-/// Loads `path` for editing; a missing file is an empty document.
 pub(crate) fn load_doc(path: &Path) -> Result<(Snapshot, YamlDocument)> {
-    let (snapshot, text) = load_snapshot(path)?;
-    Ok((snapshot, YamlDocument::parse(text.as_deref().unwrap_or(""), &path.display().to_string())?))
+    let snapshot = Snapshot::load(path).with_context(|| path.display())?;
+    let doc = YamlDocument::parse(snapshot.text()?, &path.display().to_string())?;
+    Ok((snapshot, doc))
 }
 
-/// A YAML document whose root is a block mapping (or empty), edited in place.
 #[derive(Debug, Clone)]
 pub struct YamlDocument {
     text: String,
@@ -32,16 +26,13 @@ pub struct YamlDocument {
 }
 
 impl YamlDocument {
-    /// Parses `text`; `what` names the document in errors.
     pub fn parse(text: &str, what: &str) -> Result<Self> {
         Ok(Self { root: load_root(text, what)?, text: text.to_owned(), what: what.to_owned() })
     }
 
     pub fn text(&self) -> &str { &self.text }
-    /// The value at `path` (a key per mapping level).
     pub fn get(&self, path: &[&str]) -> Option<&Yaml> { get_path(&self.root, path) }
 
-    /// Sets the value at `path`, creating missing parent mappings.
     pub fn set(&mut self, path: &[&str], value: Yaml) -> Result<()> {
         if path.is_empty() {
             return Err(unsupported(&self.what, "empty key path"));
@@ -55,7 +46,6 @@ impl YamlDocument {
         self.commit(text, expected)
     }
 
-    /// Removes the key at `path` and the parent mappings it leaves empty; returns whether it existed.
     pub fn remove(&mut self, path: &[&str]) -> Result<bool> {
         if get_path(&self.root, path).is_none() {
             return Ok(false);
@@ -67,7 +57,6 @@ impl YamlDocument {
         Ok(true)
     }
 
-    /// Sets `path` to `value`, or removes it for `None`.
     pub fn put(&mut self, path: &[&str], value: Option<Yaml>) -> Result<()> {
         match value { Some(value) => self.set(path, value), None => self.remove(path).map(drop) }
     }
@@ -118,7 +107,6 @@ fn model_set(root: &mut Yaml, path: &[&str], value: Yaml, what: &str) -> Result<
             map.replace(k, value);
             return Ok(());
         }
-        // `entry().or_insert_with` would move an existing key to the back.
         if !map.contains_key(&k) {
             map.replace(k.clone(), Yaml::Hash(Hash::new()));
         }
@@ -127,7 +115,6 @@ fn model_set(root: &mut Yaml, path: &[&str], value: Yaml, what: &str) -> Result<
     Ok(())
 }
 
-/// Removes `path`, pruning parents left empty; returns the depth of the outermost removed key.
 fn model_remove(root: &mut Yaml, path: &[&str]) -> usize {
     fn go(node: &mut Yaml, path: &[&str], depth: usize) -> Option<usize> {
         let map = node.as_mut_hash()?;
@@ -152,7 +139,6 @@ fn indent_of(line: &str) -> usize { line.len() - line.trim_start_matches(' ').le
 fn is_doc_marker(line: &str) -> bool { matches!(line.trim_end(), "---" | "...") || line.starts_with("--- #") || line.starts_with("... #") }
 fn is_seq_item(line: &str) -> bool { matches!(line.trim_start_matches(' ').trim_end(), "-") || line.trim_start_matches(' ').starts_with("- ") }
 
-/// Byte range of a line's text (no line break) and where the next line starts.
 #[derive(Clone, Copy)]
 struct Line {
     start: usize,
@@ -160,15 +146,12 @@ struct Line {
     next: usize,
 }
 
-/// Lines `start..end` holding one block mapping.
 #[derive(Clone, Copy)]
 struct Region {
     start: usize,
     end: usize,
 }
 
-/// A key line: `head_len` spans indent, key and colon; `inline` is the trimmed value on the key line;
-/// the value's lines end before `body_end`.
 struct Entry {
     line: usize,
     indent: usize,
@@ -229,7 +212,6 @@ impl<'a> Editor<'a> {
         (r.start..r.end).map(|i| self.line(i)).find(|l| is_content(l) && !is_doc_marker(l)).map(indent_of)
     }
 
-    /// The entries of the mapping in `r`, in order.
     fn entries(&self, r: Region) -> Result<Vec<(String, Entry)>> {
         let Some(key_indent) = self.key_indent(r) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
@@ -272,7 +254,6 @@ impl<'a> Editor<'a> {
         Ok(out)
     }
 
-    /// The region of the block mapping `entry` holds, if it holds one.
     fn child_mapping(&self, entry: &Entry) -> Option<Region> {
         if !entry.inline.is_empty() || entry.body_end <= entry.line + 1 {
             return None;
@@ -282,7 +263,6 @@ impl<'a> Editor<'a> {
         (!is_seq_item(first) && indent_of(first) > entry.indent).then_some(region)
     }
 
-    /// The depth of the requested entry or of the first missing key or non-mapping ancestor.
     fn walk(&self, path: &[&str]) -> Result<(usize, Region, Option<Entry>)> {
         let mut region = Region { start: 0, end: self.lines.len() };
         for (depth, key) in path.iter().enumerate() {
@@ -320,7 +300,6 @@ impl<'a> Editor<'a> {
         Ok(format!("{}{}", &self.text[..self.lines[entry.line].start], &self.text[self.span_end(entry.body_end)..]))
     }
 
-    /// Byte offset where line `i` starts, or the text end.
     fn span_end(&self, i: usize) -> usize { if i == 0 { 0 } else { self.lines[i - 1].next } }
 
     fn replace_value(&self, entry: &Entry, value: &Yaml) -> String {
@@ -345,7 +324,6 @@ impl<'a> Editor<'a> {
         let indent = self.key_indent(region).unwrap_or(0);
         let mut new_lines = Vec::new();
         render_value(&format!("{}{}:", " ".repeat(indent), render_string(key)), "", value, indent, self.unit, &mut new_lines);
-        // After the body of the mapping's last entry, before any trailing comments.
         let at = match self.entries(region)?.last() {
             Some((_, last)) => self.span_end(last.body_end),
             None if is_root => self.text.len(),
@@ -365,7 +343,6 @@ impl<'a> Editor<'a> {
     }
 }
 
-/// Parses the mapping key after `indent` spaces; returns it and the byte length through its colon.
 fn parse_key(line: &str, indent: usize) -> Option<(String, usize)> {
     let rest = &line[indent..];
     let (key, consumed) = match rest.as_bytes().first()? {
@@ -417,7 +394,6 @@ fn plain_key(rest: &str) -> Option<(String, usize)> {
     None
 }
 
-/// Splits the text after a key's colon into the trimmed value and the trailing comment.
 fn split_comment(rest: &str) -> (&str, Option<&str>) {
     let bytes = rest.as_bytes();
     let mut quote: Option<u8> = None;
@@ -443,7 +419,6 @@ fn split_comment(rest: &str) -> (&str, Option<&str>) {
     (rest.trim(), None)
 }
 
-/// A value that fits on the key line, or `None` for a block value.
 fn render_inline(value: &Yaml) -> Option<String> {
     Some(match value {
         Yaml::String(s) => render_string(s),
@@ -469,7 +444,6 @@ fn render_value(head: &str, comment: &str, value: &Yaml, indent: usize, unit: us
     }
 }
 
-/// Renders a mapping or sequence as block lines at `indent`.
 fn render_block(value: &Yaml, indent: usize, unit: usize, out: &mut Vec<String>) {
     let pad = " ".repeat(indent);
     match value {
@@ -498,7 +472,6 @@ fn render_block(value: &Yaml, indent: usize, unit: usize, out: &mut Vec<String>)
     }
 }
 
-/// A plain scalar when that reads back as the same string, otherwise a double-quoted (JSON) one.
 fn render_string(s: &str) -> String {
     if plain_safe(s) { s.to_owned() } else { serde_json::Value::String(s.to_owned()).to_string() }
 }
@@ -525,7 +498,6 @@ fn plain_safe(s: &str) -> bool {
 pub fn ystr(s: impl Into<String>) -> Yaml { Yaml::String(s.into()) }
 pub fn ystrs<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Yaml { Yaml::Array(items.into_iter().map(ystr).collect()) }
 
-/// A mapping of `pairs`, in order.
 pub fn ymap<K: Into<String>>(pairs: impl IntoIterator<Item = (K, Yaml)>) -> Yaml {
     let mut map = Hash::new();
     for (k, v) in pairs {
@@ -534,7 +506,6 @@ pub fn ymap<K: Into<String>>(pairs: impl IntoIterator<Item = (K, Yaml)>) -> Yaml
     Yaml::Hash(map)
 }
 
-/// Converts YAML to JSON, for comparing with omp's JSON output.
 pub fn to_json(value: &Yaml) -> serde_json::Value {
     use serde_json::Value as J;
     match value {

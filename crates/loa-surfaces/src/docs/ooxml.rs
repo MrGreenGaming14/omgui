@@ -1,5 +1,3 @@
-//! Office Open XML packages: zip parts, relationships and quick-xml attribute helpers.
-
 use crate::docs::{Format, Result, invalid};
 use loa_util::error::Error;
 use quick_xml::events::{BytesStart, Event};
@@ -8,22 +6,18 @@ use quick_xml::{Reader, XmlVersion};
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
-/// Largest decompressed part accepted, a guard against zip bombs.
 const MAX_PART_BYTES: u64 = 512 << 20;
 
 pub(crate) type XmlResult<T> = std::result::Result<T, String>;
 
-/// The package zip of a `format` file.
 pub(crate) struct Package<'b> {
     zip: zip::ZipArchive<Cursor<&'b [u8]>>,
     format: Format,
 }
 
-/// A resolved package relationship.
 pub(crate) struct Rel {
     pub id: String,
     pub kind: String,
-    /// Part path inside the zip, without a leading `/`.
     pub target: String,
 }
 
@@ -37,7 +31,6 @@ impl<'b> Package<'b> {
         invalid(self.format, message)
     }
 
-    /// Bytes of a part, `None` when the zip has no such entry.
     pub fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         let file = match self.zip.by_name(name) {
             Ok(file) => file,
@@ -53,14 +46,12 @@ impl<'b> Package<'b> {
         Ok(Some(out))
     }
 
-    /// A UTF-8 XML part parsed by `parse`, with errors naming the part.
     pub fn parsed<T>(&mut self, name: &str, parse: impl FnOnce(&str) -> XmlResult<T>) -> Result<Option<T>> {
         let Some(bytes) = self.read(name)? else { return Ok(None) };
         let xml = String::from_utf8(bytes).map_err(|_| self.invalid(format!("{name} is not UTF-8 XML")))?;
         parse(&xml).map(Some).map_err(|m| self.invalid(format!("{name}: {m}")))
     }
 
-    /// The internal relationships of `part`, none when it has no rels part.
     pub fn rels(&mut self, part: &str) -> Result<Vec<Rel>> {
         let path = resolve_target(part, &format!("_rels/{}.rels", part.rsplit('/').next().unwrap_or(part)));
         let rels = self.parsed(&path, |xml| {
@@ -81,7 +72,6 @@ impl<'b> Package<'b> {
     }
 }
 
-/// Resolves a relationship target against the directory of its source part.
 pub(crate) fn resolve_target(source: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
         return absolute.to_owned();
@@ -97,12 +87,10 @@ pub(crate) fn resolve_target(source: &str, target: &str) -> String {
     segments.join("/")
 }
 
-/// A reader over `xml` with any byte order mark stripped.
 pub(crate) fn xml_reader(xml: &str) -> Reader<&[u8]> {
     Reader::from_str(xml.strip_prefix('\u{feff}').unwrap_or(xml))
 }
 
-/// Calls `f` on every start and empty element of `xml`.
 pub(crate) fn each_element(xml: &str, mut f: impl FnMut(&BytesStart<'_>) -> XmlResult<()>) -> XmlResult<()> {
     let mut reader = xml_reader(xml);
     loop {
@@ -114,7 +102,6 @@ pub(crate) fn each_element(xml: &str, mut f: impl FnMut(&BytesStart<'_>) -> XmlR
     }
 }
 
-/// Value of the first attribute whose name matches `matches`, entities resolved.
 pub(crate) fn find_attr<'e>(e: &'e BytesStart<'_>, matches: impl Fn(QName<'_>) -> bool) -> XmlResult<Option<Cow<'e, str>>> {
     for attr in e.attributes().with_checks(false) {
         let attr = attr.map_err(|err| err.to_string())?;
@@ -125,12 +112,10 @@ pub(crate) fn find_attr<'e>(e: &'e BytesStart<'_>, matches: impl Fn(QName<'_>) -
     Ok(None)
 }
 
-/// Attribute by local name, ignoring any prefix.
 pub(crate) fn attr<'e>(e: &'e BytesStart<'_>, local: &str) -> XmlResult<Option<Cow<'e, str>>> {
     find_attr(e, |key| key.local_name().as_ref() == local)
 }
 
-/// A whole number attribute (EMU, hundredths of a point).
 pub(crate) fn num_attr(e: &BytesStart<'_>, local: &str) -> XmlResult<Option<f64>> {
     let Some(v) = attr(e, local)? else { return Ok(None) };
     v.trim().parse::<i64>().map(|n| Some(n as f64)).map_err(|_| format!("attribute {local}=\"{v}\" is not a number"))

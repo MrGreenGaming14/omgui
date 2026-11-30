@@ -1,24 +1,19 @@
-//! The Files tab: a lazy tree of the current folder, listed on first expansion, nodes in a flat arena.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Task};
 use crate::app::{App, Message};
-use crate::commands::Command;
 use crate::kit::icons::{Icon, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
 use crate::kit::widgets::label;
 
-/// The children of `dir`: `.gitignore`, `.ignore` and git excludes honoured, dotfiles shown, `.git` hidden.
 fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     let walk = ignore::WalkBuilder::new(dir).max_depth(Some(1)).hidden(false).require_git(false).parents(true).filter_entry(|e| e.file_name() != ".git").build();
     let mut entries = Vec::new();
     for item in walk {
         match item {
-            // A bad glob or one unreadable child leaves the rest listable.
             Err(e) if e.is_partial() || e.depth().is_some_and(|d| d > 0) => {}
             Err(e) => return Err(e.to_string()),
             Ok(e) if e.depth() == 0 => {}
@@ -27,14 +22,11 @@ fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     }
     Ok(entries)
 }
-/// `Click` carries the clicked row's node index.
 #[derive(Clone, Debug)]
 pub enum Msg { Click(usize) }
-/// A file or directory, `rel` to the root; node 0 is the hidden root. Listed children are contiguous.
 #[derive(Default)]
 struct Node { depth: usize, name: String, rel: PathBuf, is_dir: bool, expanded: bool, children: Option<Range<usize>>, error: Option<String> }
 fn root_node() -> Node { Node { is_dir: true, expanded: true, ..Node::default() } }
-/// A visible line: a node, or the load error under a directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row { Node(usize), Error(usize) }
 pub struct State { root: PathBuf, nodes: Vec<Node>, rows: Vec<Row>, selected: Option<usize> }
@@ -47,7 +39,6 @@ impl State {
         s.relist();
         s
     }
-    /// Re-lists every loaded directory, keeping expansion and selection where paths remain.
     fn relist(&mut self) {
         let old = std::mem::replace(&mut self.nodes, vec![root_node()]);
         let selected = self.selected.take().map(|i| old[i].rel.clone());
@@ -64,7 +55,6 @@ impl State {
         }
         self.rebuild_rows();
     }
-    /// Selects a row and toggles a directory; a clicked file's absolute path is returned.
     fn click(&mut self, i: usize) -> Option<PathBuf> {
         if i == 0 || !self.rows.contains(&Row::Node(i)) { return None }
         self.selected = Some(i);
@@ -74,7 +64,6 @@ impl State {
         self.rebuild_rows();
         None
     }
-    /// Lists a directory node and appends its children, directories first, by name ignoring case.
     fn load(&mut self, dir: usize) {
         let rel = self.nodes[dir].rel.clone();
         match list(&self.root.join(&rel)) {
@@ -100,19 +89,14 @@ impl State {
         }
         if self.selected.is_some_and(|s| !self.rows.contains(&Row::Node(s))) { self.selected = None }
     }
-    /// Root-relative paths of the visible rows, top to bottom.
     fn visible(&self) -> impl Iterator<Item = &Path> { self.rows.iter().filter_map(|r| if let Row::Node(i) = *r { Some(self.nodes[i].rel.as_path()) } else { None }) }
 }
-pub const COMMANDS: &[Command] = &[];
 pub fn boot(app: &mut App) -> Task<Message> { let cwd = app.shell.workspace.cwd.clone(); set_root(app, cwd) }
 pub fn refresh(app: &mut App) -> Task<Message> { app.files.relist(); Task::none() }
-/// Re-roots the tree, forgetting nodes and selection.
 pub fn set_root(app: &mut App, root: PathBuf) -> Task<Message> { app.files = State::new(root); Task::none() }
-/// Project-relative paths for the composer's `@` popup.
 pub fn paths(app: &App) -> Vec<String> { app.files.visible().map(|p| p.to_string_lossy().into_owned()).collect() }
 fn row_height() -> f32 { 2.0 * ts(T::Body) }
 fn indent() -> f32 { sp(Sp::M) }
-/// A clicked file's absolute path shows as a notice.
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Click(i) = msg;
     if let Some(path) = app.files.click(i) { app.notify(path.display().to_string()) }

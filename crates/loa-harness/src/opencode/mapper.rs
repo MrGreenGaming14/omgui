@@ -1,7 +1,3 @@
-//! OpenCode events (and export files) onto the session DOM: a `<turn id=<user message id>>` per user message, text and reasoning
-//! parts as `<message id=<part id>>`, tool parts as `<call>` (task children as `<job>`), assistant infos and other parts as `<ext>`,
-//! requests as `<decision>`. Native fields no attribute holds stay as JSON in `x-oc`.
-
 use crate::kit::{EndEvent, TurnLedger};
 use loa_contracts::harness::{Answer, SessionConfig, SessionState};
 use loa_core::{
@@ -13,7 +9,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
-/// Harness id written to `<session harness>` and `<ext harness>`.
 pub const HARNESS: &str = "opencode";
 pub(super) const X_OC: &str = "x-oc";
 pub(super) const X_MESSAGE: &str = "x-message";
@@ -41,13 +36,11 @@ pub(super) fn str_at<'a>(v: &'a Json, ptr: &str) -> Option<&'a str> {
     v.pointer(ptr)?.as_str()
 }
 
-/// An integer, accepting whole floats (JavaScript numbers).
 pub(super) fn int_at(v: &Json, ptr: &str) -> Option<i64> {
     let n = v.pointer(ptr)?;
     n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
 }
 
-/// A copy of `v` without the leaves at `ptrs`; emptied objects stay, so the export rebuilds the same shape.
 fn without(v: &Json, ptrs: &[&str]) -> Json {
     let mut copy = v.clone();
     for (parent, key) in ptrs.iter().filter_map(|p| p.rsplit_once('/')) {
@@ -58,7 +51,6 @@ fn without(v: &Json, ptrs: &[&str]) -> Json {
     copy
 }
 
-/// Compact JSON of `v` without `ptrs`; empty for an empty object.
 fn rest(v: &Json, ptrs: &[&str]) -> String {
     match without(v, ptrs) {
         Json::Object(map) if map.is_empty() => String::new(),
@@ -66,12 +58,10 @@ fn rest(v: &Json, ptrs: &[&str]) -> String {
     }
 }
 
-/// Parses `text` as a JSON object; empty text is an empty object.
 pub(super) fn parse_object(text: &str) -> serde_json::Result<Json> {
     if text.is_empty() { Ok(Json::Object(Map::new())) } else { serde_json::from_str(text) }
 }
 
-/// One `GET /event` payload; types the mapper doesn't model arrive as [`Event::Other`].
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum Event {
@@ -100,7 +90,6 @@ pub enum Known {
     #[serde(rename = "question.rejected")] QuestionRejected(Ref),
 }
 
-/// The ids an event names; absent ones are empty.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Ref {
@@ -110,7 +99,6 @@ pub struct Ref {
     #[serde(rename = "requestID")] request: String,
 }
 
-/// One todo; `status` is `pending`, `in_progress`, `completed` or `cancelled`.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct Todo {
     content: String,
@@ -157,7 +145,6 @@ pub struct QuestionRequest {
 }
 
 impl Event {
-    /// The native session the event is about, when it names one.
     fn session_id(&self) -> Option<&str> {
         let id: &str = match self {
             Event::Other { properties, .. } => properties.get("sessionID")?.as_str()?,
@@ -173,13 +160,11 @@ impl Event {
     }
 }
 
-/// The request answering a decision: `POST path` with `body`.
 pub struct Reply {
     pub path: String,
     pub body: Option<Json>,
 }
 
-/// A native message: its turn, its `<ext type="message">` (assistant), the last `x-oc` or ext text written.
 struct Msg {
     turn: NodeId,
     user: bool,
@@ -222,7 +207,6 @@ struct Part {
     kind: PartKind,
 }
 
-/// One tool part's state, as the DOM needs it.
 struct ToolState<'a> {
     status: CallStatus,
     tool: &'a str,
@@ -232,17 +216,13 @@ struct ToolState<'a> {
     ended: Option<i64>,
     input: String,
     oc: String,
-    /// Output or error text, and whether it is an error.
     output: Option<(&'a str, bool)>,
 }
 
-/// Input, output, reasoning, cache read and cache write tokens, and cost.
 type Usage = ([i64; 5], f64);
 
-/// What closing the open turn needs.
 #[derive(Default)]
 struct TurnState {
-    /// Usage of each step-finish part, by part id.
     steps: BTreeMap<String, Usage>,
     error: bool,
     aborted: bool,
@@ -267,11 +247,9 @@ struct Pending {
 struct Child {
     job: Option<NodeId>,
     call: Option<NodeId>,
-    /// Set while the job runs; routes the child's decisions.
     turn: Option<NodeId>,
 }
 
-/// Maps one native session (and its subagent children's requests) onto one DOM.
 pub struct Mapper {
     root: NodeId,
     native_id: String,
@@ -279,17 +257,13 @@ pub struct Mapper {
     title: Option<String>,
     revert: Option<String>,
     ledger: TurnLedger<String>,
-    /// State of the ledger's open turn.
     current: TurnState,
     turns: HashMap<String, NodeId>,
     turn_seq: Vec<NodeId>,
-    /// Index into `turn_seq` of the first turn the next compaction covers.
     covered: usize,
-    /// The user message `begin_turn` inserted, waiting for its native text part.
     bind: Option<(String, NodeId, String)>,
     messages: HashMap<String, Msg>,
     parts: HashMap<String, Part>,
-    /// Native call id to (`<call>`, `<turn>`).
     calls: HashMap<String, (NodeId, NodeId)>,
     decisions: BTreeMap<NodeId, Pending>,
     todos: Vec<(NodeId, Todo)>,
@@ -297,12 +271,10 @@ pub struct Mapper {
     model: Option<String>,
 }
 
-/// `provider/model` of the provider and model ids at `provider` and `model` in `v`.
 fn model_at(v: &Json, provider: &str, model: &str) -> Option<String> {
     Some(format!("{}/{}", str_at(v, provider)?, str_at(v, model)?))
 }
 
-/// Brings a node's text from `current` to `full`: appends when `full` extends it, else replaces it.
 fn sync_text(w: &DomWriter, node: NodeId, current: &mut String, full: &str) -> Result<()> {
     match full.strip_prefix(current.as_str()) {
         Some("") => {}
@@ -318,7 +290,6 @@ fn sync_text(w: &DomWriter, node: NodeId, current: &mut String, full: &str) -> R
     Ok(())
 }
 
-/// Sets `*current` and the node's attribute `name` to `value` when they differ.
 fn sync_attr<T: PartialEq + Clone + Into<Value>>(w: &DomWriter, node: NodeId, name: &str, current: &mut T, value: T) -> Result<()> {
     if *current != value {
         w.set(node, name, value.clone())?;
@@ -345,7 +316,6 @@ impl<'a> ToolState<'a> {
             "error" => CallStatus::Error,
             _ => CallStatus::Done,
         };
-        // Pending tools stream raw arguments; afterwards `input` holds them, so `x-oc` drops it.
         let mut residual = without(part, TOOL_FIELDS);
         let input = if native == "pending" {
             str_at(state, "/raw").unwrap_or_default().to_owned()
@@ -373,7 +343,6 @@ impl Mapper {
         Mapper { root, native_id, session_oc, title, revert, ledger, current, turns, turn_seq, covered: 0, bind: None, messages, parts, calls, decisions, todos, children, model }
     }
 
-    /// Inserts the `<session>` root for the native session object `native` into an empty DOM; an empty `config.cwd` takes the native one.
     pub fn start(w: &DomWriter, config: &SessionConfig, native: Json) -> Result<Self> {
         let native_id = str_at(&native, "/id").unwrap_or_default().to_owned();
         let created = int_at(&native, "/time/created").unwrap_or_else(|| w.now());
@@ -396,18 +365,15 @@ impl Mapper {
         self.root
     }
 
-    /// The native session id events are matched against.
     pub fn native_id(&self) -> &str {
         &self.native_id
     }
 
-    /// Points the mapper at another native session (after a native fork).
     pub fn set_native_id(&mut self, w: &DomWriter, native_id: &str) -> Result<()> {
         self.native_id = native_id.to_owned();
         w.set(self.root, attr::NATIVE_ID, native_id)
     }
 
-    /// The model of the latest assistant message or selection, `provider/model`.
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
     }
@@ -425,7 +391,6 @@ impl Mapper {
         self.ledger.turn().map(|turn| turn.node)
     }
 
-    /// Inserts a running `<turn>` for native user message `id` and makes it the open turn.
     fn insert_turn(&mut self, w: &DomWriter, id: Option<&str>, started: i64) -> Result<NodeId> {
         let mut attrs: Attrs = vec![(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, started.into())];
         attrs.extend(id.map(|id| (attr::ID, id.into())));
@@ -439,7 +404,6 @@ impl Mapper {
         Ok(turn)
     }
 
-    /// Inserts the `<turn>` and user `<message>` of a prompt the app sends as native message `message_id`.
     pub fn begin_turn(&mut self, w: &DomWriter, message_id: &str, text: &str, by: &str) -> Result<NodeId> {
         if self.active().is_some() {
             return fail(Errc::Busy, "a turn is already running");
@@ -452,23 +416,19 @@ impl Mapper {
         Ok(turn)
     }
 
-    /// Ends the open turn as failed (the prompt request failed), keeping `message` in `<ext type="error">`.
     pub fn fail_turn(&mut self, w: &DomWriter, turn: NodeId, message: &str) -> Result<()> {
         w.ext(turn, HARNESS, "error", message)?;
         self.close_active(w, Some(TurnStatus::Error))
     }
 
-    /// The interrupt: streaming messages, running calls and jobs and waiting decisions are cancelled, then the turn.
     pub fn cancel_turn(&mut self, w: &DomWriter) -> Result<()> {
         self.close_active(w, Some(TurnStatus::Cancelled))
     }
 
-    /// Ends the open turn as the harness reported it (an import reached the end of the file).
     pub fn finish(&mut self, w: &DomWriter) -> Result<()> {
         self.close_active(&w.at(self.current.last_ts.max(w.now())), None)
     }
 
-    /// Feeds one server event; of child sessions only their requests are kept.
     pub fn apply_event(&mut self, w: &DomWriter, event: Event) -> Result<()> {
         let Some(sid) = event.session_id().map(str::to_owned) else { return Ok(()) };
         let child = (sid != self.native_id).then_some(sid.as_str());
@@ -482,7 +442,6 @@ impl Mapper {
             _ if child.is_some_and(|c| !self.children.contains_key(c)) => return Ok(()),
             Event::Known(known) => known,
             Event::Other { .. } if child.is_some() => return Ok(()),
-            // `session.next.*` repeat the classic events; the others derive from messages the DOM holds.
             Event::Other { kind, .. } if kind.starts_with("session.next.") || matches!(kind.as_str(), "session.diff" | "command.executed" | "session.compacted") => {
                 return Ok(());
             }
@@ -554,7 +513,6 @@ impl Mapper {
         w.ext(self.active().unwrap_or(self.root), HARNESS, "session.error", error).map(drop)
     }
 
-    /// A user or assistant message was created or changed.
     pub(super) fn message_updated(&mut self, w: &DomWriter, info: &Json) -> Result<()> {
         let Some(id) = str_at(info, "/id") else { return fail(Errc::Protocol, "message without id") };
         if str_at(info, "/role") == Some("user") { self.user_message(w, id, info) } else { self.assistant_message(w, id, info) }
@@ -568,14 +526,12 @@ impl Mapper {
         let created = int_at(info, "/time/created");
         let turn = match self.turns.get(id).copied() {
             Some(turn) => {
-                // The harness's own time wins over the app's, so exports match the native file.
                 if let Some(created) = created {
                     w.set(turn, attr::STARTED, created)?;
                 }
                 turn
             }
             None => {
-                // A prompt the app didn't send: the TUI, a command, compaction.
                 self.close_active(&w.at(self.current.last_ts), None)?;
                 self.insert_turn(w, Some(id), created.unwrap_or_else(|| w.now()))?
             }
@@ -611,7 +567,6 @@ impl Mapper {
                 let parent = str_at(info, "/parentID").and_then(|p| self.turns.get(p)).copied();
                 let turn = match parent.or(self.active()) {
                     Some(turn) => turn,
-                    // No prompt in view: the user message was removed or predates a fork.
                     None => self.insert_turn(w, None, w.now())?,
                 };
                 let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, EXT_MESSAGE), (X_MESSAGE, id)];
@@ -639,7 +594,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Adds `<compaction>` for a finished summary message, covering the turns since the previous one.
     fn record_compaction(&mut self, w: &DomWriter, message_id: &str, turn: NodeId) -> Result<()> {
         let Some(msg) = self.messages.get_mut(message_id).filter(|m| !m.compacted) else { return Ok(()) };
         msg.compacted = true;
@@ -660,7 +614,6 @@ impl Mapper {
     fn message_removed(&mut self, w: &DomWriter, message_id: &str) -> Result<()> {
         let Some(msg) = self.messages.remove(message_id) else { return Ok(()) };
         if msg.user {
-            // Reverting drops the whole exchange: the turn and all it holds.
             w.remove(msg.turn)?;
             self.turns.remove(message_id);
             self.turn_seq.retain(|t| *t != msg.turn);
@@ -680,7 +633,6 @@ impl Mapper {
         doomed.into_iter().try_for_each(|node| w.remove(node))
     }
 
-    /// A part was created or changed (always the full part).
     pub(super) fn part_updated(&mut self, w: &DomWriter, part: &Json) -> Result<()> {
         let protocol = |what: String| Error::new(Errc::Protocol, what);
         let id = str_at(part, "/id").ok_or_else(|| protocol("part without id".into()))?;
@@ -695,7 +647,6 @@ impl Mapper {
         }
     }
 
-    /// A text or reasoning part of the message in `turn` (`user`'s, by `model`): the user message `begin_turn` inserted, or a `<message>`.
     fn text_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, (turn, user, model): (NodeId, bool, Option<String>), thinking: bool) -> Result<()> {
         let full = str_at(part, "/text").unwrap_or_default();
         let oc = rest(part, TEXT_FIELDS);
@@ -759,7 +710,6 @@ impl Mapper {
         }
     }
 
-    /// Keeps the `<job kind="subagent">` of a task call in step with it.
     fn task_job(&mut self, w: &DomWriter, part: &str, turn: NodeId, state: &Json) -> Result<()> {
         let Some(Part { kind: PartKind::Call(call), .. }) = self.parts.get_mut(part) else { return Ok(()) };
         let job = match call.job {
@@ -792,7 +742,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Any other part, as `<ext type="part">`; a step-finish part's usage counts for the turn.
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
         let text = without(part, EXT_FIELDS).to_string();
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
@@ -814,7 +763,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Ends the open turn: `forced` (interrupt, failed prompt) or the status the harness reported.
     fn close_active(&mut self, w: &DomWriter, forced: Option<TurnStatus>) -> Result<()> {
         let Some(turn) = self.active() else { return Ok(()) };
         let st = std::mem::take(&mut self.current);
@@ -865,7 +813,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Replaces the todo list: changed entries are set, new ones inserted, dropped ones removed.
     fn sync_todos(&mut self, w: &DomWriter, todos: &[Todo]) -> Result<()> {
         for (i, todo) in todos.iter().enumerate() {
             let state = todo_state(&todo.status);
@@ -899,8 +846,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Inserts a waiting decision about request `request_id`: under the `<call>` it concerns (of this session or of child
-    /// `child`), else under the open turn, which it blocks.
     #[allow(clippy::too_many_arguments)]
     fn decide(&mut self, w: &DomWriter, request_id: &str, tool: Option<&ToolRef>, child: Option<&str>, mut attrs: Attrs, text: &str, kind: RequestKind) -> Result<()> {
         let running_child = child.and_then(|c| self.children.get(c)).and_then(|c| Some((c.call?, c.turn?)));
@@ -947,8 +892,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The request answering `decision` with `answer`, checked against its kind; `None` while other questions of the same
-    /// request still wait. Doesn't change the DOM.
     pub fn plan_reply(&self, decision: NodeId, answer: &Answer) -> Result<Option<Reply>> {
         let pending = self.decisions.get(&decision).filter(|d| d.waiting).ok_or_else(|| unknown_decision(decision))?;
         let id = &pending.request_id;
@@ -983,7 +926,6 @@ impl Mapper {
         Ok(Some(Reply { path: format!("/question/{id}/reply"), body: Some(json!({ "answers": answers })) }))
     }
 
-    /// Records `answer` on `decision`; the turn runs again once nothing waits.
     pub fn record_answer(&mut self, w: &DomWriter, decision: NodeId, answer: &Answer) -> Result<()> {
         let pending = self.decisions.get_mut(&decision).filter(|d| d.waiting).ok_or_else(|| unknown_decision(decision))?;
         let rejected = answer.values.is_empty() && matches!(pending.kind, RequestKind::Question { .. });
@@ -991,21 +933,14 @@ impl Mapper {
         pending.answer = Some(answer.values.clone());
         let (turn, request_id) = (pending.turn, pending.request_id.clone());
         self.ledger.answered(decision);
-        if !rejected {
-            w.set(decision, attr::ANSWER, answer.values.clone())?;
-        }
-        if !answer.by.is_empty() {
-            w.set(decision, attr::BY, answer.by.as_str())?;
-        }
         if rejected {
-            // Dismissing one question rejects the whole request.
+            if !answer.by.is_empty() {
+                w.set(decision, attr::BY, answer.by.as_str())?;
+            }
             w.close(decision, DecisionStatus::Cancelled)?;
             return self.request_closed(w, &request_id);
         }
-        if let Some(reason) = &answer.reason {
-            w.set(decision, attr::REASON, reason.as_str())?;
-        }
-        w.close(decision, DecisionStatus::Answered)?;
+        w.answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.resume_turn(w, turn)
     }
 
@@ -1020,7 +955,6 @@ impl Mapper {
         self.decisions.iter().filter(|(_, d)| d.waiting && d.request_id == request_id).map(|(n, _)| *n).collect()
     }
 
-    /// Another client answered request `request_id`: each waiting decision records `values(question index)` unless empty.
     fn replied(&mut self, w: &DomWriter, request_id: &str, values: impl Fn(usize) -> Vec<String>) -> Result<()> {
         for node in self.waiting_on(request_id) {
             let index = if let RequestKind::Question { index, .. } = self.decisions[&node].kind { index } else { 0 };
@@ -1032,7 +966,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The request is gone without an answer: its waiting decisions are cancelled.
     fn request_closed(&mut self, w: &DomWriter, request_id: &str) -> Result<()> {
         let mut turns = Vec::new();
         for node in self.waiting_on(request_id) {
@@ -1045,7 +978,6 @@ impl Mapper {
         turns.into_iter().try_for_each(|turn| self.resume_turn(w, turn))
     }
 
-    /// Rebuilds the mapper's view of a session from its DOM (resume, fork).
     pub fn from_dom(dom: &Dom) -> Result<Self> {
         let Some(root) = dom.root() else { return fail(Errc::Parse, "the session DOM is empty") };
         let s = |a: &str| root.str_attr(a).map(str::to_owned);
@@ -1187,7 +1119,6 @@ fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState
         w.set(call.node, attr::ENDED, ended)?;
         call.ended = Some(ended);
     }
-    // A cancelled call stays cancelled: the interrupt decided it.
     if call.status != CallStatus::Cancelled {
         sync_attr(w, call.node, attr::STATUS, &mut call.status, tool.status)?;
     }

@@ -14,7 +14,6 @@ fn key(byte: u8) -> NodeIdentity { NodeIdentity::from_secret_bytes(&[byte; 32]) 
 fn scope(resource: Resource, action: Action) -> Scope { Scope::new(resource, [action]).unwrap() }
 fn store() -> GrantStore { GrantStore::open(std::path::Path::new(":memory:")).unwrap() }
 fn session(id: &str, project: Option<&str>, created_ms: i64) -> SessionFacts { SessionFacts { id: id.into(), project: project.map(str::to_owned), created_ms } }
-/// `/srv/share` on Unix, `C:\srv\share` on Windows; relative paths pass through.
 fn abs(path: &str) -> String { if cfg!(windows) && path.starts_with('/') { format!("C:{}", path.replace('/', "\\")) } else { path.to_owned() } }
 fn folder(path: &str) -> Resource { Resource::Folder { path: abs(path) } }
 fn verify(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, token: &[u8], now: i64) -> Result<VerifiedGrant> {
@@ -24,7 +23,6 @@ fn verify(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, token:
 fn issue(root: &NodeIdentity, store: &GrantStore, holder: &NodeIdentity, scopes: Vec<Scope>, reshare: bool) -> IssuedGrant {
     store.issue(root, holder.public_key(), GrantSpec { scopes, ttl_ms: TTL, reshare, until_ms: None }, NOW).unwrap()
 }
-/// The error's code and whether its message contains `text`.
 fn fails<T: std::fmt::Debug>(result: Result<T>, code: Errc, text: &str) -> bool { matches!(result, Err(Error { code: c, msg }) if c == code && msg.contains(text)) }
 
 #[test]
@@ -61,7 +59,6 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
         assert!(if allowed { result.is_ok() } else { fails(result.clone(), Errc::PermissionDenied, "right on this") }, "{request:?}: {result:?}");
     }
     assert!(fails(grant.authorize(&Request::sandbox(Exec), NOW + TTL), Errc::PermissionDenied, "expired"));
-    // The holder reads the scopes back out of the token, implied actions included.
     let sorted = |mut s: Vec<Scope>| { s.sort_by_key(|s| format!("{:?}", s.resource)); s };
     assert_eq!(sorted(token_scopes(&issued.token, &root.public_key()).unwrap()), sorted(given));
     assert!(fails(Scope::new(Resource::Ssh { host: "b".into() }, [View]), Errc::InvalidArgument, "`view`"));
@@ -83,7 +80,6 @@ fn reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation() {
     let child = alice_store.reshare(&alice, &parent.id, bob.public_key(), narrowing, NOW).unwrap();
     assert_eq!(child.expires_ms, parent.expires_ms);
 
-    // Only the last holder, signing this challenge, can use the token.
     let nonce = Challenge([17; 32]);
     let stolen = prove(&carol, &nonce, &child.token);
     let present = |who: &NodeIdentity| issuer.verify(&root.public_key(), &child.token, &stolen, &who.public_key(), &nonce, NOW);
@@ -109,7 +105,6 @@ fn reshare_chain_narrows_needs_the_holder_key_and_stops_at_revocation() {
     let again = Narrowing { scopes: None, ttl_ms: TTL, reshare: false };
     assert!(fails(carol_store.reshare(&carol, &grandchild.id, alice.public_key(), again, NOW), Errc::PermissionDenied, "may not be re-shared"));
 
-    // Revoking the root grant denies every token cut from it.
     issuer.revoke(&root.public_key(), &parent.id, NOW + 1).unwrap();
     assert!(fails(verify(&root, &issuer, &carol, &grandchild.token, NOW + 2), Errc::PermissionDenied, "revoked"));
     assert!(fails(issuer.renew(&root, &parent.id, &alice.public_key(), NOW + 2), Errc::PermissionDenied, "revoked"));
@@ -121,7 +116,6 @@ fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     let issued = issue(&root, &issuer, &alice, vec![scope(Resource::Session { id: "s".into() }, View)], false);
     holder.receive(&alice.public_key(), &root.public_key(), &issued.token).unwrap();
     assert!(fails(issuer.renew(&root, &issued.id, &key(99).public_key(), NOW), Errc::PermissionDenied, "doesn't hold"));
-    // The issuer side as the control protocol answers it: a refusal is `Rejected`.
     let renew = |_: PublicKey, id: GrantId| {
         let answer = issuer.renew(&root, &id, &alice.public_key(), NOW + 40_000).map(|g| g.token);
         async move { answer.map_err(|e| Error::new(Errc::Rejected, e.msg)) }
@@ -130,7 +124,6 @@ fn renewal_refreshes_honours_the_end_and_stops_after_refusal() {
     assert!(round(NOW + 20_000).is_empty());
     assert!(matches!(round(NOW + 40_000).as_slice(), [(_, Ok(_))]));
 
-    // An end caps tokens and stops renewal; extending restarts it.
     let until = NOW + TTL / 2;
     assert_eq!(issuer.extend(&root, &issued.id, Some(until), NOW).unwrap().expires_ms, until);
     assert!(fails(issuer.renew(&root, &issued.id, &alice.public_key(), until), Errc::PermissionDenied, "has ended"));
@@ -151,11 +144,9 @@ fn key_file_migrates_into_the_primary_store_and_bad_values_never_switch() {
     Slot::File(file.clone()).store(&[5; 32]).unwrap();
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
-    // A key left in the file moves into a working primary store and the address stays.
     let (moved, source) = load_identity(&Slot::File(primary.clone()), &file).unwrap();
     assert_eq!((moved.public_key(), source), (key(5).public_key(), KeySource::Keychain));
     assert!(!file.exists() && std::fs::read(&primary).unwrap() == [5; 32]);
-    // A malformed primary value is an error, not a reason to switch stores.
     std::fs::write(&primary, [1, 2, 3]).unwrap();
     assert!(fails(load_identity(&Slot::File(primary), &file), Errc::Corrupt, "3 bytes"));
     assert!(!file.exists());
@@ -174,7 +165,6 @@ fn persisted_key_does_not_inherit_access() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(text.lines().take_while(|line| !line.trim().is_empty()).count(), 1, "{text}");
     assert!(!text.contains("(I)"), "{text}");
-    // The one entry grants the current user full control, not just anyone.
     let who = std::process::Command::new("whoami").output().unwrap();
     let account = String::from_utf8_lossy(&who.stdout).trim().to_lowercase();
     assert!(text.lines().next().unwrap().to_lowercase().contains(&format!("{account}:(f)")), "{text}");
@@ -194,8 +184,6 @@ fn one_key_for_iroh_biscuit_and_the_bus() {
     assert!("not a key".parse::<PublicKey>().is_err());
 }
 
-/// A token minted and re-shared before the [`KINDS`] table: seed 1 to seed 2, re-shared to seed 3 narrowed to
-/// session `one` view and `/srv/share/docs` read; valid until 5.8e12.
 #[test]
 fn tokens_minted_before_the_kind_table_still_verify() {
     let token = include_bytes!("../tests/fixtures/v1_reshared_token.bin");

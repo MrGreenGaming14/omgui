@@ -1,12 +1,10 @@
-//! Authenticated connections: iroh QUIC and TLS+yamux TCP behind one ALPN [`Router`], dialed QUIC first.
-
 mod tcp;
 
-use crate::{NodeId, net};
+use crate::NodeId;
 use futures::future::BoxFuture;
 use iroh::endpoint as quic;
 use iroh::{EndpointAddr, RelayMode, SecretKey};
-use loa_util::error::{Errc, Error, Result, fail};
+use loa_util::error::{Errc, Error, OrCode, Result, fail};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -14,12 +12,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::JoinHandle;
 
-/// How long QUIC may take before TCP is tried.
 const QUIC_TIMEOUT: Duration = Duration::from_millis(400);
-/// Close code when no handler serves the negotiated label.
 const CLOSE_NO_HANDLER: u32 = 0x404;
 
-/// What carries a connection; `Relay` is QUIC through a relay server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransportKind {
     Quic,
@@ -27,7 +22,6 @@ pub enum TransportKind {
     Tcp,
 }
 
-/// Only explicitly configured relays may carry peer traffic.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum RelayConfig {
     #[default]
@@ -38,13 +32,11 @@ pub enum RelayConfig {
 pub(crate) type SendHalf = Box<dyn AsyncWrite + Send + Unpin>;
 pub(crate) type RecvHalf = Box<dyn AsyncRead + Send + Unpin>;
 
-/// One ordered, reliable bidirectional stream; shutting `send` ends the peer's `recv`.
 pub struct Stream {
     pub send: SendHalf,
     pub recv: RecvHalf,
 }
 
-/// A connection to one peer on one protocol label; the handshake proved the peer's key.
 #[derive(Clone)]
 pub(crate) enum Connection {
     Quic(quic::Connection),
@@ -76,14 +68,14 @@ impl Connection {
 
     pub async fn open_stream(&self) -> Result<Stream> {
         match self {
-            Self::Quic(c) => c.open_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).map_err(net),
+            Self::Quic(c) => c.open_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).or_code(Errc::Io),
             Self::Tcp(c) => c.open_stream().await,
         }
     }
 
     pub async fn accept_stream(&self) -> Result<Stream> {
         match self {
-            Self::Quic(c) => c.accept_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).map_err(net),
+            Self::Quic(c) => c.accept_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).or_code(Errc::Io),
             Self::Tcp(c) => c.accept_stream().await,
         }
     }
@@ -95,7 +87,6 @@ impl Connection {
         }
     }
 
-    /// Resolves with the reason once either side closed.
     pub async fn closed(&self) -> String {
         match self {
             Self::Quic(c) => c.closed().await.to_string(),
@@ -104,10 +95,8 @@ impl Connection {
     }
 }
 
-/// Serves one protocol on an accepted connection, for the connection's life.
 pub(crate) type Handler = Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Handlers keyed by exact protocol label.
 #[derive(Clone, Default)]
 pub(crate) struct Router(pub BTreeMap<Vec<u8>, Handler>);
 
@@ -122,7 +111,6 @@ impl Router {
     }
 }
 
-/// Fails unless the negotiated label is the one asked for.
 fn check_alpn(peer: NodeId, asked: &[u8], got: Option<&[u8]>) -> Result<()> {
     match got {
         Some(got) if got == asked => Ok(()),
@@ -130,7 +118,6 @@ fn check_alpn(peer: NodeId, asked: &[u8], got: Option<&[u8]>) -> Result<()> {
     }
 }
 
-/// One UDP endpoint and one TCP listener keyed by the same seed, serving every label of the router.
 pub(crate) struct Net {
     endpoint: quic::Endpoint,
     accept: JoinHandle<()>,
@@ -153,13 +140,13 @@ impl Net {
             .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .clear_ip_transports()
             .bind_addr(bind)
-            .map_err(net)?
+            .or_code(Errc::Io)?
             .secret_key(SecretKey::from_bytes(&seed))
             .relay_mode(relay)
             .alpns(router.alpns())
             .bind()
             .await
-            .map_err(net)?;
+            .or_code(Errc::Io)?;
         let tcp = tcp::Tcp::bind(seed, bind, router.clone()).await?;
         let listening = endpoint.clone();
         let accept = tokio::spawn(async move {
@@ -176,10 +163,8 @@ impl Net {
         Ok(Self { endpoint, accept, tcp })
     }
 
-    /// The bound UDP sockets and the TCP listener.
     pub fn local_addrs(&self) -> (Vec<SocketAddr>, SocketAddr) { (self.endpoint.bound_sockets(), self.tcp.addr) }
 
-    /// Dials `peer` on its address hints: QUIC for [`QUIC_TIMEOUT`], then TCP.
     pub async fn dial(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
         if let Ok(Ok(conn)) = tokio::time::timeout(QUIC_TIMEOUT, self.dial_quic(peer, hints, alpn)).await {
             return Ok(conn);
@@ -198,10 +183,8 @@ impl Net {
         Ok(Connection::Quic(conn))
     }
 
-    /// Dials whatever node answers at `addr` over TCP, for probing addresses learned without a key.
     pub async fn dial_any(&self, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> { self.tcp.connect(None, addr, alpn).await }
 
-    /// Stops accepting connections.
     pub async fn close(&self) {
         self.endpoint.close().await;
         self.accept.abort();

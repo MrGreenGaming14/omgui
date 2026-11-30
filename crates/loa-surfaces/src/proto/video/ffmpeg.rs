@@ -1,7 +1,3 @@
-//! Low-latency ffmpeg hardware encoders, selected by actually coding pictures.
-//! Raw Annex B output is split at inserted AUDs, or after a short quiet period
-//! so a picture needn't wait for the next one.
-
 use loa_util::exec::NoWindow;
 use super::encode::{
     AccessUnit, Accel, Codec, EncoderInfo, FPS, KEYFRAME_INTERVAL, ProbeResult, QP, VideoEncoder, check_picture,
@@ -30,7 +26,6 @@ const KNOWN: [(&str, Codec, Accel); 8] = [
     ("hevc_v4l2m2m", Codec::Hevc, Accel::V4l2M2m),
 ];
 
-/// A picture still incomplete this long after its last bytes is returned as is.
 const QUIET: Duration = Duration::from_millis(4);
 
 #[derive(Clone, Debug)]
@@ -39,11 +34,8 @@ pub struct FfmpegConfig {
 }
 
 impl FfmpegConfig {
-    /// `ffmpeg` on `$PATH`.
     pub fn discover() -> Option<Self> {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .find_map(|dir| loa_util::exec::which(dir.join("ffmpeg")))
-            .map(|binary| Self { binary })
+        loa_util::exec::which("ffmpeg").map(|binary| Self { binary })
     }
 }
 
@@ -51,10 +43,7 @@ fn info((name, codec, accel): (&str, Codec, Accel)) -> EncoderInfo {
     EncoderInfo { name: format!("{NAME_PREFIX}{name}"), codec, accel }
 }
 
-/// Codes two pictures with every encoder in parallel: drivers and devices may
-/// be absent even though ffmpeg advertises the encoder.
 pub fn probe(config: &FfmpegConfig) -> Vec<ProbeResult> {
-    // HEVC hardware encoders refuse pictures under 128 pixels on a side.
     const SIZE: u32 = 256;
     let try_one = |name: &str, codec: Codec| -> Result<()> {
         let mut encoder = FfmpegEncoder::spawn(config, name, (SIZE, SIZE))?;
@@ -78,7 +67,6 @@ pub fn probe(config: &FfmpegConfig) -> Vec<ProbeResult> {
     })
 }
 
-/// One running ffmpeg; dropping it kills the process.
 struct Process {
     child: Child,
     stdin: ChildStdin,
@@ -156,9 +144,7 @@ impl FfmpegEncoder {
 impl VideoEncoder for FfmpegEncoder {
     fn encode(&mut self, rgba: &[u8], keyframe: bool) -> Result<AccessUnit> {
         check_picture(rgba, self.size.0, self.size.1)?;
-        // The rawvideo pipe can't force an IDR: a fresh process starts with one.
         if keyframe && self.frames != 0 {
-            // Stopped first: a device may take one session at a time.
             self.process.stop();
             self.process = start(&self.binary, self.name, self.codec, self.accel, self.size)?;
             self.frames = 0;
@@ -187,8 +173,6 @@ fn start(binary: &Path, name: &str, codec: Codec, accel: Accel, (width, height):
         });
         command.arg("-vaapi_device").arg(device.ok_or_else(|| video_error("no VA-API render device in /dev/dri"))?);
     }
-    // Default parallelism (VA-API, QSV) holds each picture back until the
-    // next one comes in: a frame of delay on a live surface.
     command.args(match accel {
         Accel::Vaapi => &["-vf", "format=nv12,hwupload", "-async_depth", "1"][..],
         Accel::Qsv => &["-vf", "format=nv12", "-async_depth", "1"],
@@ -196,9 +180,7 @@ fn start(binary: &Path, name: &str, codec: Codec, accel: Accel, (width, height):
         Accel::V4l2M2m => &["-vf", "format=yuv420p"],
         Accel::Software => &[],
     });
-    // Every picture goes out as it comes, never held to pace a frame rate.
     command.args(["-fps_mode", "passthrough"]);
-    // The in-process H.264 decoder takes Constrained Baseline only.
     if codec == Codec::H264 {
         command.args(match accel {
             Accel::Vaapi => &["-profile:v", "constrained_baseline"][..],
@@ -235,7 +217,6 @@ fn start(binary: &Path, name: &str, codec: Codec, accel: Accel, (width, height):
     Ok(Process { child, stdin, output })
 }
 
-/// Beginning of the second picture's AUD, if already present in the buffer.
 pub(crate) fn next_access_unit(codec: Codec, data: &[u8]) -> Option<usize> {
     let nal = codec.nal();
     start_codes(data)

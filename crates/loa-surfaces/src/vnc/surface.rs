@@ -1,12 +1,10 @@
-//! One RFB connection as a pixel [`Surface`], with reconnect.
-
 use crate::feed::FrameFeed;
 use crate::mode_error;
 use crate::pixels::{RgbaImage, encode_png, region_fits};
 use crate::vnc::decode::{Decoders, Update, read_rect, skip};
 use crate::vnc::input::InputState;
 use crate::vnc::proto::{self, Msg};
-use crate::vnc::protocol;
+use crate::protocol;
 use crate::vnc::server::Passwords;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -24,47 +22,36 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-/// Limit for TCP connect plus handshake.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Wait before the first reconnect, doubling per failed attempt up to [`BACKOFF_MAX`].
 const BACKOFF_INITIAL: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// Scroll distance in surface pixels that makes one wheel click.
 const SCROLL_STEP: f32 = 40.0;
-/// Frames a viewer may fall behind before it lags.
 const FRAME_BACKLOG: usize = 16;
 
-/// The local framebuffer copy and the frame numbering.
 #[derive(Default)]
 struct Picture {
     fb: RgbaImage,
     desktop: String,
-    /// `Frame::input_seq` of the last published frame.
     input_seq: u64,
 }
 
-/// The write side of the connection and the input state it carries.
 #[derive(Default)]
 struct Link {
     stream: Option<OwnedWriteHalf>,
     input: InputState,
-    /// `InputEvent::seq` of the last input written to the socket.
     last_input_seq: u64,
     buf: Vec<u8>,
 }
 
 struct Shared {
-    /// `surface://vm/<host:port>`.
     uri: SurfaceUri,
     passwords: Passwords,
     picture: std::sync::Mutex<Picture>,
     feed: FrameFeed,
     link: tokio::sync::Mutex<Link>,
-    /// `Link::last_input_seq` when the latest FramebufferUpdateRequest was written.
     requested_input_seq: AtomicU64,
 }
 
-/// A connected RFB endpoint. Dropping it closes the connection.
 pub struct RfbSurface {
     shared: Arc<Shared>,
     task: JoinHandle<()>,
@@ -77,8 +64,6 @@ impl Drop for RfbSurface {
 }
 
 impl RfbSurface {
-    /// Connects to the address in `uri` and keeps the connection up until dropped. Fails when the first
-    /// connection fails; later drops are retried with backoff.
     pub(crate) async fn connect(uri: SurfaceUri, passwords: Passwords) -> Result<Self> {
         let shared = Arc::new(Shared {
             uri,
@@ -107,7 +92,6 @@ impl Surface for RfbSurface {
         Ok(self.shared.feed.subscribe())
     }
 
-    /// Publishes the local framebuffer copy as a keyframe right away; it is the complete picture.
     async fn request_keyframe(&self) -> Result<()> {
         let pic = self.shared.picture.locked();
         self.shared.send(&pic, pic.fb.full());
@@ -129,7 +113,6 @@ impl Surface for RfbSurface {
     }
 }
 
-/// `a` grown to cover `b`.
 fn union(a: Option<Rect>, b: Rect) -> Rect {
     let Some(a) = a else { return b };
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
@@ -146,7 +129,6 @@ impl Shared {
         (pic.fb.width, pic.fb.height)
     }
 
-    /// Connects, runs the handshake and installs the write half.
     async fn establish(&self) -> Result<Reader> {
         let address = self.uri.name();
         let password = self.passwords.locked().get(address).cloned();
@@ -174,7 +156,6 @@ impl Shared {
         Ok(BufReader::with_capacity(1 << 16, rd))
     }
 
-    /// Reads until the connection fails, then reconnects with backoff, forever.
     async fn supervise(self: Arc<Self>, mut reader: Reader) {
         let endpoint = self.uri.name();
         loop {
@@ -195,9 +176,7 @@ impl Shared {
         }
     }
 
-    /// Handles server messages until the connection fails.
     async fn read_messages(&self, rd: &mut Reader, dec: &mut Decoders) -> Result<Infallible> {
-        // The first update after connecting answers the full request the handshake sent: a keyframe.
         let mut full = true;
         loop {
             match rd.read_u8().await? {
@@ -206,14 +185,12 @@ impl Shared {
                     self.write(None).await?;
                 }
                 1 => {
-                    // SetColourMapEntries: unused with a true color format.
                     skip(rd, 3).await?;
                     let count = rd.read_u16().await?;
                     skip(rd, u64::from(count) * 6).await?;
                 }
                 2 => {}
                 3 => {
-                    // ServerCutText: the clipboard is not part of the surface.
                     skip(rd, 3).await?;
                     let len = rd.read_u32().await?;
                     skip(rd, u64::from(len)).await?;
@@ -223,7 +200,6 @@ impl Shared {
         }
     }
 
-    /// Applies one FramebufferUpdate to the framebuffer and publishes it.
     async fn read_update(&self, rd: &mut Reader, dec: &mut Decoders, full: &mut bool) -> Result<()> {
         let mut head = [0u8; 3];
         rd.read_exact(&mut head).await?;
@@ -235,7 +211,6 @@ impl Shared {
             let r = read_rect(rd).await?;
             let encoding = rd.read_i32().await?;
             let inside = |r: Rect| region_fits(r, width, height);
-            // Pseudo encodings (negative) describe the desktop instead of painting inside it.
             if encoding >= 0 && !inside(r) {
                 return Err(protocol(format!("rectangle {r:?} outside {width}x{height}")));
             }
@@ -266,7 +241,6 @@ impl Shared {
         Ok(())
     }
 
-    /// Publishes `region` of the framebuffer as the next frame.
     fn send(&self, pic: &Picture, region: Rect) {
         let full = pic.fb.full();
         if full.width == 0 || full.height == 0 {
@@ -285,8 +259,6 @@ impl Shared {
         });
     }
 
-    /// Writes `event` (if any) followed by an incremental update request for the whole framebuffer, so the
-    /// update that shows its effect carries its sequence number.
     async fn write(&self, event: Option<&InputEvent>) -> Result<()> {
         let (width, height) = self.size();
         let mut link = self.link.lock().await;
@@ -299,7 +271,6 @@ impl Shared {
                 return Ok(());
             }
         }
-        // The framebuffer size came from u16 fields.
         Msg::UpdateRequest { incremental: true, width: width as u16, height: height as u16 }.write(buf);
         stream.write_all(buf).await?;
         *last_input_seq = event.map_or(*last_input_seq, |e| e.seq);

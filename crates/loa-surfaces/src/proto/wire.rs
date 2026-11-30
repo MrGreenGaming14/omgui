@@ -1,16 +1,11 @@
-//! Protobuf messages of `omp/surface/1` and their contract conversions. The
-//! stream carries length delimited [`StreamMessage`]s, each datagram one
-//! [`Datagram`]. Unknown body tags decode as `body: None` and are skipped.
-
 use bytes::Bytes;
 use loa_contracts::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, SurfaceInfo, SurfaceMode,
 };
 
-use crate::proto::protocol;
+use crate::protocol;
 use loa_util::error::{Error, Result};
 
-/// Minor revision within the ALPN's major version.
 pub const VERSION: u32 = 1;
 
 macro_rules! messages {
@@ -43,10 +38,8 @@ messages! {
         #[prost(enumeration = "WireEncoding", repeated, tag = "3")] encodings: Vec<i32>,
     }
     Accept {
-        /// Lower of the two peers' versions.
         #[prost(uint32, tag = "1")] version: u32,
         #[prost(message, optional, tag = "2")] info: Option<SurfaceInfoMsg>,
-        /// Pixel mode: frames come as datagrams, else on the stream.
         #[prost(bool, tag = "3")] datagrams: bool,
         #[prost(message, optional, tag = "4")] stream: Option<StreamInfoMsg>,
     }
@@ -78,7 +71,6 @@ messages! {
         #[prost(float, tag = "2")] y: f32,
         #[prost(enumeration = "WireButton", tag = "3")] button: i32,
         #[prost(bool, tag = "4")] pressed: bool,
-        /// Bits 0-3: shift, ctrl, alt, meta.
         #[prost(uint32, tag = "5")] modifiers: u32,
     }
     ScrollMsg {
@@ -113,7 +105,6 @@ messages! {
         #[prost(bytes = "bytes", tag = "2")] data: Bytes,
     }
     Datagram { #[prost(oneof = "DatagramKind", tags = "1")] kind: Option<DatagramKind> }
-    /// Slice `index` of `count` of frame `seq`. Fragment 0 carries the header.
     Fragment {
         #[prost(uint64, tag = "1")] seq: u64,
         #[prost(uint32, tag = "2")] index: u32,
@@ -125,16 +116,12 @@ messages! {
         #[prost(string, tag = "1")] name: String,
         #[prost(string, tag = "2")] mime: String,
         #[prost(uint64, tag = "3")] length: u64,
-        /// CRC-32 (IEEE) of the whole file.
         #[prost(uint32, tag = "4")] crc32: u32,
     }
     DocumentChunk { #[prost(uint64, tag = "1")] offset: u64, #[prost(bytes = "bytes", tag = "2")] data: Bytes }
 }
 
 oneofs! {
-    // Viewer: `Open`, then `Input`/`KeyframeRequest` (pixel). Server: `Accept` or
-    // `Reject`, then `Resize`/`Frame` (pixel, `Frame` only without datagrams) or
-    // `DocumentHeader` and in-order `DocumentChunk`s. Either side may `Close`.
     Body {
         Open(Open) = "1",
         Accept(Accept) = "2",
@@ -171,7 +158,6 @@ enums! {
     WireButton { Left = 1, Middle = 2, Right = 3, Back = 4, Forward = 5 }
 }
 
-/// Contract enum to wire enum and back (`None` for unknown or `Unspecified`).
 macro_rules! wire_enum {
     ($to:ident, $from:ident, $ty:ty, $wire:ident: $($v:ident),*) => {
         pub fn $to(value: $ty) -> i32 {
@@ -190,10 +176,6 @@ macro_rules! wire_enum {
 wire_enum!(encoding_to_wire, encoding_from_wire, Encoding, WireEncoding: Rgba, Jpeg, Png, H264, Hevc);
 wire_enum!(button_to_wire, button_from_wire, MouseButton, WireButton: Left, Middle, Right, Back, Forward);
 wire_enum!(mode_to_wire, mode_from_wire, SurfaceMode, WireMode: Pixel, Document);
-
-pub fn is_video(encoding: Encoding) -> bool {
-    matches!(encoding, Encoding::H264 | Encoding::Hevc)
-}
 
 impl From<&StreamInfo> for StreamInfoMsg {
     fn from(stream: &StreamInfo) -> Self {
@@ -335,7 +317,6 @@ mod tests {
             let bytes = InputMsg::from(event.clone()).encode_to_vec();
             assert_eq!(InputMsg::decode(bytes.as_slice()).unwrap().into_event().unwrap(), event);
         }
-        // Field 15, length delimited, 2 bytes: a body this version has no tag for.
         assert!(StreamMessage::decode(&[15 << 3 | 2, 2, 0xAA, 0xBB][..]).unwrap().body.is_none());
     }
 }

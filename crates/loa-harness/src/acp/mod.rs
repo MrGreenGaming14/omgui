@@ -1,10 +1,7 @@
-//! Generic Agent Client Protocol dialect (protocol version 1, JSON-RPC 2.0 over stdio); each session runs its
-//! own agent process, whose `fs/*` and `terminal/*` requests are served inside the session cwd.
-
 mod host;
 mod mapper;
 
-use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, Start, Wire};
+use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, Start};
 use host::Host;
 use loa_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
 use loa_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
@@ -16,13 +13,11 @@ use std::path::Path;
 use tokio::process::Command;
 
 pub const HARNESS: &str = "acp";
-/// The only ACP major version spoken.
 const PROTOCOL_VERSION: u64 = 1;
 
-/// ACP on the engine; the adapter's program and arguments are the agent's command line.
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
-    wire: Wire::Stdio(&JsonRpc2 { header: true }),
+    framing: &JsonRpc2 { header: true },
     caps,
     launch,
     setup,
@@ -35,11 +30,9 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     resume_mapper,
     import: None,
     export: None,
-    // Ready when the agent speaks this ACP version; its name is the detail.
     probe: Probe::Handshake,
 };
 
-/// Every agent takes stdio MCP servers, so project context goes as an MCP resource; the rest is learned.
 fn caps(m: Option<&AcpMapper>) -> Capabilities {
     let builder = Capabilities::builder().schema(SCHEMA_VERSION).decisions(&[DecisionKind::Approval]);
     let mut caps = builder.context(&[ContextDelivery::McpResource]).mcp_servers().build();
@@ -60,7 +53,6 @@ fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<
     }
 }
 
-/// Takes over the todos and mode the DOM has; messages carry the configured model, else the recorded one.
 fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM is empty"))?;
     let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
@@ -69,8 +61,6 @@ fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     Ok(mapper)
 }
 
-/// `initialize` (the agent's name under a probe), then `session/new` or `session/load`, then the configured
-/// model and mode.
 fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
         let params = json!({
@@ -115,8 +105,6 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
     })
 }
 
-/// Records the models and modes (unstable `session/set_model` support) the agent offers and switches to the
-/// configured ones.
 async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) -> Result<()> {
     let (models, modes) = (&offered["models"], &offered["modes"]);
     if let Some(current) = models["currentModelId"].as_str() {
@@ -152,14 +140,12 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
     }
 }
 
-/// `session/set_model` or `session/set_mode` (`what`) to `id`.
 async fn switch(e: &Engine<AcpMapper>, what: &str, id: &str) -> Result<Json> {
     let native = e.with(|m, _| Ok(m.native().to_owned()))?;
     let key = if what == "model" { "modelId" } else { "modeId" };
     e.request(&format!("session/set_{what}"), json!({ "sessionId": native, key: id })).await
 }
 
-/// The `availableModels` of what the agent offered.
 fn offered_models(models: &Json) -> Vec<HarnessModel> {
     let model = |m: &Json| {
         let id = m["modelId"].as_str()?;
@@ -169,7 +155,6 @@ fn offered_models(models: &Json) -> Vec<HarnessModel> {
     models["availableModels"].as_array().into_iter().flatten().filter_map(model).collect()
 }
 
-/// Updates and responses go to the mapper; permission requests become decisions, the rest is served by the host.
 fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>> {
     let frames = match frame {
         Frame::Note("session/update", params) => m.session_update(w, params).map(|()| Vec::new())?,
@@ -193,7 +178,6 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
         match cmd {
             Cmd::Prompt(prompt) => {
                 let id = e.next_id();
-                // Sent under the mapper lock, so the response can't arrive before the turn opened.
                 let sent = e.with(|m, w| {
                     m.prompt(w, id.to_string(), &prompt)?;
                     let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
@@ -214,7 +198,6 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                     (Some(false), None) => return fail(Errc::Protocol, format!("the agent doesn't offer model {}", selection.model)),
                     (Some(true), None) => {
                         switch(&e, "model", &selection.model).await?;
-                        // The engine records it on the session.
                         e.with(|m, _| Ok(m.model = Some(selection.model)))?;
                     }
                 }
@@ -235,7 +218,6 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-/// The config's MCP servers in ACP's `McpServer` shape; HTTP servers need the agent's `mcpCapabilities.http`.
 fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
     let server = |server: &loa_contracts::harness::McpServerSpec| match &server.transport {
@@ -248,7 +230,6 @@ fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
     config.mcp_servers.iter().map(server).collect()
 }
 
-/// `path` as a `file://` URI, percent-encoding all but unreserved bytes and `/`.
 fn file_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for &byte in path.as_os_str().as_encoded_bytes() {
@@ -260,7 +241,6 @@ fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// The prompt text, then each attachment as a `resource_link`.
 fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
     let mut blocks = vec![json!({ "type": "text", "text": prompt.text })];
     for attachment in &prompt.attachments {

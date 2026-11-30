@@ -1,5 +1,5 @@
-use loa_bus::{Authorize, Bus, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, Store, WriterConfig};
-use loa_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, Role, Value, attr, attrs};
+use loa_bus::{Authorize, Event, JournalOptions, Listing, NodeKey, Parent, Persist, Policy, SessionId, SessionWriter, Store, WriterConfig};
+use loa_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, Role, Value, attr};
 use loa_util::error::{Errc, Result, fail};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -7,12 +7,11 @@ use std::sync::Arc;
 
 const MSG: NodeId = NodeId(3);
 
-/// A session, a turn and a message, then streamed appends to it.
 fn draft(i: u64) -> Draft {
     match i {
-        0 => Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs! { ID: "s", HARNESS: "omp", NODE: "k", CREATED: 1i64 }, ""),
-        1 => Draft::insert(NodeId(1), ElementKind::Turn, attrs! {}, ""),
-        2 => Draft::insert(NodeId(2), ElementKind::Message, attrs! { ROLE: Role::Assistant }, ""),
+        0 => Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [(attr::ID, Value::from("s")), (attr::HARNESS, Value::from("omp")), (attr::NODE, Value::from("k")), (attr::CREATED, Value::from(1i64))], ""),
+        1 => Draft::insert(NodeId(1), ElementKind::Turn, std::iter::empty::<(&str, Value)>(), ""),
+        2 => Draft::insert(NodeId(2), ElementKind::Message, [(attr::ROLE, Value::from(Role::Assistant))], ""),
         _ => Draft::append(MSG, format!("t{i} ")),
     }
 }
@@ -28,7 +27,6 @@ fn replay(patches: &[Patch], seq: u64) -> Dom {
     dom
 }
 
-/// A store in a temp dir snapshotting every `n` patches, with session "s" journaling `patches`; returns each record's offset.
 fn store(n: u64, patches: &[Patch]) -> (tempfile::TempDir, Store, Vec<u64>) {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::new(tmp.path(), JournalOptions { snapshot_every: n, keep_snapshots: 2 }).unwrap();
@@ -44,7 +42,6 @@ fn flip(path: &Path, offset: u64) {
     fs::write(path, bytes).unwrap();
 }
 
-/// A session directory's journal, then its snapshots oldest first.
 fn files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| !p.ends_with("lock")).collect();
     files.sort();
@@ -74,7 +71,6 @@ fn checked_in_journals_open_and_rewrite_byte_for_byte() {
 #[test]
 fn torn_tails_are_cut_and_other_damage_is_refused() {
     let set_len = |p: &Path, len| OpenOptions::new().write(true).open(p).unwrap().set_len(len).unwrap();
-    // Each damages the journal given its record offsets and length. Record 21 is the last.
     let cases: [(&str, &dyn Fn(&Path, &[u64], u64), Option<Errc>); 7] = [
         ("half a record", &|p, o, e| set_len(p, (o[20] + e) / 2), None),
         ("torn record header", &|p, o, _| set_len(p, o[20] + 3), None),
@@ -106,7 +102,6 @@ fn torn_tails_are_cut_and_other_damage_is_refused() {
 #[test]
 fn damaged_snapshots_fall_back_to_older_ones_then_to_a_full_replay() {
     let flip_body = |s: &PathBuf| flip(s, fs::metadata(s).unwrap().len() - 1);
-    // Record 10 is damaged too, so only a snapshot past it can load.
     let cases: [(&dyn Fn(&[PathBuf]), bool); 4] =
         [(&|_| {}, true), (&|s| flip_body(&s[1]), true), (&|s| flip(&s[1], 13), true), (&|s| s.iter().for_each(flip_body), false)];
     let patches = history(250);
@@ -153,7 +148,6 @@ fn forks_copy_their_history_and_link_their_parent() {
     assert_eq!(store.open("c").unwrap().load_at(20).unwrap(), replay(&patches, 20), "forks outlive their source");
 }
 
-/// Grants peers only streamed text.
 struct TextOnly;
 impl Authorize for TextOnly {
     fn authorize(&self, _: &SessionId, _: &NodeKey, d: &Draft, _: &Dom) -> Result<()> {
@@ -164,10 +158,9 @@ impl Authorize for TextOnly {
 #[test]
 fn writers_order_persist_and_publish_patches() {
     let (tmp, store, _) = store(5, &[]);
-    let (bus, owner, peer, journal) = (Bus::new(), NodeKey([1; 32]), NodeKey([2; 32]), Arc::new(store.open("s").unwrap()));
-    let config = |id: &str, local, persist: Box<dyn Persist>| WriterConfig { session: id.into(), owner, local, dom: Dom::new(), persist, authorize: Arc::new(TextOnly) };
-    let writer = bus.open(config("s", owner, Box::new(Arc::clone(&journal)))).unwrap();
-    assert_eq!(bus.open(config("s", owner, Box::new(Arc::clone(&journal)))).err().map(|e| e.code), Some(Errc::AlreadyExists));
+    let (owner, peer, journal) = (NodeKey([1; 32]), NodeKey([2; 32]), Arc::new(store.open("s").unwrap()));
+    let open = |id: &str, local, persist: Box<dyn Persist>| Arc::new(SessionWriter::new(WriterConfig { session: id.into(), owner, local, dom: Dom::new(), persist, authorize: Arc::new(TextOnly) }));
+    let writer = open("s", owner, Box::new(Arc::clone(&journal)));
     let ((_, mut view), (_, mut lagging)) = (writer.subscribe(Policy::coalescing(8)), writer.subscribe(Policy::every_patch(4)));
     let mut committed: Vec<_> = (0..3).map(|i| writer.commit_at(draft(i), 0).unwrap()).collect();
     committed.extend(["a", "b", "c"].map(|text| writer.request(&peer, None, Draft::append(MSG, text), 0).unwrap()));
@@ -182,11 +175,11 @@ fn writers_order_persist_and_publish_patches() {
     };
     assert_eq!(seqs(&mut view), [(1, 1), (2, 2), (3, 3), (4, 6)]);
     assert_eq!(seqs(&mut lagging), [(1, 1), (2, 2), (3, 3), (4, 4), (5, 0)]);
-    let mirror = bus.open(config("m", peer, Box::new(Arc::new(store.create("m").unwrap())))).unwrap();
+    let mirror = open("m", peer, Box::new(Arc::new(store.create("m").unwrap())));
     committed.iter().for_each(|p| mirror.replicate(p.clone()).unwrap());
     assert_eq!(mirror.commit(Draft::append(MSG, "x")).map_err(|e| e.code), Err(Errc::PermissionDenied));
     assert_eq!(mirror.with_dom(Dom::clone), writer.with_dom(Dom::clone));
-    bus.close("s");
+    writer.close();
     assert_eq!((writer.commit(Draft::append(MSG, "x")).map_err(|e| e.code), view.try_recv()), (Err(Errc::Closed), None));
     assert_eq!((files(&tmp.path().join("s")).len() - 1, journal.patches(1).unwrap().count()), (1, 6));
     journal.close().unwrap();

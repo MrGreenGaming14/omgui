@@ -1,5 +1,3 @@
-//! Domain-free helpers shared by every loa crate. No domain types, no iced.
-
 pub mod error;
 pub mod exec;
 pub mod fs;
@@ -7,18 +5,18 @@ pub mod ssh;
 mod str_enum;
 pub mod text;
 pub mod time;
+#[cfg(feature = "tls")]
+pub mod tls;
 
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[doc(hidden)]
 pub use serde as __serde;
 
-/// `Mutex::lock` that recovers the guard from a poisoned lock.
 pub trait LockExt<T: ?Sized> {
     fn locked(&self) -> MutexGuard<'_, T>;
 }
 
-/// `RwLock::read`/`write` that recover the guard from a poisoned lock.
 pub trait RwLockExt<T: ?Sized> {
     fn read_ok(&self) -> RwLockReadGuard<'_, T>;
     fn write_ok(&self) -> RwLockWriteGuard<'_, T>;

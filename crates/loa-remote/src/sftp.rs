@@ -1,7 +1,3 @@
-//! SFTP over `russh-sftp`'s raw session (for `posix-rename`); a server status is `Errc::Io`, a broken channel `Errc::Closed`.
-
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::extensions::HardlinkExtension;
@@ -15,10 +11,8 @@ use crate::service::MAX_FILE;
 use crate::ssh::{SshHandle, ssh_err};
 
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
-/// Bytes per READ / WRITE request; every SFTP server accepts 32 KiB.
 const CHUNK: usize = 32 * 1024;
 
-/// How a write reached the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WriteMode {
@@ -41,10 +35,9 @@ pub(crate) fn too_large(path: &str, size: u64) -> Error {
 }
 
 fn temp_name(path: &str) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let (dir, name) = split(path);
     let sep = if dir == "/" { "" } else { "/" };
-    format!("{dir}{sep}.{name}.loa-{:x}-{}.tmp", loa_util::time::now_us(), COUNTER.fetch_add(1, Ordering::Relaxed))
+    format!("{dir}{sep}.{}.tmp", loa_util::text::unique(&format!("{name}.loa")))
 }
 
 impl Sftp {
@@ -66,14 +59,12 @@ impl Sftp {
         Error::new(code, format!("sftp on {}: {what} {path}: {detail}", self.host))
     }
 
-    /// The server's canonical absolute path, symlinks resolved.
     pub(crate) async fn realpath(&self, path: &str) -> Result<String> {
         let name = self.raw.realpath(path).await.map_err(|e| self.err("realpath", path, e))?;
         let empty = || Error::new(Errc::Closed, format!("sftp on {}: realpath {path}: empty reply", self.host));
         name.files.into_iter().next().map(|f| f.filename).ok_or_else(empty)
     }
 
-    /// `stat` (follow links) or `lstat`, with "no such file" as `None`.
     pub(crate) async fn stat(&self, path: &str, follow: bool) -> Result<Option<FileAttributes>> {
         let attrs = if follow { self.raw.stat(path).await } else { self.raw.lstat(path).await };
         match attrs {
@@ -110,7 +101,6 @@ impl Sftp {
         Ok(out)
     }
 
-    /// Lists a directory, sorted, without `.` and `..`.
     pub(crate) async fn list(&self, path: &str) -> Result<Vec<(String, FileAttributes)>> {
         let handle = self.raw.opendir(path).await.map_err(|e| self.err("opendir", path, e))?.handle;
         let mut out = Vec::new();
@@ -126,7 +116,6 @@ impl Sftp {
         result.map(|()| out)
     }
 
-    /// Replaces `path` with `data`, atomically when the server allows, keeping permission bits.
     pub(crate) async fn write(&self, path: &str, data: &[u8]) -> Result<WriteMode> {
         let permissions = self.stat(path, false).await?.and_then(|a| a.permissions).map(|p| p & 0o7777);
         let attrs = FileAttributes { permissions, ..FileAttributes::empty() };
@@ -158,7 +147,6 @@ impl Sftp {
         written.and(closed).map(|()| WriteMode::InPlace)
     }
 
-    /// `Ok(false)` when the server won't replace `to` (plain SFTPv3 rename onto an existing file).
     async fn rename_over(&self, from: &str, to: &str) -> Result<bool> {
         let result = if self.posix_rename {
             let names = HardlinkExtension { oldpath: from.to_owned(), newpath: to.to_owned() };

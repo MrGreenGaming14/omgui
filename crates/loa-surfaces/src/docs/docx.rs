@@ -1,34 +1,20 @@
-//! DOCX documents read with `docx-rs`: an owned outline for the agent (paragraphs with heading level, list
-//! numbering and run formatting, and tables) and a flow layout renderer, not Word's: blocks run top to bottom
-//! inside the margins, headings bigger and bold, list items indented under a marker, tables as equal width cells.
-
 use crate::docs::raster::{Canvas, Fonts, TextStyle};
 use crate::docs::{DataQuery, DocTypography, Format, PageSize, Paged, RenderOpts, Result, Rgba, invalid, json, page_at};
 use docx_rs::StructuredDataTagChild as SdtChild;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// Page used when the document has no section properties: US Letter.
 const LETTER: PageSize = PageSize { width: 612.0, height: 792.0 };
-/// Margin on every side when the document has no section properties.
 const DEFAULT_MARGIN: f32 = 72.0;
 const TWIPS_PER_POINT: f32 = 20.0;
-/// Indent per list level in points.
 const LIST_INDENT: f32 = 18.0;
-/// Padding between a table cell's border and its text, in points.
 const CELL_PADDING: f32 = 4.0;
-/// Advance of a tab, in ems. Matches the box metric the layout is made with.
 const TAB_EM: f32 = 0.6;
-/// Font sizes of the title and headings 1 to 3; deeper headings use 12 pt.
 const HEADING_SIZES: [f32; 4] = [26.0, 20.0, 16.0, 14.0];
-/// List levels OOXML defines (`ilvl` 0 to 8).
 const LIST_LEVELS: usize = 9;
-/// Level placeholders of a list marker template (`w:lvlText`).
 const LEVEL_PLACEHOLDERS: [&str; LIST_LEVELS] = ["%1", "%2", "%3", "%4", "%5", "%6", "%7", "%8", "%9"];
-/// Bound on `basedOn` chains, which a malformed file can make cyclic.
 const MAX_STYLE_DEPTH: usize = 16;
 
-/// The document's content in reading order.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Outline {
     pub blocks: Vec<Block>,
@@ -43,28 +29,19 @@ pub enum Block {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Paragraph {
-    /// Paragraph style id (`w:pStyle`), as used in the document.
     pub style: Option<String>,
-    /// 0 for a title, 1 to 9 for headings, from the style's name or id.
     pub heading_level: Option<u8>,
     pub list: Option<ListItem>,
     pub runs: Vec<Run>,
-    /// The runs' text concatenated; tabs are `\t`, line and page breaks `\n`.
     pub text: String,
-    /// The paragraph starts on a new page (`w:pageBreakBefore`).
     pub page_break_before: bool,
-    /// The paragraph holds a page break; the layout starts a new page after it.
     pub page_break_after: bool,
 }
 
-/// List membership of a paragraph (`w:numPr`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ListItem {
-    /// Numbering instance (`w:numId`).
     pub num_id: usize,
-    /// Nesting level (`w:ilvl`), from 0.
     pub level: u8,
-    /// The rendered marker, such as `1.`, `a)` or `•`.
     pub marker: String,
 }
 
@@ -76,7 +53,6 @@ pub struct Run {
     pub underline: bool,
 }
 
-/// A table; each cell is its paragraphs' text joined by `\n`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Table {
     pub rows: Vec<Vec<String>>,
@@ -90,9 +66,6 @@ struct Margins {
     left: f32,
 }
 
-/// A parsed DOCX file. Pagination uses box metrics from [`Fonts::none`], independent of drawing fonts.
-/// Default pages are cached; other body sizes are laid out using the supplied rendering options.
-/// A table row taller than a page is clipped. All pages take the size of the document's final section.
 #[derive(Clone, Debug)]
 pub struct DocxDoc {
     outline: Outline,
@@ -101,20 +74,15 @@ pub struct DocxDoc {
     pages: Vec<Vec<Op>>,
 }
 
-/// A drawing operation at scale 1, in points.
 #[derive(Copy, Clone, Debug)]
 enum Op {
-    /// Bytes `start..end` of the paragraph at `block`, or of its `(row, col)` cell, top edge at `y`.
     Text { x: f32, y: f32, size: f32, block: usize, cell: Option<(usize, usize)>, start: usize, end: usize },
-    /// The list marker of the paragraph at `block`.
     Marker { x: f32, y: f32, size: f32, block: usize },
     Border { x: f32, y: f32, w: f32, h: f32 },
 }
 
 impl DocxDoc {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        // docx-rs indexes attribute lists without checking them (`<w:u/>`, `<w:start/>`), so a malformed part
-        // panics inside the reader.
         let docx = std::panic::catch_unwind(|| docx_rs::read_docx(bytes))
             .map_err(|_| invalid(Format::Docx, "malformed document part"))?
             .map_err(|e| invalid(Format::Docx, e))?;
@@ -126,7 +94,6 @@ impl DocxDoc {
         Ok(Self { outline, page, margins, pages })
     }
 
-    /// Plain text: paragraphs joined by `\n`, table cells by `\t`, rows by `\n`.
     pub fn text(&self) -> String {
         (self.outline.blocks.iter())
             .map(|block| match block {
@@ -149,7 +116,6 @@ impl DocxDoc {
             Op::Text { x, y, size, block, cell, start, end } => {
                 let (style, y) = (opts.text(s(size)), s(y));
                 match (self.outline.blocks.get(block), cell) {
-                    // Run by run, so bold and underline follow the runs.
                     (Some(Block::Paragraph(p)), None) => {
                         let (mut caret, mut run_start) = (s(x), 0);
                         for run in &p.runs {
@@ -208,7 +174,6 @@ impl Paged for DocxDoc {
     }
 }
 
-/// Draws one line piece, advancing tabs by [`TAB_EM`]. Returns the advance.
 fn draw_segment(canvas: &mut Canvas, fonts: &Fonts, style: TextStyle, x: f32, y: f32, text: &str, underline: bool) -> f32 {
     let mut advance = 0.0;
     for (i, piece) in text.split('\t').enumerate() {
@@ -229,17 +194,12 @@ fn table_text(table: &Table) -> String {
     table.rows.iter().map(|row| row.join("\t")).collect::<Vec<_>>().join("\n")
 }
 
-/// Page size and margins of the body's section properties.
-///
-/// docx-rs fills a missing `w:sectPr` with its own defaults, so a section property identical to those defaults
-/// is taken as absent and replaced by Letter with 1 inch margins.
 fn section_geometry(section: &docx_rs::SectionProperty) -> (PageSize, Margins) {
     let m = DEFAULT_MARGIN;
     let default = (LETTER, Margins { top: m, right: m, bottom: m, left: m });
     if *section == docx_rs::SectionProperty::new() {
         return default;
     }
-    // `PageSize` keeps its twips private; its serialization is `{w, h, orient}`.
     let Some((w, h)) = serde_json::to_value(&section.page_size)
         .ok()
         .and_then(|v| Some((v.get("w")?.as_u64()?, v.get("h")?.as_u64()?)))
@@ -249,18 +209,15 @@ fn section_geometry(section: &docx_rs::SectionProperty) -> (PageSize, Margins) {
     };
     let page = PageSize { width: w as f32 / TWIPS_PER_POINT, height: h as f32 / TWIPS_PER_POINT };
     let m = &section.page_margin;
-    // Negative margins let text overlap the header; clamp so the text area keeps at least a third of the page.
     let margin = |twips: i32, extent: f32| (twips.max(0) as f32 / TWIPS_PER_POINT).min(extent / 3.0);
     let (top, bottom) = (margin(m.top, page.height), margin(m.bottom, page.height));
     (page, Margins { top, right: margin(m.right, page.width), bottom, left: margin(m.left, page.width) })
 }
 
-/// The string a docx-rs value serializes to, for types with private fields (`Name`, `BasedOn`, `LevelText`).
 fn serialized_str<T: serde::Serialize>(value: &T) -> Option<String> {
     serde_json::to_value(value).ok()?.as_str().map(str::to_owned)
 }
 
-/// Heading level of a style name (`heading 1`, `Title`) or id (`Heading1`).
 fn heading_level_of(label: &str) -> Option<u8> {
     let lower = label.to_ascii_lowercase();
     if lower == "title" {
@@ -270,7 +227,6 @@ fn heading_level_of(label: &str) -> Option<u8> {
     (1..=9).contains(&level).then_some(level)
 }
 
-/// Formats a list counter in an OOXML number format (`w:numFmt`).
 fn format_number(n: u32, format: &str) -> String {
     const NUMERALS: [(u32, &str); 13] = [
         (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"),
@@ -297,7 +253,6 @@ fn format_number(n: u32, format: &str) -> String {
     }
 }
 
-/// Calls `f` on the non-tag children of `sdt`, flattening nested tags.
 fn sdt_leaves<'s>(sdt: &'s docx_rs::StructuredDataTag, f: &mut dyn FnMut(&'s SdtChild)) {
     for child in &sdt.children {
         match child {
@@ -307,7 +262,6 @@ fn sdt_leaves<'s>(sdt: &'s docx_rs::StructuredDataTag, f: &mut dyn FnMut(&'s Sdt
     }
 }
 
-/// Calls `f` on the runs of `children`, through insertions, moves, hyperlinks and content controls.
 fn each_run<'d>(children: &'d [docx_rs::ParagraphChild], f: &mut dyn FnMut(&'d docx_rs::Run)) {
     use docx_rs::{InsertChild, MoveToChild, ParagraphChild as P};
     for child in children {
@@ -322,11 +276,9 @@ fn each_run<'d>(children: &'d [docx_rs::ParagraphChild], f: &mut dyn FnMut(&'d d
     }
 }
 
-/// Builds the outline from the docx-rs tree, resolving styles and list numbering.
 struct Reader<'a> {
     styles: &'a docx_rs::Styles,
     numberings: &'a docx_rs::Numberings,
-    /// Counter per level of each numbering instance; `None` until used or after a shallower level reset it.
     counters: HashMap<usize, [Option<u32>; LIST_LEVELS]>,
     no_underline: docx_rs::Underline,
 }
@@ -350,7 +302,6 @@ impl<'a> Reader<'a> {
                         TocContent::Table(t) => Block::Table(self.table(t)),
                     }));
                 }
-                // Sections are writer only; bookmarks and comment ranges hold no content.
                 _ => {}
             }
         }
@@ -364,7 +315,6 @@ impl<'a> Reader<'a> {
             .or_else(|| self.style_chain(style).find_map(|s| s.paragraph_property.numbering_property.as_ref()));
         Paragraph {
             style: style.map(str::to_owned),
-            // From the style's name, falling back to its id.
             heading_level: style.and_then(|id| {
                 let name = self.styles.find_style_by_id(id).and_then(|style| serialized_str(&style.name));
                 name.and_then(|name| heading_level_of(&name)).or_else(|| heading_level_of(id))
@@ -377,7 +327,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The paragraph's runs with their text, and whether it holds a page break.
     fn runs(&self, p: &docx_rs::Paragraph) -> (Vec<Run>, bool) {
         let style = p.property.style.as_ref().map(|s| s.val.as_str());
         let (mut runs, mut page_break) = (Vec::new(), false);
@@ -385,7 +334,6 @@ impl<'a> Reader<'a> {
         (runs, page_break)
     }
 
-    /// A run with its text and resolved formatting; `None` when it holds no text (field codes, drawings).
     fn run(&self, r: &docx_rs::Run, paragraph_style: Option<&str>, page_break: &mut bool) -> Option<Run> {
         use docx_rs::RunChild as R;
         let mut text = String::new();
@@ -404,8 +352,6 @@ impl<'a> Reader<'a> {
         if text.is_empty() {
             return None;
         }
-        // Each property comes from the run, else its character style, else the paragraph style, each through
-        // its `basedOn` chain.
         let rp = &r.run_property;
         let inherited =
             self.style_chain(rp.style.as_ref().map(|s| s.val.as_str())).chain(self.style_chain(paragraph_style));
@@ -420,7 +366,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The style `id` followed by the styles it is based on.
     fn style_chain(&self, id: Option<&str>) -> impl Iterator<Item = &'a docx_rs::Style> + Clone + use<'a> {
         let styles = self.styles;
         let mut next = id.and_then(|id| styles.find_style_by_id(id));
@@ -432,10 +377,8 @@ impl<'a> Reader<'a> {
         .take(MAX_STYLE_DEPTH)
     }
 
-    /// Counts the item in its numbering instance and renders its marker.
     fn list_item(&mut self, np: &docx_rs::NumberingProperty) -> Option<ListItem> {
         let num_id = np.id.as_ref()?.id;
-        // numId 0 removes numbering inherited from the style.
         if num_id == 0 {
             return None;
         }
@@ -450,7 +393,6 @@ impl<'a> Reader<'a> {
         };
         let start = |l: usize| {
             (override_of(l).and_then(|o| o.override_start))
-                // `Start` keeps its value private; it serializes as a number.
                 .or_else(|| definition(l).and_then(|d| serde_json::to_value(&d.start).ok()?.as_u64()).map(|v| v as usize))
                 .map_or(1, |v| u32::try_from(v).unwrap_or(u32::MAX))
         };
@@ -511,7 +453,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Byte range of `line` in `source`; `wrap` returns subslices of its text.
 fn span(source: &str, line: &str) -> (usize, usize) {
     let start = (line.as_ptr() as usize).saturating_sub(source.as_ptr() as usize);
     (start, start + line.len())
@@ -522,7 +463,6 @@ struct Layout<'f> {
     body_size: f32,
     pages: Vec<Vec<Op>>,
     margins: Margins,
-    /// Width and bottom edge of the text area.
     width: f32,
     bottom: f32,
     y: f32,
@@ -534,8 +474,6 @@ impl Layout<'_> {
         self.y = self.margins.top;
     }
 
-    /// Takes `height` below the cursor, on a new page when it doesn't fit unless the cursor is already at the top
-    /// (then it overflows). Returns the top of the taken space.
     fn advance(&mut self, height: f32) -> f32 {
         if self.y + height > self.bottom && self.y > self.margins.top {
             self.new_page();
@@ -612,7 +550,6 @@ impl Layout<'_> {
     }
 }
 
-/// Lays the outline out on pages; there is always at least one page.
 fn layout(outline: &Outline, page: PageSize, margins: Margins, fonts: &Fonts, body_size: f32) -> Vec<Vec<Op>> {
     let width = (page.width - margins.left - margins.right).max(1.0);
     let bottom = page.height - margins.bottom;
@@ -623,7 +560,6 @@ fn layout(outline: &Outline, page: PageSize, margins: Margins, fonts: &Fonts, bo
             Block::Table(t) => layout.table(block, t),
         }
     }
-    // A trailing page break leaves an empty last page Word would not show.
     if layout.pages.len() > 1 && layout.page_is_empty() {
         layout.pages.pop();
     }
@@ -679,7 +615,6 @@ mod tests {
             .page_margin(PageMargin::new().top(1440).left(1440).right(1440).bottom(1440))
             .add_style(Style::new("Heading1", StyleType::Paragraph).name("heading 1"))
             .add_style(Style::new("Custom", StyleType::Paragraph).name("heading 2"))
-            // docx-rs always writes its own abstract numbering 1.
             .add_abstract_numbering(
                 AbstractNumbering::new(5).add_level(level(0, "decimal", "%1.")).add_level(level(1, "lowerLetter", "%1.%2)")),
             )
@@ -717,7 +652,6 @@ mod tests {
         let image = doc.render_page(0, 2.0, &Fonts::none()).unwrap();
         assert_eq!((image.width, image.height), (800, 1000));
         let dark = |x0: u32, y0: u32, x1, y1| (y0..y1).any(|y| (x0..x1).any(|x| image.pixel(x, y).is_some_and(|p| p[0] < 128)));
-        // Text starts at the 72pt margins, scaled by 2.
         assert!(dark(144, 144, 344, 210) && !dark(0, 0, 800, 140) && !dark(0, 0, 140, 1000));
         assert_eq!(doc.render_page(3, 1.0, &Fonts::none()).unwrap_err().code, loa_util::error::Errc::InvalidArgument);
         assert_eq!(DocxDoc::parse(b"not a zip").unwrap_err().code, loa_util::error::Errc::Parse);

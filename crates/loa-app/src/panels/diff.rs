@@ -1,6 +1,3 @@
-//! The Diff tab: `git diff HEAD` of the current folder, unified or split, building only the rows in view.
-//! [`parse`] and [`patch_view`] also render the diffs of approval cards and sandbox patches.
-
 use std::ops::Range;
 use std::path::PathBuf;
 use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
@@ -8,21 +5,17 @@ use iced::{Alignment, Element, Fill, Font, Padding, Task, Theme};
 use loa_util::exec::NoWindow;
 use similar::{Algorithm, DiffOp, TextDiff};
 use crate::app::{App, Message};
-use crate::commands::Command;
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole as T, for_theme, pad_x, sp, text_size as ts};
 use crate::kit::widgets::label;
 
-/// Rows built beyond the viewport so fast scrolling shows no gaps.
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Tag { Equal, Delete, Insert, Hunk }
-/// A numbered line (a hunk header keeps its source text), with the byte ranges of its changed words.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line { tag: Tag, old: Option<u32>, new: Option<u32>, text: String, emph: Vec<Range<usize>> }
-/// One file; a `None` path marks an added or deleted file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileDiff { old_path: Option<String>, new_path: Option<String>, binary: bool, git: bool, lines: Vec<Line> }
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -34,7 +27,6 @@ impl FileDiff {
     fn marker(&self) -> &'static str {
         match (&self.old_path, &self.new_path) { (None, _) => "A", (_, None) => "D", (Some(o), Some(n)) if o != n => "R", _ => "M" }
     }
-    /// Runs of equal lines, of changed lines, and single hunk headers.
     fn blocks(&self) -> Vec<Range<usize>> {
         let class = |i: usize| match self.lines[i].tag { Tag::Equal => 0, Tag::Hunk => 1, _ => 2 };
         let ends = (1..=self.lines.len()).filter(|&i| i == self.lines.len() || class(i) != class(i - 1) || class(i) == 1 || class(i - 1) == 1);
@@ -54,7 +46,6 @@ impl FileDiff {
             }
         }).collect()
     }
-    /// Pairs each change run's deleted and inserted lines and marks their changed words.
     fn emphasize(&mut self) {
         for b in self.blocks() {
             let (d, n): (Vec<usize>, Vec<usize>) = b.partition(|&i| self.lines[i].tag == Tag::Delete);
@@ -63,7 +54,6 @@ impl FileDiff {
         }
     }
 }
-/// Changed byte ranges of two paired lines, old then new; `None` when too long, too different or wholly changed.
 fn intra_line(old: &str, new: &str) -> Option<[Vec<Range<usize>>; 2]> {
     if old.len() > 4_000 || new.len() > 4_000 || old.is_empty() || new.is_empty() { return None }
     let diff = TextDiff::configure().algorithm(Algorithm::Myers).diff_words(old, new);
@@ -79,7 +69,6 @@ fn intra_line(old: &str, new: &str) -> Option<[Vec<Range<usize>>; 2]> {
     let whole = |r: &[Range<usize>], len| r.len() == 1 && r[0] == (0..len);
     (!(ranges[0].is_empty() && ranges[1].is_empty()) && !whole(&ranges[0], old.len()) && !whole(&ranges[1], new.len())).then_some(ranges)
 }
-/// One [`FileDiff`] per file of a unified diff, plain or git style; text before the first file header is skipped.
 pub fn parse(input: &str) -> Result<Vec<FileDiff>, String> {
     let (mut files, mut left, mut next, mut last) = (Vec::<FileDiff>::new(), [0u32; 2], [0u32; 2], 0);
     let header = |rest: &str, prefix: &str| {
@@ -129,7 +118,6 @@ pub fn parse(input: &str) -> Result<Vec<FileDiff>, String> {
     files.iter_mut().for_each(FileDiff::emphasize);
     Ok(files)
 }
-/// `-a[,b] +c[,d] @@ section` → lines left per side and the first line numbers; a zero length names the line before.
 fn hunk_header(rest: &str) -> Option<([u32; 2], [u32; 2])> {
     let range = |t: &str| -> Option<(u32, u32)> { match t.split_once(',') { Some((s, l)) => Some((s.parse().ok()?, l.parse().ok()?)), None => Some((t.parse().ok()?, 1)) } };
     let mut parts = rest.split_once("@@")?.0.split_whitespace();
@@ -142,15 +130,12 @@ pub struct State { root: PathBuf, files: Vec<FileDiff>, selected: usize, split: 
 impl Default for State {
     fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: None, scroll: Id::unique() } }
 }
-/// `Read(None)`: not a git work tree with a commit.
 #[derive(Clone, Debug)]
 pub enum Msg { Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
-pub const COMMANDS: &[Command] = &[];
 fn row_height() -> f32 { ts(T::Mono) + 2.0 * sp(Sp::Xs) }
 fn file_row_height() -> f32 { ts(T::Label) + 2.0 * sp(Sp::Xs) }
 fn on(m: Msg) -> Message { Message::Diff(m) }
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
-/// Rereads the working tree diff of the current folder; a new folder shows "Reading changes…" meanwhile.
 pub fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();
     let s = &mut app.diff;
@@ -173,7 +158,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Select(i) if i < s.files.len() && i != s.selected => return select(s, i),
         Msg::Split(split) if split != s.split => {
-            // Rows map to a similar fraction in both modes, so the same part stays in view.
             let fraction = s.offset / (s.rows.len().max(1) as f32 * row_height());
             s.split = split;
             s.rows = s.files.get(s.selected).map_or_else(Vec::new, |f| f.rows(split));
@@ -184,7 +168,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Scrolled(offset, height) => (s.offset, s.height) = (offset, height),
         Msg::Read(Some(Err(error))) => app.notify(format!("Can't read the working tree diff: {error}")),
         Msg::Read(read) => {
-            let folder = crate::shell::workspace::chip(&s.root).path;
+            let folder = crate::shell::workspace::describe(&s.root).path;
             (s.note, s.files) = read.map_or_else(|| (Some(format!("No git changes to show: {folder} isn't a git repository with a commit")), Vec::new()), |r| (None, r.unwrap_or_default()));
             return select(s, 0);
         }
@@ -204,7 +188,6 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     };
     Some(column![toolbar(s, file), rule::horizontal(1).style(kit::rule), (s.files.len() > 1).then(|| file_list(s)), body].into())
 }
-/// Collapse chevron and path, then the change counts and the unified/split switch.
 fn toolbar<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let flat = |content: Element<'a, Message>, msg| button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::button(ButtonKind::Row { selected: false })).on_press(on(msg));
     let chevron = muted(if s.collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, ts(T::Body));
@@ -222,7 +205,6 @@ fn file_list(s: &State) -> Element<'_, Message> {
     });
     scrollable(column(entries)).height((s.files.len() as f32 * file_row_height()).min(FILE_LIST_HEIGHT)).into()
 }
-/// The rows in view between spacers standing in for the rest.
 fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let first = (s.offset / row_height()).floor().max(0.0) as usize;
     let shown = (s.height / row_height()).ceil().max(1.0) as usize;
@@ -232,7 +214,6 @@ fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let content = column![space().height(above), column(rows), space().height(below)].width(Fill);
     scrollable(content).id(s.scroll.clone()).height(Fill).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
 }
-/// Every file of `patch` unified under its path, at most `limit` rows in all; text that doesn't parse shows as is.
 pub fn patch_view<'a, M: 'a>(patch: &str, limit: usize) -> Element<'a, M> {
     let Ok(files) = parse(patch) else { return column(patch.lines().take(limit).map(|l| mono(l.to_owned()).into())).into() };
     let mut rows = Vec::new();
@@ -268,7 +249,6 @@ fn row_view<'a, M: 'a>(file: &FileDiff, r: Row, digits: usize) -> Element<'a, M>
         }
     }
 }
-/// The line text with its changed words on a stronger background.
 fn line_content<'a, M: 'a>(l: &Line) -> Element<'a, M> {
     if l.emph.is_empty() { return mono(l.text.clone()).into() }
     let strong = if l.tag == Tag::Insert { C::Ok } else { C::Danger };

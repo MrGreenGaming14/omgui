@@ -1,5 +1,3 @@
-//! OpenCode over a caller-owned `opencode serve` (HTTP requests, events by SSE) and its export files.
-
 pub mod mapper;
 mod native;
 
@@ -26,16 +24,13 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-/// Where `opencode serve` listens by default.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4096";
-/// How long [`Adapter::availability`] waits for the server.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn protocol(what: &str, error: impl std::fmt::Display) -> Error {
     Error::new(Errc::Protocol, format!("{what}: {error}"))
 }
 
-/// The server at `base`, working in project `directory` (sent as `x-opencode-directory`).
 struct Client {
     http: reqwest::Client,
     base: String,
@@ -51,7 +46,6 @@ impl Client {
         self.http.request(method, format!("{}{path}", self.base)).header("x-opencode-directory", &self.directory)
     }
 
-    /// `method path` with an optional JSON `body`; an error unless the server answers 2xx.
     async fn endpoint(&self, method: Method, path: &str, body: Option<Json>) -> Result<Response> {
         let what = format!("{method} {path}");
         let request = self.request(method, path);
@@ -67,19 +61,16 @@ impl Client {
         fail(Errc::Protocol, format!("{what}: HTTP {status}: {}", resp.text().await.unwrap_or_default()))
     }
 
-    /// [`Client::endpoint`] with its JSON answer decoded.
     async fn json<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<Json>) -> Result<T> {
         self.endpoint(method, path, body).await?.json().await.map_err(|e| protocol(path, e))
     }
 
-    /// `GET path`: the status and the JSON body (`null` when not JSON); `Err` when no server answered.
     async fn probe(&self, path: &str) -> reqwest::Result<(StatusCode, Json)> {
         let resp = self.request(Method::GET, path).timeout(PROBE_TIMEOUT).send().await?;
         Ok((resp.status(), resp.json().await.unwrap_or(Json::Null)))
     }
 }
 
-/// Connects to a caller-owned `opencode serve` at its URL; never launches it.
 #[derive(Clone)]
 pub struct OpenCodeAdapter {
     base: String,
@@ -90,7 +81,6 @@ impl OpenCodeAdapter {
         Self { base: base.into() }
     }
 
-    /// Opens the event stream, then `mapper` builds the mapper, then the event reader runs.
     async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
         let client = Client::new(&self.base, &config.cwd.to_string_lossy());
         let events = client.endpoint(Method::GET, "/event", None).await?;
@@ -102,7 +92,6 @@ impl OpenCodeAdapter {
     }
 }
 
-/// The mapper of a resumed or forked session and its native id.
 fn resumed(dom: &Dom) -> Result<(Mapper, String)> {
     let mapper = Mapper::from_dom(dom)?;
     let id = mapper.native_id().to_owned();
@@ -118,13 +107,11 @@ impl Adapter for OpenCodeAdapter {
         HARNESS
     }
 
-    /// `GET /global/health` (its version), else `GET /config/providers` on servers without it.
     async fn availability(&self) -> Availability {
         let directory = std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
         let client = Client::new(&self.base, &directory);
         let base = &client.base;
         let unreachable = |error: reqwest::Error| {
-            // A refused or silent port is the common case; reqwest's text for it only repeats the URL.
             let reason = match error.is_connect() || error.is_timeout() {
                 true => format!("no OpenCode server at {base}; start `opencode serve`"),
                 false => format!("no OpenCode server at {base} (start `opencode serve`): {error}"),
@@ -223,18 +210,16 @@ impl Inner {
         self.mapper.locked().native_id().to_owned()
     }
 
-    /// Runs `f` on the mapper with a writer to the session, then wakes waiters.
     fn write<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
         let result = f(&mut self.mapper.locked(), &DomWriter::new(&*self.sink));
         self.notify.notify_waiters();
         result
     }
 
-    /// The selected model as `{providerID, modelID}`.
     fn model(&self) -> Result<Json> {
         let mapper = self.mapper.locked();
         let Some(model) = mapper.model() else { return fail(Errc::InvalidArgument, "no provider/model is selected") };
-        let Some((provider, model)) = model.split_once('/') else { return fail(Errc::InvalidArgument, "the model must be provider/model") };
+        let Some((provider, model)) = loa_settings::models::selector::ModelRef::split(model) else { return fail(Errc::InvalidArgument, "the model must be provider/model") };
         Ok(json!({ "providerID": provider, "modelID": model }))
     }
 
@@ -250,7 +235,6 @@ impl Inner {
     }
 }
 
-/// Reads `GET /event` until it ends: `data:` lines of one event are joined with `\n`, a blank line ends it.
 async fn read_events(inner: Arc<Inner>, mut events: Response) {
     let (mut buf, mut data) = (Vec::new(), None::<String>);
     loop {
@@ -289,7 +273,6 @@ async fn read_events(inner: Arc<Inner>, mut events: Response) {
     inner.notify.notify_waiters();
 }
 
-/// One live session. Dropping it detaches the event reader; the server keeps running.
 struct OpenCodeSession {
     inner: Arc<Inner>,
     worker: JoinHandle<()>,
@@ -315,7 +298,7 @@ impl OpenCodeSession {
 impl HarnessSession for OpenCodeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
         let inner = self.open()?;
-        let id = native::ascending("msg", loa_core::now_ms());
+        let id = native::ascending("msg", loa_util::time::now_ms());
         let mut parts = vec![json!({ "type": "text", "text": prompt.text })];
         for attachment in &prompt.attachments {
             let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else { return fail(Errc::InvalidArgument, "an attachment needs an absolute file path") };
@@ -369,7 +352,6 @@ impl HarnessSession for OpenCodeSession {
         self.inner.write(|mapper, w| mapper.set_model(w, &selection.model))
     }
 
-    /// The models of the server's connected providers, as `provider/model` ids.
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         let providers: Json = self.inner.client.json(Method::GET, "/config/providers", None).await?;
         let providers = providers.get("providers").and_then(Json::as_array).into_iter().flatten();

@@ -1,15 +1,11 @@
-//! A surface a third party MCP server declares, driven through its own `surface_*` tools: pictures from
-//! `surface_screenshot` (on subscribe, after input, twice a second while watched), input as click, type and
-//! scroll calls (moves, drags and keys other than Enter have no tool), documents read once with `resources/read`.
-
 use crate::feed::FrameFeed;
-use crate::hub::tools::{CLICK, SCREENSHOT, SCROLL, TYPE};
+use crate::hub::tools::{CLICK, ClickArgs, ClickButton, SCREENSHOT, SCROLL, ScrollArgs, TYPE, TypeArgs, modifier_keys};
 use crate::mode_error;
 use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
 use loa_contracts::surface::{
-    Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
+    Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
 };
 use loa_contracts::tools::{OutputBlock, ToolOutput};
 use loa_mcp::Manager;
@@ -17,7 +13,7 @@ use loa_mcp::model::{Resource, ResourceContents};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::time::now_us;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,21 +21,17 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
-/// `_meta` key of the surface fields on a resource.
 pub(crate) const META_KEY: &str = "omp/surface";
 
-/// Time between screenshots while a viewer watches.
 const POLL: Duration = Duration::from_millis(500);
 
-#[derive(Deserialize)]
-struct SurfaceMeta {
-    width: u32,
-    height: u32,
-    mode: String,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SurfaceMeta {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) mode: String,
 }
 
-/// What a declared resource says about itself; without valid `_meta["omp/surface"]` it is a pixel surface
-/// (a document when it has a MIME type) of unknown size.
 pub(crate) fn declared_info(uri: SurfaceUri, resource: &Resource) -> SurfaceInfo {
     let value = serde_json::to_value(resource).unwrap_or_default();
     let meta = value.get("_meta").and_then(|m| m.get(META_KEY)).and_then(|m| SurfaceMeta::deserialize(m).ok());
@@ -62,10 +54,8 @@ struct Shared {
     server: String,
     info: Mutex<SurfaceInfo>,
     feed: FrameFeed,
-    /// Highest input whose tool call returned.
     input_done: AtomicU64,
     wake: Notify,
-    /// Button press waiting for its release to become a click.
     press: Mutex<Option<MouseButton>>,
 }
 
@@ -90,7 +80,6 @@ impl Shared {
         image.ok_or_else(|| Error::new(Errc::Protocol, format!("{SCREENSHOT} returned no image")))
     }
 
-    /// Takes a screenshot and publishes it as a PNG keyframe.
     async fn publish(&self) -> Result<()> {
         let input_seq = self.input_done.load(Ordering::Acquire);
         let png = self.screenshot().await?;
@@ -107,10 +96,6 @@ impl Shared {
 
     async fn input(&self, event: &InputEvent) -> Result<()> {
         let uri = self.uri();
-        let modifier_names = |m: &Modifiers| {
-            let all = [(m.shift, "shift"), (m.ctrl, "ctrl"), (m.alt, "alt"), (m.meta, "meta")];
-            all.into_iter().filter_map(|(on, name)| on.then_some(name)).collect::<Vec<_>>()
-        };
         match &event.input {
             Input::MouseButton { button, pressed: true, .. } => {
                 *self.press.locked() = Some(*button);
@@ -120,22 +105,20 @@ impl Shared {
                 if self.press.locked().take() != Some(*button) {
                     return Ok(());
                 }
-                let name = match button {
-                    MouseButton::Left => "left",
-                    MouseButton::Middle => "middle",
-                    MouseButton::Right => "right",
-                    MouseButton::Back | MouseButton::Forward => return fail(Errc::Unsupported, format!("{CLICK} takes left, middle and right clicks")),
+                let Ok(button) = ClickButton::try_from(*button) else {
+                    return fail(Errc::Unsupported, format!("{CLICK} takes left, middle and right clicks"));
                 };
-                self.call(CLICK, json!({ "uri": uri, "x": x, "y": y, "button": name, "modifiers": modifier_names(modifiers) })).await?;
+                let args = ClickArgs { uri, x: *x, y: *y, button, count: 1, modifiers: modifier_keys(*modifiers) };
+                self.call(CLICK, serde_json::to_value(args)?).await?;
             }
             Input::Scroll { x, y, dx, dy, .. } => {
-                self.call(SCROLL, json!({ "uri": uri, "x": x, "y": y, "dx": dx, "dy": dy })).await?;
+                self.call(SCROLL, serde_json::to_value(ScrollArgs { uri, x: *x, y: *y, dx: *dx, dy: *dy })?).await?;
             }
             Input::Text { text } => {
-                self.call(TYPE, json!({ "uri": uri, "text": text })).await?;
+                self.call(TYPE, serde_json::to_value(TypeArgs { uri, text: text.clone(), submit: false })?).await?;
             }
             Input::Key { key, pressed: true, .. } if key == "Enter" => {
-                self.call(TYPE, json!({ "uri": uri, "text": "", "submit": true })).await?;
+                self.call(TYPE, serde_json::to_value(TypeArgs { uri, text: String::new(), submit: true })?).await?;
             }
             Input::Key { .. } | Input::MouseMove { .. } | Input::Resize { .. } => return Ok(()),
         }
@@ -145,7 +128,6 @@ impl Shared {
     }
 }
 
-/// A declared surface of a third party MCP server.
 pub(crate) struct McpSurface {
     shared: Arc<Shared>,
     poll: Option<JoinHandle<()>>,
@@ -160,7 +142,6 @@ impl Drop for McpSurface {
 }
 
 impl McpSurface {
-    /// `info` as the server declared it; `server` is its name in `manager`.
     pub(crate) fn new(manager: Manager, server: String, info: SurfaceInfo) -> Self {
         let pixel = info.mode == SurfaceMode::Pixel;
         let shared = Arc::new(Shared {
@@ -176,7 +157,6 @@ impl McpSurface {
         Self { shared, poll }
     }
 
-    /// The surface's info, or a mode error unless it is in `mode`.
     fn in_mode(&self, mode: SurfaceMode) -> Result<SurfaceInfo> {
         let info = self.info();
         if info.mode != mode {
@@ -186,7 +166,6 @@ impl McpSurface {
     }
 }
 
-/// Publishes screenshots while someone watches: right away when woken, else every [`POLL`].
 async fn poll(shared: std::sync::Weak<Shared>) {
     loop {
         let Some(strong) = shared.upgrade() else { return };

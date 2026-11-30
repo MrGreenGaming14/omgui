@@ -70,7 +70,6 @@ A('<rect x="30" y="104" width="1210" height="1030" rx="6" fill="#fff" stroke="#3
 A('<rect x="30" y="104" width="1210" height="30" rx="6" fill="#dfeafb" stroke="#3b6fb6" stroke-width="1.4"/>')
 A('<text x="45" y="124" font-size="14" font-weight="bold">omgui desktop app — loa-app crate (composition root)</text>')
 
-# Presentation + view API
 container(55, 148, 1160, 140, "Presentation — display only  ·  loa-ui-*", "pres")
 for i, (t, sub) in enumerate([("Settings &amp; Configs screens", "loa-ui-settings"),
                               ("Session view &amp; composer", "loa-ui-session · loa-ui-panel"),
@@ -80,7 +79,6 @@ box(75, 244, 1126, 32, ["UI kit — widgets · style · theme  (loa-ui-kit)"], "
 box(55, 306, 1160, 46, ["View API — loa-view  ·  stable, versioned contract",
                         "view models · Intent enums · transcript reads the session DOM · media via decoder ports"], "view", bold=True, sw=1.8)
 
-# Feature controllers: one row per area, aligned with what it drives
 ROWS = ["surfaces", "tools", "sandbox", "peers", "models", "projects", "updater", "agents", "harness", "sessions", "decisions"]
 R = lambda i: 482 + i * 40
 
@@ -92,7 +90,6 @@ def ry(n):
 
 container(590, 376, 300, 612, "Feature controllers · loa-app/areas", "ctl")
 box(605, 414, 270, 54, ["Ctx — shared context", "runtime · services · requests · Area trait"], "ctl", fs=12)
-# Secondary dependencies confirmed by the call graph (rust-analyzer LSIF), beyond the row's own adapter/service.
 ALSO = {"surfaces": "+ mcp", "tools": "+ trust", "peers": "+ mcp", "updater": "+ peer network",
         "agents": "+ omp agent files, mcp", "sessions": "+ projects, plan", "decisions": "+ plan check"}
 for n in ROWS:
@@ -102,7 +99,6 @@ for n in ROWS:
         A(f'<text x="868" y="{ry(n) + h / 2 + 4}" text-anchor="end" font-size="9.5" fill="#6b7c93">{ALSO[n]}</text>')
 A('<text x="740" y="982" text-anchor="middle" font-size="10" fill="#6b7c93">each area: own folder + one AREAS entry — expected to change</text>')
 
-# Central settings
 container(55, 376, 505, 200, "Central settings  ·  loa-settings", "set")
 box(75, 414, 225, 74, ["Harness config ports", "OmpRpc · account", "files · validator"], "set", bold=True)
 box(315, 414, 225, 74, ["App config", "Config · ConfigStore"], "set")
@@ -111,7 +107,6 @@ box(315, 496, 225, 66, ["Project &amp; updater settings", "pins · digests · re
 arrow([(603, 441), (542, 441)], "data")
 lab(572, 435, "load · save", "data", size=9.5)
 
-# Domain services, each next to the area that drives it
 container(55, 594, 505, 206, "Domain services", "dom")
 for n, t in [("peers", "Trust  ·  identity · grants · authorizes peer edits"), ("models", "Models  ·  backend"),
              ("projects", "Projects  ·  digests"), ("updater", "Updater  ·  gates · peer standing")]:
@@ -121,7 +116,6 @@ for n, t in [("peers", "Trust  ·  identity · grants · authorizes peer edits")
 arrow([(300, 594), (300, 578)], "data")
 lab(350, 590, "persist · calls ports", "data", anchor="start", size=9.5)
 
-# Integration adapters + externals
 container(920, 446, 295, 530, "Integration adapters", "adp")
 for t, y in [("Remote surfaces · loa-surfaces", ry("surfaces")), ("Remote hosts · loa-remote", R(1)),
              ("MCP client + tool server · loa-mcp", R(1) + 40), ("Sandbox · loa-sandbox", ry("sandbox")),
@@ -155,7 +149,6 @@ box(1262, hc - 16, 200, 32, ["Agent CLIs"], "ext", bold=True, fs=12)
 arrow([(1200, hc), (1260, hc)], "ext")
 lab(1232, hc - 5, "stdio / RPC", "ext", size=9)
 
-# Headless runtime
 container(55, 818, 505, 200, "Headless runtime  ·  no Iced", "run")
 box(75, 856, 200, 46, ["Session library", "+ live writer (loa-session · loa-bus)"], "run", fs=12)
 box(75, 916, 200, 32, ["Live feeds"], "run", fs=11.5)
@@ -175,7 +168,6 @@ lab(760, 995, "start · send · interrupt", size=10)
 arrow([(1100, hy1 + 2), (1100, 1024), (470, 1024), (470, 941)], "ctl", dashed=True)
 lab(760, 1036, "session events", size=10)
 
-# Journal store, release feeds, settings ports
 box(935, 1050, 265, 32, ["DOM journal store · loa-bus"], "adp", fs=11.5)
 box(1262, 1050, 200, 32, ["Local disk"], "ext", bold=True, fs=12)
 arrow([(1200, 1066), (1260, 1066)], "ext")
@@ -188,7 +180,6 @@ lab(700, 1104, "HTTPS", "ext", size=10)
 arrow([(1200, hy1 - 12), (1226, hy1 - 12), (1226, 1124), (36, 1124), (36, 451), (73, 451)], "port", dashed=True, hollow=True)
 lab(700, 1128, "implements settings ports", "port", size=10)
 
-# UI flow
 arrow([(635, 86), (635, 146)], "ui")
 lab(643, 98, "input", "ui", anchor="start")
 arrow([(55, 209), (20, 209), (20, 66), (533, 66)], "ui", dashed=True)
@@ -202,7 +193,6 @@ lab(640, 366, "project views", "ui")
 arrow([(780, 354), (780, 374)], "ui")
 lab(835, 366, "map intents", "ui")
 
-# Legend
 A('<rect x="1262" y="148" width="200" height="98" rx="6" fill="#fff" stroke="#ccc"/>')
 A('<text x="1272" y="164" font-size="11" font-weight="bold" fill="#333">Arrows</text>')
 for i, (k, t) in enumerate([("ui", "UI flow"), ("ctl", "control / calls"), ("data", "data / persistence"),

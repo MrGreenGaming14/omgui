@@ -1,20 +1,15 @@
-//! Codex CLI sign-in and the model settings of its user `config.toml`.
-
 use crate::account_support::cli::CliLogin;
-use crate::account_support::configdoc::{ConfigDoc, TomlDoc, edit_file};
-use crate::account_support::{process, validate_model_name};
+use crate::account_support::configdoc::{ConfigDoc, TomlDoc, edit_file, load};
+use crate::account_support::{process, validate_effort, validate_model_name};
 use async_trait::async_trait;
 use loa_contracts::harness::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
-use loa_util::error::{Context, Errc, Error, Result, fail};
-use loa_util::fs::Snapshot;
+use loa_util::error::{Errc, Result, fail};
 use std::path::PathBuf;
 
 const MODEL_KEY: &str = "model";
 const EFFORT_KEY: &str = "model_reasoning_effort";
-/// Effort levels Codex accepts in `config.toml`.
 const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
 
-/// The Codex CLI at `program`, with its user config at `config_path` (normally `~/.codex/config.toml`).
 #[derive(Clone, Debug)]
 pub struct Codex {
     pub program: PathBuf,
@@ -29,18 +24,8 @@ impl Codex {
     fn command(&self, args: &[&str]) -> CommandSpec {
         CommandSpec::new(&self.program, args.iter().copied())
     }
-
-    /// The config as last seen on disk and its text; a missing file is empty.
-    fn load(&self) -> Result<(Snapshot, String)> {
-        let what = || self.config_path.display().to_string();
-        let snapshot = Snapshot::load(&self.config_path).with_context(what)?;
-        let text = String::from_utf8(snapshot.contents().unwrap_or_default().to_vec());
-        let text = text.map_err(|e| Error::new(Errc::Parse, format!("{}: {e}", what())))?;
-        Ok((snapshot, text))
-    }
 }
 
-/// Maps `codex login status`: exit 1 is signed out, exit 0 names the method.
 fn sign_in_state(code: Option<i32>, stdout: &str) -> SignInState {
     let lower = stdout.to_ascii_lowercase();
     let method = match () {
@@ -62,7 +47,7 @@ impl HarnessAccount for Codex {
     }
 
     fn name(&self) -> &'static str {
-        "Codex"
+        crate::registry::find(super::HARNESS).map_or(super::HARNESS, |h| h.label)
     }
 
     async fn sign_in_state(&self) -> SignInState {
@@ -93,22 +78,18 @@ impl HarnessAccount for Codex {
         Some(self.config_path.clone())
     }
 
-    /// Only the model fields; a missing file has no overrides and unknown efforts read as unset.
     fn read_model(&self) -> Result<ModelSettings> {
-        let doc = TomlDoc::parse(&self.load()?.1, &self.config_path.display().to_string())?;
+        let doc = TomlDoc::parse(&load(&self.config_path)?.1, &self.config_path.display().to_string())?;
         Ok(ModelSettings { model: doc.get(&[MODEL_KEY]), effort: doc.get(&[EFFORT_KEY]).filter(|e| EFFORTS.contains(&e.as_str())) })
     }
 
-    /// Writes only the keys that changed, keeping comments and every other key.
     fn write_model(&self, settings: &ModelSettings) -> Result<()> {
-        if let Some(effort) = settings.effort.as_deref().filter(|e| !EFFORTS.contains(e)) {
-            return fail(Errc::InvalidArgument, format!("{EFFORT_KEY}: {effort:?} is not one of {}", EFFORTS.join(", ")));
-        }
+        validate_effort(EFFORT_KEY, settings.effort.as_deref(), EFFORTS)?;
         if let Some(model) = &settings.model {
             validate_model_name(MODEL_KEY, model)?;
         }
         let before = self.read_model()?;
-        let (mut snapshot, text) = self.load()?;
+        let (mut snapshot, text) = load(&self.config_path)?;
         edit_file(&mut snapshot, &text, |doc: &mut TomlDoc| {
             if before.model != settings.model {
                 doc.set(&[MODEL_KEY], settings.model.as_deref())?;

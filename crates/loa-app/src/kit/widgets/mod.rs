@@ -1,12 +1,10 @@
-//! Shared widgets, all styled through [`crate::kit::style`] recipes and sized by token roles.
-
 mod form;
 mod popover;
 mod virtual_list;
 
-pub use form::{Field, Form, Picker, action, check, dot, editor, errors, field, form_view, labeled, list_editor, pick, reorder, scroll, section, status};
+pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
 pub use popover::popover;
-pub use virtual_list::{Heights, scroll_target};
+pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::kit::icons::tinted;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
@@ -18,7 +16,6 @@ use iced::widget::{Space, button, column, container, mouse_area, row, rule, text
 use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Vector, mouse};
 use crate::kit::icons::Icon;
 
-/// `s` at text role `r` in `tone`.
 pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> text::Text<'a> {
     text(s).size(size(r)).font(tokens().font(r)).style(style::text(tone))
 }
@@ -28,32 +25,32 @@ pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Contain
 }
 
 pub fn badge<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
-    container(label(s, TextRole::Caption, tone)).padding(Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs))).style(style::container(Surface::Badge)).into()
+    container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs))).style(style::container(Surface::Badge)).into()
 }
 
-/// A labelled button of `kind` as an element; disabled without `on`.
 pub fn text_button<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> Element<'a, M> { action(s, kind, on).into() }
 
-/// A ghost icon button with a tooltip; disabled without `on`.
-pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, tip: &'a str, on: Option<M>) -> Element<'a, M> {
+pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, hint: &'a str, on: Option<M>) -> Element<'a, M> {
     let b = button(tinted(icon, TextRole::Body, Tone::Muted)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press_maybe(on);
-    let tip = container(label(tip, TextRole::Caption, Tone::Normal)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]);
-    tooltip(b, tip.style(style::container(Surface::Tooltip)), tooltip::Position::Bottom).into()
+    tip(b, hint, tooltip::Position::Bottom)
 }
 
-/// A full-width row with an optional icon.
+pub fn tip<'a, M: 'a>(content: impl Into<Element<'a, M>>, tip: impl text::IntoFragment<'a>, position: tooltip::Position) -> Element<'a, M> {
+    let bubble = container(label(tip, TextRole::Caption, Tone::Normal)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::container(Surface::Tooltip));
+    tooltip(content, bubble, position).into()
+}
+
 pub fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, s: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
     let mut r = row![].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     if let Some(i) = icon { r = r.push(tinted(i, TextRole::Body, Tone::Muted)) }
-    row_button(r.push(label(s, TextRole::Body, Tone::Normal)).into(), selected, on)
+    row_button(r.push(label(s, TextRole::Body, Tone::Normal)), selected, on)
 }
 
-/// A row with a title over a faint detail line.
 pub fn two_line_row<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, detail: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
-    row_button(column![label(title, TextRole::Body, Tone::Normal), label(detail, TextRole::Caption, Tone::Faint)].into(), selected, on)
+    row_button(column![label(title, TextRole::Body, Tone::Normal), label(detail, TextRole::Caption, Tone::Faint)], selected, on)
 }
 
-fn row_button<'a, M: Clone + 'a>(content: Element<'a, M>, selected: bool, on: M) -> Element<'a, M> {
+pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, selected: bool, on: M) -> Element<'a, M> {
     button(content).width(Fill).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Row { selected })).on_press(on).into()
 }
 
@@ -61,7 +58,6 @@ pub fn mono_block<'a, M: 'a>(s: impl text::IntoFragment<'a>) -> Element<'a, M> {
     container(label(s, TextRole::Mono, Tone::Normal)).width(Fill).padding(sp(SpaceRole::S)).style(style::container(Surface::Well)).into()
 }
 
-/// A usage bar: accent below half, warn from half, danger from 80%.
 pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
     let f = fraction.clamp(0.0, 1.0);
     let role = if f >= 0.8 { ColorRole::Danger } else if f >= 0.5 { ColorRole::Warn } else { ColorRole::Accent };
@@ -77,7 +73,6 @@ pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: im
     head.extend(actions).spacing(sp(SpaceRole::S)).into()
 }
 
-/// A chevron header that shows `body` while open.
 pub fn collapsible<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, open: bool, toggle: M, body: impl FnOnce() -> Element<'a, M>) -> Element<'a, M> {
     let chevron = tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted);
     let head = button(row![chevron, label(title, TextRole::Label, Tone::Muted)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
@@ -85,8 +80,6 @@ pub fn collapsible<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, open: 
     if open { column![head, body()].spacing(sp(SpaceRole::Xs)).into() } else { head.into() }
 }
 
-/// One tab of a [`tab_strip`]: `trailing` (a close button, a marker) sits after the pill,
-/// and `id` names the pill's container.
 pub struct Tab<'a, M> {
     pub label: &'a str,
     pub icon: Option<Icon>,
@@ -96,7 +89,6 @@ pub struct Tab<'a, M> {
     pub trailing: Option<Element<'a, M>>,
 }
 
-/// A row of pill tabs.
 pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) -> Element<'a, M> {
     let pills = tabs.into_iter().map(|t| {
         let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
@@ -109,7 +101,6 @@ pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) 
     row(pills).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
 
-/// A settings-style window body: a nav column of `items` (`(item, label, group heading)`, under `title`) beside `body`.
 pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
     let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
     let mut group = None;
@@ -124,18 +115,13 @@ pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, 
     row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
 }
 
-/// Width of a [`splitter_edge`] grab area.
 pub fn splitter_width() -> f32 { sp(SpaceRole::Xs) + 2.0 }
 
-/// A grab area on a pane edge, drawn as the 1px divider.
 pub fn splitter_edge<'a, M: Clone + 'a>(on_press: M) -> Element<'a, M> {
     let line = container(rule::vertical(1).style(style::rule)).center_x(splitter_width()).height(Fill);
     mouse_area(line).on_press(on_press).interaction(mouse::Interaction::ResizingHorizontally).into()
 }
 
-/// Calls `view` with the available layout width (`limits.max().width`), claiming `Length::Fill`
-/// horizontally so a parent [`row`] hands it the remaining width while sizing vertically to the
-/// built child (`Length::Shrink`).
 pub fn width_responsive<'a, M, T, R>(
     view: impl Fn(f32) -> Element<'a, M, T, R> + 'a,
 ) -> Element<'a, M, T, R>

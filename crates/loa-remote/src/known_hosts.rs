@@ -1,5 +1,3 @@
-//! `known_hosts` checks (hashed, wildcard, negated, `[host]:port`, `@cert-authority`, `@revoked`); accepted keys are appended.
-
 use loa_util::LockExt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,7 +6,7 @@ use std::sync::Mutex;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
-use loa_util::ssh::wildcard_match;
+use loa_util::text::wildcard_match;
 use russh::keys::ssh_key::certificate::CertType;
 use russh::keys::ssh_key::public::KeyData;
 use russh::keys::{Certificate, HashAlg, PublicKey, PublicKeyOrCertificate};
@@ -18,20 +16,16 @@ use loa_util::error::{Errc, Error, Result};
 
 use crate::prompts::HostKeyChange;
 
-/// What a check found: `Ok(None)` trusted, `Ok(Some(_))` needs a decision, `Err` revoked.
 type Checked = std::result::Result<Option<HostKeyChange>, KnownKey>;
 
-/// The name `known_hosts` uses for a host: `host` on port 22, else `[host]:port`.
 pub fn host_name(hostname: &str, port: u16) -> String {
     if port == 22 { hostname.to_owned() } else { format!("[{hostname}]:{port}") }
 }
 
-/// `SHA256:…` fingerprint of a key, as `ssh-keygen -l` prints it.
 pub fn fingerprint(key: &KeyData) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
 
-/// A key already on file for a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownKey {
     pub file: PathBuf,
@@ -98,7 +92,6 @@ impl KnownHosts {
         Self { files, write_to, write_lock: Mutex::new(()) }
     }
 
-    /// Checks the key `hostname:port` presented; a key listed under `@revoked` is refused without asking.
     pub(crate) fn check(&self, hostname: &str, port: u16, presented: &PublicKeyOrCertificate) -> Result<Option<HostKeyChange>> {
         let name = host_name(hostname, port).to_ascii_lowercase();
         let entries = self.load()?;
@@ -141,7 +134,6 @@ impl KnownHosts {
     }
 }
 
-/// Parses `known_hosts` text; malformed lines are skipped, as OpenSSH does.
 fn parse_into(text: &str, file: &Path, out: &mut Vec<Entry>) {
     for (index, line) in text.lines().map(str::trim).enumerate() {
         if line.is_empty() || line.starts_with('#') {
@@ -185,7 +177,6 @@ fn check_certificate(entries: &[&Entry], cert: &Certificate, hostname: &str) -> 
             return Ok(None);
         }
     }
-    // Not vouched for by a CA on file: judge the certified key itself.
     check_key(entries, cert.public_key())
 }
 

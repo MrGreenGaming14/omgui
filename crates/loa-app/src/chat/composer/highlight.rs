@@ -1,5 +1,3 @@
-//! Colors in the editor: a `/command` that starts the message, `@` file mentions, `[Image #n]` tokens and omp's magic keywords.
-
 use std::ops::Range;
 
 use iced::advanced::text::highlighter::{self, Format};
@@ -8,19 +6,14 @@ use crate::kit::theme::{ColorRole, for_theme};
 
 use super::working;
 
-/// Colors in one keyword gradient, as in omp.
 const STOPS: usize = 14;
 
-/// A magic keyword: omp acts on it when it stands alone in a prompt.
 struct Keyword {
     word: &'static str,
-    /// Hue at the start and end of the gradient, in degrees.
     hue: (f32, f32),
-    /// Lightness at the start and end, in percent; 62 throughout when unset.
     lightness: Option<(f32, f32)>,
 }
 
-/// omp's magic keywords (`packages/coding-agent/src/modes/magic-keywords.ts`).
 const KEYWORDS: [Keyword; 5] = [
     Keyword { word: "ultrathink", hue: (0.0, 330.0), lightness: None },
     Keyword { word: "chillax", hue: (180.0, 235.0), lightness: Some((62.0, 45.0)) },
@@ -29,22 +22,18 @@ const KEYWORDS: [Keyword; 5] = [
     Keyword { word: "jevify", hue: (300.0, 420.0), lightness: None },
 ];
 
-/// Card and token colors of pasted images, by image number.
 use crate::kit::theme::{IMAGE_COLORS, MENTION};
 
-/// The color of image `n`'s token and card.
 pub(crate) fn image_color(n: u32) -> Color {
     IMAGE_COLORS[(n.saturating_sub(1) as usize) % IMAGE_COLORS.len()]
 }
 
-/// The text standing for pasted image `n` in the message.
 pub(crate) fn image_token(n: u32) -> String {
     format!("[Image #{n}]")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Settings {
-    /// Shimmer step, `0..working::PHASES`.
     pub phase: u8,
 }
 
@@ -73,7 +62,6 @@ impl highlighter::Highlighter for Highlighter {
     fn update(&mut self, settings: &Settings) {
         if settings.phase != self.phase {
             self.phase = settings.phase;
-            // Recolor from the top.
             self.line = 0;
         }
     }
@@ -93,7 +81,6 @@ impl highlighter::Highlighter for Highlighter {
     }
 }
 
-/// How each highlight is drawn.
 pub fn format(highlight: &Highlight, theme: &Theme) -> Format<Font> {
     let bold = Font { weight: font::Weight::Semibold, ..Font::DEFAULT };
     match *highlight {
@@ -104,12 +91,10 @@ pub fn format(highlight: &Highlight, theme: &Theme) -> Format<Font> {
     }
 }
 
-/// Whether `line` holds a magic keyword, which makes the shimmer run.
 pub(crate) fn has_keyword(line: &str) -> bool {
     KEYWORDS.iter().any(|keyword| keyword_ranges(line, keyword.word).next().is_some())
 }
 
-/// The highlights of one line, in order and without overlaps.
 fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
     let mut spans = Vec::new();
     if first && let Some(rest) = line.strip_prefix('/') {
@@ -138,7 +123,6 @@ fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
     spans
 }
 
-/// `@path` and `@"path"` mentions at the start of a word, trailing punctuation left out.
 pub(super) fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut previous: Option<char> = None;
     line.char_indices().filter_map(move |(at, c)| {
@@ -157,7 +141,6 @@ pub(super) fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// `[Image #n]` tokens and their numbers.
 fn images(line: &str) -> impl Iterator<Item = (Range<usize>, Highlight)> + '_ {
     line.match_indices("[Image #").filter_map(move |(at, prefix)| {
         let rest = &line[at + prefix.len()..];
@@ -167,7 +150,6 @@ fn images(line: &str) -> impl Iterator<Item = (Range<usize>, Highlight)> + '_ {
     })
 }
 
-/// Where `word` stands alone in `line`, by omp's rule: no letter, digit, `_`, `.`, `/`, `\` or `-` against it, no `::` before it, and no `(` or `.name` after it.
 fn keyword_ranges<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     let joins = |c: char| c.is_alphanumeric() || c == '_';
     line.match_indices(word).filter_map(move |(at, _)| {
@@ -186,7 +168,6 @@ fn keyword_ranges<'a>(line: &'a str, word: &'a str) -> impl Iterator<Item = Rang
     })
 }
 
-/// The color of character `index` of `chars` in `keyword` at shimmer `phase`.
 fn gradient(keyword: &Keyword, index: usize, chars: usize, phase: u8) -> Color {
     let shift = working::progress(phase);
     let at = (index as f32 / chars as f32 + shift).fract();

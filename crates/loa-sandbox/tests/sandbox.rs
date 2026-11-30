@@ -1,20 +1,16 @@
-//! The stub protocol, the worker's host boundary and `sandbox_task` as the app wires it, against the real stub
-//! binary and a scripted harness standing in for the model.
-
 use async_trait::async_trait;
 use loa_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
 use loa_contracts::tools::{CallCtx, ToolSpec, call};
-use loa_core::{Dom, Draft, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, Value, attr};
+use loa_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterConfig};
+use loa_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
 use loa_sandbox::isolation::{apply_patch, patch_files};
 use loa_sandbox::proto::ExecRequest;
-use loa_sandbox::{Machine, OpenJournal, Sandbox, SandboxConfig, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
+use loa_sandbox::{Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
 use loa_util::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
-/// The stub binary, built on first use: it lives in its own package, so cargo
-/// gives this one no `CARGO_BIN_EXE_` for it.
 static STUB: LazyLock<PathBuf> = LazyLock::new(|| {
     let output = std::process::Command::new(env!("CARGO"))
         .args(["build", "--quiet", "-p", "loa-sandbox-stub", "--message-format=json"])
@@ -23,7 +19,6 @@ static STUB: LazyLock<PathBuf> = LazyLock::new(|| {
         .output()
         .unwrap();
     assert!(output.status.success(), "building the stub");
-    // Cargo owns the artifact layout; test executables need not live in `deps`.
     output.stdout.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
         .find_map(|message| {
             (message["reason"] == "compiler-artifact" && message["target"]["name"] == "loa-sandbox-stub")
@@ -34,45 +29,52 @@ static STUB: LazyLock<PathBuf> = LazyLock::new(|| {
 
 fn stub() -> PathBuf { STUB.clone() }
 
-// A Windows stub runs shell requests without positional arguments through cmd.
 #[cfg(unix)]
 const BUSY_LOOP: &str = "while :; do :; done";
 #[cfg(windows)]
 const BUSY_LOOP: &str = "ping -n 60 127.0.0.1 > nul";
 
-/// Prints `out` to stdout and `err` to stderr, without newlines, and exits 7.
 #[cfg(unix)]
 fn stdout_stderr_exit_7() -> ExecRequest {
     ExecRequest::shell("printf \"$1\"; printf err >&2; exit 7", &["out"])
 }
 
-/// cmd has no printf: `set /p` fed from nul prints its text without a newline.
 #[cfg(windows)]
 fn stdout_stderr_exit_7() -> ExecRequest {
     ExecRequest::shell("<nul set /p =out& <nul 1>&2 set /p =err& exit 7", &[])
 }
 
-/// Deletes `gone.txt` and writes `new` to `new/file`.
 #[cfg(unix)]
 const CHANGE_FILES: &str = "rm gone.txt && mkdir new && echo new > new/file";
 #[cfg(windows)]
 const CHANGE_FILES: &str = r"del gone.txt && mkdir new && echo new> new\file";
 
-/// The `sandbox_bash` call that prints the host key, or `unset` without it.
 #[cfg(unix)]
 const PRINT_HOST_KEY: &str = r#"{"command":"printf '%s' \"${HOST_API_KEY-unset}\""}"#;
 #[cfg(windows)]
 const PRINT_HOST_KEY: &str = r#"{"command":"if defined HOST_API_KEY (echo %HOST_API_KEY%) else (echo unset)"}"#;
 
-/// The `sandbox_bash` call that overwrites `tracked.txt` with `changed`.
 #[cfg(unix)]
 const OVERWRITE_TRACKED: &str = r#"{"command":"printf 'changed\\n' > tracked.txt"}"#;
 #[cfg(windows)]
 const OVERWRITE_TRACKED: &str = r#"{"command":"echo changed> tracked.txt"}"#;
 
+struct NoPersist;
+impl Persist for NoPersist {
+    fn append(&mut self, _: &Patch) -> Result<()> { Ok(()) }
+}
+
+struct AllowAll;
+impl Authorize for AllowAll {
+    fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { Ok(()) }
+}
+
 fn service() -> SandboxService {
-    let journal: OpenJournal = Arc::new(|_: &str| -> loa_util::error::Result<Arc<dyn PatchSink>> { Ok(Arc::new(MemorySink::new())) });
-    SandboxService::new(SandboxConfig::default(), journal).with_stub(Some(stub()))
+    let journal: OpenJournal = Arc::new(|id: &str| -> loa_util::error::Result<Arc<SessionWriter>> {
+        let key = NodeKey([1; 32]);
+        Ok(Arc::new(SessionWriter::new(WriterConfig { session: SessionId::new(id), owner: key, local: key, dom: Dom::new(), persist: Box::new(NoPersist), authorize: Arc::new(AllowAll) })))
+    });
+    SandboxService::new(loa_settings::app::SandboxSettings::default(), journal).with_stub(Some(stub()))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -89,11 +91,8 @@ fn repository() -> tempfile::TempDir {
     dir
 }
 
-/// What a scripted session does with its sandbox tools: `(tool, arguments)`.
 type Calls = &'static [(&'static str, &'static str)];
 
-/// A harness whose "model" makes fixed tool calls when prompted, or, when `asks`, first raises an approval and
-/// makes them once it is answered. Answers and tool outputs go to `log` in order.
 #[derive(Default)]
 struct Scripted {
     calls: Calls,
@@ -204,14 +203,11 @@ async fn copied_workspaces_go_in_and_come_back_without_git_data() {
     let mut names: Vec<_> = std::fs::read_dir(workspace.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, [".git", "kept.txt", "new"]);
-    // cmd's `echo` ends lines with CRLF.
     assert_eq!(std::fs::read_to_string(workspace.path().join("new/file")).unwrap().replace("\r\n", "\n"), "new\n");
     client.shutdown().await.unwrap();
     sandbox.stop().await.unwrap();
 }
 
-/// omp in always-ask mode asks before its tool calls and only goes on once the decision is answered; the worker
-/// answers for itself. Host secrets never reach the sandbox, and the workspace only changes through the patch.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
     let repo = repository();
@@ -266,7 +262,6 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
 
     apply_patch(repo.path(), patch.as_bytes()).unwrap();
     assert_eq!(std::fs::read_to_string(repo.path().join("notes/hello.txt")).unwrap().replace("\r\n", "\n"), "from the sandbox\n");
-    // cmd's `echo` ends lines with CRLF.
     assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap().replace("\r\n", "\n"), "changed\n");
 }
 

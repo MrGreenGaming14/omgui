@@ -1,10 +1,7 @@
-//! `<surface>` elements: a surface opened during a session, under the turn, call or session that opened it.
-
 use crate::hub::Origin;
 use loa_core::{Draft, ElementKind, NodeId, SurfaceStatus, Value, attr};
 use loa_contracts::surface::SurfaceInfo;
 
-/// Inserts `<surface uri mode name width height server status="open">` under `parent`.
 pub fn opened(parent: NodeId, info: &SurfaceInfo, origin: &Origin) -> Draft {
     let mut attrs = vec![
         (attr::URI, Value::from(info.uri.as_str())),
@@ -20,7 +17,6 @@ pub fn opened(parent: NodeId, info: &SurfaceInfo, origin: &Origin) -> Draft {
     Draft::insert(parent, ElementKind::Surface, attrs, "")
 }
 
-/// Marks the `<surface>` element `node` closed.
 pub fn closed(node: NodeId) -> Draft {
     Draft::set(node, attr::STATUS, SurfaceStatus::Closed.as_str())
 }

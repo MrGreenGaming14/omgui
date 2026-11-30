@@ -1,29 +1,26 @@
-//! The journal-backed home of every session on this node: live writers on the bus persisted through their journals.
-
 use super::no_session;
-use loa_bus::{Authorize, Bus, Journal, NodeKey, SessionWriter, Store, WriterConfig};
+use loa_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
 use loa_contracts::harness::Adapter;
-use loa_core::{Dom, Draft, ElementKind, NodeId, Op, PatchSink, attr};
+use loa_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
+use loa_util::time::now_ms;
 use loa_util::LockExt;
-use loa_util::error::{Context, Errc, Error, Result};
+use loa_util::error::{Context, Errc, Error, Result, fail};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// One live session: the writer every change goes through and the journal it persists to.
 #[derive(Clone)]
 pub struct Live {
     pub writer: Arc<SessionWriter>,
     pub journal: Arc<Journal>,
 }
 
-/// The sessions under one journal [`Store`], opened as writers on one [`Bus`].
 pub struct Library {
     store: Store,
-    bus: Arc<Bus>,
     local: NodeKey,
     authorize: Arc<dyn Authorize>,
-    journals: Mutex<HashMap<String, Arc<Journal>>>,
+    live: Mutex<HashMap<String, Live>>,
+    cache: Mutex<HashMap<String, (u64, Arc<Dom>)>>,
 }
 
 fn no_turn() -> Error {
@@ -31,26 +28,19 @@ fn no_turn() -> Error {
 }
 
 impl Library {
-    /// `local` owns every session this library creates or opens; peer requests pass `authorize`.
-    pub fn new(store: Store, bus: Arc<Bus>, local: NodeKey, authorize: Arc<dyn Authorize>) -> Self {
-        Self { store, bus, local, authorize, journals: Mutex::default() }
+    pub fn new(store: Store, local: NodeKey, authorize: Arc<dyn Authorize>) -> Self {
+        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default() }
     }
 
     pub fn store(&self) -> &Store {
         &self.store
     }
 
-    pub fn bus(&self) -> &Arc<Bus> {
-        &self.bus
-    }
-
-    /// Creates an empty session and opens its writer.
     pub fn create(&self, id: &str) -> Result<Live> {
         let journal = self.store.create(id)?;
         self.attach(id, journal, Dom::new())
     }
 
-    /// The live session `id`, opening it from its journal when it isn't live.
     pub fn open(&self, id: &str) -> Result<Live> {
         if let Some(live) = self.live(id) {
             return Ok(live);
@@ -60,7 +50,6 @@ impl Library {
         self.attach(id, journal, dom)
     }
 
-    /// Forks `source_id`'s journal at `seq` into the live session `new_id`.
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
         let fork = self.journal(source_id)?.fork(seq, new_id)?;
         let dom = fork.load()?;
@@ -69,50 +58,90 @@ impl Library {
 
     fn attach(&self, id: &str, journal: Journal, dom: Dom) -> Result<Live> {
         let journal = Arc::new(journal);
-        let writer = self.bus.open(WriterConfig {
+        let mut live = self.live.locked();
+        if live.contains_key(id) {
+            return fail(Errc::AlreadyExists, format!("session {id} is already open"));
+        }
+        let writer = Arc::new(SessionWriter::new(WriterConfig {
             session: id.into(),
             owner: self.local,
             local: self.local,
             dom,
             persist: Box::new(Arc::clone(&journal)),
             authorize: Arc::clone(&self.authorize),
-        })?;
-        self.journals.locked().insert(id.to_owned(), Arc::clone(&journal));
-        Ok(Live { writer, journal })
+        }));
+        let session = Live { writer, journal };
+        live.insert(id.to_owned(), session.clone());
+        Ok(session)
     }
 
-    /// The session if it is live.
     pub fn live(&self, id: &str) -> Option<Live> {
-        let journal = self.journals.locked().get(id).cloned()?;
-        let writer = self.bus.get(id)?;
-        Some(Live { writer, journal })
+        self.live.locked().get(id).cloned()
     }
 
-    /// Closes a live session (writer refuses commits, journal synced and released); returns whether it was live.
     pub fn close(&self, id: &str) -> Result<bool> {
-        let journal = self.journals.locked().remove(id);
-        let writer = self.bus.close(id);
-        if let Some(journal) = &journal {
-            journal.close()?;
-        }
-        Ok(journal.is_some() || writer.is_some())
+        let Some(live) = self.live.locked().remove(id) else { return Ok(false) };
+        live.writer.close();
+        live.journal.close()?;
+        Ok(true)
     }
 
-    /// Closes and deletes a session. Its forks keep working.
     pub fn delete(&self, id: &str) -> Result<()> {
         self.close(id)?;
+        self.cache.locked().remove(id);
         self.store.delete(id)
     }
 
-    /// The current DOM of a session, live or not.
-    pub fn load(&self, id: &str) -> Result<Dom> {
-        match self.live(id) {
-            Some(live) => Ok(live.writer.with_dom(Dom::clone)),
-            None => self.store.open(id)?.load(),
-        }
+    fn live_dom(&self, id: &str) -> Option<Arc<Dom>> {
+        self.live(id).map(|live| Arc::new(live.writer.with_dom(Dom::clone)))
     }
 
-    /// The live journal of `id`, or its stored one opened for reading.
+    pub fn load(&self, id: &str) -> Result<Arc<Dom>> {
+        if let Some(dom) = self.live_dom(id) {
+            return Ok(dom);
+        }
+        let seq = match self.store.inspect(id) {
+            Ok(info) => info.last_seq,
+            Err(e) => return self.live_dom(id).ok_or(e),
+        };
+        if let Some((_, dom)) = self.cache.locked().get(id).filter(|(at, _)| *at == seq) {
+            return Ok(dom.clone());
+        }
+        let dom = match self.store.read(id) {
+            Ok(dom) => Arc::new(dom),
+            Err(e) => return self.live_dom(id).ok_or(e),
+        };
+        self.cache.locked().insert(id.to_owned(), (dom.seq(), dom.clone()));
+        Ok(dom)
+    }
+
+    pub fn commit(&self, id: &str, draft: Draft) -> Result<Patch> {
+        if let Some(Live { writer, .. }) = self.live(id) {
+            return writer.commit_at(draft, now_ms());
+        }
+        let journal = self.store.open(id)?;
+        let mut dom = journal.load()?;
+        let patch = dom.commit(draft, now_ms())?;
+        journal.append_applied(&patch, &dom)?;
+        journal.sync()?;
+        let seq = journal.last_seq();
+        drop(journal);
+        self.cache.locked().insert(id.to_owned(), (seq, Arc::new(dom)));
+        Ok(patch)
+    }
+
+    pub fn ids(&self) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = self.live.locked().keys().cloned().collect();
+        for listing in self.store.list()? {
+            match listing {
+                Listing::Session(info) if !ids.contains(&info.id) => ids.push(info.id),
+                Listing::Session(_) => {}
+                Listing::Unreadable { id, error } => tracing::warn!(session = %id, %error, "skipping an unreadable session journal"),
+            }
+        }
+        Ok(ids)
+    }
+
     fn journal(&self, id: &str) -> Result<Arc<Journal>> {
         match self.live(id) {
             Some(live) => Ok(live.journal),
@@ -120,7 +149,6 @@ impl Library {
         }
     }
 
-    /// The session's DOM right after patch `seq`.
     fn load_at(&self, id: &str, seq: u64) -> Result<Dom> {
         self.journal(id)?.load_at(seq)
     }
@@ -132,7 +160,6 @@ impl Library {
         Ok(())
     }
 
-    /// Sequence of the patch that inserted each live `<turn>` directly under the session root, in journal order.
     pub fn turn_seqs(&self, id: &str) -> Result<Vec<(NodeId, u64)>> {
         let dom = self.load(id)?;
         let Some(root) = dom.root().map(|r| r.id) else { return Ok(Vec::new()) };
@@ -148,7 +175,6 @@ impl Library {
         Ok(out)
     }
 
-    /// The DOM right before the turn holding `node` (the turn or anything in it) was inserted.
     pub fn before_turn(&self, id: &str, node: NodeId) -> Result<Dom> {
         let dom = self.load(id)?;
         let turn = std::iter::once(node)
@@ -164,27 +190,23 @@ impl Library {
         self.load_at(id, seq.ok_or_else(no_turn)? - 1)
     }
 
-    /// The DOM to fork `id` from so that `turn` is the last turn kept.
     pub fn through_turn(&self, id: &str, turn: NodeId) -> Result<Dom> {
         let turns = self.turn_seqs(id)?;
         let at = turns.iter().position(|(node, _)| *node == turn).ok_or_else(no_turn)?;
         match turns.get(at + 1) {
             Some((_, next)) => self.load_at(id, next - 1),
-            None => self.load(id),
+            None => self.load(id).map(Arc::unwrap_or_clone),
         }
     }
 
-    /// Reads a native harness session into a new session `id` owned by `node`, keeping its native id.
     pub fn import(&self, adapter: &dyn Adapter, native: &Path, id: &str, node: &str) -> Result<Live> {
         self.import_with(id, node, None, |live| adapter.import(native, live.writer.as_ref()))
     }
 
-    /// Builds an import out of sight and exposes the complete journal in one rename.
-    /// `load` gets the staging and final directories; persisted asset paths must use the latter.
     pub fn import_staged(&self, id: &str, node: &str, project: &str, load: impl FnOnce(&Path, &Path, &dyn PatchSink) -> Result<()>) -> Result<()> {
         const STAGE: &str = "Can't stage the imported session";
         let staging = tempfile::Builder::new().prefix(".import-").tempdir_in(self.store.root()).context(STAGE)?;
-        let scratch = Self::new(self.store.with_root(staging.path())?, Arc::new(Bus::new()), self.local, self.authorize.clone());
+        let scratch = Self::new(self.store.with_root(staging.path())?, self.local, self.authorize.clone());
         let target = self.store.root().join(id);
         let staged = staging.path().join(id);
         scratch.import_with(id, node, Some(project), |live| load(&staged, &target, live.writer.as_ref()))?;
@@ -212,20 +234,17 @@ impl Library {
             live.journal.sync()
         });
         if let Err(error) = imported {
-            // Leave no half imported session behind.
             let _ = self.delete(id);
             return Err(error);
         }
         Ok(live)
     }
 
-    /// Writes session `id` as a native session of `adapter`'s harness.
     pub fn export(&self, adapter: &dyn Adapter, id: &str, out: &Path) -> Result<()> {
-        adapter.export(&self.load(id)?, out)
+        adapter.export(&*self.load(id)?, out)
     }
 
-    /// Writes session `id` as debugging XML.
     pub fn export_xml(&self, id: &str, out: &Path) -> Result<()> {
-        std::fs::write(out, loa_core::xml::to_string(&self.load(id)?)).with_context(|| out.display().to_string())
+        std::fs::write(out, loa_core::xml::to_string(&*self.load(id)?)).with_context(|| out.display().to_string())
     }
 }

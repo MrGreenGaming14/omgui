@@ -1,10 +1,11 @@
 use crate::context::{Candidate, rank_and_pack};
 use crate::digest::{Digest, build_prompt, digest_of, digest_state, parse_answer};
 use crate::*;
-use loa_bus::{Authorize, Bus, JournalOptions, NodeKey, SessionId, SessionWriter, Store, WriterConfig};
+use loa_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, Store};
+use loa_session::library::Library;
 use loa_contracts::tools::{CallCtx, call};
 use loa_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
-use loa_settings::projects::{DigestContent, DigestState, ProjectSettings};
+use crate::model::{DigestContent, DigestState, ProjectSettings};
 use loa_util::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::pin::Pin;
@@ -16,12 +17,9 @@ impl Authorize for AllowAll {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { Ok(()) }
 }
 
-/// A service over live sessions and file settings in a temp dir, with a summarizer that answers `digest <n>` citing
-/// T1, or fails on the model `broken`; it records the model asked for as the digest's.
 struct Env {
     _dir: tempfile::TempDir,
-    bus: Arc<Bus>,
-    store: Store,
+    library: Arc<Library>,
     service: ProjectService,
     outcomes: tokio::sync::mpsc::UnboundedReceiver<RebuildOutcome>,
 }
@@ -29,7 +27,7 @@ struct Env {
 fn env() -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap();
-    let bus = Arc::new(Bus::new());
+    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(AllowAll)));
     let calls = Arc::new(AtomicUsize::new(0));
     let summarizers: Summarizers = Arc::new(move |model: Option<&str>| {
         let (calls, fail) = (calls.clone(), model == Some("broken"));
@@ -40,17 +38,13 @@ fn env() -> Env {
         });
         (summarize, model.map(str::to_owned))
     });
-    let sessions = LiveSessions::new(bus.clone(), store.clone());
+    let sessions = LiveSessions::new(library.clone());
     let (service, outcomes) = ProjectService::start(sessions, FileSettingsStore::new(dir.path().join("projects")), summarizers);
-    Env { _dir: dir, bus, store, service, outcomes }
+    Env { _dir: dir, library, service, outcomes }
 }
 
-/// A live session created at `at` in `cwd`, in `project` when given.
 fn open(env: &Env, id: &str, project: Option<&str>, cwd: &str, at: i64) -> Arc<SessionWriter> {
-    let key = NodeKey([1; 32]);
-    let persist = Box::new(Arc::new(env.store.create(id).unwrap()));
-    let config = WriterConfig { session: SessionId::new(id), owner: key, local: key, dom: Dom::new(), persist, authorize: Arc::new(AllowAll) };
-    let writer = env.bus.open(config).unwrap();
+    let writer = env.library.create(id).unwrap().writer;
     let mut attrs = vec![(attr::ID, Value::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "node".into()), (attr::CREATED, at.into()), (attr::CWD, cwd.into())];
     attrs.extend(project.map(|project| (attr::PROJECT, Value::from(project))));
     writer.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), at).unwrap();
@@ -62,7 +56,6 @@ fn add(w: &SessionWriter, parent: Option<NodeId>, kind: K, attrs: Vec<(&str, Val
     w.commit_at(Draft::insert(parent, kind, attrs, text), 0).unwrap().node
 }
 
-/// A finished turn with a user prompt and an assistant reply.
 fn turn(w: &SessionWriter, user: &str, assistant: &str, ended: i64) -> NodeId {
     let turn = add(w, None, K::Turn, vec![(attr::STATUS, "done".into()), (attr::ENDED, ended.into())], "");
     add(w, Some(turn), K::Message, vec![(attr::ROLE, "user".into())], user);
@@ -128,7 +121,6 @@ async fn tools_search_and_read_the_callers_project() {
         assert!(tool(&env, "z", name, args.clone()).await.is_err(), "{name}: {args}");
     }
 
-    // Search pages cover every hit exactly once.
     let (mut seen, mut cursor) = (Vec::new(), Some(Json::Null));
     while let Some(at) = cursor.take() {
         let page: Json = serde_json::from_str(&tool(&env, "z", PROJECT_SEARCH, json!({"element": "message", "limit": 3, "cursor": at})).await.unwrap()).unwrap();
@@ -139,7 +131,6 @@ async fn tools_search_and_read_the_callers_project() {
     seen.dedup();
     assert_eq!(seen.len(), 4);
 
-    // Read pages cover the rendering exactly, whatever the page size.
     let t = turn(&a, "héllo wörld ✓ ".repeat(40).as_str(), "ok", 120);
     let whole = crate::tools::render_subtree(&a.with_dom(Dom::clone), t);
     for max_bytes in [1, 7, 64, 0, 100_000] {
@@ -265,9 +256,8 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert!(!moved.join(LINKS_DIR).exists());
     let rows = rows();
     assert!(rows.len() == 2 && rows[0] == "docs 1 /u/docs" && rows[1].starts_with("my/proj 0 "), "{rows:?}");
-    assert!(LiveSessions::new(env.bus.clone(), env.store.clone()).load("a").unwrap().is_some(), "sessions are kept");
+    assert!(LiveSessions::new(env.library.clone()).load("a").unwrap().is_some(), "sessions are kept");
 
-    // Ideas notes: saved over the file as loaded, shared in context only when asked, reported when unreadable.
     let seen = svc.overview("docs").unwrap().ideas.unwrap().file;
     let shared = ProjectSettings { instructions: "Use rustls.".into(), ideas_in_context: true, ..ProjectSettings::default() };
     let saved = svc.save_settings("docs", &ProjectSettings::default(), Some((seen.clone(), "- try iroh relays\r\n"))).unwrap().unwrap();

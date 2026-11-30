@@ -1,11 +1,8 @@
-//! Releases, gate reports and peer standings the Updates screen shows.
-
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-/// What a product is to the app: decides gate checks and signature rules.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "harness", rename_all = "lowercase")]
 pub enum ProductKind {
@@ -14,7 +11,6 @@ pub enum ProductKind {
     Harness(String),
 }
 
-/// Expected digest of a downloaded artifact, as hex.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "algorithm", content = "hex", rename_all = "lowercase")]
 pub enum Checksum {
@@ -22,7 +18,6 @@ pub enum Checksum {
     Sha512(String),
 }
 
-/// How an artifact is unpacked; `NpmTarball` is a `.tgz` rooted at `package/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchiveFormat {
@@ -32,7 +27,6 @@ pub enum ArchiveFormat {
     Raw,
 }
 
-/// A downloadable file of a release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Artifact {
     pub name: String,
@@ -43,7 +37,6 @@ pub struct Artifact {
     pub signature_url: Option<String>,
 }
 
-/// A release of one product, as a feed reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub product: String,
@@ -61,7 +54,6 @@ pub struct RateLimit {
     pub reset_unix: u64,
 }
 
-/// An update held by a harmful gate report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldUpdate {
     pub version: Version,
@@ -69,14 +61,12 @@ pub struct HeldUpdate {
     pub held_at_unix: u64,
 }
 
-/// Contents of a product's `active.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Active {
     pub current: Version,
     pub previous: Option<Version>,
 }
 
-/// Where a product's version in use was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstalledStatus {
     Unknown,
@@ -94,7 +84,6 @@ pub enum SignatureStatus {
     Rejected(String),
 }
 
-/// One product on the Updates screen; `source` names the feed, `changelog` the notes since `current`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProductStatus {
     pub id: String,
@@ -125,7 +114,6 @@ pub struct Overview {
     pub github_rate_limit: Option<RateLimit>,
 }
 
-/// Which gate check a result belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateCheck {
@@ -157,7 +145,6 @@ pub enum Verdict {
     Harmful,
 }
 
-/// Outcome of one check with readable lines explaining it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
     pub check: GateCheck,
@@ -174,18 +161,15 @@ impl CheckResult {
         Self { check, verdict: Verdict::Harmful, details }
     }
 
-    /// Harmful when `details` is not empty.
     pub fn flag(check: GateCheck, details: Vec<String>) -> Self {
         if details.is_empty() { Self::pass(check, details) } else { Self::harmful(check, details) }
     }
 
-    /// The check could not run; counts as harmful.
     pub fn failed_to_run(check: GateCheck, error: impl fmt::Display) -> Self {
         Self::harmful(check, vec![format!("check could not run: {error}")])
     }
 }
 
-/// All gate results for one staged update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateReport {
     pub product: String,
@@ -216,7 +200,6 @@ impl fmt::Display for GateReport {
     }
 }
 
-/// The user's answer to a held update: `PinCurrent` stays until unpinned, `Wait` skips to the next newer version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldChoice {
     UpdateAnyway,
@@ -224,7 +207,6 @@ pub enum HoldChoice {
     Wait,
 }
 
-/// What this node knows about a peer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerInfo {
     pub node: String,
@@ -233,7 +215,6 @@ pub struct PeerInfo {
     pub alpns: Vec<String>,
 }
 
-/// A peer's app version relative to this node's; `Behind` counts only the most significant differing part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Standing {
@@ -243,7 +224,6 @@ pub enum Standing {
     Unknown,
 }
 
-/// One protocol family: the highest version both sides announce with the same label, and each side's highest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolStatus {
     pub family: String,
@@ -252,7 +232,6 @@ pub struct ProtocolStatus {
     pub peer: Option<u32>,
 }
 
-/// One row of the Peers list; `can_talk` when every family this node speaks, control and session at least, matches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerStanding {
     pub node: String,

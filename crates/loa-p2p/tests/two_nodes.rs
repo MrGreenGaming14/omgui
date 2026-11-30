@@ -1,9 +1,7 @@
-//! Two nodes in one process over loopback (real iroh QUIC and TCP): peers,
-//! presence, grants, shared sessions, added protocols and folders.
-
 use futures::FutureExt;
-use loa_bus::{Bus, JournalOptions, SessionId, SessionWriter, Store};
-use loa_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr, now_ms};
+use loa_bus::{JournalOptions, SessionId, SessionWriter, Store};
+use loa_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr};
+use loa_util::time::now_ms;
 use loa_p2p::{AddedProtocol, DriveOutcome, GrantDirection, Node, NodeConfig, NodeEvent, Stream, TransportKind};
 use loa_session::library::Library;
 use loa_trust::{Action, GrantId, GrantStore, KeySource, NodeIdentity, Resource, Scope};
@@ -12,7 +10,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-/// The app's indirection: the library's writers ask the node, which exists only after the library.
 #[derive(Default)]
 struct Late(OnceLock<Arc<dyn loa_bus::Authorize>>);
 
@@ -25,7 +22,6 @@ impl loa_bus::Authorize for Late {
 struct Peer {
     node: Node,
     library: Arc<Library>,
-    /// The app's one grant store, outside the node's directory.
     grants: Arc<GrantStore>,
     _dir: tempfile::TempDir,
 }
@@ -42,7 +38,7 @@ async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig)) -> Peer 
     configure(&mut config);
     let identity = NodeIdentity::generate().unwrap();
     let (store, late) = (Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap(), Arc::new(Late::default()));
-    let library = Arc::new(Library::new(store, Arc::new(Bus::new()), loa_bus::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
+    let library = Arc::new(Library::new(store, loa_bus::NodeKey(identity.public_key().0), Arc::clone(&late) as _));
     let grants = Arc::new(GrantStore::open(&dir.path().join("grants.db")).unwrap());
     let node = Node::open(config, &identity, KeySource::Keychain, Arc::clone(&library), Arc::clone(&grants)).unwrap();
     assert!(late.0.set(node.authorizer()).is_ok());
@@ -50,7 +46,6 @@ async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig)) -> Peer 
     Peer { node, library, grants, _dir: dir }
 }
 
-/// Two started nodes that know each other by their QUIC addresses.
 async fn pair(owner: &str, guest: &str) -> (Peer, Peer) {
     let (owner, guest) = (peer(owner).await, peer(guest).await);
     meet(&owner.node, &guest.node).await;
@@ -73,7 +68,6 @@ async fn grant(owner: &Node, guest: &Node, resource: Resource, action: Action) -
     owner.issue_grant(&guest.key().to_string(), vec![Scope::new(resource, [action]).unwrap()], None, false).await.unwrap()
 }
 
-/// Writes a session root, a turn and a user prompt; returns the turn.
 fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str) -> DomNodeId {
     let ts = now_ms();
     let attrs = [
@@ -91,7 +85,6 @@ fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str
     turn.node
 }
 
-/// A live session in the owner's library, with one prompt and an answer.
 fn session(owner: &Peer, id: &str) -> (Arc<SessionWriter>, DomNodeId) {
     let writer = owner.library.create(id).unwrap().writer;
     let turn = seed(&writer, id, &owner.node, "Fix the parser", "Why does it fail?");
@@ -151,7 +144,6 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     writer.commit_at(Draft::append(answer, " the lexer drops tokens"), now_ms()).unwrap();
     eventually("the owner's patch on the view", || view.writer().with_dom(|dom| text_of(dom, "assistant").as_deref() == Some("Because the lexer drops tokens"))).await;
 
-    // Drive goes through the owner, the single writer; a stale base is refused.
     let visible = view.writer().with_dom(|dom| dom.iter().find(|n| n.str_attr(attr::ROLE) == Some("assistant")).unwrap().id);
     let before = view.source_seq();
     assert_eq!(view.drive(Draft::append(visible, ".")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
@@ -176,7 +168,6 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     assert_eq!((root.str_attr(attr::NODE), root.str_attr(attr::PARENT_SESSION)), (Some(guest.node.key().to_string().as_str()), Some("s-shared")));
     assert_eq!(text_of(&dom, "user").as_deref(), Some("Why does it fail?"));
 
-    // Revoking stops the view at the owner's next patch and tells the guest.
     for id in given(&owner.node) {
         owner.node.revoke_grant(&id).await.unwrap();
     }
@@ -186,7 +177,6 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     assert!(guest.node.grants().iter().filter(|g| g.direction == GrantDirection::Received).all(|g| g.ended));
     assert!(guest.node.open_remote(&owner_key, "s-shared").await.is_err());
 
-    // An address that can't prove the saved key leaves the peer offline; stopping drops transports.
     let stranger = loa_p2p::NodeId::try_from(NodeIdentity::generate().unwrap().public_key()).unwrap();
     guest.node.add_peer(&stranger.to_string(), Some(&addresses(&owner.node).0.to_string())).await.unwrap();
     assert!(guest.node.peers().iter().any(|p| p.key == stranger && !p.online));
@@ -219,7 +209,6 @@ async fn view_only_grants_refuse_drive_and_hide_other_prompts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocation() {
     let owner = peer("owner").await;
-    // A margin wider than the 10 min token life: every held token is due at once.
     let guest = peer_with("guest", |config| config.renew_margin_ms = 20 * 60_000).await;
     let guest_key = guest.node.key().to_string();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
@@ -231,10 +220,8 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     let id = grant(&owner.node, &guest.node, Resource::Session { id: "s".into() }, Action::View).await;
     assert!(guest.node.grants().is_empty());
     guest.node.start().await.unwrap();
-    // Only the owner's TCP address, before any QUIC contact: QUIC gets no answer, the fallback connects.
     guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).1.to_string())).await.unwrap();
     assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
-    // The guest restarted on new ports; the owner learns them like a user would.
     owner.node.remove_peer(&guest_key).unwrap();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
     assert_eq!(guest.node.grants().iter().map(|g| &g.id).collect::<Vec<_>>(), [&id], "the waiting grant was delivered once the holder answered");
@@ -252,7 +239,6 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn journaled_library_sessions_are_listed_viewed_and_driven_by_peers() {
     let (owner, guest) = pair("owner", "guest").await;
-    // A session written, then closed: it lives only in its journal.
     seed(&owner.library.create("s-journaled").unwrap().writer, "s-journaled", &owner.node, "Journaled", "hello");
     assert!(owner.library.close("s-journaled").unwrap());
     assert!(owner.node.resources().iter().any(|(_, label)| label == "Journaled"), "closed sessions are grant resources");
@@ -266,7 +252,6 @@ async fn journaled_library_sessions_are_listed_viewed_and_driven_by_peers() {
     let view = guest.node.open_remote(&owner_key, "s-journaled").await.unwrap();
     let message = view.writer().with_dom(first_message);
     assert!(matches!(view.drive(Draft::append(message, " there")).await.unwrap(), DriveOutcome::Applied { .. }));
-    // The owner journals the peer's change like its own.
     owner.library.close("s-journaled").unwrap();
     assert_eq!(text_of(&owner.library.store().open("s-journaled").unwrap().load().unwrap(), "user").as_deref(), Some("hello there"));
 }
@@ -286,7 +271,7 @@ async fn added_protocols_serve_only_peers_with_a_covering_grant() {
     owner.node.add_protocol(AddedProtocol { name: "loa-echo", version: 1, required: required.clone(), handler: Arc::new(echo) });
     owner.node.stop().await;
     owner.node.start().await.unwrap();
-    assert!(owner.node.resources().iter().any(|(resource, label)| *resource == Resource::Sandbox && label == loa_p2p::SANDBOX_LABEL));
+    assert!(owner.node.resources().iter().any(|(resource, label)| *resource == Resource::Sandbox && *label == loa_p2p::resource_label(&Resource::Sandbox)));
     meet(&owner.node, &guest.node).await;
 
     let refused = guest.node.open_stream(owner.node.key(), "loa-echo", 1).await;
@@ -315,7 +300,6 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let share = base.join("share");
     std::fs::create_dir_all(share.join("docs")).unwrap();
     std::fs::write(base.join("secret.txt"), "outside").unwrap();
-    // More than one 512 KiB frame.
     let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(share.join("docs/big.bin"), &big).unwrap();
     std::fs::write(share.join("notes.txt"), "hello").unwrap();
@@ -323,7 +307,6 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let (owner_key, g) = (owner.node.key().to_string(), &guest.node);
     assert!(matches!(g.list_folder(&owner_key, &folder, "").await, Err(e) if e.code == Errc::Rejected));
 
-    // A read grant: list, read (several frames), no writes, nothing outside.
     let id = grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Read).await;
     eventually("the folder grant at the guest", || !g.shared_folders().is_empty()).await;
     assert_eq!(g.shared_folders(), [loa_p2p::SharedFolder { peer: owner.node.key(), path: folder.clone(), can_write: false }]);
@@ -338,7 +321,6 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     let write = g.write_folder_file(&owner_key, &folder, "notes.txt", b"changed").await;
     assert!(matches!(&write, Err(e) if e.code == Errc::Rejected && e.msg.contains("no grant")), "{write:?}");
 
-    // A write grant writes, in several frames too.
     grant(&owner.node, g, Resource::Folder { path: folder.clone() }, Action::Write).await;
     eventually("the write grant at the guest", || g.shared_folders().first().is_some_and(|f| f.can_write)).await;
     g.write_folder_file(&owner_key, &folder, "docs/copy.bin", &big).await.unwrap();
@@ -358,7 +340,6 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
     assert!(!base.join("escaped.txt").exists());
     assert!(owner.node.resources().iter().any(|(resource, label)| *resource == Resource::Folder { path: folder.clone() } && *label == format!("Folder {folder}")));
 
-    // Revoking the read grant leaves the write grant working; revoking it too ends access.
     owner.node.revoke_grant(&id).await.unwrap();
     assert!(g.list_folder(&owner_key, &folder, "").await.is_ok());
     for id in given(&owner.node) {

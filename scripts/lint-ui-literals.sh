@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Theme lint: UI code takes colours, sizes and spacing from the kit theme tokens.
-# Scans every loa-ui-* crate and loa-app (except the kit theme dirs), or the
-# crate dirs given as arguments. Reports only; exits non-zero with LINT_ENFORCE=1.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"

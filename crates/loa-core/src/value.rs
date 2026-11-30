@@ -1,10 +1,7 @@
-//! Attribute values carried by DOM nodes and `set` patches.
-
 use crate::dom::NodeId;
 use crate::patch::Attrs;
 use serde::{Deserialize, Serialize};
 
-/// The wire-level type of a [`Value`]. The schema declares one per attribute.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum ValueType {
     Bool,
@@ -15,7 +12,6 @@ pub enum ValueType {
     List,
 }
 
-/// One attribute value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     Bool(bool),
@@ -26,7 +22,6 @@ pub enum Value {
     List(Vec<Value>),
 }
 
-/// Per variant: the `as_*` accessor and the `From` impl of its payload.
 macro_rules! variants {
     ($($variant:ident($ty:ty) => $as:ident -> $out:ty, |$v:ident| $get:expr;)*) => {
         impl Value {
@@ -53,7 +48,6 @@ variants! {
 }
 
 impl Value {
-    /// The strings of a list value, skipping non-string items.
     pub fn str_items(&self) -> impl Iterator<Item = &str> {
         self.as_list().unwrap_or_default().iter().filter_map(Value::as_str)
     }
@@ -71,14 +65,18 @@ impl From<Vec<String>> for Value {
     }
 }
 
-/// A node id as an `Int` attribute (ids stay far below `i64::MAX`).
-impl From<NodeId> for Value {
-    fn from(id: NodeId) -> Self {
-        Value::Int(i64::try_from(id.0).unwrap_or(i64::MAX))
+impl From<u64> for Value {
+    fn from(n: u64) -> Self {
+        Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
     }
 }
 
-/// Anything that lists `(name, value)` pairs: arrays, vecs, [`Attrs`].
+impl From<NodeId> for Value {
+    fn from(id: NodeId) -> Self {
+        Value::from(id.0)
+    }
+}
+
 pub trait IntoAttrs {
     fn into_attrs(self) -> Attrs;
 }
@@ -87,18 +85,4 @@ impl<K: Into<String>, V: Into<Value>, I: IntoIterator<Item = (K, V)>> IntoAttrs 
     fn into_attrs(self) -> Attrs {
         self.into_iter().map(|(k, v)| (k.into(), v.into())).collect()
     }
-}
-
-/// Builds [`Attrs`]: `attrs! { ROLE: Role::User, "x-key": 1i64 }`. Bare names
-/// are [`attr`](crate::attr) constants.
-#[macro_export]
-macro_rules! attrs {
-    (@name $k:ident) => { $crate::attr::$k };
-    (@name $k:literal) => { $k };
-    ($($k:tt : $v:expr),* $(,)?) => {{
-        #[allow(unused_mut)]
-        let mut attrs = $crate::Attrs::new();
-        $(attrs.insert($crate::attrs!(@name $k).to_owned(), $crate::Value::from($v));)*
-        attrs
-    }};
 }

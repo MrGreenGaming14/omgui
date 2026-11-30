@@ -1,5 +1,3 @@
-//! `omp::rpc::RpcClient` against a scripted fake omp.
-
 use base64::Engine as _;
 use loa_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use loa_harness::kit::rpc::RpcError;
@@ -51,7 +49,6 @@ async fn startup_negotiates_the_protocol_or_reports_why_it_cannot() {
 
 #[tokio::test]
 async fn requests_match_by_id_fail_with_codes_and_reassemble_chunks() {
-    // c1 negotiates, c2..c4 are get_state, get_available_models and fork, so the chunked body can carry a fixed id.
     let body = r#"{"type":"response","id":"c5","command":"get_state","success":true,"data":{"sessionId":"big"}}"#;
     let (a, b) = body.as_bytes().split_at(30);
     let chunk = |i: u32, data: &[u8]| {
@@ -80,7 +77,6 @@ async fn requests_match_by_id_fail_with_codes_and_reassemble_chunks() {
     assert_eq!(client.request::<SessionState>(Command::GetState).await.unwrap().session_id, "big");
     let id = client.reserve_id();
     assert_ne!(client.reserve_id(), id, "ids are never reused");
-    // omp 19 answers an accepted prompt with no `data` at all.
     let prompt = Command::Prompt { message: "hi".into(), images: Vec::new(), streaming_behavior: Some("followUp") };
     let ack: PromptAck = client.request_as(id.clone(), prompt).await.unwrap();
     assert_eq!(ack.agent_invoked, None);

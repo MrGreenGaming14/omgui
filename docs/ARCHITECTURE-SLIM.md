@@ -131,7 +131,7 @@ loa-app (iced GUI) → every lib
 - **loa-util:** error module (done), locks, fs, exec, time, text, `str_enum!`. Delete `registry`, any helper with one caller (inline it).
 - **loa-core:** Dom/patch/schema/xml/rewind/base64. One schema declaration.
 - **loa-contracts:** value types only; traits only where §2.2 allows. `ToolSpec` per §3.
-- **loa-bus:** Bus + one `Journal` type (create/open/lock, append, durability, torn-tail recovery, truncate, snapshots, fork links). Format byte-compatible.
+- **loa-bus:** One `Journal` type (create/open/lock, append, durability, torn-tail recovery, truncate, snapshots, fork links). Format byte-compatible.
 - **loa-settings:** `Config` + `Store` (atomic save, edit, watch), omp YAML/models/workflows editing. Field tables, not hand-written per-field code.
 - **loa-session:** Library on the journal, plan gate, turn hooks.
 - **loa-harness:** catalog table + one engine + dialects (§3). Target ≈ half of today. Mappers share one DOM-writing path.

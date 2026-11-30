@@ -1,19 +1,15 @@
-//! Project context for new chats: instructions, shared ideas notes, pinned files and the other sessions' digests.
-
 use crate::digest::{Digest, digest_of};
 use crate::sessions::{LiveSessions, SessionInfo, is_excluded};
 use crate::settings::FileSettingsStore;
-use loa_core::{Dom, attr};
-use loa_settings::projects::ProjectSettings;
+use loa_core::Dom;
+use crate::model::ProjectSettings;
 use loa_util::error::Result;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// Relevance's share of a digest's score; recency, halving every week, gets the rest.
 const RELEVANCE: f64 = 0.7;
 const HALF_LIFE_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
 
-/// One session's digest offered for project context.
 pub(crate) struct Candidate {
     pub session: String,
     pub title: Option<String>,
@@ -22,14 +18,11 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
-    /// `None` without a digest or when excluded.
     pub fn new(info: &SessionInfo, dom: &Dom) -> Option<Self> {
-        let title = dom.root()?.str_attr(attr::TITLE).map(str::to_owned);
         let digest = digest_of(dom).filter(|_| !is_excluded(dom))?;
-        Some(Self { session: info.id.clone(), title, digest, last_active: info.last_active })
+        Some(Self { session: info.id.clone(), title: info.title.clone(), digest, last_active: info.last_active })
     }
 
-    /// The digest's searchable fields.
     fn fields(&self) -> impl Iterator<Item = &str> {
         let d = &self.digest.content;
         let files = d.files.iter().flat_map(|f| [f.path.as_str(), f.note.as_str()]);
@@ -37,7 +30,6 @@ impl Candidate {
         self.title.as_deref().into_iter().chain([d.summary.as_str()]).chain(lists).chain(files)
     }
 
-    /// The markdown section for this digest.
     fn section(&self) -> String {
         let d = &self.digest.content;
         let title = self.title.as_deref().unwrap_or("Untitled session");
@@ -63,7 +55,6 @@ impl Candidate {
     }
 }
 
-/// Lowercase alphanumeric runs of two or more chars, minus English stop words.
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     const STOP: &[&str] = &[
         "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "that",
@@ -73,7 +64,6 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     words.map(str::to_lowercase).filter(|w| !STOP.contains(&w.as_str()))
 }
 
-/// BM25 scores of `docs` (word counts) against `query`, each divided by the best.
 fn bm25(docs: &[HashMap<String, usize>], query: &[String]) -> Vec<f64> {
     const K1: f64 = 1.2;
     const B: f64 = 0.75;
@@ -91,8 +81,6 @@ fn bm25(docs: &[HashMap<String, usize>], query: &[String]) -> Vec<f64> {
     raw.into_iter().map(|r| if best > 0.0 { r / best } else { 0.0 }).collect()
 }
 
-/// Ranks `candidates` against `query` at `now` (Unix ms) and keeps, best first (ties: most recently active, then
-/// lower id), the `(session, section)`s that fit `budget` tokens, four bytes each.
 pub(crate) fn rank_and_pack(candidates: Vec<Candidate>, query: &str, now: i64, budget: usize) -> Vec<(String, String)> {
     let mut query: Vec<String> = words(query).collect();
     query.sort();
@@ -120,8 +108,6 @@ fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-/// Markdown context for a new chat in `project`; `session` is the chat itself, left out. `None` when empty. Shared
-/// ideas notes that can't be read are left out; the rest still goes in.
 pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project: &str, session: Option<&str>, query: &str, budget: usize) -> Result<Option<String>> {
     let settings = store.load(project)?;
     let ideas = settings.ideas_in_context.then(|| store.load_ideas(project)).and_then(|ideas| {
@@ -135,7 +121,7 @@ pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project
         }
     }
     let header = estimate_tokens(&render_header(project, &settings, ideas.as_deref(), true));
-    let digests = rank_and_pack(candidates, query, loa_core::now_ms(), budget.saturating_sub(header));
+    let digests = rank_and_pack(candidates, query, loa_util::time::now_ms(), budget.saturating_sub(header));
     if digests.is_empty() && settings.instructions.trim().is_empty() && settings.pinned.is_empty() && ideas.is_none() {
         return Ok(None);
     }

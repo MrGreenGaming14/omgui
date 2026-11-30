@@ -1,6 +1,3 @@
-//! Configs, Settings and Usage, each a window over the app, and detached OS windows: a panel tab or
-//! a read-only transcript in a window of its own.
-
 use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, rule, scrollable, space};
@@ -13,14 +10,11 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use crate::chat::transcript;
 use crate::{settings, tools, usage};
 
-/// A section of Configs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
 
-/// Configs' sections in nav order: label, group heading and blurb.
 static CONFIGS: [(ConfigsTab, &str, Option<&str>, &str); 5] = [
     (ConfigsTab::Models, "Model roles", Some("Models"), "Which model and effort each role runs on, and where a role falls back when its model fails."),
     (ConfigsTab::Agents, "Agents", Some("Delegation"), "Agent definitions omp can delegate to. Each is a Markdown file with front matter."),
@@ -39,19 +33,16 @@ impl ConfigsTab {
     }
 }
 
-/// A section of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab { General, Peers, Harnesses, Updates }
 
 const SETTINGS: [(SettingsTab, &str, Option<&str>); 4] =
     [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None)];
 
-/// A Markdown definition file omp reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocFile {
     pub name: String,
     pub path: PathBuf,
-    /// "This project" or "All projects".
     pub scope: &'static str,
     pub text: String,
 }
@@ -63,7 +54,6 @@ pub struct Docs {
     pub full: bool,
 }
 
-/// Lists the definition files of `tab`, project scope first.
 pub fn scan(tab: ConfigsTab, project: &Path, home: Option<&Path>) -> Vec<DocFile> {
     let global = home.map(|home| home.join(".omp/agent"));
     let list = |dir: &Path, skill: bool| -> Vec<(PathBuf, String)> {
@@ -95,15 +85,12 @@ pub fn scan(tab: ConfigsTab, project: &Path, home: Option<&Path>) -> Vec<DocFile
     found.into_iter().filter_map(|(path, name, scope)| Some(DocFile { text: std::fs::read_to_string(&path).ok()?, name, path, scope })).collect()
 }
 
-/// A window drawn over the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab) }
 
-/// What a detached window shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detached {
     Tab(String),
-    /// A read-only transcript of an open session; its view is the session's.
     Transcript(SessionId),
 }
 
@@ -112,6 +99,7 @@ pub struct Windows {
     pub overlay: Option<Overlay>,
     pub docs: Docs,
     pub main: Option<window::Id>,
+    pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
 }
 
@@ -132,7 +120,6 @@ pub enum Msg {
     Show(String),
     ReattachTab(String),
     Reattach(window::Id),
-    DetachedChat(SessionId, transcript::Message),
 }
 
 fn settings_for(size: Size) -> window::Settings {
@@ -141,14 +128,22 @@ fn settings_for(size: Size) -> window::Settings {
 
 fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
 
-/// Opens the main window, once, when the daemon boots.
 pub fn open_main(app: &mut App) -> Task<Message> {
     let (id, open) = window::open(settings_for(Size::new(width(LayoutRole::MainWidth), width(LayoutRole::MainHeight))));
-    app.shell.windows.main = Some(id);
+    (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
     open.discard()
 }
 
-/// Closes Configs, Settings or Usage.
+pub fn main_blurred(app: &App) -> bool {
+    let w = &app.shell.windows;
+    w.main.is_some_and(|main| w.focused != Some(main))
+}
+
+pub fn background(app: &App) -> bool {
+    let w = &app.shell.windows;
+    w.main.is_some() && w.focused.is_none()
+}
+
 pub fn close_overlay(app: &mut App) { app.shell.windows.overlay = None }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -204,32 +199,28 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let show = if let Detached::Tab(tab) = what { tab } else { "agents".to_owned() };
             Task::batch([closed, window::close(id), crate::shell::open_tab(app, &show)])
         }
-        Msg::DetachedChat(key, msg) => {
-            let Some(chat) = app.sessions.get_mut(key.as_str()).and_then(|s| s.view.as_mut()) else { return Task::none() };
-            let (task, intent) = chat.update(msg);
-            let task = task.map(move |m| own(Msg::DetachedChat(key.clone(), m)));
-            // Rewinds act on the active session, so only links pass on.
-            if let Some(transcript::Intent::OpenLink(link)) = intent { crate::chat::open_link(app, &link) }
-            task
-        }
     }
 }
 
-/// A window event: the main window closing quits, a detached one gives its view back; drops and focus go to the composer.
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
     match event {
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
         window::Event::Closed => forget(app, id).1,
-        window::Event::FileDropped(path) => crate::chat::composer::file_dropped(app, path),
-        window::Event::Focused | window::Event::Unfocused if app.shell.windows.main.is_none_or(|main| main == id) => {
-            app.chat.composer.blurred = matches!(event, window::Event::Unfocused);
+        window::Event::FileDropped(path) => crate::chat::file_dropped(app, path),
+        window::Event::Focused => {
+            app.shell.windows.focused = Some(id);
+            Task::none()
+        }
+        window::Event::Unfocused => {
+            if app.shell.windows.focused == Some(id) {
+                app.shell.windows.focused = None;
+            }
             Task::none()
         }
         _ => Task::none(),
     }
 }
 
-/// Shows `what` in its own window, or brings its window forward.
 pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
@@ -243,7 +234,6 @@ pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
     open.discard()
 }
 
-/// Drops window `id`; a transcript window's session closes with it unless the chat shows it.
 fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     let windows = &mut app.shell.windows;
     let Some(index) = windows.detached.iter().position(|(window, _)| *window == id) else { return (None, Task::none()) };
@@ -255,12 +245,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     (Some(what), closed)
 }
 
-/// Shows open session `id` read-only in its own window.
-pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> {
-    let theme = app.shell.theme.clone();
-    if let Some(session) = app.sessions.get_mut(id.as_str()) { session.view = Some(transcript::State::of(&session.dom, &theme, true)) }
-    detach(app, Detached::Transcript(id))
-}
+pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> { detach(app, Detached::Transcript(id)) }
 
 fn detached_title(app: &App, what: &Detached) -> String {
     match what {
@@ -280,18 +265,12 @@ pub fn title(app: &App, id: window::Id) -> String {
     }
 }
 
-/// Draws a window: the app in the main one, the detached view elsewhere.
 pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return crate::shell::view(app) };
     let body = match what {
         Detached::Tab(tab) => crate::shell::view_tab(app, tab),
-        Detached::Transcript(key) => match app.sessions.get(key.as_str()).and_then(|s| Some((&s.dom, s.view.as_ref()?))) {
-            Some((dom, chat)) => {
-                let key = key.clone();
-                chat.view(dom, move |m| own(Msg::DetachedChat(key.clone(), m)), |_| container(label("Decision", TextRole::Caption, Tone::Muted)).into())
-            }
-            None => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
-        },
+        Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
+        Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
     let header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)]
         .push(text_button("Reattach", ButtonKind::Ghost, Some(own(Msg::Reattach(id)))))

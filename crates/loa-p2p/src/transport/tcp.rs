@@ -1,8 +1,6 @@
-//! TCP: mutually authenticated TLS 1.3 with the node's Ed25519 key as a self-signed certificate, and yamux streams.
-
 use super::{Connection, Router, Stream, check_alpn};
-use crate::{NodeId, net};
-use loa_util::error::{Errc, Error, Result, fail};
+use crate::NodeId;
+use loa_util::error::{Errc, Error, OrCode, Result, fail};
 use ed25519_dalek::pkcs8::EncodePrivateKey;
 use futures::future::poll_fn;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
@@ -23,11 +21,9 @@ use yamux::{Config, Mode};
 
 type Tls<T> = std::result::Result<T, rustls::Error>;
 const QUEUE: usize = 64;
-/// First byte of every yamux stream: an application stream (1 was datagrams).
 const STREAM_FRAME: u8 = 0;
 const ED25519_SPKI_PREFIX: &[u8] = &[0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
 
-/// A TCP listener and dialer.
 pub(super) struct Tcp {
     pub addr: SocketAddr,
     pub listener: tokio::task::JoinHandle<()>,
@@ -41,16 +37,16 @@ impl Drop for Tcp {
 
 impl Tcp {
     pub async fn bind(seed: [u8; 32], bind: SocketAddr, router: Router) -> Result<Self> {
-        let der = ed25519_dalek::SigningKey::from_bytes(&seed).to_pkcs8_der().map_err(net)?;
+        let der = ed25519_dalek::SigningKey::from_bytes(&seed).to_pkcs8_der().or_code(Errc::Io)?;
         let key = PrivatePkcs8KeyDer::from(der.as_bytes().to_vec());
-        let pair = KeyPair::from_der_and_sign_algo(&PrivateKeyDer::Pkcs8(key.clone_key()), &PKCS_ED25519).map_err(net)?;
-        let cert = CertificateDer::from(CertificateParams::new(vec!["localhost".into()]).map_err(net)?.self_signed(&pair).map_err(net)?.der().to_vec());
+        let pair = KeyPair::from_der_and_sign_algo(&PrivateKeyDer::Pkcs8(key.clone_key()), &PKCS_ED25519).or_code(Errc::Io)?;
+        let cert = CertificateDer::from(CertificateParams::new(vec!["localhost".into()]).or_code(Errc::Io)?.self_signed(&pair).or_code(Errc::Io)?.der().to_vec());
         let mut server = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(net)?
+            .or_code(Errc::Io)?
             .with_client_cert_verifier(Arc::new(NodeVerifier(None)))
             .with_single_cert(vec![cert.clone()], PrivateKeyDer::Pkcs8(key.clone_key()))
-            .map_err(net)?;
+            .or_code(Errc::Io)?;
         server.alpn_protocols = router.alpns();
         let acceptor = TlsAcceptor::from(Arc::new(server));
         let listener = TcpListener::bind(bind).await?;
@@ -71,11 +67,11 @@ impl Tcp {
     pub async fn connect(&self, expected: Option<NodeId>, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> {
         let mut config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(net)?
+            .or_code(Errc::Io)?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NodeVerifier(expected)))
             .with_client_auth_cert(vec![self.cert.clone()], PrivateKeyDer::Pkcs8(self.key.clone_key()))
-            .map_err(net)?;
+            .or_code(Errc::Io)?;
         config.alpn_protocols = vec![alpn.to_vec()];
         let failed = |e: &dyn std::fmt::Display| Error::new(Errc::Io, format!("connecting to {addr}: {e}"));
         let socket = TcpStream::connect(addr).await.map_err(|e| failed(&e))?;
@@ -91,7 +87,6 @@ impl Tcp {
         Ok(start(tls, peer, alpn.to_vec(), Mode::Client))
     }
 
-    /// Dials `peer` at each hint in turn; the handshake must prove its key.
     pub async fn dial(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
         let mut last = Error::new(Errc::Io, format!("connecting to {peer}: no TCP address hints"));
         for addr in hints {
@@ -110,24 +105,21 @@ async fn accept(socket: TcpStream, acceptor: TlsAcceptor, router: Router) -> Res
     let alpn = tls.get_ref().1.alpn_protocol().ok_or_else(|| Error::new(Errc::Protocol, "no shared ALPN"))?.to_vec();
     let conn = start(tls, peer, alpn, Mode::Server);
     router.dispatch(conn.clone()).await;
-    // Keep the mux alive until the peer closes, so queued answers are flushed.
     conn.closed().await;
     Ok(())
 }
 
-/// The node key of a canonical Ed25519 leaf certificate; TLS proved possession.
 fn certificate_id(cert: &CertificateDer<'_>) -> Result<NodeId> {
-    let parsed = ParsedCertificate::try_from(cert).map_err(net)?;
+    let parsed = ParsedCertificate::try_from(cert).or_code(Errc::Io)?;
     let key: [u8; 32] = parsed.subject_public_key_info().as_ref().strip_prefix(ED25519_SPKI_PREFIX).and_then(|b| b.try_into().ok())
         .ok_or_else(|| Error::new(Errc::Auth, "not an Ed25519 node certificate"))?;
-    NodeId::from_bytes(&key).map_err(|e| Error::new(Errc::Auth, e.to_string()))
+    NodeId::from_bytes(&key).or_code(Errc::Auth)
 }
 
 fn peer_of(certs: Option<&[CertificateDer<'_>]>) -> Result<NodeId> {
     certificate_id(certs.and_then(|c| c.first()).ok_or_else(|| Error::new(Errc::Auth, "the peer sent no certificate"))?)
 }
 
-/// The one verifier of both sides: a single Ed25519 leaf, of `expected` when set.
 #[derive(Debug)]
 struct NodeVerifier(Option<NodeId>);
 
@@ -145,7 +137,6 @@ impl NodeVerifier {
     }
 }
 
-/// The signature methods both verifier traits share.
 macro_rules! signatures {
     () => {
         fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Tls<HandshakeSignatureValid> {
@@ -202,7 +193,6 @@ fn start<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(tls: T, peer: NodeI
     Connection::Tcp(Arc::new(TcpConnection { peer, alpn, open, inbound: Mutex::new(inbound), done }))
 }
 
-/// Runs the mux: opens requested streams, hands out inbound ones, until either side closes.
 async fn drive<T>(mut mux: yamux::Connection<T>, mut requests: mpsc::Receiver<oneshot::Sender<Result<Yamux>>>, streams: mpsc::Sender<Stream>, done: watch::Sender<Option<String>>)
 where T: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'static {
     let mut close = done.subscribe();
@@ -210,7 +200,7 @@ where T: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'stat
         tokio::select! {
             request = requests.recv() => {
                 let Some(reply) = request else { break "connection handles dropped".to_owned() };
-                let _ = reply.send(poll_fn(|cx| mux.poll_new_outbound(cx)).await.map(|s| s.compat()).map_err(net));
+                let _ = reply.send(poll_fn(|cx| mux.poll_new_outbound(cx)).await.map(|s| s.compat()).or_code(Errc::Io));
             }
             inbound = poll_fn(|cx| mux.poll_next_inbound(cx)) => match inbound {
                 Some(Ok(stream)) => {

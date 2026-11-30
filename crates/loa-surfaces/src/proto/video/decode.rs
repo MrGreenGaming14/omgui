@@ -1,18 +1,12 @@
-//! Rebuilding a surface picture from its frames: stills and in-process H.264 (one picture per access unit).
-//! HEVC is left to viewers that decode it.
-
 use super::video_error;
 use crate::pixels::{self, RgbaImage};
 use loa_util::error::Result;
 use loa_contracts::surface::{Encoding, Frame, Rect};
 
-/// Stateful H.264 decoder: references persist until [`reset`](Self::reset).
 #[derive(Default)]
 pub struct VideoDecoder(rusty_h264::Decoder);
 
 impl VideoDecoder {
-    /// Decodes one whole-picture access unit into `out` (tight RGBA of the frame's size); `Ok(false)` when the
-    /// unit carried no picture.
     pub fn decode(&mut self, frame: &Frame, out: &mut [u8]) -> Result<bool> {
         let (w, h) = (frame.width as usize, frame.height as usize);
         if frame.region != (Rect { x: 0, y: 0, width: frame.width, height: frame.height }) || out.len() != w * h * 4 {
@@ -43,35 +37,31 @@ impl VideoDecoder {
         Ok(true)
     }
 
-    /// Forgets reference pictures; the next unit must be a keyframe.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 }
 
-/// Applies frames of any encoding to an [`RgbaImage`].
 #[derive(Default)]
-pub struct FrameDecoder(VideoDecoder);
+pub struct FrameDecoder(pixels::Decoder);
 
 impl FrameDecoder {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Applies a frame to `canvas`, resizing it to the frame's picture.
     pub fn apply(&mut self, frame: &Frame, canvas: &mut RgbaImage) -> Result<()> {
         let empty = frame.region.width.min(frame.region.height) == 0;
-        if empty || frame.width.max(frame.height) > 8192 || !pixels::region_fits(frame.region, frame.width, frame.height) {
+        if empty || frame.width.max(frame.height) > pixels::MAX_EDGE || !pixels::region_fits(frame.region, frame.width, frame.height) {
             return Err(video_error("frame region is outside its picture"));
         }
         if (frame.width, frame.height) != (canvas.width, canvas.height) {
             *canvas = RgbaImage::new(frame.width, frame.height);
         }
-        match frame.encoding {
-            Encoding::H264 | Encoding::Hevc if self.0.decode(frame, &mut canvas.data)? => Ok(()),
-            Encoding::H264 | Encoding::Hevc => Err(video_error("access unit contains no picture")),
-            _ => pixels::apply_still(&mut canvas.data, canvas.width, canvas.height, frame)
-                .map_err(|e| video_error(e.to_string())),
+        match self.0.apply(frame, &mut canvas.data, canvas.width, canvas.height) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(video_error("access unit contains no picture")),
+            Err(e) => Err(video_error(e.to_string())),
         }
     }
 }

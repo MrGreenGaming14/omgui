@@ -1,42 +1,32 @@
-//! The app-hosted `remote` server: the SSH service every session reaches (over loopback HTTP or as host tools),
-//! its host key and approval questions as decision cards, and the audit log.
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use loa_bus::SessionId;
 use loa_contracts::harness::Answer;
 use loa_contracts::tools::ToolSpec;
-use loa_core::{DecisionKind, DecisionStatus, Draft, ElementKind, NodeId, Value, answer, attr, now_ms};
+use loa_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, NodeId, Value, answer, attr};
+use loa_util::time::now_ms;
 use loa_remote::{Action, Approval, Audit, AuditRecord, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteHttp, RemoteService, RemoteServiceConfig, host_name};
 
 use crate::app::App;
 use crate::sessions;
 
-/// Prefix of the `request_id` of the cards this module raises.
 const REQUEST_PREFIX: &str = "remote:";
-/// Options of a host key card.
 pub const TRUST: &str = "Trust";
 pub const REJECT: &str = "Reject";
-/// Audit rows a host's log view shows.
 const AUDIT_ROWS: usize = 200;
 
 pub struct Remote {
     pub service: Arc<RemoteService>,
     pub queue: Arc<PromptQueue>,
     pub tools: Vec<ToolSpec>,
-    /// The loopback HTTP server harnesses with MCP support connect to, or why it isn't serving.
     pub http: Option<Result<Arc<RemoteHttp>, String>>,
-    /// Cards raised in sessions by question id: session and decision.
     cards: HashMap<u64, (SessionId, NodeId)>,
     seen: BTreeSet<u64>,
 }
 
 impl Remote {
-    /// The service with its audit log at `<data>/remote-audit.db` (in memory, with a warning, when that can't open;
-    /// in memory without `data`).
     pub fn new(data: Option<&Path>, home: &Path) -> (Self, Option<String>) {
         let (audit, warning) = match data.map(|data| data.join("remote-audit.db")) {
             None => (Audit::memory(), None),
@@ -51,15 +41,12 @@ impl Remote {
         (Self { service, queue, tools, http: None, cards: HashMap::new(), seen: BTreeSet::new() }, warning)
     }
 
-    /// A session ended: its waiting approvals are denied, its HTTP token revoked and its "allow for session"
-    /// answers forgotten.
     pub fn forget(&self, session: &str) {
         self.queue.deny_session(session);
         self.service.end_session(session);
         if let Some(Ok(http)) = &self.http { http.forget(session); }
     }
 
-    /// Hands `answer` to question `id` as its kind takes it.
     fn take(&self, id: u64, answer: &Answer) -> bool {
         let value = answer.values.first().map(String::as_str).unwrap_or_default();
         match self.queue.pending().into_iter().find(|prompt| prompt.id == id).map(|prompt| prompt.prompt) {
@@ -78,8 +65,6 @@ impl Remote {
     }
 }
 
-/// Brings the cards in line with the waiting questions: raises a card for each new one, cancels the cards of
-/// questions that went away. Returns the waiting questions and whether one is new.
 pub fn sync(app: &mut App) -> (Vec<PromptView>, bool) {
     let pending = app.tools.remote.queue.pending();
     let ids: BTreeSet<u64> = pending.iter().map(|prompt| prompt.id).collect();
@@ -96,8 +81,6 @@ pub fn sync(app: &mut App) -> (Vec<PromptView>, bool) {
     (pending, new)
 }
 
-/// Answers question `id` with the card option `value` (`Trust`, `Reject` or an approval answer); its card records
-/// the answer. `false` when it is no longer waiting.
 pub fn answer(app: &mut App, id: u64, value: &str) -> bool {
     let answer = Answer { values: vec![value.to_owned()], reason: None, by: app.services.node.key.clone() };
     match app.tools.remote.cards.get(&id).cloned() {
@@ -106,7 +89,6 @@ pub fn answer(app: &mut App, id: u64, value: &str) -> bool {
     }
 }
 
-/// Answers the question behind card `decision` of `session`; the card records the answer, or is cancelled.
 pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Result<(), String> {
     let card = (session.clone(), decision);
     let remote = &mut app.tools.remote;
@@ -119,19 +101,15 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
     taken.then_some(()).ok_or_else(|| "This remote host question is no longer waiting".to_owned())
 }
 
-/// Cancels waiting remote cards of `session` this run didn't raise: leftovers of an earlier run.
 pub fn cancel_stale(app: &mut App, session: &SessionId) {
     let Some(open) = app.sessions.get(session.as_str()) else { return };
     let cards = &app.tools.remote.cards;
-    let waiting = Some(DecisionStatus::Waiting.as_str());
-    let stale: Vec<NodeId> = open.dom.iter().filter(|node| is_card(node) && node.str_attr(attr::STATUS) == waiting).map(|node| node.id)
+    let stale: Vec<NodeId> = open.dom.iter().filter(|node| is_card(node) && node.is_waiting_decision()).map(|node| node.id)
         .filter(|id| !cards.values().any(|card| &card.0 == session && card.1 == *id)).collect();
     for decision in stale { finish(app, &(session.clone(), decision), DecisionStatus::Cancelled, None); }
 }
 
 pub fn is_card(node: &loa_core::Node) -> bool { node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX)) }
-/// Writes a waiting card for `prompt` into its session (an approval's own; for a host key, the active session's,
-/// else any session's running turn), under its latest turn.
 fn raise(prompt: &PromptView, app: &App) -> Option<(SessionId, NodeId)> {
     let live = &app.sessions;
     let (id, session) = match &prompt.prompt {
@@ -164,16 +142,13 @@ pub fn decision_options(prompt: &Prompt) -> (DecisionKind, &'static [&'static st
 
 fn finish(app: &App, (session, decision): &(SessionId, NodeId), status: DecisionStatus, answer: Option<&Answer>) {
     let Some(session) = app.sessions.get(session.as_str()) else { return };
-    if !session.with_journal(|dom| dom.get(*decision).is_some_and(|node| node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()))) { return; }
-    let mut drafts = Vec::new();
-    if let Some(answer) = answer {
-        drafts.push(Draft::set(*decision, attr::ANSWER, Value::List(answer.values.iter().map(|value| value.as_str().into()).collect())));
-        drafts.push(Draft::set(*decision, attr::BY, answer.by.as_str()));
-        drafts.extend(answer.reason.as_deref().map(|reason| Draft::set(*decision, attr::REASON, reason)));
-    }
-    drafts.push(Draft::set(*decision, attr::ENDED, Value::Int(now_ms())));
-    drafts.push(Draft::set(*decision, attr::STATUS, status));
-    for draft in drafts { if session.commit(draft).is_err() { return } }
+    if !session.with_journal(|dom| dom.get(*decision).is_some_and(|node| node.is_waiting_decision())) { return; }
+    let Some(sink) = session.writer.as_deref() else { return };
+    let w = DomWriter::new(sink);
+    let _ = match answer {
+        Some(a) => w.answer(*decision, a.values.clone(), &a.by, a.reason.as_deref()),
+        None => w.close(*decision, status),
+    };
 }
 
 pub fn title(prompt: &Prompt) -> String {
@@ -207,8 +182,7 @@ pub fn body(prompt: &Prompt) -> String {
     }
 }
 
-/// `YYYY-MM-DD HH:MM:SS UTC`.
-pub fn utc(at: SystemTime) -> String {
-    let iso = loa_util::time::format_iso_ms(at.duration_since(UNIX_EPOCH).map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX)));
+pub fn utc(at_ms: i64) -> String {
+    let iso = loa_util::time::format_iso_ms(at_ms);
     format!("{} UTC", iso.get(..19).unwrap_or_default().replace('T', " "))
 }

@@ -1,6 +1,3 @@
-//! Sign in: every provider of every harness with its authentication state, the login flow over
-//! [`LoginUpdate`]s, and signing out by removing one picked stored sign in.
-
 use std::collections::HashMap;
 
 use iced::futures::SinkExt;
@@ -21,9 +18,7 @@ pub enum Msg {
     Cancel(ProviderKey),
     Input(ProviderKey, String),
     Submit(ProviderKey),
-    /// Returns a finished row to idle.
     Dismiss(ProviderKey),
-    /// Lists a signed in row's stored sign ins to pick one to remove.
     SignOut(ProviderKey),
     Remove(ProviderKey, Option<i64>),
     CancelSignOut(ProviderKey),
@@ -31,11 +26,9 @@ pub enum Msg {
     CopyUrl(String),
 }
 
-/// What a row shows about its login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Login {
     Starting { progress: Option<String> },
-    /// The URL is shown; `copy_url` is the launch URL when the harness sent one.
     Browser { url: String, copy_url: String, instructions: Option<String>, progress: Option<String>, prompt: Option<Prompt> },
     Succeeded { account: Option<String> },
     Failed { message: String },
@@ -54,7 +47,6 @@ enum SignOut {
     Reading,
     Confirm(Vec<Credential>),
     Removing,
-    /// The outcome, shown until dismissed.
     Done { message: String, tone: Tone },
 }
 
@@ -62,14 +54,12 @@ impl SignOut {
     fn open(&self) -> bool { !matches!(self, Self::Done { .. }) }
 }
 
-/// The provider rows and the login and sign out state of each; a missing key is idle.
 #[derive(Debug, Default)]
 pub struct State { providers: Vec<ProviderEntry>, logins: HashMap<ProviderKey, Login>, sign_outs: HashMap<ProviderKey, SignOut> }
 
 impl State {
     pub fn new(providers: Vec<ProviderEntry>) -> Self { Self { providers, ..Self::default() } }
 
-    /// Replaces the rows; logins and sign outs of rows still present go on, except listed stored sign ins.
     pub fn set_providers(&mut self, providers: Vec<ProviderEntry>) {
         let present = |key: &ProviderKey| providers.iter().any(|e| &e.key == key);
         self.logins.retain(|key, _| present(key));
@@ -80,7 +70,6 @@ impl State {
     fn running(&self, key: &ProviderKey) -> bool { self.logins.get(key).is_some_and(Login::running) }
     fn sign_out_open(&self, key: &ProviderKey) -> bool { self.sign_outs.get(key).is_some_and(SignOut::open) }
 
-    /// The stored sign ins a row's sign out read; ignored unless the row is reading them.
     pub fn credentials(&mut self, key: &ProviderKey, result: Result<Vec<Credential>>) {
         let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Reading) else { return };
         *sign_out = match result {
@@ -90,7 +79,6 @@ impl State {
         };
     }
 
-    /// The outcome of a row's removal: what still signs the provider in, or why it failed.
     pub fn signed_out(&mut self, key: &ProviderKey, result: &Result<Option<String>>) {
         let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Removing) else { return };
         *sign_out = match result {
@@ -100,7 +88,6 @@ impl State {
         };
     }
 
-    /// Applies a running login's progress; rows without a running login ignore it.
     pub fn login_update(&mut self, key: &ProviderKey, update: LoginUpdate) {
         let Some(state) = self.logins.get_mut(key).filter(|s| s.running()) else { return };
         let (progress, prompt) = match state {
@@ -114,7 +101,6 @@ impl State {
                 *state = Login::Browser { copy_url: launch_url.unwrap_or_else(|| url.clone()), url, instructions, progress, prompt };
             }
             LoginUpdate::Progress(message) => *progress = Some(message),
-            // The user cannot have a code before visiting the URL.
             LoginUpdate::Prompt { message, placeholder } => {
                 if let Some(prompt) = prompt {
                     *prompt = Some(Prompt { message, placeholder, input: String::new() });
@@ -131,7 +117,6 @@ impl State {
         }
     }
 
-    /// Applies `m`; returns the message the app acts on.
     fn reduce(&mut self, m: Msg) -> Option<Msg> {
         match m {
             Msg::SignIn(key) => {
@@ -187,7 +172,6 @@ impl State {
                 }
                 None
             }
-            // Only the URLs of a login at its browser step leave the screen.
             Msg::OpenUrl(u) => self.logins.values().any(|l| matches!(l, Login::Browser { url, .. } if *url == u)).then_some(Msg::OpenUrl(u)),
             Msg::CopyUrl(u) => self.logins.values().any(|l| matches!(l, Login::Browser { copy_url, .. } if *copy_url == u)).then_some(Msg::CopyUrl(u)),
         }
@@ -218,7 +202,6 @@ impl State {
             _ => None,
         };
         let head = row![dot(if on { Tone::Ok } else { Tone::Faint }), label(&entry.name, TextRole::Body, Tone::Normal), label(status, TextRole::Caption, if on { Tone::Ok } else { Tone::Muted })];
-        // Both wait while the row's sign out is open; only a signed in row signs out.
         let enabled = |m: Msg, enabled: bool| (enabled && !self.sign_out_open(key)).then(|| own(ModelsMsg::SignIn(m)));
         let signed_in = matches!(entry.auth, Auth::Login { signed_in: true, .. });
         let head = head.push(sign_in.map(|s| action(s, ButtonKind::Secondary, enabled(Msg::SignIn(key.clone()), true))));
@@ -231,7 +214,6 @@ impl State {
 
 fn on(m: Msg) -> Option<Message> { Some(own(ModelsMsg::SignIn(m))) }
 
-/// The login flow part of a row.
 fn login_view<'a>(key: &ProviderKey, login: &'a Login) -> Element<'a, Message> {
     let note = |s: String, tone| label(s, TextRole::Label, tone);
     let dismiss = || action("Dismiss", ButtonKind::Ghost, on(Msg::Dismiss(key.clone())));
@@ -256,7 +238,6 @@ fn login_view<'a>(key: &ProviderKey, login: &'a Login) -> Element<'a, Message> {
     lines.push(button).spacing(sp(SpaceRole::Xs)).into()
 }
 
-/// The sign out part of a row: the stored sign ins to pick from, its progress or its outcome.
 fn sign_out_view<'a>(key: &ProviderKey, sign_out: &'a SignOut) -> Element<'a, Message> {
     let note = |s: &'a str, tone| label(s, TextRole::Label, tone);
     let cancel = || action("Cancel", ButtonKind::Ghost, on(Msg::CancelSignOut(key.clone())));
@@ -276,7 +257,6 @@ fn sign_out_view<'a>(key: &ProviderKey, sign_out: &'a SignOut) -> Element<'a, Me
     lines.spacing(sp(SpaceRole::Xs)).into()
 }
 
-/// Applies a row's control, then runs what it asks of the backend.
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Load::Ready(state) = &mut app.models.signin else { return Task::none() };
     let Some(intent) = state.reduce(msg) else { return Task::none() };
@@ -334,7 +314,6 @@ mod tests {
         let url = LoginUpdate::Url { url: "https://auth.example".into(), launch_url: Some("http://localhost/go".into()), instructions: None };
         let listed = || Ok(vec![Credential { id: Some(7), label: "me".into(), detail: "OAuth".into(), active: true }]);
         let (start, out) = (Msg::SignIn(key()), Msg::SignOut(key()));
-        // (messages, then a login update / listed sign ins / removal, intents, state text)
         type Step = Box<dyn Fn(&mut State)>;
         let cases: Vec<(Vec<Msg>, Step, Vec<Msg>, &str)> = vec![
             (vec![start.clone(), start.clone()], Box::new(|_| {}), vec![start.clone()], "starting"),

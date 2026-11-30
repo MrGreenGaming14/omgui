@@ -1,6 +1,3 @@
-//! `omp/session/1`: peers list, view, drive and prompt the sessions their grants reach; this node
-//! stays their single writer.
-
 use crate::auth::{GrantAccess, Refuse, target};
 use crate::node::{Node, NodeEvent};
 use crate::projection::Projection;
@@ -8,7 +5,7 @@ use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
 use loa_bus::{Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
-use loa_core::{DecisionStatus, Dom, Draft, ElementKind, NodeId as DomNodeId, Patch, attr};
+use loa_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch};
 use loa_trust::{Action, PublicKey, SessionFacts};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Result};
@@ -18,10 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
-/// Events a subscriber may hold before it is cut off and must resubscribe.
 const SUBSCRIBER_QUEUE: usize = 4096;
 
-/// A session of a peer that this node's grants reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSession {
     pub peer: NodeId,
@@ -30,7 +25,6 @@ pub struct RemoteSession {
     pub harness: String,
     pub created_ms: i64,
     pub actions: Vec<Action>,
-    /// Only some prompts are visible.
     pub partial: bool,
     pub last_seq: u64,
 }
@@ -85,7 +79,6 @@ fn prompted(node: &Node, peer: NodeId, prompt: Prompt) -> Result<()> {
     Ok(())
 }
 
-/// Checks a peer's answer to a waiting decision and hands it to the app.
 fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, writer: &SessionWriter, answer: Answer) -> Result<()> {
     let refuse = |text: &str| Err(refused(text));
     if answer.session != session {
@@ -93,7 +86,7 @@ fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, w
     }
     let Some(decision) = projection.source_node(DomNodeId(answer.decision)) else { return refuse("the decision is outside the grant") };
     let (allowed, waiting) = writer.with_dom(|dom| {
-        let waiting = dom.get(decision).is_some_and(|n| n.kind == ElementKind::Decision && n.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()));
+        let waiting = dom.get(decision).is_some_and(|n| n.is_waiting_decision());
         (node.0.grants.access.allows_in(&key(peer), dom, Action::Drive, Some(decision)), waiting)
     });
     match (allowed, waiting) {
@@ -106,7 +99,6 @@ fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, w
     }
 }
 
-/// Streams the requester's projection of a session and applies its requests in order, until either side ends or its grants do.
 async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: Stream) -> Result<()> {
     let Stream { send: mut tx, recv: mut rx } = stream;
     let access = Arc::clone(&node.0.grants.access);
@@ -122,7 +114,6 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     let (mut projection, seed) = Projection::seeded(&dom, &allows)?;
     send(&mut tx, Body::Seed(Seed::new(dom.seq(), &seed, &actions))).await?;
     drop(dom);
-    // Frames are read on their own task: reading is not cancel safe.
     let (requests_tx, mut requests) = tokio::sync::mpsc::channel(16);
     let reader = tokio::spawn(async move {
         while let Ok(Some(Frame { body: Some(body) })) = wire::recv(&mut rx).await {
@@ -179,7 +170,6 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
     }
 }
 
-/// The requester side: a stream with `request` sent and grants presented.
 async fn request(node: &Node, peer: NodeId, request: Body) -> Result<(Connection, Stream)> { super::open(node, peer, wire::SESSION, &Frame::from(request)).await }
 
 pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>> {
@@ -199,7 +189,6 @@ pub(crate) async fn list(node: &Node, peer: NodeId) -> Result<Vec<RemoteSession>
     }).collect())
 }
 
-/// Keeps the mirror's own patches, so a fork can copy them.
 struct Recorder(Arc<Mutex<Vec<Patch>>>);
 
 impl Persist for Recorder {
@@ -209,18 +198,14 @@ impl Persist for Recorder {
     }
 }
 
-/// What came of a drive request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriveOutcome {
-    /// The owner applied it as its patch `source_seq`; it reaches the view as an update.
     Applied { source_seq: u64 },
-    /// The owner's session moved past the request's base; retry on the new state.
     Conflict { current: u64 },
 }
 
 type Pending = Arc<Mutex<VecDeque<oneshot::Sender<Result<Body>>>>>;
 
-/// A live, read-only mirror of a peer's session. Changes go to the owner as drive requests; this node never writes the session itself.
 pub struct RemoteView {
     peer: NodeId,
     session: String,
@@ -270,7 +255,6 @@ pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<Rem
     Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
 }
 
-/// Applies the owner's patches in order, gaps refused, and hands answers to their callers.
 async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
     let reason = loop {
         let body = match wire::recv::<Frame>(&mut rx).await {
@@ -305,16 +289,11 @@ async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU6
 impl RemoteView {
     pub fn peer(&self) -> NodeId { self.peer }
     pub fn session(&self) -> &str { &self.session }
-    /// The mirror: subscribe to it like any session. It takes no local commits.
     pub fn writer(&self) -> &Arc<SessionWriter> { &self.writer }
-    /// What the grants allow on the whole session.
     pub fn actions(&self) -> &[Action] { &self.actions }
     pub fn can(&self, action: Action) -> bool { self.actions.contains(&action) }
-    /// The owner's sequence this view has caught up with; the base of drive requests.
     pub fn source_seq(&self) -> u64 { self.source_seq.load(Ordering::Acquire) }
-    /// Why the view stopped following the owner, once it has.
     pub fn ended(&self) -> Option<String> { self.ended.locked().clone() }
-    /// The mirror's patches from 1, for forking.
     pub(crate) fn patches(&self) -> Vec<Patch> { self.patches.locked().clone() }
 
     async fn call(&self, body: Body) -> Result<Body> {
@@ -330,10 +309,8 @@ impl RemoteView {
         rx.await.map_err(|_| refused(self.ended().unwrap_or_else(|| "the view closed".into())))?
     }
 
-    /// Asks the owner to apply `draft`, written against this view, on the owner state it has seen.
     pub async fn drive(&self, draft: Draft) -> Result<DriveOutcome> { self.drive_at(self.source_seq(), draft).await }
 
-    /// [`RemoteView::drive`] on an explicit owner sequence.
     pub async fn drive_at(&self, base_seq: u64, draft: Draft) -> Result<DriveOutcome> {
         let draft = serde_json::to_vec(&draft)?;
         match self.call(Body::Drive(Drive { session: self.session.clone(), base_seq, draft, ts: now_ms() })).await? {
@@ -344,12 +321,10 @@ impl RemoteView {
         }
     }
 
-    /// Asks the owner's harness to run `text` in this session.
     pub async fn prompt(&self, text: &str) -> Result<()> {
         self.call(Body::Prompt(Prompt { session: self.session.clone(), text: text.to_owned() })).await.map(drop)
     }
 
-    /// Answers a waiting decision (its id in this view) on the owner, as this node (needs drive).
     pub async fn answer(&self, decision: DomNodeId, values: Vec<String>, reason: Option<String>) -> Result<()> {
         self.call(Body::Answer(Answer { session: self.session.clone(), decision: decision.0, values, reason })).await.map(drop)
     }

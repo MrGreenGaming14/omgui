@@ -1,12 +1,11 @@
-//! Model and role selector grammar and the model picker's catalog.
-
 use std::fmt;
 
 use loa_util::error::Result;
 
 use super::files::invalid;
 
-/// Thinking levels a chat selector may carry as a `:level` suffix.
+pub const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+
 pub const THINKING_LEVELS: [&str; 9] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", "inherit"];
 
 pub fn validate_role_name(role: &str) -> Result<()> {
@@ -16,7 +15,6 @@ pub fn validate_role_name(role: &str) -> Result<()> {
     Ok(())
 }
 
-/// One candidate of a role assignment or fallback chain: a model selector or `@role`, with an optional `:thinking`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selector {
     Model { model: String, thinking: Option<String> },
@@ -24,7 +22,6 @@ pub enum Selector {
 }
 
 impl Selector {
-    /// Parses one candidate such as `anthropic/claude-opus-4-5:high` or `@smol`.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         let (body, thinking) = match text.rsplit_once(':') {
@@ -77,7 +74,6 @@ impl fmt::Display for Selector {
     }
 }
 
-/// One model as omp's `set_model` takes it: a provider id and the model id within it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelRef {
     pub provider: String,
@@ -86,10 +82,8 @@ pub struct ModelRef {
 
 impl ModelRef {
     pub fn new(provider: impl Into<String>, id: impl Into<String>) -> Self { Self { provider: provider.into(), id: id.into() } }
-    /// Splits a `provider/id` selector at its first `/`; ids may contain `/`.
     pub fn split(selector: &str) -> Option<(&str, &str)> { selector.split_once('/').filter(|(provider, id)| !provider.is_empty() && !id.is_empty()) }
     pub fn parse(selector: &str) -> Option<Self> { Self::split(selector).map(|(provider, id)| Self::new(provider, id)) }
-    /// The `provider/id` selector.
     pub fn selector(&self) -> String { self.to_string() }
 }
 
@@ -97,7 +91,6 @@ impl fmt::Display for ModelRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}/{}", self.provider, self.id) }
 }
 
-/// A model the user can pick; empty names fall back to the ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelInfo { pub model: ModelRef, pub name: String, pub provider_name: String }
 
@@ -106,11 +99,9 @@ impl ModelInfo {
     pub fn provider_display_name(&self) -> &str { if self.provider_name.is_empty() { &self.model.provider } else { &self.provider_name } }
 }
 
-/// A model role (`default`, `smol`, …) and the model it resolves to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleAssignment { pub role: String, pub model: ModelRef }
 
-/// The models and role assignments the picker offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog { pub models: Vec<ModelInfo>, pub roles: Vec<RoleAssignment> }
 

@@ -1,6 +1,3 @@
-//! ACP traffic as DOM writes: chunks become messages, tool calls `<call>`s, plans `<todo>`s, permission
-//! requests approval `<decision>`s; anything else is kept as `<ext harness="acp">`.
-
 use super::HARNESS;
 use super::host::Host;
 use crate::kit::TurnLedger;
@@ -17,7 +14,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const X_MODE: &str = "x-acp-mode";
-/// Session attribute naming the agent program (`agentInfo`).
 pub(crate) const X_AGENT: &str = "x-acp-agent";
 const X_OPTION_IDS: &str = "x-acp-option-ids";
 const X_OPTION_KINDS: &str = "x-acp-option-kinds";
@@ -30,7 +26,6 @@ loa_util::str_enum! { ToolCallStatus { Pending => "pending", InProgress => "in_p
 loa_util::str_enum! { PlanStatus { Pending => "pending", InProgress => "in_progress", Completed => "completed" } }
 loa_util::str_enum! { OptionKind { AllowOnce => "allow_once", AllowAlways => "allow_always", RejectOnce => "reject_once", RejectAlways => "reject_always" } }
 
-/// The fields of `tool_call` and `tool_call_update`; an update carries only what changed.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ToolCall {
@@ -39,7 +34,6 @@ struct ToolCall {
     name: Option<String>,
     kind: Option<String>,
     status: Option<ToolCallStatus>,
-    /// Replaces the whole content collection when present.
     content: Option<Vec<Json>>,
     raw_input: Option<Json>,
     raw_output: Option<Json>,
@@ -67,7 +61,6 @@ struct PermissionRequest {
     options: Vec<PermissionOption>,
 }
 
-/// One `session/update`, by its `sessionUpdate` tag.
 #[derive(Deserialize)]
 #[serde(tag = "sessionUpdate", rename_all = "snake_case")]
 enum Update {
@@ -96,10 +89,8 @@ enum Update {
     Other,
 }
 
-/// How a turn ended.
 enum TurnEnd {
     Stop(StopReason),
-    /// `session/prompt` failed with this message.
     Failed(String),
     Closed { shutdown: bool },
 }
@@ -108,7 +99,6 @@ enum TurnEnd {
 struct Turn {
     message: Option<(NodeId, MessageKind, Option<String>)>,
     calls: HashMap<String, Call>,
-    /// The `session/prompt` request whose response ends the turn.
     prompt: Option<String>,
     interrupted: bool,
 }
@@ -128,7 +118,6 @@ struct Todo {
     priority: Option<String>,
 }
 
-/// A JSON-RPC 2.0 result frame.
 fn respond(id: Json, result: Json) -> Json {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
@@ -137,37 +126,27 @@ fn cancelled(id: Json) -> Json {
     respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
 }
 
-/// The DOM side of one ACP session; methods return the frames to send to the agent.
 pub struct AcpMapper {
     pub(super) ledger: TurnLedger<String>,
     turn: Turn,
-    /// Assistant messages are attributed to it.
     pub(super) model: Option<String>,
-    /// The agent's session id; updates for other sessions are ignored.
     pub(super) native: Option<String>,
     mode_id: Option<String>,
-    /// Mode ids the agent offers, and the one it started in.
     pub(super) modes: Vec<String>,
     pub(super) initial_mode: Option<String>,
-    /// The `models` the agent offered (`availableModels`); `None` when it can't switch.
     pub(super) models: Option<Json>,
     todos: Vec<Todo>,
-    /// Waiting decisions: the request id and the offered options.
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
-    /// A running `session/load`, whose replayed history is skipped until its response.
     replay: bool,
-    /// Serves the agent's `fs/*` and `terminal/*` requests.
     pub(super) host: Arc<Host>,
 }
 
 impl AcpMapper {
-    /// Writes under the `<session>` `root`; assistant messages carry `model`.
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
         Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, todos: Vec::new(), decisions, replay: false, host }
     }
 
-    /// Takes over the todos and mode a resumed session already has.
     pub(crate) fn adopt(&mut self, dom: &Dom) {
         let root = self.root();
         self.todos = dom
@@ -190,13 +169,11 @@ impl AcpMapper {
         self.native.as_deref().unwrap_or_default()
     }
 
-    /// `session/load` of session `native` replays history the DOM already has.
     pub(crate) fn load(&mut self, native: &str) {
         self.native = Some(native.to_owned());
         self.replay = true;
     }
 
-    /// The agent switched to `model`: later assistant messages carry it.
     pub(crate) fn model_changed(&mut self, w: &DomWriter, model: &str) -> Result<()> {
         if self.model.as_deref() == Some(model) {
             return Ok(());
@@ -209,7 +186,6 @@ impl AcpMapper {
         self.mode_id.as_deref()
     }
 
-    /// Records the agent's current mode on the session.
     pub(crate) fn mode_changed(&mut self, w: &DomWriter, mode_id: &str) -> Result<()> {
         if self.mode_id.as_deref() == Some(mode_id) {
             return Ok(());
@@ -219,7 +195,6 @@ impl AcpMapper {
         w.set(self.root(), attr::MODE, if mode_id == "plan" { SessionMode::Plan } else { SessionMode::Normal })
     }
 
-    /// The agent's mode id for `mode`, among those it offers.
     pub(crate) fn native_mode(&self, mode: SessionMode) -> Option<String> {
         let has = |id: &str| self.modes.iter().any(|m| m == id);
         let not_plan = |m: &&String| m.as_str() != "plan";
@@ -230,7 +205,6 @@ impl AcpMapper {
         }
     }
 
-    /// The user's prompt, sent as `session/prompt` request `id`, opens a turn.
     pub fn prompt(&mut self, w: &DomWriter, id: String, prompt: &Prompt) -> Result<()> {
         let turn = self.ledger.begin(w, prompt)?;
         w.set(turn, attr::STARTED, w.now())?;
@@ -238,7 +212,6 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// The agent's response to request `id`; `Err` holds the failure. The first one ends a `session/load` replay.
     pub(crate) fn response(&mut self, w: &DomWriter, id: &str, result: std::result::Result<&Json, String>) -> Result<Vec<Json>> {
         self.replay = false;
         if self.turn.prompt.as_deref() != Some(id) || self.ledger.turn().is_none() {
@@ -252,7 +225,6 @@ impl AcpMapper {
         self.end_turn(w, end)
     }
 
-    /// Cancels the running turn's decisions and asks the agent to stop.
     pub(crate) fn interrupt(&mut self, w: &DomWriter) -> Result<Vec<Json>> {
         if self.ledger.turn().is_none() {
             return Ok(Vec::new());
@@ -263,14 +235,12 @@ impl AcpMapper {
         Ok(frames)
     }
 
-    /// The agent is gone; `shutdown` when the app closed it.
     pub(crate) fn closed(&mut self, w: &DomWriter, shutdown: bool) -> Result<Vec<Json>> {
         let frames = self.end_turn(w, TurnEnd::Closed { shutdown })?;
         self.ledger.close();
         Ok(frames)
     }
 
-    /// The params of a `session/update`.
     pub(crate) fn session_update(&mut self, w: &DomWriter, params: &Json) -> Result<()> {
         let ours = match (&self.native, params["sessionId"].as_str()) {
             (Some(ours), Some(theirs)) => ours == theirs,
@@ -282,22 +252,14 @@ impl AcpMapper {
         }
     }
 
-    /// Records the answer to a waiting decision; returns the response to its permission request.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {
         let (rpc_id, options) = self.decisions.get(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         let value = answer.values.first().ok_or_else(|| Error::new(Errc::Protocol, "the answer is empty"))?;
         let option = pick_option(options, value).ok_or_else(|| Error::new(Errc::Protocol, format!("`{value}` matches none of the offered options")))?;
         let (rpc_id, option_id, canonical) = (rpc_id.clone(), option.option_id.clone(), canonical(option.kind));
         self.decisions.remove(&decision);
-        w.set(decision, attr::ANSWER, Value::List(vec![canonical.into()]))?;
+        w.answer(decision, vec![canonical.to_owned()], &answer.by, answer.reason.as_deref())?;
         w.set(decision, X_OPTION, option_id.as_str())?;
-        if !answer.by.is_empty() {
-            w.set(decision, attr::BY, answer.by.as_str())?;
-        }
-        if let Some(reason) = &answer.reason {
-            w.set(decision, attr::REASON, reason.as_str())?;
-        }
-        w.close(decision, DecisionStatus::Answered)?;
         self.ledger.answered(decision);
         if let Some(turn) = self.ledger.turn().filter(|_| self.decisions.is_empty()) {
             w.set(turn.node, attr::STATUS, TurnStatus::Running)?;
@@ -309,7 +271,6 @@ impl AcpMapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    /// Closes the running turn; the waiting permission requests are answered cancelled.
     fn end_turn(&mut self, w: &DomWriter, end: TurnEnd) -> Result<Vec<Json>> {
         let Some(node) = self.turn_node() else { return Ok(Vec::new()) };
         let turn = std::mem::take(&mut self.turn);
@@ -317,7 +278,6 @@ impl AcpMapper {
         let (turn_status, message_status) = match &end {
             _ if cancelled => (TurnStatus::Cancelled, MessageStatus::Cancelled),
             TurnEnd::Stop(StopReason::EndTurn) => (TurnStatus::Done, MessageStatus::Done),
-            // Truncated output is still a complete message; the turn records why it stopped.
             TurnEnd::Stop(_) => (TurnStatus::Error, MessageStatus::Done),
             TurnEnd::Failed(_) | TurnEnd::Closed { .. } => (TurnStatus::Error, MessageStatus::Error),
         };
@@ -338,7 +298,6 @@ impl AcpMapper {
         Ok(frames)
     }
 
-    /// Cancels every waiting decision and answers their requests cancelled.
     fn cancel_decisions(&mut self, w: &DomWriter) -> Result<Vec<Json>> {
         let mut frames = Vec::with_capacity(self.decisions.len());
         for (node, (rpc_id, _)) in self.decisions.drain() {
@@ -369,7 +328,6 @@ impl AcpMapper {
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
                 self.ext_here(w, &kind, &update)
             }
-            // Outside any turn, or with nothing to record: keep it raw.
             _ => self.ext_here(w, &kind, &update),
         }
     }
@@ -394,7 +352,6 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// Inserts or updates the `<call>` of a `tool_call` or `tool_call_update` inside the running turn.
     fn tool_call(&mut self, w: &DomWriter, fields: ToolCall) -> Result<Option<NodeId>> {
         let Some(turn) = self.turn_node() else { return Ok(None) };
         let id = fields.tool_call_id;
@@ -451,7 +408,6 @@ impl AcpMapper {
         Ok(Some(node))
     }
 
-    /// Rewrites the `<todo>` list to match the agent's full plan.
     fn plan(&mut self, w: &DomWriter, entries: Vec<PlanEntry>) -> Result<()> {
         let kept = entries.len();
         for (index, entry) in entries.into_iter().enumerate() {
@@ -487,16 +443,14 @@ impl AcpMapper {
         Ok(())
     }
 
-    /// Inserts the approval `<decision>` of `session/request_permission` request `rpc_id`.
     pub fn permission(&mut self, w: &DomWriter, rpc_id: Json, params: &Json) -> Result<Vec<Json>> {
         let request = match PermissionRequest::deserialize(params) {
             Ok(request) => request,
-            Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": -32602, "message": e.to_string() } })]),
+            Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": crate::kit::jsonrpc::INVALID_PARAMS, "message": e.to_string() } })]),
         };
         let title = request.tool_call.title.clone();
         let input = request.tool_call.raw_input.as_ref().filter(|v| !v.is_null()).map(Json::to_string);
         let content = request.tool_call.content.clone().unwrap_or_default();
-        // The request's tool call doubles as an update: it may be the first the client hears of it.
         let call = match self.turn.calls.get(&request.tool_call.tool_call_id) {
             Some(call) => Some(call.node),
             None => self.tool_call(w, request.tool_call)?,
@@ -530,7 +484,6 @@ impl AcpMapper {
     }
 }
 
-/// Writes the `<result>` of a finished call; content without a text form (diffs, terminals, resources) goes to `<ext>` children.
 fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Json>, raw_output: Option<Json>) -> Result<()> {
     let is_text = |item: &Json| item["type"] == "content" && item.pointer("/content/text").is_some_and(Json::is_string);
     let (texts, other): (Vec<Json>, Vec<Json>) = content.into_iter().partition(is_text);
@@ -552,7 +505,6 @@ fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Jso
     w.close(node, status)
 }
 
-/// The [`loa_core::answer`] constant an option kind stands for.
 fn canonical(kind: OptionKind) -> &'static str {
     match kind {
         OptionKind::AllowOnce => answer::ALLOW_ONCE,
@@ -561,7 +513,6 @@ fn canonical(kind: OptionKind) -> &'static str {
     }
 }
 
-/// The offered option `value` names: its id, its label, or a [`loa_core::answer`] constant matched by option kind.
 fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a PermissionOption> {
     let kinds: &[OptionKind] = match value {
         answer::ALLOW_ONCE => &[OptionKind::AllowOnce],

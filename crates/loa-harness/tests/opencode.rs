@@ -1,5 +1,3 @@
-//! opencode: a session against a fake `opencode serve`.
-
 use axum::extract::{Path as UrlPath, State};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::routing::{get, post};
@@ -12,7 +10,6 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
-/// A fake `opencode serve`: events are fed through a channel, requests are recorded.
 #[derive(Clone)]
 struct Fake {
     events: Arc<Mutex<Option<mpsc::Receiver<String>>>>,

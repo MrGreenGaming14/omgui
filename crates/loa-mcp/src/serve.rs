@@ -1,29 +1,41 @@
-//! [`ToolSpec`]s served over MCP, running servers' tools as [`ToolSpec`]s, and rmcp result conversions.
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
-use std::sync::Arc;
-
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
+use loa_contracts::harness::{McpServerSpec, McpTransport};
 use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult, PaginatedRequestParams,
     ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
 
 use crate::{Filter, Manager, Status};
 
-/// An image block from base64 `data`; `None` when it doesn't decode.
 pub(crate) fn image(data: &str, mime: &str) -> Option<OutputBlock> {
     Some(OutputBlock::Image { mime: mime.to_owned(), data: STANDARD.decode(data).ok()?.into() })
 }
 
-/// What a model can read of an rmcp result; structured content stands in when there is no other content.
+pub async fn detached<T: Send + 'static, F: Future<Output = Result<T>> + Send + 'static>(work: impl FnOnce(CancellationToken) -> F) -> Result<T> {
+    let cancel = CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    tokio::spawn(work(cancel)).await?
+}
+
 pub fn to_output(result: CallToolResult) -> ToolOutput {
     let mut blocks: Vec<OutputBlock> = result
         .content
@@ -47,7 +59,6 @@ pub fn to_output(result: CallToolResult) -> ToolOutput {
     ToolOutput { blocks, is_error: result.is_error == Some(true) }
 }
 
-/// The rmcp result for `output`, images base64 encoded.
 fn to_result(output: ToolOutput) -> CallToolResult {
     let content = output.blocks.into_iter().map(|block| match block {
         OutputBlock::Text(text) => ContentBlock::text(text),
@@ -56,7 +67,6 @@ fn to_result(output: ToolOutput) -> CallToolResult {
     if output.is_error { CallToolResult::error(content.collect()) } else { CallToolResult::success(content.collect()) }
 }
 
-/// An MCP server offering `tools`.
 #[derive(Clone)]
 pub struct ToolServer {
     tools: Arc<[ToolSpec]>,
@@ -74,7 +84,6 @@ impl ToolServer {
         self
     }
 
-    /// Serves on `reader`/`writer` until the client disconnects.
     pub async fn serve<R, W>(self, reader: R, writer: W) -> Result<()>
     where
         R: AsyncRead + Send + Unpin + 'static,
@@ -85,7 +94,6 @@ impl ToolServer {
         running.waiting().await.map(drop).map_err(|e| failed(&e))
     }
 
-    /// Serves on this process's stdin and stdout.
     pub async fn serve_stdio(self) -> Result<()> {
         let (stdin, stdout) = rmcp::transport::stdio();
         self.serve(stdin, stdout).await
@@ -105,7 +113,6 @@ impl ServerHandler for ToolServer {
         let tools = self.tools.iter().map(|spec| {
             let schema = spec.input_schema.as_object().cloned().unwrap_or_default();
             let tool = Tool::new(spec.name.clone(), spec.description.clone(), schema);
-            // No hints means MCP's defaults (which assume destructive), not an explicit "safe".
             if spec.read_only || spec.destructive {
                 tool.with_annotations(ToolAnnotations::new().read_only(spec.read_only).destructive(spec.destructive))
             } else {
@@ -120,10 +127,8 @@ impl ServerHandler for ToolServer {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
         let args = Value::Object(request.arguments.unwrap_or_default());
-        // Over HTTP the transport's auth layer may name the calling session in the request extensions.
         let parts = context.extensions.get::<http::request::Parts>();
         let ctx = parts.and_then(|parts| parts.extensions.get::<CallCtx>()).cloned().unwrap_or_default();
-        // A cancelled request drops the call.
         let output = tokio::select! {
             output = (tool.run)(ctx, args) => output.unwrap_or_else(|e| ToolOutput::error(e.msg)),
             () = context.ct.cancelled() => ToolOutput::error("tool call cancelled"),
@@ -132,13 +137,10 @@ impl ServerHandler for ToolServer {
     }
 }
 
-/// `server__tool`, with characters model APIs refuse replaced by `_`. Not `mcp__…`: omp may mount tools named like
-/// its own MCP tools as `xd://` devices.
 fn host_tool_name(server: &str, tool: &str) -> String {
     format!("{server}__{tool}").chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
-/// The allowed tools of every running server as host tools; each call goes back through `manager` and `filter`.
 pub fn host_tools(manager: &Manager, filter: Arc<Filter>) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = Vec::new();
     for server in manager.view(&*filter).into_iter().filter(|server| server.status == Status::Running) {
@@ -176,4 +178,77 @@ pub fn host_tools(manager: &Manager, filter: Arc<Filter>) -> Vec<ToolSpec> {
         }
     }
     specs
+}
+
+type Tokens = Arc<Mutex<HashMap<String, CallCtx>>>;
+
+pub struct HttpHost {
+    base: String,
+    tokens: Tokens,
+    stop: CancellationToken,
+}
+
+impl std::fmt::Debug for HttpHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpHost").field("base", &self.base).finish()
+    }
+}
+
+async fn authenticate(State(tokens): State<Tokens>, mut request: Request, next: Next) -> Response {
+    let bearer = request.headers().get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    match bearer.and_then(|token| tokens.locked().get(token).cloned()) {
+        Some(ctx) => {
+            request.extensions_mut().insert(ctx);
+            next.run(request).await
+        }
+        None => http::StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+impl HttpHost {
+    pub async fn start<H: ServerHandler + Clone + Send + Sync + 'static>(routes: Vec<(String, H)>) -> Result<Self> {
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let (stop, tokens) = (CancellationToken::new(), Tokens::default());
+        let mut router = axum::Router::new();
+        for (path, handler) in routes {
+            let mut config = StreamableHttpServerConfig::default();
+            config.cancellation_token = stop.child_token();
+            let service = StreamableHttpService::new(move || Ok(handler.clone()), Arc::new(LocalSessionManager::default()), config);
+            router = router.nest_service(&format!("/{path}"), service);
+        }
+        let router = router.layer(axum::middleware::from_fn_with_state(tokens.clone(), authenticate));
+        let shutdown = stop.clone();
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, router).with_graceful_shutdown(shutdown.cancelled_owned()).await {
+                tracing::warn!("MCP HTTP server stopped: {e}");
+            }
+        });
+        Ok(Self { base, tokens, stop })
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}/{path}", self.base)
+    }
+
+    pub fn token(&self, ctx: CallCtx) -> String {
+        let token = loa_util::text::random_hex(32);
+        self.tokens.locked().insert(token.clone(), ctx);
+        token
+    }
+
+    pub fn spec(&self, name: &str, path: &str, token: &str) -> McpServerSpec {
+        let headers = BTreeMap::from([("Authorization".to_owned(), format!("Bearer {token}"))]);
+        McpServerSpec { name: name.to_owned(), transport: McpTransport::Http { url: self.url(path), headers } }
+    }
+
+    pub fn forget(&self, session_id: &str) {
+        self.tokens.locked().retain(|_, ctx| ctx.session_id != session_id);
+    }
+}
+
+impl Drop for HttpHost {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }

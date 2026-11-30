@@ -1,5 +1,3 @@
-//! Updates of the app, omp and the harnesses: feed checks, staging, gate checks, holds, swaps between turns, rollback.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,25 +6,22 @@ use iced::widget::{Column, Space, button, column, container, row, rule};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use loa_bus::SessionId;
 use loa_contracts::harness::{Prompt, SessionConfig};
-use loa_settings::updates::{GateReport, HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
+use loa_updater::model::{GateReport, HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 use loa_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_products, peers};
 use loa_util::error::Result;
 use semver::Version;
 
-use crate::kit::widgets::{action, badge, dot, errors, label, labeled, scroll, section};
+use crate::kit::widgets::{action, badge, card, dot, errors, label, labeled, scroll, section};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::sessions::{Change, Target};
 
-/// Detail lines shown per gate check before the rest is folded.
 const DETAIL_LINES: usize = 12;
-/// Release note lines shown before the rest is folded.
 const NOTE_LINES: usize = 16;
 
-/// Operations which keep the product busy until they finish.
 #[derive(Clone, Copy, Debug)]
 pub enum Step { Check, Stage, Gate, Verify, Swap, Rollback }
 
@@ -37,15 +32,12 @@ pub enum Msg {
     Run(String, Step),
     Choose(String, HoldChoice),
     Unpin(String),
-    /// A step finished for this product (`None`: every product), with a notice to show.
     Done(Option<String>, Option<String>),
 }
 
 pub struct State {
     updater: std::result::Result<Updater, String>,
-    /// Running turns, for swaps between turns only.
     turns: Arc<TurnGate>,
-    running: usize,
     interval: Duration,
     overview: Option<Overview>,
     peers: Vec<PeerStanding>,
@@ -55,7 +47,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), running: 0, interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new() }
+        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new() }
     }
 }
 
@@ -68,14 +60,19 @@ pub const COMMANDS: &[Command] = &[
 
 fn version() -> Version { Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate version is semver") }
 
-/// Opens the updater under `<data>/updates` with the saved settings and checks every feed.
 pub fn boot(app: &mut App) -> Task<Message> {
     let mut problems = Vec::new();
     let settings = app.services.config.load().map(|config| config.updater).unwrap_or_else(|error| {
         problems.push(format!("Update settings unreadable ({error}); using defaults"));
         loa_settings::app::UpdaterSettings::default()
     });
-    let mut config = UpdaterConfig::new(app.services.dirs.data.join("updates"), default_products(version()));
+    let mut products = default_products(version());
+    for p in &mut products {
+        if let Some(path) = app.services.harnesses.get(harness_of(&p.id)).and_then(|h| h.configured.clone()) {
+            p.installed = loa_updater::Installed::Executable(path);
+        }
+    }
+    let mut config = UpdaterConfig::new(app.services.dirs.data.join("updates"), products);
     config.github_token = settings.github_token.clone().filter(|token| !token.is_empty());
     config.adapters = Some(loa_updater::omp::adapters());
     for key in &settings.trusted_keys {
@@ -85,18 +82,6 @@ pub fn boot(app: &mut App) -> Task<Message> {
         }
     }
     let updater = Updater::open(config).map_err(|error| format!("Updates are unavailable: {error}"));
-    if let Ok(updater) = &updater {
-        let mut pins = BTreeMap::new();
-        for (id, pin) in &settings.pins {
-            match Version::parse(pin.trim_start_matches('v')) {
-                Ok(version) => drop(pins.insert(id.clone(), version)),
-                Err(error) => problems.push(format!("updater.pins.{id}: {error}")),
-            }
-        }
-        if let Err(error) = updater.set_pins(pins) {
-            problems.push(format!("updater.pins: {error}"));
-        }
-    }
     if !problems.is_empty() {
         app.notify(problems.join("; "));
     }
@@ -105,13 +90,11 @@ pub fn boot(app: &mut App) -> Task<Message> {
     check_all(app)
 }
 
-/// Re-reads the updater's overview and the peers' standings.
 fn refresh(app: &mut App) {
     let Ok(updater) = &app.updates.updater else { return };
     let overview = updater.overview();
-    // Without a hello there is nothing to compare.
     let known: Vec<PeerInfo> = app.services.peer.get().map(|node| node.peers()).unwrap_or_default().into_iter().filter(|p| !p.protocols.is_empty())
-        .map(|p| PeerInfo { node: p.key.to_string(), app_version: p.app_version.as_deref().and_then(|v| Version::parse(v.trim_start_matches('v')).ok()), name: p.name, alpns: p.protocols })
+        .map(|p| PeerInfo { node: p.key.to_string(), app_version: p.app_version.as_deref().and_then(|v| peers::parse_version(v).ok()), name: p.name, alpns: p.protocols })
         .collect();
     let s = &mut app.updates;
     s.peers = peers::classify(&version(), &loa_p2p::local_protocols(), &known);
@@ -119,10 +102,8 @@ fn refresh(app: &mut App) {
     s.overview = Some(overview);
 }
 
-/// The products without a running step.
 fn idle(s: &State) -> impl Iterator<Item = &str> { s.overview.iter().flat_map(|o| &o.products).filter(|p| !s.busy.contains_key(&p.id)).map(|p| p.id.as_str()) }
 
-/// The updater, when product `id` is listed and idle.
 fn idle_updater(s: &State, id: &str) -> Option<Updater> { idle(s).any(|idle| idle == id).then(|| s.updater.clone().ok()).flatten() }
 
 fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
@@ -147,7 +128,6 @@ fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
     }, move |note| own(Msg::Done(Some(done.clone()), note)))
 }
 
-/// Checks every feed of the products without a running step.
 fn check_all(app: &mut App) -> Task<Message> {
     let s = &mut app.updates;
     let idle: Vec<_> = idle(s).map(|id| (id.to_owned(), Step::Check)).collect();
@@ -163,23 +143,17 @@ fn check_all(app: &mut App) -> Task<Message> {
     }, |note| own(Msg::Done(None, note)))
 }
 
-/// An instant change of a listed, idle product; the pins it leaves are saved.
 fn instant(app: &mut App, id: String, change: impl FnOnce(&Updater, &str) -> Option<String>) -> Task<Message> {
     let Some(updater) = idle_updater(&app.updates, &id) else { return Task::none() };
     let note = change(&updater, &id);
-    let pins: BTreeMap<String, String> = updater.overview().products.into_iter().filter_map(|p| p.pin.map(|pin| (p.id, pin.to_string()))).collect();
-    app.edit_config("pins", |config| config.updater.pins = pins);
     Task::done(own(Msg::Done(Some(id), note)))
 }
 
-/// Records how many sessions are mid turn; once none is, swaps in the versions cleared meanwhile.
 fn set_running(app: &mut App, running: usize) {
     let s = &mut app.updates;
-    if running == s.running {
+    if s.turns.set(running) == running {
         return;
     }
-    s.running = running;
-    s.turns.set(running);
     let notes: Vec<String> = match &s.updater {
         Ok(updater) if running == 0 => updater.apply_pending(&s.turns).into_iter().filter_map(|(id, outcome)| swap_note(updater, &id, &outcome)).collect(),
         _ => Vec::new(),
@@ -225,20 +199,18 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-/// A harness the updater manages runs from the updater's install.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    // The updater names Claude Code's product `claude`.
-    let product = if target.harness == loa_harness::claude::HARNESS { "claude" } else { target.harness };
-    if let Some(p) = app.updates.overview.as_ref().and_then(|o| o.products.iter().find(|p| p.id == product))
+    if let Some(p) = app.updates.overview.as_ref().and_then(|o| o.products.iter().find(|p| harness_of(&p.id) == target.harness))
         && let InstalledStatus::Managed(path) = &p.installed
     {
         config.executable = Some(path.clone());
     }
 }
 
+fn harness_of(product: &str) -> &str { if product == "claude" { loa_harness::claude::HARNESS } else { product } }
+
 pub fn subscription(app: &App) -> Subscription<Message> { iced::time::every(app.updates.interval).map(|_| own(Msg::CheckAll)) }
 
-/// Updates waiting, for the sidebar footer.
 pub fn count(app: &App) -> usize {
     let waiting = |p: &&ProductStatus| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required;
     app.updates.overview.iter().flat_map(|o| &o.products).filter(|p| p.current.is_some()).filter(waiting).count()
@@ -250,7 +222,6 @@ pub fn open(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-/// The turn starts now; a swap must not slip in before its patch.
 pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
     let others = app.sessions.open.iter().filter(|(id, s)| s.busy() && *id != session).count();
     set_running(app, others + 1);
@@ -258,7 +229,6 @@ pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
 
 fn label_of(updater: &Updater, id: &str) -> String { updater.config().products.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.label.clone()) }
 
-/// The notice for a swap or rollback of `id`; errors show on the product instead.
 fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome>) -> Option<String> {
     let name = label_of(updater, id);
     let app = updater.config().products.iter().any(|p| p.id == id && p.kind == ProductKind::App);
@@ -270,10 +240,8 @@ fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome>) -> Opti
     }
 }
 
-/// A status line in its tone when the rule holds for a product, given whether a turn runs.
 type Rule = (Tone, fn(&ProductStatus, bool) -> Option<String>);
 
-/// A product's status line: the first rule with a line wins.
 const STATUS_RULES: &[Rule] = &[
     (Tone::Warn, |p, _| p.restart_required.then(|| format!("Installed{}; restart the app to use it", p.active.as_ref().map_or_else(String::new, |a| format!(" {}", a.current))))),
     (Tone::Danger, |p, _| p.held.as_ref().map(|h| match h.report.harmful().count() { 1 => format!("{} held: 1 harmful check. Update anyway, pin or wait.", h.version), n => format!("{} held: {n} harmful checks. Update anyway, pin or wait.", h.version) })),
@@ -303,7 +271,6 @@ fn step_label(step: Step) -> &'static str {
     }
 }
 
-/// The Updates screen, or why updates are unavailable.
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     let s = &app.updates;
     if let Err(error) = &s.updater {
@@ -314,13 +281,13 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let intro = label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.", TextRole::Label, Tone::Muted);
     let products = Column::with_children(s.overview.iter().flat_map(|o| &o.products).map(|p| product(s, p))).spacing(sp(SpaceRole::S));
     let limit = s.overview.as_ref().and_then(|o| o.github_rate_limit).map(|l| label(format!("GitHub API: {} requests left this hour", l.remaining), TextRole::Caption, Tone::Muted));
-    let body = scroll(column![head, intro, section(None, "Products", products), limit, section(None, "Peers", peers_view(s))].spacing(sp(SpaceRole::L)));
+    let body = scroll(column![head, intro, section(None, "Products", products), limit, section(None, "Peers", peers_view(app))].spacing(sp(SpaceRole::L)));
     container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into()
 }
 
 fn product<'a>(s: &'a State, p: &'a ProductStatus) -> Element<'a, Message> {
     let open = s.selected.as_deref() == Some(p.id.as_str());
-    let (tone, line) = status(p, s.running > 0);
+    let (tone, line) = status(p, s.turns.busy());
     let kind = match p.kind { ProductKind::App => "app", ProductKind::Omp => "omp", ProductKind::Harness(_) => "harness" };
     let name = row![tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted), label(p.label.as_str(), TextRole::Body, Tone::Normal), badge(kind, Tone::Muted)];
     let name = button(name.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Flat)).on_press(own(Msg::Toggle(p.id.clone())));
@@ -333,7 +300,7 @@ fn product<'a>(s: &'a State, p: &'a ProductStatus) -> Element<'a, Message> {
     let line = row![dot(tone), label(line, TextRole::Label, tone)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let error = p.error.as_ref().map(|e| errors([e.clone()]));
     let details = open.then(|| column![rule::horizontal(1).style(style::rule), details(p)].spacing(sp(SpaceRole::S)));
-    container(column![top, line, error, details].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(Fill).style(style::container(Surface::Card)).into()
+    card(column![top, line, error, details].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(Fill).into()
 }
 
 fn actions<'a>(s: &'a State, p: &'a ProductStatus) -> Element<'a, Message> {
@@ -398,7 +365,8 @@ fn details(p: &ProductStatus) -> Element<'_, Message> {
     column![facts, report, notes].spacing(sp(SpaceRole::M)).into()
 }
 
-fn peers_view(s: &State) -> Element<'_, Message> {
+fn peers_view(app: &App) -> Element<'_, Message> {
+    let s = &app.updates;
     if s.peers.is_empty() {
         return label("No peers yet.", TextRole::Label, Tone::Muted).into();
     }
@@ -409,7 +377,7 @@ fn peers_view(s: &State) -> Element<'_, Message> {
     };
     let rows = s.peers.iter().map(|p| {
         let (tone, standing) = standing(p);
-        let name = p.name.clone().unwrap_or_else(|| crate::kit::text::truncate_trailing(&p.node, 13));
+        let name = p.name.clone().unwrap_or_else(|| super::peers::name(app, &p.node));
         let shared = p.protocols.iter().map(|s| s.shared.map_or_else(|| format!("{} none", s.family), |v| format!("{} {v}", s.family))).collect::<Vec<_>>().join(" · ");
         let version = p.app_version.as_ref().map_or_else(|| "unknown".to_owned(), ToString::to_string);
         row![dot(tone), label(name, TextRole::Label, Tone::Normal), label(version, TextRole::Mono, Tone::Normal), label(standing, TextRole::Label, tone), label(shared, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::M)).align_y(Alignment::Center).into()
@@ -417,7 +385,6 @@ fn peers_view(s: &State) -> Element<'_, Message> {
     column![label(summary, TextRole::Label, Tone::Muted)].extend(rows).spacing(sp(SpaceRole::S)).into()
 }
 
-/// An optional heading over the first `shown` of `lines`, then how many more there are.
 fn folded<'a>(head: Option<&'a str>, lines: impl Iterator<Item = &'a str> + Clone, shown: usize, unit: &str) -> Element<'a, Message> {
     let total = lines.clone().count();
     let more = (total > shown).then(|| label(format!("… {} more{unit}", total - shown), TextRole::Caption, Tone::Muted));
@@ -441,7 +408,6 @@ fn report(r: &GateReport) -> Element<'_, Message> {
     column![head].extend(checks).spacing(sp(SpaceRole::S)).into()
 }
 
-/// A peer's standing: it can't talk without a shared protocol, else its version against this app.
 fn standing(p: &PeerStanding) -> (Tone, String) {
     if !p.can_talk {
         return (Tone::Danger, "can't talk: no shared protocol".to_owned());
@@ -463,7 +429,7 @@ mod tests {
 
     #[test]
     fn status_lines_follow_the_first_matching_rule() {
-        use loa_settings::updates::{CheckResult, GateCheck, HeldUpdate};
+        use loa_updater::model::{CheckResult, GateCheck, HeldUpdate};
         let v = |s: &str| Version::parse(s).unwrap();
         let product = |kind, current: Option<&str>| ProductStatus {
             id: "p".into(), label: "p".into(), kind, source: String::new(), current: current.map(v), installed: InstalledStatus::Running, offer: None, newest: None,

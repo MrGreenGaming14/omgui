@@ -1,13 +1,8 @@
-//! A popover: content drawn as an overlay above its anchor (below when there is no room), so
-//! opening a menu never moves the page. The popover is as wide as the anchor or, with
-//! [`Popover::own_width`], as wide as itself from the anchor's left edge.
-
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
-/// `anchor` with `popup` floating above it, when there is one.
 pub struct Popover<'a, M, T, R> {
     anchor: Element<'a, M, T, R>,
     popup: Option<Element<'a, M, T, R>>,
@@ -16,21 +11,16 @@ pub struct Popover<'a, M, T, R> {
     on_dismiss: Option<M>,
 }
 
-/// `anchor` with `popup` floating above it.
 pub fn popover<'a, M, T, R>(anchor: impl Into<Element<'a, M, T, R>>, popup: Option<Element<'a, M, T, R>>) -> Popover<'a, M, T, R> {
     Popover { anchor: anchor.into(), popup, gap: 6.0, fit_anchor: true, on_dismiss: None }
 }
 
 impl<M, T, R> Popover<'_, M, T, R> {
-    /// Lays the popup out at its own width, from the anchor's left edge and shifted left as
-    /// needed to stay inside the window: a menu that opens from a small button.
     pub fn own_width(mut self) -> Self {
         self.fit_anchor = false;
         self
     }
 
-    /// Publishes `message` when a mouse button is pressed outside both the open popup and its
-    /// anchor. The anchor is left out, so its own toggle still closes the popup.
     pub fn on_dismiss(mut self, message: M) -> Self {
         self.on_dismiss = Some(message);
         self
@@ -38,7 +28,6 @@ impl<M, T, R> Popover<'_, M, T, R> {
 }
 
 impl<M: Clone, T, R: renderer::Renderer> Widget<M, T, R> for Popover<'_, M, T, R> {
-    // The anchor is always child 0, so its state survives the popup coming and going.
     fn children(&self) -> Vec<Tree> { std::iter::once(Tree::new(&self.anchor)).chain(self.popup.as_ref().map(Tree::new)).collect() }
 
     fn diff(&self, tree: &mut Tree) {

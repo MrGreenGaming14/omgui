@@ -1,5 +1,3 @@
-//! Viewer side of `omp/surface/1`.
-
 use bytes::{Bytes, BytesMut};
 use loa_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, StreamInfo, SurfaceInfo, SurfaceMode, SurfaceUri};
 use loa_util::LockExt;
@@ -11,15 +9,14 @@ use crate::proto::transport::{Datagrams, MessageReader, MessageWriter, Transport
 use crate::proto::wire::{
     Body, Close, KeyframeRequest, Open, RejectCode, StreamInfoMsg, StreamMessage, VERSION, encoding_to_wire,
 };
-use crate::proto::{closed, protocol};
+use crate::proto::closed;
+use crate::protocol;
 use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_us;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerOptions {
-    /// Frame encodings the viewer can decode; the server closes the session rather than send any other.
     pub encodings: Vec<Encoding>,
-    /// Documents larger than this are refused before any byte is buffered.
     pub max_document: u64,
 }
 
@@ -34,7 +31,6 @@ pub enum Opened {
     Document(DocumentViewer),
 }
 
-/// The next known message body; `Close` and the end of the stream end with an error.
 async fn next_body(reader: &mut MessageReader) -> Result<Body> {
     loop {
         match reader.next().await?.ok_or_else(|| closed("the server ended the stream"))?.body {
@@ -97,9 +93,7 @@ async fn write_loop(mut writer: MessageWriter, mut rx: mpsc::UnboundedReceiver<S
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewerEvent {
-    /// The next frame to show. Older frames never follow it.
     Frame(Frame),
-    /// The surface changed size; frames from now on have this size.
     Resized { width: u32, height: u32 },
 }
 
@@ -107,7 +101,6 @@ pub struct PixelViewer {
     info: SurfaceInfo,
     stream: Option<StreamInfo>,
     reader: MessageReader,
-    /// `None` when frames come on the stream (TCP fallback).
     datagrams: Option<Arc<Datagrams>>,
     reassembler: Reassembler,
     input: InputSender,
@@ -126,7 +119,6 @@ impl PixelViewer {
         self.input.clone()
     }
 
-    /// Cancel safe; ends with an `Errc::Closed` error when the server closes.
     pub async fn next_event(&mut self) -> Result<ViewerEvent> {
         loop {
             let pushed = tokio::select! {
@@ -134,7 +126,6 @@ impl PixelViewer {
                 body = next_body(&mut self.reader) => match body? {
                     Body::Frame(frame) => {
                         let header = frame.header.ok_or_else(|| protocol("Frame without header"))?;
-                        // Unknown encoding: skip it like a lost frame.
                         let Some(frame) = header.into_frame(frame.data) else { continue };
                         self.reassembler.push_frame(frame)
                     }
@@ -154,7 +145,6 @@ impl PixelViewer {
         }
     }
 
-    /// Ends the session, even if input senders are still held elsewhere.
     pub fn close(self) {
         let _ = self.input.send_message(Body::Close(Close { reason: "the viewer closed".into() }));
     }
@@ -167,12 +157,10 @@ async fn recv(datagrams: Option<&Datagrams>) -> Result<Bytes> {
     }
 }
 
-/// Sends input events of one viewer, numbered from 1 in send order.
 #[derive(Clone)]
 pub struct InputSender(Arc<Mutex<(u64, mpsc::UnboundedSender<StreamMessage>)>>);
 
 impl InputSender {
-    /// Returns the seq frames echo in [`Frame::input_seq`]. Never blocks.
     pub fn send(&self, input: Input) -> Result<u64> {
         let mut state = self.0.locked();
         let (seq, out) = &mut *state;
@@ -194,7 +182,6 @@ pub struct DocumentViewer {
 }
 
 impl DocumentViewer {
-    /// Receives the file, checks its length and checksum, and closes the session.
     pub async fn receive(mut self) -> Result<Document> {
         let Body::DocumentHeader(header) = next_body(&mut self.reader).await? else {
             return Err(protocol("expected DocumentHeader"));

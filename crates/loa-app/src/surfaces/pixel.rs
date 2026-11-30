@@ -1,7 +1,3 @@
-//! Pixel surfaces: frames decoded onto a retained framebuffer (H.264 with `remote-video`, then stills), the picture
-//! fitted to the panel, pointer, wheel and keys turned into the surface contract's W3C input, input to pixels latency,
-//! and the cursor overlay.
-
 use super::tab::{Message, PixelMode, PointerInput};
 use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole, for_theme};
 use bytes::{Bytes, BytesMut};
@@ -9,25 +5,20 @@ use iced::keyboard::{self, Key, key};
 use iced::widget::canvas::{self, Action, Event, Path, Stroke};
 use iced::widget::image::Handle;
 use iced::{Point, Rectangle, Renderer, Size, Theme, mouse};
-use loa_contracts::surface::{Encoding, Frame, Input, Modifiers, MouseButton};
+use loa_contracts::surface::{Encoding, Input, Modifiers, MouseButton};
 use loa_surfaces::pixels::{self, STILL_ENCODINGS};
-use loa_util::error::Result;
 use std::collections::VecDeque;
 
-/// Pixels one wheel line scrolls.
 const LINE_PX: f32 = 40.0;
-/// Latency over this p95 shows as a warning; samples kept; inputs awaiting a frame.
 const BUDGET_US: u64 = 50_000;
 const WINDOW: usize = 100;
 const MAX_PENDING: usize = 4096;
-/// A full surface RGBA picture. Showing it hands the pixels to iced without copying; the next update takes them
-/// back, copying only when the renderer still holds the shown picture.
 #[derive(Debug)]
 pub struct Framebuffer { pub width: u32, pub height: u32, owned: Option<BytesMut>, shown: Bytes }
 
 impl Framebuffer {
     pub fn new(width: u32, height: u32) -> Option<Self> {
-        let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        let len = pixels::rgba_len(width, height)?;
         Some(Self { width, height, owned: Some(BytesMut::zeroed(len)), shown: Bytes::new() })
     }
 
@@ -42,42 +33,16 @@ impl Framebuffer {
     }
 }
 
-/// One pixel tab's H.264 references, created only if the source sends video.
-#[derive(Default)]
-pub struct Decoder {
-    #[cfg(feature = "remote-video")]
-    h264: Option<Box<loa_surfaces::proto::video::decode::VideoDecoder>>,
-}
-
 pub const ACCEPTED: &[Encoding] = &[
     #[cfg(feature = "remote-video")]
     Encoding::H264,
     STILL_ENCODINGS[0], STILL_ENCODINGS[1], STILL_ENCODINGS[2],
 ];
 
-impl Decoder {
-    pub fn apply(&mut self, frame: &Frame, fb: &mut Framebuffer) -> Result<bool> {
-        #[cfg(feature = "remote-video")]
-        if frame.encoding == Encoding::H264 { return self.h264.get_or_insert_with(Box::default).decode(frame, fb.pixels_mut()) }
-        let (width, height) = (fb.width, fb.height);
-        pixels::apply_still(fb.pixels_mut(), width, height, frame).map(|()| true)
-    }
-
-    pub fn reset(&mut self) {
-        #[cfg(feature = "remote-video")]
-        if let Some(decoder) = &mut self.h264 { decoder.reset() }
-    }
-}
-
-/// Whether frames of `encoding` reference earlier ones, so a lost frame needs a keyframe.
-pub fn is_video(encoding: Encoding) -> bool { matches!(encoding, Encoding::H264 | Encoding::Hevc) }
-
 pub fn encoding_name(encoding: Encoding) -> &'static str {
     match encoding { Encoding::Rgba => "RGBA", Encoding::Jpeg => "JPEG", Encoding::Png => "PNG", Encoding::H264 => "H.264", Encoding::Hevc => "HEVC" }
 }
 
-/// Where a surface sits inside a panel: scaled to fit with its aspect ratio kept and centred (letterboxing).
-/// `rect` is the drawn picture in panel coordinates, `scale` panel pixels per surface pixel.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Placement { rect: Rectangle, scale: f32, surface: Size }
 pub fn fit(width: u32, height: u32, panel: Size) -> Option<Placement> {
@@ -95,7 +60,6 @@ impl Placement {
         (p.x >= 0.0 && p.y >= 0.0 && p.x < self.surface.width && p.y < self.surface.height).then_some(p)
     }
 
-    /// Pinned to the surface edge, for drags that leave the picture with a button held.
     pub fn to_surface_clamped(&self, at: Point) -> Point {
         let p = self.unclamped(at);
         Point::new(p.x.clamp(0.0, self.surface.width.next_down()), p.y.clamp(0.0, self.surface.height.next_down()))
@@ -108,8 +72,6 @@ impl Placement {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Reading { pub median_us: u64, pub p95_us: u64, pub warning: bool }
-/// Input to pixels latency on the viewer's clock: each input's send time (`pending`, in send order) is paired with
-/// the first shown frame whose `input_seq` covers it, over a rolling window of samples.
 #[derive(Debug, Default)]
 pub struct LatencyMeter { pending: VecDeque<(u64, u64)>, samples: VecDeque<u64>, sorted: Vec<u64>, reading: Option<Reading> }
 
@@ -119,7 +81,6 @@ impl LatencyMeter {
         self.pending.push_back((seq, sent_us));
     }
 
-    /// Records a frame shown at `now_us` that includes every input up to `input_seq`; each covered input is a sample.
     pub fn frame_shown(&mut self, input_seq: u64, now_us: u64) {
         let before = self.pending.len();
         while let Some(&(_, sent_us)) = self.pending.front().filter(|(seq, _)| *seq <= input_seq) {
@@ -131,7 +92,6 @@ impl LatencyMeter {
             self.sorted.clear();
             self.sorted.extend(&self.samples);
             self.sorted.sort_unstable();
-            // Nearest rank percentiles.
             let at = |percent: usize| self.sorted[(self.sorted.len() * percent).div_ceil(100).max(1) - 1];
             let (median_us, p95_us) = (at(50), at(95));
             self.reading = Some(Reading { median_us, p95_us, warning: p95_us > BUDGET_US });
@@ -141,12 +101,10 @@ impl LatencyMeter {
     pub fn reading(&self) -> Option<Reading> { self.reading }
 }
 
-/// A key press or release in W3C terms (`KeyboardEvent.key` and `.code`), with the text a press produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyInput { pub key: String, pub code: String, pub pressed: bool, pub modifiers: Modifiers, pub text: Option<String> }
 
 impl KeyInput {
-    /// `None` for modifier changes.
     pub fn from_event(event: &keyboard::Event) -> Option<Self> {
         let (modified_key, physical_key, modifiers, text, pressed) = match event {
             keyboard::Event::KeyPressed { modified_key, physical_key, modifiers, text, .. } => (modified_key, physical_key, modifiers, text.as_ref().map(|t| t.to_string()), true),
@@ -156,11 +114,6 @@ impl KeyInput {
         Some(Self { key: key_value(modified_key), code: code_value(physical_key), pressed, modifiers: convert_modifiers(*modifiers), text })
     }
 
-    /// What to send for this key. `held` holds the codes whose press went out as [`Input::Key`].
-    ///
-    /// Typing goes as committed [`Input::Text`] and its release is dropped, so the server sees each character once.
-    /// Keys that type nothing (arrows, Enter, chords with Ctrl, Alt or Meta) go as [`Input::Key`], and their releases
-    /// follow even when the modifier was let go first.
     pub fn to_input(&self, held: &mut Vec<String>) -> Option<Input> {
         if self.pressed {
             let chord = self.modifiers.ctrl || self.modifiers.alt || self.modifiers.meta;
@@ -174,7 +127,6 @@ impl KeyInput {
     }
 }
 
-/// iced's named keys and codes carry the W3C names except these.
 fn key_value(key: &Key) -> String {
     match key {
         Key::Character(c) => c.to_string(),
@@ -201,9 +153,7 @@ fn convert_button(button: mouse::Button) -> Option<MouseButton> {
     Some(match button { B::Left => MouseButton::Left, B::Right => MouseButton::Right, B::Middle => MouseButton::Middle, B::Back => MouseButton::Back, B::Forward => MouseButton::Forward, B::Other(_) => return None })
 }
 
-/// A [`PixelMode`] as a canvas program: the cursor overlay, and iced input in panel coordinates.
 pub(crate) struct Viewer<'a>(pub &'a PixelMode);
-/// Whether the pointer is inside, and the buttons pressed inside and not yet released.
 #[derive(Debug, Default)]
 pub(crate) struct Tracking { inside: bool, dragging: u32 }
 
@@ -241,7 +191,6 @@ impl canvas::Program<Message> for Viewer<'_> {
                 let at = cursor.position()?;
                 Some(pointer(PointerInput::Button { at: Point::new(at.x - bounds.x, at.y - bounds.y), button, pressed: false }).and_capture())
             }
-            // Positive `dy` scrolls the content down, as the contract wants; iced reports wheel up as positive.
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let at = cursor.position_in(bounds)?;
                 let (dx, dy) = match *delta {
@@ -260,7 +209,6 @@ impl canvas::Program<Message> for Viewer<'_> {
     fn draw(&self, _: &Tracking, renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if let Some(local) = self.0.cursor.filter(|c| c.on_surface.is_some()) {
-            // A ring the size of the medium space around the tip, filled while a button is held.
             let t = for_theme(theme);
             let (ring_color, line) = (t.color(C::CursorRing), t.space(SpaceRole::Xs) / 2.0);
             let ring = Path::circle(local.at, t.space(SpaceRole::M));
@@ -280,7 +228,6 @@ impl canvas::Program<Message> for Viewer<'_> {
     }
 
     fn mouse_interaction(&self, _: &Tracking, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
-        // The cursor is drawn by `draw`; the system one would double it.
         let drawn = self.0.cursor.is_some_and(|c| c.on_surface.is_some());
         if drawn && cursor.is_over(bounds) { mouse::Interaction::Hidden } else { mouse::Interaction::default() }
     }
@@ -295,7 +242,6 @@ mod tests {
     #[test]
     fn panel_points_map_through_bars_and_scale() {
         let p = |x, y| Point::new(x, y);
-        // (surface, panel, scale, panel point, surface point): bars left and right at half size, then top and bottom upscaled.
         let cases = [
             ((800, 600), (1000.0, 300.0), 0.5, p(300.0, 0.0), Some(p(0.0, 0.0))),
             ((800, 600), (1000.0, 300.0), 0.5, p(500.0, 150.0), Some(p(400.0, 300.0))),
@@ -322,13 +268,11 @@ mod tests {
             .unwrap()
         };
         let mut held = Vec::new();
-        // (key, code, text, modifiers, pressed, sent), applied in order to one held set.
         let cases = [
             (ch("A"), Code::KeyA, Some("A"), M::SHIFT, true, text("A")),
             (ch("A"), Code::KeyA, None, M::empty(), false, None),
             (Key::Named(Named::Enter), Code::Enter, Some("\r"), M::empty(), true, w3c("Enter", "Enter", true, false)),
             (ch("c"), Code::KeyC, Some("c"), M::CTRL, true, w3c("c", "KeyC", true, true)),
-            // Ctrl is up by the time C is released: the release still goes out.
             (ch("c"), Code::KeyC, None, M::empty(), false, w3c("c", "KeyC", false, false)),
             (Key::Named(Named::ArrowLeft), Code::ArrowLeft, None, M::empty(), false, None),
         ];

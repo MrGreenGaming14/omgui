@@ -1,14 +1,12 @@
-//! Session features over a real journal-backed library with a scripted echo harness.
-
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use loa_bus::{Authorize, Bus, JournalOptions, NodeKey, SessionId, Store};
+use loa_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
 use loa_contracts::Summarize;
 use loa_contracts::harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
 use loa_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, SessionMode, Value, attr};
 use loa_session::hooks::{self, Advisor, TurnHooks};
 use loa_session::library::Library;
-use loa_session::plan::{self, Outcome, PlanGate, Verdict};
+use loa_session::plan::{self, Outcome, Verdict};
 use loa_util::error::{Errc, Result, fail};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -19,10 +17,9 @@ impl Authorize for Nobody {
 }
 
 fn library(dir: &Path) -> Library {
-    Library::new(Store::new(dir, JournalOptions::default()).unwrap(), Arc::new(Bus::new()), NodeKey([1; 32]), Arc::new(Nobody))
+    Library::new(Store::new(dir, JournalOptions::default()).unwrap(), NodeKey([1; 32]), Arc::new(Nobody))
 }
 
-/// What the echo harness saw.
 #[derive(Default)]
 struct Seen {
     modes: Mutex<Vec<SessionMode>>,
@@ -30,7 +27,6 @@ struct Seen {
     forked: Mutex<Vec<Dom>>,
 }
 
-/// Writes each prompt as a turn with an echo reply.
 struct Echo(Arc<dyn PatchSink>, NodeId, Arc<Seen>);
 
 #[async_trait]
@@ -97,7 +93,6 @@ fn config(id: &str) -> SessionConfig { SessionConfig { session_id: id.to_owned()
 fn prompt(text: &str) -> Prompt { Prompt { text: text.into(), by: "me".into(), ..Default::default() } }
 fn root_of(lib: &Library, id: &str) -> loa_core::Node { lib.load(id).unwrap().root().unwrap().clone() }
 
-/// A session `s1` with two turns.
 async fn two_turns(lib: &Library, adapter: &EchoAdapter) -> Vec<NodeId> {
     let session = adapter.start(config("s1"), lib.create("s1").unwrap().writer).await.unwrap();
     session.send(prompt("first")).await.unwrap();
@@ -111,7 +106,7 @@ async fn sessions_persist_fork_rewind_import_and_export() {
     let adapter = EchoAdapter { native_fork: true, ..Default::default() };
     let lib = library(&dir.path().join("store"));
     let turns = two_turns(&lib, &adapter).await;
-    let dom = lib.load("s1").unwrap();
+    let dom = Dom::clone(&lib.load("s1").unwrap());
     assert!(lib.close("s1").unwrap());
     let lib = library(&dir.path().join("store"));
     assert_eq!(lib.open("s1").unwrap().writer.with_dom(Dom::clone), dom, "reopens from its journal");
@@ -130,7 +125,7 @@ async fn sessions_persist_fork_rewind_import_and_export() {
     let context = fallback.seen.contexts.lock().unwrap()[0].clone().unwrap();
     assert!(context.contains("user: first") && !context.contains("second"), "{context}");
     assert_eq!(root_of(&lib, "r1").int_attr(attr::FORKED_AT), Some(target.seq() as i64));
-    assert_eq!(lib.load("s1").unwrap(), dom, "the old timeline is untouched");
+    assert_eq!(*lib.load("s1").unwrap(), dom, "the old timeline is untouched");
 
     let (native, out) = (dir.path().join("native.txt"), dir.path().join("out.txt"));
     std::fs::write(&native, "alpha\nbeta").unwrap();
@@ -154,26 +149,22 @@ async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     let writer = lib.create("p1").unwrap().writer;
     let session = adapter.start(config("p1"), writer.clone()).await.unwrap();
     let dom = || writer.with_dom(Dom::clone);
-    let gate = PlanGate::new();
-    assert!(gate.permit("p1").is_err(), "fails closed");
-    gate.enforce_through_approvals("p1");
-    let permit = gate.permit("p1").unwrap();
     let step = plan::begin(&dom(), writer.as_ref()).unwrap();
-    assert!(gate.active("p1") && plan::open_step(&dom()) == Some(step));
+    assert!(plan::open_step(&dom()) == Some(step));
 
     session.send(prompt(&plan::wrap_prompt("add a cache"))).await.unwrap();
     let turn = lib.turn_seqs("p1").unwrap()[0].0;
     let approval = writer.commit(Draft::insert(turn, K::Decision, [(attr::KIND, Value::from("approval")), (attr::STATUS, Value::from("waiting"))], "rm")).unwrap().node;
-    assert_eq!(gate.verdict("p1", dom().get(approval).unwrap()).unwrap().values, ["deny"]);
+    assert_eq!(plan::verdict(dom().get(approval).unwrap()).unwrap().values, ["deny"]);
 
     let root = dom().root().unwrap().id;
     let review = plan::submit(writer.as_ref(), root, step, plan::plan_text(&dom(), turn).unwrap()).unwrap();
     assert!(plan::is_app_plan(&dom(), review) && !plan::is_app_plan(&dom(), approval));
-    let Outcome::Revise { permit, step, prompt: again } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Reject("smaller".into()), permit).await.unwrap() else { panic!("reject keeps plan mode") };
-    assert!(again.contains("smaller") && again.ends_with(plan::PLAN_STEP) && gate.active("p1"));
+    let Outcome::Revise { step, prompt: again } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Reject("smaller".into())).await.unwrap() else { panic!("reject keeps plan mode") };
+    assert!(again.contains("smaller") && again.ends_with(plan::PLAN_STEP));
     let review = plan::submit(writer.as_ref(), root, step, "1. small cache").unwrap();
-    let Outcome::Execute { prompt: go } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Edit("1. tiny cache".into()), permit).await.unwrap() else { panic!("edit approves") };
-    assert!(go.contains("1. tiny cache") && !gate.active("p1"));
+    let Outcome::Execute { prompt: go } = plan::answer_plan(session.as_ref(), &dom(), writer.as_ref(), review, "me", Verdict::Edit("1. tiny cache".into())).await.unwrap() else { panic!("edit approves") };
+    assert!(go.contains("1. tiny cache"));
     assert_eq!(dom().root().unwrap().str_attr(attr::MODE), Some("normal"));
     assert_eq!(dom().get(review).unwrap().attr(attr::ANSWER), Some(&Value::List(vec![Value::from("edit")])));
     assert_eq!(adapter.seen.modes.lock().unwrap().as_slice(), [SessionMode::Normal]);
@@ -238,4 +229,13 @@ fn rules_feed_the_context_and_each_turn() {
     turn_hooks.advise("Mind the rule.".into());
     let sent = turn_hooks.before_turn(Some("Use tabs only.".into()), "next");
     assert!(sent.starts_with("[The project rules changed]\nUse tabs only.") && sent.contains("[Advisor note on your last turn]\nMind the rule.") && sent.ends_with("next"), "{sent}");
+}
+
+#[test]
+fn opening_a_live_session_twice_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    lib.create("s").unwrap();
+    std::fs::remove_dir_all(dir.path().join("s")).unwrap();
+    assert_eq!(lib.create("s").err().map(|e| e.code), Some(Errc::AlreadyExists), "one writer per live session");
 }

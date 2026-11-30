@@ -1,25 +1,20 @@
-//! Workflows: omp model roles with their `RULES.md` sections, edited on the models screen's Workflows page,
-//! offered in the composer and passed to omp sessions as instructions.
-
 use iced::widget::{button, column, container, radio, row, scrollable, text, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
 use loa_contracts::harness::SessionConfig;
-use loa_settings::models::agents;
 use loa_settings::models::selector::Selector;
 use loa_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBlock, Rules, Workflow, WorkflowSnapshot};
 use loa_util::error::{Errc, Error, Result};
 
 use super::models::{self, Page, frame};
-use crate::kit::widgets::{action, editor, errors, field, label, status, two_line_row};
+use crate::kit::widgets::{action, confirm, editor, errors, field, label, move_item, reorder, status, tip, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use crate::sessions::{Change, Target};
-use crate::chat::composer::{Choice, picker, tip};
-
-const OMP_ONLY: &str = "Available with OMP sessions";
+use crate::sessions::Target;
+use crate::shell::picker::{Choice, picker};
+use super::harness::{OMP_ONLY, is_omp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access { Allow, Disallow, Unspecified }
@@ -34,8 +29,7 @@ pub enum Msg {
     Loaded { load: Load, result: Result<Data> },
     Saved { role: Option<String>, result: Result<()> },
     Select(String), Role(String), Name(String), Models(String), Access(String, Access), Description(String), Routing(String, String),
-    /// `SwapStep(i)` swaps step `i` with the next one.
-    AddStep, Step(usize, String), RemoveStep(usize), SwapStep(usize),
+    AddStep, Step(usize, String), RemoveStep(usize), MoveStep(usize, usize),
     AddBlock, BlockHeading(usize, String), BlockText(usize, text_editor::Action), RemoveBlock(usize),
     CopyFrom(String), Text(text_editor::Action), Save, Delete, ConfirmDelete, CancelDelete,
 }
@@ -45,14 +39,11 @@ fn own(msg: Msg) -> Message { Message::Workflows(msg) }
 #[derive(Clone, Debug)]
 pub enum Load { Refresh, Open, New, Edit(String) }
 
-/// The workflows, the snapshot they were read with, and each agent's name and whether it is enabled.
 #[derive(Clone, Debug)]
-pub struct Data { workflows: Vec<Workflow>, snapshot: WorkflowSnapshot, agents: Vec<(String, bool)> }
+pub struct Data { workflows: Vec<Workflow>, snapshot: WorkflowSnapshot }
 
-/// The workflows and the form: `previous_role` is the role being edited (`None` for a new one), `models` comma
-/// separated selectors, `text` the notes of a managed section or the whole text of another, and each editor whether it was edited.
 pub struct State {
-    workflows: Vec<Workflow>, snapshot: Option<WorkflowSnapshot>, agents: Vec<(String, bool)>, busy: Option<&'static str>,
+    workflows: Vec<Workflow>, snapshot: Option<WorkflowSnapshot>, busy: Option<&'static str>,
     previous_role: Option<String>, role: String, models: String, rules: Rules,
     text: (text_editor::Content, bool), blocks: Vec<(text_editor::Content, bool)>, error: Option<Error>, confirming_delete: bool,
 }
@@ -60,7 +51,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let text = (text_editor::Content::new(), false);
-        Self { workflows: Vec::new(), snapshot: None, agents: Vec::new(), busy: None, previous_role: None, role: String::new(), models: String::new(), rules: blank(), text, blocks: Vec::new(), error: None, confirming_delete: false }
+        Self { workflows: Vec::new(), snapshot: None, busy: None, previous_role: None, role: String::new(), models: String::new(), rules: blank(), text, blocks: Vec::new(), error: None, confirming_delete: false }
     }
 }
 
@@ -78,17 +69,15 @@ pub const COMMANDS: &[Command] = &[
 pub fn boot(app: &mut App) -> Task<Message> { read(app, Load::Refresh) }
 
 fn read(app: &App, load: Load) -> Task<Message> {
-    let (backend, project) = (app.services.models.clone(), app.cwd().clone());
+    let backend = app.services.models.clone();
+    let agents = if matches!(load, Load::Refresh) { Task::none() } else { crate::settings::agents::refresh(app) };
     let read = async move {
-        let files = backend.files().await?;
         let (workflows, snapshot) = backend.load_workflows().await?;
-        let agents = agents::list(&files.agent_dir, Some(&project)).0.into_iter().map(|file| (file.definition.name().to_owned(), file.enabled)).collect();
-        Ok::<_, Error>(Data { workflows, snapshot, agents })
+        Ok::<_, Error>(Data { workflows, snapshot })
     };
-    Task::perform(read, move |result| own(Msg::Loaded { load: load.clone(), result }))
+    Task::batch([Task::perform(read, move |result| own(Msg::Loaded { load: load.clone(), result })), agents])
 }
 
-/// Opens the screen, reloading the last edited role.
 pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::Open) }
 
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
@@ -108,32 +97,20 @@ fn reload(app: &mut App, load: Load) -> Task<Message> {
     read(app, load)
 }
 
-fn omp(app: &App) -> bool { super::harness::current(app) == Some("omp") }
-
-/// Uses the workflow's role for the session.
 fn pick(app: &mut App, role: String) -> Task<Message> {
-    if !omp(app) {
+    if !is_omp(app) {
         app.notify(OMP_ONLY);
         return Task::none();
     }
     models::pick_role(app, role)
 }
 
-/// The role the session follows: recorded on its `<session>`, else the next session's pick.
-fn current_role(app: &App) -> Option<String> {
-    match app.sessions.active() {
-        Some(session) => session.dom.root().and_then(|root| root.str_attr(loa_core::attr::MODEL_ROLE)).map(str::to_owned),
-        None => models::current(app).role,
-    }
-}
-
-/// The composer's workflow chip; disabled off omp.
 pub fn chip(app: &App) -> Option<Element<'_, Message>> {
-    let current = current_role(app);
+    let current = models::current(app).role;
     let shown = app.workflows.workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
-    if !omp(app) {
+    if !is_omp(app) {
         let content = row![crate::kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), text(shown).size(text_size(TextRole::Label))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-        return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY));
+        return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY, tooltip::Position::Top));
     }
     let choices = app.workflows.workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
     let edit = Choice { label: "Edit workflows…".to_owned(), detail: None, current: false, on: Some(own(Msg::Open)) };
@@ -147,23 +124,17 @@ fn workflow_label(w: &Workflow) -> &str {
     }
 }
 
-/// The composer's Rules button.
 pub fn rules(app: &App) -> Option<Element<'_, Message>> {
-    let enabled = omp(app);
+    let enabled = is_omp(app);
     let rules = action("Rules", ButtonKind::Ghost, enabled.then(|| own(Msg::Open)));
-    Some(if enabled { rules.into() } else { tip(rules, OMP_ONLY) })
+    Some(if enabled { rules.into() } else { tip(rules, OMP_ONLY, tooltip::Position::Top) })
 }
 
-/// The composer reads the workflows when it draws; nothing to keep in step.
-pub fn changed(_app: &mut App, _change: &Change) -> Task<Message> { Task::none() }
-
-/// Runs after the models' pending pick has contributed: omp sessions follow their role's RULES.md section.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if target.harness != "omp" {
+    if target.harness != loa_harness::omp::HARNESS {
         return;
     }
-    // A resumed session keeps the role its `<session>` records.
-    let recorded = || app.sessions.get(&config.session_id)?.dom.root()?.str_attr(loa_core::attr::MODEL_ROLE).map(str::to_owned);
+    let recorded = || models::recorded(&app.sessions.get(&config.session_id)?.dom).and_then(|(_, current)| current.role);
     if let Some(role) = config.model_role.clone().or_else(|| if target.resume { recorded() } else { None }) {
         config.instructions = Some(format!("The active model role is `{role}`. Follow the RULES.md section for that role."));
     }
@@ -173,19 +144,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let s = &mut app.workflows;
     match msg {
         Msg::Open => open_for(app, Load::Open),
-        // The palette's New and the form's New button.
         Msg::New if s.busy.is_none() && app.shell.screen == Some("workflows") => {
             s.new_workflow();
             Task::none()
         }
         Msg::New => open_for(app, Load::New),
-        // The startup read must not replace a newer snapshot.
         Msg::Loaded { load: Load::Refresh, .. } if s.snapshot.is_some() || s.busy.is_some() => Task::none(),
         Msg::Loaded { load, result } => {
             s.busy = None;
             match result {
                 Ok(data) => {
-                    (s.workflows, s.snapshot, s.agents, s.error) = (data.workflows, Some(data.snapshot), data.agents, None);
+                    (s.workflows, s.snapshot, s.error) = (data.workflows, Some(data.snapshot), None);
                     match load {
                         Load::New => s.new_workflow(),
                         Load::Edit(role) if !s.edit(&role) => {
@@ -211,7 +180,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         },
         _ if s.busy.is_some() => Task::none(),
-        // The form goes back to what is on disk: a Save then can't overwrite the change it missed.
         Msg::Reload if s.error.as_ref().is_some_and(|error| error.code == Errc::Conflict) => reload(app, Load::Open),
         Msg::Save => save(app),
         Msg::ConfirmDelete if s.confirming_delete => {
@@ -278,7 +246,6 @@ impl State {
         self.rules = rules;
     }
 
-    /// The workflow the form describes.
     fn draft(&self) -> Result<Workflow> {
         let mut rules = self.rules.clone();
         if let (Rules::Managed { notes: text, .. } | Rules::HandWritten { text } | Rules::External { text }, true) = (&mut rules, self.text.1) {
@@ -319,7 +286,6 @@ impl State {
         self.set_rules(rules);
     }
 
-    /// Applies a form edit.
     fn edit_form(&mut self, message: Msg) {
         let external = matches!(self.rules, Rules::External { .. });
         let managed = match &mut self.rules {
@@ -360,7 +326,7 @@ impl State {
                 }
             }
             (Msg::RemoveStep(i), Some((.., fields))) if i < fields.steps.len() => drop(fields.steps.remove(i)),
-            (Msg::SwapStep(i), Some((.., fields))) if i + 1 < fields.steps.len() => fields.steps.swap(i, i + 1),
+            (Msg::MoveStep(from, to), Some((.., fields))) => move_item(&mut fields.steps, from, to),
             (Msg::AddBlock, Some((.., fields))) => {
                 fields.blocks.push(RuleBlock::default());
                 self.blocks.push((text_editor::Content::new(), false));
@@ -390,10 +356,9 @@ impl State {
         }
     }
 
-    fn body(&self) -> Element<'_, Message> {
+    fn body(&self, agents: &[(&str, bool)]) -> Element<'_, Message> {
         let mut list = column![action("New workflow", ButtonKind::Secondary, Some(own(Msg::New)))].spacing(sp(SpaceRole::Xs));
         for workflow in &self.workflows {
-            // Sections run long: the row shows their first line.
             let first = |text: &str| text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().to_owned();
             let preview = match &workflow.rules {
                 Rules::None => "No rules in RULES.md for this role".to_owned(),
@@ -407,11 +372,11 @@ impl State {
             }
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::ListWidth));
-        let form = scrollable(container(self.form()).padding(sp(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(agents)).padding(sp(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 
-    fn form(&self) -> Element<'_, Message> {
+    fn form(&self, listed: &[(&str, bool)]) -> Element<'_, Message> {
         let caption = |s: &'static str| label(s, TextRole::Label, Tone::Muted);
         let mut form = column![].spacing(sp(SpaceRole::M)).max_width(width(LayoutRole::ContentWidth));
         if let Some(error) = &self.error {
@@ -428,8 +393,8 @@ impl State {
         if let Rules::Managed { name, allowed, disallowed, fields, .. } = &self.rules {
             form = form.push(caption("Name")).push(field("Research", name, |s| own(Msg::Name(s))));
             form = form.push(caption("Description")).push(field("Short description", &fields.description, |s| own(Msg::Description(s))));
-            let mut agents = self.agents.clone();
-            for name in allowed.iter().chain(disallowed).filter(|name| !self.agents.iter().any(|(agent, _)| agent == *name)) {
+            let mut agents: Vec<(String, bool)> = listed.iter().map(|(name, enabled)| ((*name).to_owned(), *enabled)).collect();
+            for name in allowed.iter().chain(disallowed).filter(|name| !listed.iter().any(|(agent, _)| *agent == name.as_str())) {
                 agents.push((name.clone(), false));
             }
             form = form.push(caption("Agents"));
@@ -439,8 +404,7 @@ impl State {
                 for access in [Access::Allow, Access::Disallow, Access::Unspecified] {
                     let name = agent.clone();
                     let control = radio(access.label(), access, Some(self.access(&agent)), move |choice| own(Msg::Access(name.clone(), choice))).text_size(text_size(TextRole::Label));
-                    let tip = container(label(format!("{} {agent}", access.label()), TextRole::Caption, Tone::Normal)).padding(sp(SpaceRole::Xs)).style(style::container(Surface::Popup));
-                    choices = choices.push(tooltip(control, tip, tooltip::Position::Top));
+                    choices = choices.push(tip(control, format!("{} {agent}", access.label()), tooltip::Position::Top));
                 }
                 form = form.push(choices);
                 if allowed.contains(&agent) {
@@ -452,8 +416,7 @@ impl State {
             for (i, step) in fields.steps.iter().enumerate() {
                 let controls = row![
                     field("Step", step, move |s| own(Msg::Step(i, s))),
-                    action("Up", ButtonKind::Secondary, (i > 0).then(|| own(Msg::SwapStep(i - 1)))),
-                    action("Down", ButtonKind::Secondary, (i + 1 < fields.steps.len()).then(|| own(Msg::SwapStep(i)))),
+                    reorder(i, fields.steps.len(), &|from, to| own(Msg::MoveStep(from, to))),
                     action("Remove", ButtonKind::Danger, Some(own(Msg::RemoveStep(i))))
                 ];
                 form = form.push(label(format!("Step {}", i + 1), TextRole::Label, Tone::Muted)).push(controls.spacing(sp(SpaceRole::S)));
@@ -475,20 +438,21 @@ impl State {
             _ => form.push(caption("Rules markdown")).push(editor(&self.text.0, "", Some(|a| own(Msg::Text(a))))),
         };
         let mut actions = row![action("Save", ButtonKind::Primary, Some(own(Msg::Save)))].spacing(sp(SpaceRole::S));
-        if self.previous_role.is_some() {
-            actions = if self.confirming_delete {
-                actions.push(action("Confirm delete", ButtonKind::Danger, Some(own(Msg::ConfirmDelete)))).push(action("Cancel", ButtonKind::Secondary, Some(own(Msg::CancelDelete))))
-            } else {
-                actions.push(action("Delete", ButtonKind::Danger, Some(own(Msg::Delete))))
-            };
+        if self.previous_role.is_some() && !self.confirming_delete {
+            actions = actions.push(action("Delete", ButtonKind::Danger, Some(own(Msg::Delete))));
         }
-        form.push(actions).into()
+        form = form.push(actions);
+        if self.previous_role.is_some() && self.confirming_delete {
+            form = form.push(confirm("Delete this workflow?", "Delete", Some(own(Msg::ConfirmDelete)), own(Msg::CancelDelete)));
+        }
+        form.into()
     }
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     let s = &app.workflows;
-    frame(Page::Workflows, s.busy.map_or_else(|| s.body(), status))
+    let agents: Vec<(&str, bool)> = crate::settings::agents::listed(app).collect();
+    frame(Page::Workflows, s.busy.map_or_else(|| s.body(&agents), status))
 }
 
 #[cfg(test)]
@@ -497,7 +461,6 @@ mod tests {
     use loa_bus::SessionId;
     use loa_contracts::harness::Capabilities;
 
-    /// omp sessions on a role get its RULES.md instruction; other harnesses and role-less sessions none.
     #[test]
     fn omp_sessions_follow_their_role() {
         let test = App::test("omp");

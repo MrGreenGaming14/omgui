@@ -1,6 +1,3 @@
-//! omp2 on the engine against a scripted omp2: availability, handshake, models, effort, a streamed turn with an
-//! approval, a frame kept as `<ext>`, and shutdown.
-
 use loa_contracts::harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
 use loa_core::{ElementKind as K, answer, attr};
 use loa_harness::kit::EngineAdapter;
@@ -77,7 +74,6 @@ async fn a_turn_streams_waits_on_an_approval_and_ends() {
     let of = |kind: &str| sent.iter().find(|f| f["type"] == kind).unwrap_or_else(|| panic!("no {kind} in {sent:?}"));
     assert_eq!(of("prompt")["message"], "hi");
     assert_eq!(of("set_thinking_level")["level"], "high");
-    // Only `once` was offered, so a session-wide answer narrows to it.
     assert_eq!((&of("approve")["promptId"], &of("approve")["approved"], &of("approve")["scope"]), (&json!("p1"), &json!(true), &json!("once")));
     assert_eq!(of("quit")["id"], "loa-quit");
 }

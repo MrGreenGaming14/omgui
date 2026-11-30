@@ -1,5 +1,3 @@
-//! The built-in protocols as one table, and how a protocol serves accepted streams.
-
 pub mod control;
 pub mod extra;
 pub mod folder;
@@ -14,20 +12,17 @@ use futures::future::BoxFuture;
 use loa_util::error::Result;
 use std::sync::{Arc, Weak};
 
-/// A built-in protocol: its exact label and its server, one call per accepted stream.
 pub(crate) struct Protocol {
     pub label: &'static [u8],
     pub serve: fn(Node, Connection, Stream) -> BoxFuture<'static, Result<()>>,
 }
 
-/// Every built-in protocol, in the order a hello announces them.
 pub(crate) static PROTOCOLS: &[Protocol] = &[
     Protocol { label: wire::CONTROL, serve: |node, conn, stream| control::serve(node, conn, stream).boxed() },
     Protocol { label: wire::SESSION, serve: |node, conn, stream| session::serve(node, conn, stream).boxed() },
     Protocol { label: wire::FOLDER, serve: |node, conn, stream| folder::serve(node, conn, stream).boxed() },
 ];
 
-/// The requester side of a granted protocol: dials `label`, sends `opening` and presents this node's grants.
 pub(crate) async fn open(node: &Node, peer: NodeId, label: &[u8], opening: &impl prost::Message) -> Result<(Connection, Stream)> {
     let conn = node.dial(peer, label).await?;
     let mut stream = conn.open_stream().await?;
@@ -36,7 +31,6 @@ pub(crate) async fn open(node: &Node, peer: NodeId, label: &[u8], opening: &impl
     Ok((conn, stream))
 }
 
-/// Serves each stream a connection accepts with `serve` on its own task while the node lives.
 pub(crate) fn handler<F>(node: Weak<Inner>, serve: F) -> Handler
 where F: Fn(Node, Connection, Stream) -> BoxFuture<'static, Result<()>> + Send + Sync + 'static {
     let serve = Arc::new(serve);

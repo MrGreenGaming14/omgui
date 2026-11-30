@@ -1,7 +1,3 @@
-//! Tools: the Tools panel tab (built in tools, MCP servers, Remote hosts, what each peer may use, per project
-//! toggles), the tools every session gets (registered MCP servers, the app-hosted `remote` server, the omp tools
-//! bridge for other harnesses) and the Remote shell tab's hosts.
-
 mod page;
 mod remote;
 
@@ -19,50 +15,39 @@ use loa_mcp::import::{self, Found, ImportReport, Outcome};
 use loa_mcp::{Registry, Status};
 use loa_remote::{AuditRecord, OpenSshCli, PromptView, RemoteHttp, RemoteService};
 use loa_sandbox::ProviderStatus;
-use loa_settings::app::{ProjectSettings, RemoteHost};
+use loa_settings::app::{ProjectTools, RemoteHost};
 use loa_trust::{Action, Resource};
 use loa_util::error::Context;
 use loa_util::text::first_line;
 
 use self::page::Draft;
 use self::remote::Remote;
-use crate::app::{App, Message, notice, task};
+use crate::app::{App, Message, task};
 use crate::commands::Command;
 use crate::sessions::{Change, Target};
 use crate::watch::{PtrKey, watch};
 use crate::shell;
 
 const TAB: &str = "tools";
-/// The harness whose built in tools the app can list, and which serves them to the other harnesses (the bridge).
-const OMP: &str = "omp";
-/// Prefix of the tools surface servers expose.
+use loa_harness::omp::HARNESS as OMP;
 const SURFACE_TOOL: &str = "surface_";
-/// Characters of a tool description a list row shows.
 const ROW_CHARS: usize = 160;
-/// A value moved through a message by reference.
 pub struct Shared<T>(pub Arc<T>);
 impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(Arc::clone(&self.0)) } }
 impl<T> std::fmt::Debug for Shared<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(std::any::type_name::<T>()) } }
-/// A tool as listed: a name, what it does, and readiness details (one per sandbox provider).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolInfo { pub name: String, pub description: String, pub details: Vec<ProviderStatus> }
 impl ToolInfo { pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self { Self { name: name.into(), description: description.into(), details: Vec::new() } } }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section { #[default] Builtin, Servers, Hosts, Peers }
-/// A tool for toggles and grants: `server` is empty for a harness or app tool.
 pub type ToolId = (String, String);
-/// A server as listed: registered ones from the manager, app hosted ones (`remote`, `omp`) built here. Hosted ones run
-/// with the app, can't be removed and have no run controls.
 #[derive(Clone, Debug)]
 pub struct Server { pub name: String, pub transport: McpTransport, pub status: Status, pub hosted: bool, pub surface: bool, pub tools: Vec<ToolInfo> }
-/// A peer and what its live grants let it have the agent use: every built in tool, and these server tools.
 #[derive(Clone, Debug)]
 pub struct Peer { pub key: String, pub name: String, pub builtin: bool, pub tools: BTreeSet<ToolId> }
-/// An import candidate: the scan entry, picked, and how importing it went.
 #[derive(Clone, Debug)]
 pub struct Import { pub found: Found, pub selected: bool, pub outcome: Option<Outcome> }
-/// The host whose limits are being edited, the add-path input and why it was refused.
 #[derive(Clone, Debug)]
 pub struct Limits { pub alias: String, pub host: RemoteHost, pub path: String, pub error: Option<&'static str> }
 
@@ -74,11 +59,9 @@ pub enum Msg {
     Section(Section),
     Filter(String),
     Project(String),
-    /// Turn these tools on or off in the selected project.
     Toggle(Vec<ToolId>, bool),
     ServerToggled(String),
     Server(String, ServerAction),
-    /// `true` is the server form, `false` the host form; `FormKind(true)` selects HTTP.
     FormOpen(bool),
     FormKind(bool),
     FormEdit(bool, &'static str, String),
@@ -91,7 +74,6 @@ pub enum Msg {
     ImportSshHosts,
     RemoveHost(String),
     EditLimits(String),
-    /// Read only, commands, auto approve.
     Limit(usize, bool),
     LimitPath(String),
     AddPath,
@@ -101,10 +83,8 @@ pub enum Msg {
     OpenShell(String),
     ShowAudit(String),
     CloseAudit,
-    /// A Remote host question answered from the panel with a card option.
     AnswerPrompt(u64, &'static str),
     PeerFilter(Option<String>),
-    /// Open or close a block (tool group, server tools, hosts, `<key>:all` previews) by key.
     Block(String, bool),
     Expand(ToolId),
     ServersOpened(Shared<Registry>),
@@ -115,7 +95,6 @@ pub enum Msg {
     Scanned(Vec<Found>, Vec<String>),
     Imported(ImportReport),
     Audit(String, Vec<AuditRecord>),
-    /// A server action finished: a notice, or the error.
     Done(Result<Option<String>, String>),
 }
 
@@ -123,9 +102,8 @@ pub struct State {
     section: Section,
     filter: String,
     query: String,
-    /// Project the toggles apply to, its settings, and the projects to choose from.
     project: Option<String>,
-    settings: ProjectSettings,
+    settings: ProjectTools,
     projects: Vec<String>,
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
@@ -154,14 +132,14 @@ impl State {
         let (remote, warning) = Remote::new(data, home);
         let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
         let state = Self {
-            section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectSettings::default(), projects: Vec::new(),
+            section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
             registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
             server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None,
         };
         (state, warning)
     }
 
-    pub fn remote_service(&self) -> Option<Arc<RemoteService>> { Some(Arc::clone(&self.remote.service)) }
+    pub fn remote_service(&self) -> Arc<RemoteService> { Arc::clone(&self.remote.service) }
 
     fn enabled(&self, (server, tool): &ToolId) -> bool {
         if server.is_empty() { !self.settings.disabled_tools.contains(tool) } else { self.settings.mcp_tool_enabled(server, tool) }
@@ -170,11 +148,10 @@ impl State {
     fn form(&mut self, server: bool) -> &mut Option<Draft> { if server { &mut self.server_form } else { &mut self.host_form } }
 }
 
-/// The harness the Built in section describes: the active session's, else the one new sessions start on.
-fn omp(app: &App) -> Option<PathBuf> {
+pub(crate) fn omp(app: &App) -> Option<PathBuf> {
     let harnesses = &app.services.harnesses;
     harnesses.runnable(OMP)?;
-    Some(harnesses.get(OMP).and_then(|harness| harness.executable.clone()).unwrap_or_else(|| PathBuf::from(OMP)))
+    Some(harnesses.program(OMP))
 }
 
 fn app_tools(app: &App) -> Vec<ToolInfo> {
@@ -182,18 +159,26 @@ fn app_tools(app: &App) -> Vec<ToolInfo> {
     surfaces.chain([crate::sandbox::tool_info(app)]).collect()
 }
 
-fn load_omp_tools(app: &mut App) -> Task<Message> {
+pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {
+    app.tools.omp_tools.as_ref().map(|listed| listed.as_ref().map(|tools| tools.iter().map(|tool| tool.name.clone()).collect()).map_err(Clone::clone))
+}
+
+pub(crate) fn relist_omp_tools(app: &mut App) -> Task<Message> {
+    if matches!(app.tools.omp_tools, Some(Err(_))) { app.tools.omp_tools = None }
+    load_omp_tools(app)
+}
+
+pub(crate) fn load_omp_tools(app: &mut App) -> Task<Message> {
     let tools = &app.tools;
-    if tools.omp_loading || tools.omp_tools.is_some() || crate::settings::harness::current(app) != Some(OMP) { return Task::none() }
+    if tools.omp_loading || tools.omp_tools.is_some() || !crate::settings::harness::is_omp(app) { return Task::none() }
     let Some(program) = omp(app) else { return Task::none() };
     app.tools.omp_loading = true;
-    let mut config = OmpBridgeConfig::new(app.cwd().clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
+    let mut config = OmpBridgeConfig::new(app.shell.workspace.cwd.clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
     config.program = program;
     let list = async move { bridge::list_omp_tools(&config).await.map(|tools| tools.into_iter().map(|(name, about)| ToolInfo::new(name, first_line(&about, ROW_CHARS))).collect()) };
     Task::perform(list, |result| Message::Tools(Msg::HarnessTools(result.map_err(|e| e.to_string()))))
 }
 
-/// Lists the app hosted servers (`remote`, the omp bridge) and every registered one, and what each peer may use.
 fn refresh_servers(app: &mut App) {
     let running = omp(app).is_some();
     let (mcp, issued) = (&app.services.node.mcp, app.services.node.grants.issued());
@@ -221,14 +206,17 @@ fn refresh_servers(app: &mut App) {
         surface: view.tools.iter().any(|tool| tool.tool.name.starts_with(SURFACE_TOOL)),
         tools: view.tools.iter().map(|tool| ToolInfo::new(tool.tool.name.to_string(), first_line(tool.tool.description.as_deref().unwrap_or_default(), ROW_CHARS))).collect(),
         name: view.spec.name.clone(),
-        transport: loa_mcp::transport(&view.spec),
+        transport: view.spec.transport.clone(),
         status: view.status,
         hosted: false,
     }));
     match issued {
-        Ok(issued) => tools.peers = peers(&issued, &tools.servers, &tools.hosts, loa_core::now_ms()),
+        Ok(issued) => {
+            let listed = peers(&issued, &app.tools.servers, &app.tools.hosts, loa_util::time::now_ms(), |key| crate::settings::peers::name(app, key));
+            app.tools.peers = listed;
+        }
         Err(error) => {
-            tools.peers.clear();
+            app.tools.peers.clear();
             app.notify(format!("Can't read the grants: {error}"));
         }
     }
@@ -243,7 +231,7 @@ fn refresh_projects(app: &mut App) {
     ids.remove("");
     let tools = &mut app.tools;
     tools.project = tools.project.take().filter(|id| ids.contains(id));
-    tools.settings = config.project(tools.project.as_deref().unwrap_or_default());
+    tools.settings = config.project_tools(tools.project.as_deref().unwrap_or_default());
     tools.projects = ids.into_iter().collect();
 }
 
@@ -252,7 +240,10 @@ pub fn project_activated(app: &mut App, project: &str) {
     refresh_projects(app);
 }
 
-/// Rebuilds the `remote` server's hosts from the central config and `~/.ssh/config`.
+pub fn hosts(app: &App) -> impl Iterator<Item = &String> {
+    app.tools.hosts.keys()
+}
+
 fn reload_hosts(app: &mut App) {
     let Some(entries) = app.read_config("Remote hosts").map(|config| config.remote_hosts) else { return };
     let (hosts, failed) = loa_remote::load(&entries, &app.tools.ssh);
@@ -264,7 +255,6 @@ fn reload_hosts(app: &mut App) {
     }
 }
 
-/// Changes the Remote hosts table of the central config with `change` (which may return a notice), then reloads the hosts.
 fn edit_hosts(app: &mut App, change: impl FnOnce(&mut BTreeMap<String, RemoteHost>) -> Option<String>) {
     if let Some(notice) = app.edit_config("Remote hosts", |config| change(&mut config.remote_hosts)) {
         if let Some(notice) = notice { app.notify(notice) }
@@ -273,7 +263,6 @@ fn edit_hosts(app: &mut App, change: impl FnOnce(&mut BTreeMap<String, RemoteHos
     refresh_servers(app);
 }
 
-/// Turns `tools` on or off in the selected project and saves it; the page shows what is stored.
 fn set_tools(app: &mut App, tools: &[ToolId], enabled: bool) {
     if tools.is_empty() { return }
     let project = app.tools.project.clone().unwrap_or_default();
@@ -305,7 +294,7 @@ pub fn open(app: &mut App) -> Task<Message> { show(app, app.tools.section) }
 
 fn scan(app: &mut App) -> Task<Message> {
     (app.tools.imports, app.tools.scanning) = (Some(Vec::new()), true);
-    let files = import::defaults(&app.services.home, Some(app.cwd()));
+    let files = import::defaults(&app.services.home, Some(&app.shell.workspace.cwd));
     let scan = async move {
         let (found, errors) = match tokio::task::spawn_blocking(move || import::scan(&files)).await {
             Ok(scan) => scan,
@@ -328,11 +317,7 @@ fn import_ssh_hosts(app: &mut App) {
     });
 }
 
-/// Per peer, the tools its live grants let it have the agent use, as the grant checks decide them: every tool needs
-/// drive on a session (or a turn, project, future sessions); `remote` tools also need an SSH grant on a known host
-/// (exec for `remote_bash`, read for the others); `surface_*` tools need a grant on a surface of their server (view
-/// for `surface_screenshot`, drive otherwise).
-fn peers(issued: &[loa_trust::IssuedRecord], servers: &[Server], hosts: &BTreeMap<String, RemoteHost>, now_ms: i64) -> Vec<Peer> {
+fn peers(issued: &[loa_trust::IssuedRecord], servers: &[Server], hosts: &BTreeMap<String, RemoteHost>, now_ms: i64, name: impl Fn(&str) -> String) -> Vec<Peer> {
     let mut scopes: BTreeMap<String, Vec<&loa_trust::Scope>> = BTreeMap::new();
     for record in issued {
         let live = record.revoked_ms.is_none() && record.until_ms.is_none_or(|until| until > now_ms);
@@ -342,7 +327,7 @@ fn peers(issued: &[loa_trust::IssuedRecord], servers: &[Server], hosts: &BTreeMa
         let may = |action: Action, resource: &dyn Fn(&Resource) -> bool| scopes.iter().any(|scope| scope.actions.contains(&action) && resource(&scope.resource));
         let builtin = may(Action::Drive, &|resource| matches!(resource, Resource::Session { .. } | Resource::Prompt { .. } | Resource::Project { .. } | Resource::FutureSessions { .. }));
         let tools = servers.iter().filter(|_| builtin).flat_map(|server| server.tools.iter().map(move |tool| (server, tool))).filter(|(server, tool)| {
-            if server.name == loa_trust::REMOTE_SERVER {
+            if server.name == loa_remote::SERVER_NAME {
                 let action = if tool.name == loa_remote::REMOTE_BASH { Action::Exec } else { Action::Read };
                 may(action, &|resource| matches!(resource, Resource::Ssh { host } if hosts.contains_key(host)))
             } else if tool.name.starts_with(SURFACE_TOOL) {
@@ -352,7 +337,7 @@ fn peers(issued: &[loa_trust::IssuedRecord], servers: &[Server], hosts: &BTreeMa
             } else { true }
         });
         let tools = tools.map(|(server, tool)| (server.name.clone(), tool.name.clone())).collect();
-        Peer { name: key[..key.len().min(8)].to_owned(), key, builtin, tools }
+        Peer { name: name(&key), key, builtin, tools }
     }).collect()
 }
 
@@ -372,7 +357,7 @@ pub const COMMANDS: &[Command] = &[
         show(app, Section::Hosts)
     }),
     Command::new("tools.shell.", "", "Tools", |app, host| crate::terminal::open_remote(app, host.to_owned()))
-        .each(|app| app.services.config.load().map(|config| config.remote_hosts.into_keys().map(|host| (host.clone(), format!("Open a shell on {host}"))).collect()).unwrap_or_default()),
+        .each(|app| hosts(app).map(|host| (host.clone(), format!("Open a shell on {host}"))).collect()),
 ];
 
 pub fn boot(app: &mut App) -> Task<Message> {
@@ -385,7 +370,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let harness = load_omp_tools(app);
     refresh_servers(app);
     let (store, manager) = (app.services.config.clone(), app.services.node.mcp.clone());
-    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)), notice);
+    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)));
     let tools = app.tools.remote.tools.clone();
     let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::Tools(Msg::RemoteServing(result)));
     Task::batch([open, serve, harness])
@@ -456,7 +441,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let picked: Vec<Found> = tools.imports.iter().flatten().filter(|import| import.selected).map(|import| import.found.clone()).collect();
             let Some(registry) = registry(app).filter(|_| !picked.is_empty()) else { return Task::none() };
             let import = async move { registry.import_found(picked).await.context("Can't import the servers") };
-            return task(import, |report| Message::Tools(Msg::Imported(report)), notice);
+            return task(import, |report| Message::Tools(Msg::Imported(report)));
         }
         Msg::ImportClose => (tools.imports, tools.scanning) = (None, false),
         Msg::ImportSshHosts => import_ssh_hosts(app),
@@ -529,7 +514,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 app.tools.section = Section::Hosts;
                 shown = shell::open_tab(app, TAB);
             } else if prompts.is_empty() && app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with(WAITING)) {
-                // Every question is answered or cancelled: the notice is stale.
                 app.shell.notice = None;
             }
             app.tools.prompts = prompts;
@@ -560,7 +544,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-/// Answers a Remote host card of a session; `None` when `decision` isn't one. A failure is also a notice.
 pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
     app.sessions.get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
     let result = remote::answer_card(app, session, decision, answer);
@@ -580,15 +563,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
-/// The project's tool settings; when `config.toml` doesn't read, the defaults (`sessions::config` reported it).
-fn session_settings(app: &App, config: &SessionConfig) -> ProjectSettings {
-    let project = config.project.as_deref().or(app.shell.workspace.project.as_deref()).unwrap_or_default();
-    app.services.config.load().unwrap_or_default().project(project)
+fn session_settings(app: &App, config: &SessionConfig) -> ProjectTools {
+    app.services.config.load().unwrap_or_default().project_tools(config.project.as_deref().unwrap_or_default())
 }
 
-/// The `omp` bridge for a session of another harness: omp's tools minus the ones the project switched off, with its
-/// state under the session's own directory.
-fn bridge_spec(app: &App, config: &SessionConfig, settings: &ProjectSettings) -> Option<McpServerSpec> {
+fn bridge_spec(app: &App, config: &SessionConfig, settings: &ProjectTools) -> Option<McpServerSpec> {
     let (program, exe) = (omp(app)?, std::env::current_exe().ok()?);
     let mut bridge = OmpBridgeConfig::new(config.cwd.clone(), app.services.dirs.data.join("omp-bridge").join(&config.session_id));
     bridge.program = program;
@@ -598,21 +577,18 @@ fn bridge_spec(app: &App, config: &SessionConfig, settings: &ProjectSettings) ->
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     let capabilities = &target.capabilities;
-    // A harness that takes neither MCP servers nor host tools runs without the app's tools (omp2 refuses any).
     if !capabilities.mcp_servers && !capabilities.host_tools { return }
     let settings = session_settings(app, config);
     for name in loa_mcp::session_disabled_tools(&settings) { if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name) } }
     if !capabilities.mcp_servers { return }
-    config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled).map(loa_mcp::session_spec));
+    config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled).map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
     if let Some(Ok(http)) = &app.tools.remote.http { config.mcp_servers.push(http.session_spec(&config.session_id)) }
     if target.harness != OMP && let Some(spec) = bridge_spec(app, config, &settings) { config.mcp_servers.push(spec) }
 }
 
-pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> {
-    // Harnesses with MCP support reach the same tools as servers.
+pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {
     if !target.capabilities.host_tools || target.capabilities.mcp_servers { return Vec::new() }
-    let config = SessionConfig { session_id: target.session.to_string(), project: app.sessions.get(target.session.as_str()).and_then(|s| s.dom.root()?.str_attr(loa_core::attr::PROJECT).map(str::to_owned)), ..SessionConfig::default() };
-    let settings = session_settings(app, &config);
+    let settings = session_settings(app, base);
     let filter: Arc<loa_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = loa_mcp::host_tools(&app.services.node.mcp, filter.clone());
     tools.extend(app.tools.remote.tools.iter().filter(|spec| filter(loa_remote::SERVER_NAME, &spec.name)).cloned());
@@ -632,7 +608,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (i
 #[cfg(test)]
 mod tests {
     use super::page::{self, Draft};
-    use loa_mcp::{StdioSpec, Transport};
+    use loa_contracts::harness::McpTransport;
 
     #[test]
     fn server_and_host_forms_save_domain_specs() {
@@ -651,8 +627,8 @@ mod tests {
                 Ok(spec) => {
                     assert!(error.is_none());
                     match spec.transport {
-                        Transport::Stdio(StdioSpec { command, args, env, .. }) => assert_eq!((command.as_str(), args[0].as_str(), env["FOO"].as_str()), ("tool", "one two", "bar")),
-                        Transport::Http(spec) => assert_eq!(spec.url, value),
+                        McpTransport::Stdio { command, args, env } => assert_eq!((command.as_str(), args[0].as_str(), env["FOO"].as_str()), ("tool", "one two", "bar")),
+                        McpTransport::Http { url, .. } => assert_eq!(url, value),
                     }
                 }
             }

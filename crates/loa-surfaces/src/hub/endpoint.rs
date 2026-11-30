@@ -1,11 +1,10 @@
-//! The built-in surface servers as streamable HTTP MCP servers on loopback (`http://127.0.0.1:<port>/<server>`)
-//! for harnesses that connect to MCP servers themselves; requests must carry the bearer token.
-
+use crate::hub::mcp_surface::SurfaceMeta;
 use crate::hub::{SurfaceHub, tools};
 use base64::Engine;
-use loa_contracts::harness::{McpServerSpec, McpTransport};
+use loa_contracts::harness::McpServerSpec;
 use loa_contracts::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
-use loa_mcp::ToolServer;
+use loa_contracts::tools::CallCtx;
+use loa_mcp::{HttpHost, ToolServer};
 use loa_util::error::{Error, Result};
 use rmcp::RoleServer;
 use rmcp::handler::server::ServerHandler;
@@ -15,22 +14,15 @@ use rmcp::model::{
     ServerConfig,
 };
 use rmcp::service::RequestContext;
-use rmcp::transport::StreamableHttpService;
-use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::task::JoinHandle;
 
-/// MCP server names are `surface-<server>`, e.g. `surface-browser`.
 pub const SERVER_PREFIX: &str = "surface-";
 
 const SERVERS: [&str; 3] = [crate::browser::SERVER_NAME, crate::docs::SERVER_NAME, crate::vnc::SERVER_NAME];
 
-/// The MCP resource that declares `info`: `_meta["omp/surface"]` carries the size and mode.
 fn resource(info: &SurfaceInfo) -> Value {
-    let meta = json!({ "width": info.width, "height": info.height, "mode": info.mode.as_str() });
+    let meta = SurfaceMeta { width: info.width, height: info.height, mode: info.mode.as_str().to_owned() };
     let mut resource = json!({ "uri": info.uri.as_str(), "name": info.name, "_meta": { crate::hub::mcp_surface::META_KEY: meta } });
     if let Some(mime) = &info.mime {
         resource["mimeType"] = json!(mime);
@@ -38,7 +30,6 @@ fn resource(info: &SurfaceInfo) -> Value {
     resource
 }
 
-/// One built-in surface server: its scoped tools plus its surfaces as resources.
 #[derive(Clone)]
 struct Scoped {
     tools: ToolServer,
@@ -66,7 +57,6 @@ impl ServerHandler for Scoped {
         Ok(ListResourcesResult::with_all_items(resources.collect()))
     }
 
-    /// A document surface's file, or a pixel surface's current picture as PNG.
     async fn read_resource(&self, request: ReadResourceRequestParams, _: RequestContext<RoleServer>) -> Result<ReadResourceResponse, ErrorData> {
         let not_found = || ErrorData::resource_not_found(request.uri.clone(), None);
         let uri: SurfaceUri = request.uri.parse().map_err(|_| not_found())?;
@@ -88,75 +78,31 @@ impl ServerHandler for Scoped {
     }
 }
 
-/// The running loopback MCP endpoint. Dropping it stops the server.
 pub struct McpEndpoint {
-    base: String,
+    host: HttpHost,
     token: String,
-    task: JoinHandle<()>,
-}
-
-impl Drop for McpEndpoint {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl McpEndpoint {
-    /// Serves the tools and surfaces of `hub` on `127.0.0.1` at a free port.
     pub async fn start(hub: Arc<SurfaceHub>) -> Result<Self> {
-        let token = loa_util::text::random_hex(24);
-        let mut router = axum::Router::new();
-        for scope in SERVERS {
+        let routes = SERVERS.iter().map(|&scope| {
             let tools = ToolServer::new(tools::scoped(&hub, Some(scope)), &format!("{SERVER_PREFIX}{scope}"));
-            let handler = Scoped { tools, hub: hub.clone(), scope };
-            let service: StreamableHttpService<Scoped, LocalSessionManager> = StreamableHttpService::new(
-                move || Ok(handler.clone()),
-                Arc::new(LocalSessionManager::default()),
-                StreamableHttpServerConfig::default(),
-            );
-            router = router.nest_service(&format!("/{scope}"), service);
-        }
-        let expected = format!("Bearer {token}");
-        let check = move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let allowed = request.headers().get("authorization").is_some_and(|v| v.as_bytes() == expected.as_bytes());
-            async move {
-                if allowed {
-                    next.run(request).await
-                } else {
-                    axum::response::IntoResponse::into_response(axum::http::StatusCode::UNAUTHORIZED)
-                }
-            }
-        };
-        let router = router.layer(axum::middleware::from_fn(check));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}", listener.local_addr()?);
-        let task = tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
-                tracing::warn!(%error, "surface MCP endpoint stopped");
-            }
+            (scope.to_owned(), Scoped { tools, hub: hub.clone(), scope })
         });
-        Ok(Self { base, token, task })
+        let host = HttpHost::start(routes.collect()).await?;
+        let token = host.token(CallCtx::default());
+        Ok(Self { host, token })
     }
 
-    /// `http://127.0.0.1:<port>/<server>` of a built-in server.
     pub fn url(&self, server: &str) -> String {
-        format!("{}/{server}", self.base)
+        self.host.url(server)
     }
 
-    /// The bearer token every request must carry.
     pub fn token(&self) -> &str {
         &self.token
     }
 
-    /// The built-in servers as MCP servers for a session config.
     pub fn specs(&self) -> Vec<McpServerSpec> {
-        let spec = |server: &&str| McpServerSpec {
-            name: format!("{SERVER_PREFIX}{server}"),
-            transport: McpTransport::Http {
-                url: self.url(server),
-                headers: BTreeMap::from([("Authorization".to_owned(), format!("Bearer {}", self.token))]),
-            },
-        };
-        SERVERS.iter().map(spec).collect()
+        SERVERS.iter().map(|server| self.host.spec(&format!("{SERVER_PREFIX}{server}"), server, &self.token)).collect()
     }
 }

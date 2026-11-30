@@ -1,6 +1,3 @@
-//! The one feed reader: every open session with a writer, local or a peer's mirror, delivers its DOM and then
-//! one frame of events at a time.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,12 +9,9 @@ use super::Msg;
 use crate::app::{App, Message};
 use crate::watch::{PtrKey, Source, watch};
 
-/// How long a feed gathers events: one frame.
 const FRAME: Duration = Duration::from_millis(16);
-/// Undelivered patches a session feed may hold before it resubscribes.
 const FEED_CAPACITY: usize = 4096;
 
-/// What a session writer's feed delivers.
 #[derive(Clone, Debug)]
 pub enum Feed {
     Synced(Arc<Dom>),
@@ -25,7 +19,6 @@ pub enum Feed {
     Ended,
 }
 
-/// The writer's DOM, then each frame's events as one batch; resubscribes after falling behind.
 struct WriterFeed {
     writer: Arc<SessionWriter>,
     subscription: Option<loa_bus::Subscription>,
@@ -71,7 +64,6 @@ impl Source for WriterFeed {
     }
 }
 
-/// One feed per open session that has a writer.
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
         let writer = Arc::clone(session.writer.as_ref()?);

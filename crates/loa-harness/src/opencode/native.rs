@@ -1,10 +1,7 @@
-//! `opencode export` files (`{"info": Session, "messages": [{"info", "parts"}]}`): import feeds them through the [`Mapper`] as
-//! the server would stream them; export reads the shapes back, with `x-oc` and `<ext>` text restoring every native field.
-
 use super::mapper::{EXT_MESSAGE, EXT_PART, HARNESS, Mapper, X_MESSAGE, X_OC, X_PART, int_at, parse_object, str_at};
 use crate::kit::{NativeCodec, NativeSession};
 use loa_contracts::harness::SessionConfig;
-use loa_core::{CallStatus, Dom, DomWriter, ElementKind as K, MessageKind, Node, NodeId, PatchSink, attr};
+use loa_core::{CallStatus, Dom, DomWriter, ElementKind as K, Node, NodeId, PatchSink, attr};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -13,7 +10,6 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::sync::Mutex;
 
-/// A new OpenCode id: `<prefix>_`, 12 hex digits of `now_ms * 0x1000 + counter`, 14 base62 characters, so ids sort by creation.
 pub(super) fn ascending(prefix: &str, now_ms: i64) -> String {
     const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     static CLOCK: Mutex<(i64, u64)> = Mutex::new((0, 0));
@@ -26,7 +22,6 @@ pub(super) fn ascending(prefix: &str, now_ms: i64) -> String {
         clock.1
     };
     let value = u64::try_from(now_ms).unwrap_or(0).wrapping_mul(0x1000).wrapping_add(counter) & 0xffff_ffff_ffff;
-    // The tail only has to be unique, not secret: the randomly keyed std hasher.
     let state = std::collections::hash_map::RandomState::new();
     let tail = (0..14u64).map(|i| {
         let mut h = state.build_hasher();
@@ -49,8 +44,6 @@ struct ExportFile {
     messages: Vec<WithParts>,
 }
 
-/// The OpenCode [`NativeCodec`]. Sessions live in OpenCode's own storage, so none are discovered:
-/// the user picks the file `opencode export <id>` wrote. The app session id is the native id.
 pub struct OpenCodeNative;
 
 impl NativeCodec for OpenCodeNative {
@@ -82,7 +75,6 @@ impl NativeCodec for OpenCodeNative {
     }
 }
 
-/// The JSON object in `text` (`x-oc` or `<ext>` text of `node`).
 fn object(text: &str, node: &Node) -> Result<Json> {
     parse_object(text).map_err(|e| Error::new(Errc::Parse, format!("node {}: {e}", node.id)))
 }
@@ -91,7 +83,6 @@ fn oc(node: &Node) -> Result<Json> {
     object(node.str_attr(X_OC).unwrap_or_default(), node)
 }
 
-/// Sets the leaf at each pointer, creating (or replacing non-objects with) objects on the way.
 fn fill(v: &mut Json, fields: impl IntoIterator<Item = (&'static str, Json)>) {
     for (ptr, value) in fields {
         let mut cur = &mut *v;
@@ -114,12 +105,10 @@ fn put(v: &mut Json, ptr: &'static str, value: Json) {
     fill(v, [(ptr, value)]);
 }
 
-/// `(provider, model)` of `provider/model`; a name without a slash has no provider.
 fn split_model(model: &str) -> (&str, &str) {
     model.split_once('/').unwrap_or(("", model))
 }
 
-/// The export document for `dom`.
 fn export_value(dom: &Dom) -> Result<Json> {
     let Some(root) = dom.root() else { return fail(Errc::Parse, "the session DOM is empty") };
     let created = root.int_attr(attr::CREATED).unwrap_or(0);
@@ -130,7 +119,6 @@ fn export_value(dom: &Dom) -> Result<Json> {
     fill(&mut info, title.map(|t| ("/title", json!(t))).into_iter().chain(cwd.map(|c| ("/directory", json!(c)))));
     put(&mut info, "/time/created", json!(created));
     if root.attr(X_OC).is_none() {
-        // A session the app ran on another harness: fill what OpenCode requires.
         fill(&mut info, [("/slug", json!(session_id)), ("/projectID", json!("global")), ("/version", json!("loa")), ("/time/updated", json!(created))]);
         fill(&mut info, [("/title", title.is_none()), ("/directory", cwd.is_none())].into_iter().filter(|(_, missing)| *missing).map(|(ptr, _)| (ptr, json!(""))));
     }
@@ -148,7 +136,6 @@ struct Ctx<'a> {
     cwd: &'a str,
 }
 
-/// One message of a turn and its parts.
 struct Out {
     id: String,
     info: Json,
@@ -166,7 +153,6 @@ impl Ctx<'_> {
             fill(&mut user, [("/agent", json!("build")), ("/model", json!({ "providerID": provider, "modelID": model }))]);
         }
         let mut out = vec![Out { id: user_id.clone(), info: user, parts: Vec::new() }];
-        // Elements the app wrote without a native message go into one assistant message made on first use.
         let mut synthetic = None;
         for node in dom.children(turn.id) {
             let owner = node.str_attr(X_MESSAGE);
@@ -186,7 +172,7 @@ impl Ctx<'_> {
                 }
                 K::Message => {
                     let message = if node.str_attr(attr::ROLE) == Some("user") && owner.is_none() { 0 } else { owner_of(&mut out) };
-                    let thinking = node.str_attr(attr::KIND) == Some(MessageKind::Thinking.as_str());
+                    let thinking = node.is_thinking();
                     let mut part = oc(node)?;
                     let id = node.str_attr(attr::ID).map_or_else(|| ascending("prt", started), str::to_owned);
                     fill(&mut part, [("/id", json!(id)), ("/type", json!(if thinking { "reasoning" } else { "text" })), ("/text", json!(node.text))]);
@@ -205,7 +191,6 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Index in `out` of the message `owner` names, else of the synthetic assistant message.
     fn owner(&self, out: &mut Vec<Out>, synthetic: &mut Option<usize>, owner: Option<&str>, user_id: &str, started: i64, node: NodeId) -> usize {
         if let Some(i) = owner.and_then(|o| out.iter().position(|m| m.id == o)).or(*synthetic) {
             return i;
@@ -223,7 +208,6 @@ impl Ctx<'_> {
     }
 }
 
-/// The tool part of a `<call>`.
 fn call(dom: &Dom, node: &Node) -> Result<Json> {
     let mut part = oc(node)?;
     let started = node.int_attr(attr::STARTED);

@@ -1,6 +1,4 @@
-//! Structured reads of a page for the agent: URL and title, readable text, and the interactive elements.
-
-use crate::OrErr;
+use loa_util::error::OrCode;
 use crate::browser::cdp;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, GetFullAxTreeParams};
@@ -9,20 +7,17 @@ use loa_util::error::{Errc, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Accessibility roles the agent can act on.
 const INTERACTIVE_ROLES: [&str; 18] = [
     "button", "checkbox", "combobox", "link", "listbox", "menuitem", "menuitemcheckbox", "menuitemradio", "option",
     "radio", "searchbox", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem", "MenuListPopup",
 ];
 
-/// The current page location and the title shown in its browser tab.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageInfo {
     pub url: String,
     pub title: String,
 }
 
-/// A box in surface pixels from the top left; parts outside the surface are scrolled out of view.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
     pub x: f32,
@@ -32,19 +27,16 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// The point a click on this element should go to.
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 }
 
-/// One interactive element: its accessibility role and name and where it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutlineNode {
     pub role: String,
     pub name: String,
     pub bounds: Bounds,
-    /// Whether any part of it is on the surface right now.
     pub visible: bool,
 }
 
@@ -53,23 +45,19 @@ pub(crate) async fn page_info(page: &Page) -> Result<PageInfo> {
     Ok(PageInfo { url: url.unwrap_or_default(), title: title.unwrap_or_default() })
 }
 
-/// The rendered text of the page as a reader sees it: no markup, scripts, styles or hidden elements.
 pub(crate) async fn page_text(page: &Page) -> Result<String> {
     let value = page.evaluate_expression("document.body ? document.body.innerText : ''").await.map_err(cdp)?;
-    value.into_value::<String>().or_err(Errc::Protocol)
+    value.into_value::<String>().or_code(Errc::Protocol)
 }
 
-/// Interactive elements of the main frame in document order, from the accessibility tree placed with DOM snapshot boxes.
 pub(crate) async fn outline(page: &Page, surface: (u32, u32)) -> Result<Vec<OutlineNode>> {
     let ax = page.execute(GetFullAxTreeParams::default()).await.map_err(cdp)?.result.nodes;
-    // Chrome requires computedStyles even when only layout boxes are needed; an empty vector is omitted.
     let snapshot = page.execute(CaptureSnapshotParams::new(vec!["display".into()])).await.map_err(cdp)?.result;
     let Some(document) = snapshot.documents.first() else { return Ok(Vec::new()) };
     let boxes = layout_boxes(document);
     Ok(ax.iter().filter_map(|node| outline_node(node, &boxes, surface)).collect())
 }
 
-/// Layout box of every laid out node by backend node id, in viewport coordinates.
 fn layout_boxes(document: &DocumentSnapshot) -> HashMap<i64, Bounds> {
     let (scroll_x, scroll_y) = (document.scroll_offset_x.unwrap_or(0.0), document.scroll_offset_y.unwrap_or(0.0));
     let Some(backend_ids) = document.nodes.backend_node_id.as_ref() else {
@@ -82,7 +70,6 @@ fn layout_boxes(document: &DocumentSnapshot) -> HashMap<i64, Bounds> {
         else {
             continue;
         };
-        // Text runs of an element come later with the same node; keep the element's own box.
         boxes.entry(*id.inner()).or_insert(Bounds {
             x: (x - scroll_x) as f32,
             y: (y - scroll_y) as f32,

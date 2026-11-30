@@ -1,6 +1,3 @@
-//! Harnesses: the [`registry`] table, the shared [`kit`] (engine and dialect contract), and one module per
-//! harness behind its own cargo feature.
-
 pub mod account_support;
 pub mod kit;
 pub mod native;

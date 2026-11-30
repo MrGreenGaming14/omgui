@@ -1,40 +1,33 @@
-//! Protocols the app adds (e.g. `loa-sandbox/1`): each stream passes the grant handshake, and only a
-//! requester whose grants cover the required resource and action reaches the app's handler.
-
 use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Ack, Body, Envelope, Frame};
 use crate::{NodeId, refused};
 use futures::future::BoxFuture;
+use loa_bus::Authorize;
 use loa_trust::{Action, Resource};
 use loa_util::RwLockExt;
-use loa_util::error::Result;
+use loa_util::error::{Errc, Error, Result};
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// The app's side of an added protocol: one call per stream a covering grant let through.
 pub type PeerHandler = Arc<dyn Fn(NodeId, Stream) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// A protocol added with [`Node::add_protocol`].
 #[derive(Clone)]
 pub struct AddedProtocol {
     pub name: &'static str,
     pub version: u32,
-    /// The grant a requester must prove: an action on a resource.
     pub required: (Resource, Action),
     pub handler: PeerHandler,
 }
 
 impl AddedProtocol {
-    /// The exact protocol label, `<name>/<version>`.
     pub fn label(&self) -> Vec<u8> { label(self.name, self.version) }
 }
 
 fn label(name: &str, version: u32) -> Vec<u8> { format!("{name}/{version}").into_bytes() }
 
-/// The node the app runs now plus the protocols added; every node set here serves them from its next start.
 #[derive(Clone, Default)]
 pub struct NodeSlot(Arc<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
 
@@ -49,7 +42,6 @@ impl NodeSlot {
         slot.0 = node;
     }
 
-    /// Adds a protocol to the current node and every later one.
     pub fn add_protocol(&self, protocol: AddedProtocol) {
         let mut slot = self.0.write_ok();
         if let Some(node) = &slot.0 {
@@ -58,11 +50,23 @@ impl NodeSlot {
         slot.1.retain(|added| added.label() != protocol.label());
         slot.1.push(protocol);
     }
+
+    pub fn authorizer(&self) -> WeakSlot { WeakSlot(Arc::downgrade(&self.0)) }
+}
+
+pub struct WeakSlot(Weak<RwLock<(Option<Node>, Vec<AddedProtocol>)>>);
+
+impl Authorize for WeakSlot {
+    fn authorize(&self, session: &loa_bus::SessionId, requester: &loa_bus::NodeKey, draft: &loa_core::Draft, dom: &loa_core::Dom) -> Result<()> {
+        match self.0.upgrade().and_then(|slot| slot.read_ok().0.clone()) {
+            Some(node) => node.authorizer().authorize(session, requester, draft, dom),
+            None => Err(Error::new(Errc::PermissionDenied, "this node has issued no grants")),
+        }
+    }
 }
 
 pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, protocol: AddedProtocol) -> Result<()> {
     let peer = conn.remote();
-    // The requester's opening frame makes the stream visible here.
     wire::expect::<Frame>(&mut stream.recv).await?;
     node.0.grants.challenge(peer, &mut stream).await?;
     let (resource, action) = &protocol.required;
@@ -75,14 +79,12 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream, prot
     Ok(())
 }
 
-/// The requester side: a stream past the grant handshake; its halves keep the connection open.
 pub(crate) async fn open(node: &Node, peer: NodeId, name: &str, version: u32) -> Result<Stream> {
     let (conn, mut stream) = super::open(node, peer, &label(name, version), &Frame::from(Body::Ack(Ack::default()))).await?;
     wire::expect::<Frame>(&mut stream.recv).await?;
     Ok(Stream { send: Box::new(Held(stream.send, conn.clone())), recv: Box::new(Held(stream.recv, conn)) })
 }
 
-/// A stream half that holds its connection open while it lives.
 struct Held<H>(H, #[allow(dead_code)] Connection);
 
 impl<H: AsyncRead + Unpin> AsyncRead for Held<H> {

@@ -1,5 +1,3 @@
-//! Projects: sessions grouped with a folder, the project page and terminal history, digests, context and tools.
-
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -14,7 +12,7 @@ use loa_harness::omp::HARNESS;
 use loa_harness::omp::history::{ProjectSession, delete_project_session, project_history, project_session};
 use loa_harness::omp::native::{self, X_SESSION_FILE};
 use loa_projects::{FileSettingsStore, LiveSessions, ProjectService, ProjectSummary, RebuildOutcome};
-use loa_settings::projects::{DigestState, Ideas, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
+use loa_projects::model::{DigestState, Ideas, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 use loa_util::fs::Snapshot;
@@ -26,20 +24,16 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{action, check, editor, field, label, list_editor, scroll, section};
+use crate::kit::widgets::{action, check, confirm, editor, field, label, list_editor, scroll, section};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
-use crate::chat::composer::{Choice, picker};
+use crate::shell::picker::{Choice, picker};
 use crate::shell::{self, sidebar, workspace};
 
-/// Palette command id prefixes that open a project and toggle its sidebar pin, followed by its name.
 const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";
-/// Decisions shown under a digest summary.
 const SHOWN_DECISIONS: usize = 3;
-/// Id of the New project name input, focused when the form opens.
 const NAME_ID: &str = "loa-new-project-name";
-/// The project chip's label and menu row for a session in no project.
 const NO_PROJECT: &str = "No project";
 
 type Answer<T> = std::result::Result<T, String>;
@@ -58,9 +52,7 @@ pub enum Msg {
     OpenSession(String),
     Context(String, Answer<Option<String>>),
     Rebuild(RebuildOutcome),
-    /// Make this project the active one without showing its page.
     Activate(String),
-    /// The composer's project chip: `None` is "No project".
     Picked(Option<String>),
     ChangeFolder,
     ConfirmDelete,
@@ -70,8 +62,7 @@ pub enum Msg {
     Create,
     CancelForm,
     Created(String, Answer<Option<PathBuf>>),
-    /// A folder picked for this project, or for the New project form with `None`.
-    FolderChosen(Option<String>, std::result::Result<Option<PathBuf>, String>),
+    FolderChosen(Option<String>, Option<PathBuf>),
     FolderSet(String, Answer<PathBuf>),
     Moved(Answer<()>),
     HistoryLoaded(u64, Answer<Vec<ProjectSession>>),
@@ -81,14 +72,12 @@ pub enum Msg {
     HistoryDeleted(String, Answer<()>),
 }
 
-/// Whether a settings save also stored the edited notes.
 #[derive(Clone, Debug)]
 pub enum SavedIdeas {
     Stored(Option<Ideas>),
     ChangedOnDisk,
 }
 
-/// What the page's terminal history section lists: loading (`Ok(None)`), the rows, or why they can't be listed.
 type Listing = Answer<Option<Vec<ProjectSession>>>;
 
 #[derive(Default)]
@@ -96,21 +85,16 @@ pub struct State {
     service: Option<ProjectService>,
     sessions: Option<LiveSessions>,
     tools: Vec<ToolSpec>,
-    /// The rebuild driver's outcomes, until the subscription takes them.
     outcomes: Arc<Mutex<Option<UnboundedReceiver<RebuildOutcome>>>>,
     projects: Vec<ProjectSummary>,
     page: Option<Page>,
     overview_request: u64,
-    /// The New project form, drawn instead of the page while open.
     creating: Option<NewProject>,
     contexts: HashMap<String, Option<String>>,
-    /// The project and folder the next new session starts in, read by `contribute` while it starts.
     new_chat: Option<(String, Option<PathBuf>)>,
     history_scan: u64,
     history_folder: Option<PathBuf>,
-    /// `None` while hidden (no folder).
     history: Option<Listing>,
-    /// Projects with an operation in flight: a history row opened or deleted, a folder change or a deletion.
     busy: HashSet<String>,
 }
 
@@ -122,7 +106,7 @@ pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |ap
     }
     match arg.strip_prefix(OPEN_COMMAND) {
         Some(project) => open(app, project.to_owned()),
-        None => crate::app::unknown(app, "projects.", arg),
+        None => crate::commands::unknown(app, "projects.", arg),
     }
 })
 .each(|app| {
@@ -134,10 +118,9 @@ pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |ap
     rows.collect()
 })];
 
-/// The projects of this node, digests built by the app's summarizer.
 pub fn boot(app: &mut App) -> Task<Message> {
     let library = &app.services.library;
-    let sessions = LiveSessions::new(Arc::clone(library.bus()), library.store().clone());
+    let sessions = LiveSessions::new(Arc::clone(library));
     let settings = FileSettingsStore::new(app.services.dirs.data.join("projects"));
     let (service, outcomes) = ProjectService::start(sessions.clone(), settings, app.services.summarizer.clone());
     let s = &mut app.projects;
@@ -182,10 +165,8 @@ fn folder(app: &App, project: &str) -> Option<PathBuf> {
 
 fn on_screen(app: &App) -> bool { app.shell.screen == Some("projects") }
 
-/// Project names in sidebar order.
 pub fn names(app: &App) -> Vec<String> { app.projects.projects.iter().map(|project| project.name.clone()).collect() }
 
-/// The project whose page fills the center.
 pub fn shown(app: &App) -> Option<&str> {
     let s = &app.projects;
     s.page.as_ref().filter(|_| s.creating.is_none() && on_screen(app)).map(|page| page.project.as_str())
@@ -226,7 +207,6 @@ pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
     started
 }
 
-/// Shows the project's page asking to confirm its deletion.
 pub fn ask_delete(app: &mut App, project: String) -> Task<Message> {
     let task = show(app, project);
     if let Some(page) = &mut app.projects.page {
@@ -239,9 +219,8 @@ pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<
     call(app, move |s| s.move_session(&id, project.as_deref()), Msg::Moved)
 }
 
-/// The desktop's folder dialog, starting at `start`, answering for `pick`.
 fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
-    Task::perform(workspace::pick_folder(start), move |result| own(Msg::FolderChosen(pick, result)))
+    crate::app::task(workspace::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
 }
 
 fn save(app: &mut App) -> Task<Message> {
@@ -264,7 +243,6 @@ fn save(app: &mut App) -> Task<Message> {
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
 
-/// Shows `listing` for `folder`'s history, starting a new scan; a pending delete question goes with its row.
 fn set_history(app: &mut App, folder: Option<PathBuf>, listing: Option<Listing>) {
     let s = &mut app.projects;
     s.history_scan += 1;
@@ -295,7 +273,6 @@ fn rescan_history(app: &mut App) -> Task<Message> {
     if app.projects.page.is_some() && on_screen(app) { scan_history(app, app.projects.history_folder.clone()) } else { Task::none() }
 }
 
-/// Marks `project` busy for one operation; `false`, with a notice, while another runs.
 fn claim(app: &mut App, project: &str) -> bool {
     let free = app.projects.busy.insert(project.to_owned());
     if !free {
@@ -304,14 +281,12 @@ fn claim(app: &mut App, project: &str) -> bool {
     free
 }
 
-/// Claims the shown project for one operation on its listed history row `id`: its project, folder and row.
 fn claim_row(app: &mut App, id: &str) -> Option<(String, PathBuf, ProjectSession)> {
     let project = shown(app)?.to_owned();
     let (folder, row) = (app.projects.history_folder.clone()?, history_row(&app.projects, id)?.clone());
     claim(app, &project).then_some((project, folder, row))
 }
 
-/// Imports the listed conversation `id` into the shown project (once) and opens it.
 fn open_history(app: &mut App, id: &str) -> Task<Message> {
     let Some((project, folder, row)) = claim_row(app, id) else { return Task::none() };
     let Some(sessions) = app.projects.sessions.clone() else { return Task::none() };
@@ -326,13 +301,11 @@ fn open_history(app: &mut App, id: &str) -> Task<Message> {
             library.import_staged(&id, &owner, &project, |staged, target, sink| {
                 let name = "terminal-history.jsonl";
                 let copy = staged.join(name);
-                // A copy only this user can read, independent of omp's storage.
                 loa_util::fs::write_atomic(&copy, &std::fs::read(&row.path)?, Some(0o600))?;
                 if !project_session(&copy, &cwd)?.is_some_and(|session| session.id == row.id) {
                     return fail(Errc::Conflict, "The terminal session changed since this project was opened");
                 }
                 native::import(&copy, sink, &owner)?;
-                // The OMP importer inserts the session root first.
                 sink.commit(Draft::set(NodeId(1), X_SESSION_FILE, target.join(name).to_string_lossy().as_ref()))?;
                 sink.commit(Draft::set(NodeId(1), attr::CWD, cwd.to_string_lossy().as_ref()))?;
                 Ok(())
@@ -345,7 +318,6 @@ fn open_history(app: &mut App, id: &str) -> Task<Message> {
 
 fn close_screen(app: &mut App) { app.shell.screen = None }
 
-/// The current project: the shown session's, else the active one.
 fn current(app: &App) -> Option<String> {
     match app.sessions.active() {
         Some(session) => session.summary().and_then(|summary| summary.project.clone()),
@@ -366,7 +338,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(page) = app.projects.page.as_mut().filter(|p| p.project == project) else { return Task::none() };
             let Some(overview) = result.inspect_err(|e| page.set_error(format!("Can't load project {project}: {e}"))).ok() else { return Task::none() };
             let folder = overview.settings.folder.clone().filter(|f| f.is_dir());
-            page.set_overview(overview, loa_core::now_ms());
+            page.set_overview(overview, loa_util::time::now_ms());
             if app.projects.history_folder != folder {
                 return scan_history(app, folder);
             }
@@ -477,15 +449,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Some(form) => form.failed(error),
             None => app.notify(format!("Can't create project {name}: {error}")),
         },
-        FolderChosen(None, Ok(Some(folder))) => if let Some(form) = &mut app.projects.creating { form.edit(FormEdit::Folder(folder.display().to_string())) },
-        FolderChosen(Some(project), Ok(Some(folder))) => {
+        FolderChosen(None, Some(folder)) => if let Some(form) = &mut app.projects.creating { form.edit(FormEdit::Folder(folder.display().to_string())) },
+        FolderChosen(Some(project), Some(folder)) => {
             if !claim(app, &project) {
                 return Task::none();
             }
             let name = project.clone();
             return call(app, move |s| s.set_folder(&name, folder), move |r| FolderSet(project, r));
         }
-        FolderChosen(_, Err(error)) => app.notify(error),
         FolderSet(project, result) => {
             app.projects.busy.remove(&project);
             let Some(folder) = app.report(&format!("Can't change the folder of {project}"), result) else { return Task::none() };
@@ -526,7 +497,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let _ = app.report("Can't delete OMP terminal session", result);
             return rescan_history(app);
         }
-        Overview(..) | ReloadIdeas | OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, Ok(None)) | HistoryLoaded(..) => {}
+        Overview(..) | ReloadIdeas | OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, None) | HistoryLoaded(..) => {}
     }
     Task::none()
 }
@@ -546,14 +517,12 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             notify(app, session);
             Task::none()
         }
-        // Also a session moved between projects.
         Change::Activated(_) | Change::Closed(_) => list(app),
         Change::Patch(_, patch) if matches!(&patch.op, Op::Set { name, .. } if name == attr::PROJECT) => list(app),
         _ => Task::none(),
     }
 }
 
-/// A new chat in a project joins it in its folder; the project's context goes with every new session.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     if target.resume {
         return;
@@ -571,11 +540,10 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     });
 }
 
-pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> {
+pub fn host_tools(app: &App, _base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {
     if target.capabilities.host_tools { app.projects.tools.clone() } else { Vec::new() }
 }
 
-/// The rebuild driver's outcomes; the receiver is taken once.
 pub fn subscription(app: &App) -> Subscription<Message> {
     if app.projects.service.is_none() {
         return Subscription::none();
@@ -613,13 +581,10 @@ pub enum Edit {
     AddPin,
     RemovePin(usize),
     Revert,
-    /// Delete project pressed (`true`) or cancelled.
     AskDelete(bool),
-    /// A terminal conversation's Delete pressed, or cancelled with `None`.
     AskDeleteHistory(Option<String>),
 }
 
-/// The project screen of `project`: its overview and the settings draft.
 #[derive(Debug, Default)]
 struct Page {
     project: String,
@@ -627,12 +592,9 @@ struct Page {
     now: i64,
     instructions: text_editor::Content,
     ideas: text_editor::Content,
-    /// If an overview arrived mid-edit, save against the file as it was before the edit.
     original_ideas: Option<Snapshot>,
     ideas_in_context: bool,
-    /// Saving found the notes changed outside; their edit stays until reloaded.
     ideas_changed: bool,
-    /// Reload pressed: the notes take no edit and nothing saves until the fresh overview arrives.
     ideas_reloading: bool,
     pinned: Vec<PinnedFile>,
     digest_model: String,
@@ -646,7 +608,6 @@ struct Page {
 impl Page {
     fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
-    /// Refreshes the overview without overwriting unsaved edits.
     fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
         let keep_ideas = !self.ideas_reloading && self.ideas_edit().is_some();
         let keep = keep_ideas || self.settings_edited();
@@ -665,7 +626,6 @@ impl Page {
 
     fn set_error(&mut self, error: String) { (self.saving, self.ideas_reloading, self.error) = (false, false, Some(error)) }
 
-    /// A save finished: the settings, and the notes when stored, become the stored ones; changed notes keep their edit.
     fn saved(&mut self, result: Answer<(ProjectSettings, SavedIdeas)>) {
         self.saving = false;
         let (settings, ideas) = match result {
@@ -748,7 +708,6 @@ impl Page {
         }
     }
 
-    /// Starts saving the draft and the notes, when edited, against the file as read.
     fn save(&mut self) -> Option<(ProjectSettings, Option<(String, Snapshot)>)> {
         if self.saving || self.ideas_reloading {
             return None;
@@ -764,7 +723,6 @@ impl Page {
         Some((self.draft(), notes))
     }
 
-    /// Starts reloading the notes; `false` while a reload is pending.
     fn reload_ideas(&mut self) -> bool {
         if self.ideas_reloading {
             return false;
@@ -773,7 +731,6 @@ impl Page {
         true
     }
 
-    /// Flips a listed session's context toggle; `false` when it already is so or isn't listed.
     fn set_included(&mut self, session: &str, included: bool) -> bool {
         let Some(row) = self.overview.as_mut().and_then(|o| o.sessions.iter_mut().find(|s| s.id == session && s.excluded == included)) else { return false };
         row.excluded = !included;
@@ -782,7 +739,6 @@ impl Page {
 
     fn view<'a>(&'a self, history: Option<&'a Listing>, busy: bool) -> Element<'a, Message> {
         let sessions = self.overview.as_ref().map(|o| o.sessions.len());
-        // Asked for, the confirmation sits on top where it is seen, also when asked from the sidebar.
         let confirm = self.confirm_delete.then(|| container(self.delete_view(sessions)).padding(sp(SpaceRole::M)).style(style::container(Surface::Card)));
         let body: Element<'_, Message> = match &self.overview {
             None => label("Loading project…", TextRole::Label, Tone::Muted).into(),
@@ -802,15 +758,9 @@ impl Page {
                 let rows = rows.iter().map(|r| {
                     let body = column![label(r.title.as_str(), TextRole::Body, Tone::Normal), label(ago(self.now, r.modified), TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
                     if self.confirm_delete_history.as_deref() == Some(r.id.as_str()) {
-                        let actions = row![
-                            label("Delete this terminal conversation?", TextRole::Caption, Tone::Danger),
-                            Space::new().width(Fill),
-                            action("Cancel", ButtonKind::Ghost, Some(own(Msg::Edit(Edit::AskDeleteHistory(None))))),
-                            action("Delete", ButtonKind::Danger, (!busy).then_some(own(Msg::ConfirmDeleteHistory)))
-                        ];
-                        return container(column![body, actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S))).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).into();
+                        let actions = confirm("Delete this terminal conversation?", "Delete", (!busy).then_some(own(Msg::ConfirmDeleteHistory)), own(Msg::Edit(Edit::AskDeleteHistory(None))));
+                        return container(column![body, actions].spacing(sp(SpaceRole::S))).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).into();
                     }
-                    // The Delete button takes its own clicks, as a session row's context toggle does.
                     let delete = action("Delete", ButtonKind::Ghost, (!busy).then(|| own(Msg::Edit(Edit::AskDeleteHistory(Some(r.id.clone()))))));
                     button(row![body, delete].spacing(sp(SpaceRole::M)).align_y(Alignment::Center)).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill)
                         .style(style::button(ButtonKind::Row { selected: false }))
@@ -822,7 +772,6 @@ impl Page {
         section(None, "OMP terminal history", column![hint, content].spacing(sp(SpaceRole::S)))
     }
 
-    /// The Delete project section; after a press it asks to confirm.
     fn delete_view(&self, sessions: Option<usize>) -> Element<'_, Message> {
         let kept = match sessions {
             None | Some(0) => "Its instructions, ideas and pins are removed.".to_owned(),
@@ -830,16 +779,11 @@ impl Page {
             Some(n) => format!("Its instructions, ideas and pins are removed. Its {n} sessions are kept, in no project."),
         };
         let actions = if self.confirm_delete {
-            row![
-                label(format!("Delete {}?", self.project), TextRole::Caption, Tone::Danger),
-                Space::new().width(Fill),
-                action("Cancel", ButtonKind::Ghost, Some(own(Msg::Edit(Edit::AskDelete(false))))),
-                action("Delete", ButtonKind::Danger, Some(own(Msg::ConfirmDelete)))
-            ]
+            confirm(format!("Delete {}?", self.project), "Delete", Some(own(Msg::ConfirmDelete)), own(Msg::Edit(Edit::AskDelete(false))))
         } else {
-            row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(own(Msg::Edit(Edit::AskDelete(true)))))]
+            row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(own(Msg::Edit(Edit::AskDelete(true)))))].into()
         };
-        section(None, "Delete project", column![label(kept, TextRole::Label, Tone::Muted), actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S)))
+        section(None, "Delete project", column![label(kept, TextRole::Label, Tone::Muted), actions].spacing(sp(SpaceRole::S)))
     }
 
     fn header(&self) -> Element<'_, Message> {
@@ -897,7 +841,6 @@ fn sessions_view(sessions: &[SessionRow], now: i64) -> Element<'_, Message> {
     section(None, "Sessions", column![hint, rows].spacing(sp(SpaceRole::S)))
 }
 
-/// A session: title, meta line ending in the digest state, the digest and the context toggle; the row opens it.
 fn session_row(s: &SessionRow, now: i64) -> Element<'_, Message> {
     let title = s.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Untitled session");
     let turns = if s.turns == 1 { "1 turn".to_owned() } else { format!("{} turns", s.turns) };
@@ -948,7 +891,6 @@ impl NewProject {
 
     fn can_create(&self) -> bool { !self.creating && !self.name.trim().is_empty() && !self.folder.trim().is_empty() }
 
-    /// Starts creating: the name and settings; `None` while incomplete or already creating.
     fn create(&mut self) -> Option<(String, ProjectSettings)> {
         if !self.can_create() {
             return None;
@@ -1010,14 +952,12 @@ mod tests {
         assert!(!page.is_dirty());
     }
 
-    /// Verification 3, "Direct reactors": an activated project is active in the workspace and new sessions get its tools.
     #[test]
     fn activating_a_project_shows_it_active_and_gives_new_sessions_its_tools() {
         let mut test = App::test("omp");
         test.send(own(Msg::Activate("demo".into())));
-        assert_eq!(test.app.shell.sidebar.active_project.as_deref(), Some("demo"));
         assert_eq!(test.app.shell.workspace.project.as_deref(), Some("demo"));
-        assert!(test.app.shell.open_projects.iter().any(|p| p == "demo"), "the project gets a tab");
+        assert!(test.app.shell.workspace.open_projects.iter().any(|p| p == "demo"), "the project gets a tab");
         test.send(Message::Run("session.new".into()));
         test.until("the session started", |app| app.sessions.active.is_some());
         let config = test.harness.seen().configs.remove(0);

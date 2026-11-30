@@ -1,5 +1,3 @@
-//! Server side of `omp/surface/1`.
-
 use loa_contracts::surface::{Encoding, Frame, Surface, SurfaceMode};
 use std::sync::Arc;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -10,12 +8,12 @@ use crate::proto::wire::{
     Accept, Body, Close, DocumentChunk, DocumentHeader, FrameHeader, FrameMsg, Open, Reject, RejectCode, Resize,
     VERSION, encoding_from_wire,
 };
-use crate::proto::{closed, protocol};
+use crate::proto::closed;
+use crate::protocol;
 use loa_util::error::{Errc, Error, Result};
 
 const DOCUMENT_CHUNK: usize = 64 * 1024;
 
-/// Serves `surface` to the viewer on `transport` until either side closes.
 pub async fn serve(surface: Arc<dyn Surface>, transport: Transport) -> Result<()> {
     let (reader, writer, datagrams) = transport.into_messages();
     let mut session = Session { reader, writer, datagrams };
@@ -34,7 +32,6 @@ struct Session {
 }
 
 impl Session {
-    /// `None` if the viewer left or its version was rejected.
     async fn read_open(&mut self) -> Result<Option<Open>> {
         loop {
             let Some(msg) = self.reader.next().await? else { return Ok(None) };
@@ -61,7 +58,6 @@ impl Session {
     }
 
     async fn violation(&mut self, what: &str) -> Error {
-        // The viewer may already be gone.
         let _ = self.close(format!("protocol violation: {what}")).await;
         protocol(what)
     }
@@ -70,7 +66,6 @@ impl Session {
         let info = surface.info();
         let datagrams = info.mode == SurfaceMode::Pixel && self.datagrams.max_size().is_some();
         let encodings: Vec<Encoding> = open.encodings.iter().filter_map(|&e| encoding_from_wire(e)).collect();
-        // Subscribe before accepting so no frame after the keyframe is missed.
         let (frames, stream) = match info.mode {
             SurfaceMode::Pixel => (Some(surface.frames()?), surface.negotiate(&encodings).await?),
             SurfaceMode::Document => (None, None),
@@ -128,7 +123,6 @@ impl Session {
                             return Ok(());
                         }
                     }
-                    // Skipped frames: deltas can't be decoded until a keyframe.
                     Err(RecvError::Lagged(_)) => surface.request_keyframe().await?,
                     Err(RecvError::Closed) => {
                         self.close("the surface closed").await?;
@@ -139,19 +133,16 @@ impl Session {
         }
     }
 
-    /// `false` when the connection is gone.
     fn send_datagrams(&self, frame: &Frame) -> Result<bool> {
         let max = self.datagrams.max_size().ok_or_else(|| Error::new(Errc::Unsupported, "the connection does not carry datagrams"))?;
         match fragment(frame, max, |datagram| self.datagrams.send(datagram)) {
             Ok(()) => Ok(true),
             Err(e) if e.code == Errc::Closed => Ok(false),
-            // The path shrank: drop this late frame, the next is cut to fit.
             Err(e) if e.code == Errc::InvalidArgument => Ok(true),
             Err(e) => Err(e),
         }
     }
 
-    /// Sends the file once, then waits for the viewer to close.
     async fn document(mut self, surface: Arc<dyn Surface>) -> Result<()> {
         let doc = surface.document().await?;
         let length = doc.data.len() as u64;

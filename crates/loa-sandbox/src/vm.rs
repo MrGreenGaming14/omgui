@@ -1,6 +1,3 @@
-//! VM providers (feature `vm`): Firecracker through its API socket (Linux only) and qemu. The guest init must
-//! run the stub on the first serial port.
-
 use crate::provider::{Availability::*, Machine, Provider, Sandbox, SandboxSpec, WorkspaceMode, now, program};
 use crate::SandboxKind;
 use loa_util::error::{Errc, Result, fail};
@@ -40,7 +37,6 @@ pub(crate) const QEMU: Provider = Provider {
     start: |m, spec| Box::pin(qemu(m, spec)),
 };
 
-/// Boots the configured disk with `-snapshot`, so it never changes; a kernel boots with `console=ttyS0 root=/dev/vda rw`.
 async fn qemu(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     let Some(disk) = m.config.vm_disk else { return fail(Errc::InvalidArgument, "vm: set a guest disk image") };
     let mut cmd = Command::new(program(QEMU_BIN)?);
@@ -63,7 +59,6 @@ async fn firecracker(_: Machine, _: SandboxSpec) -> Result<Sandbox> {
     fail(Errc::Unsupported, "Firecracker needs Linux (KVM)")
 }
 
-/// Boots a private copy of the rootfs, so runs never change the configured image and leave nothing behind.
 #[cfg(target_os = "linux")]
 async fn firecracker(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     use loa_util::error::{Context, Error};

@@ -7,9 +7,9 @@ publish.workspace = true
 
 [features]
 default = ["host"]
-# Everything but the wire protocol. The stub builds without it.
 host = [
     "dep:loa-core",
+    "dep:loa-bus",
     "dep:loa-contracts",
     "dep:schemars",
     "dep:serde_json",
@@ -17,10 +17,9 @@ host = [
     "dep:tokio-util",
     "dep:tempfile",
     "dep:tar",
+    "dep:loa-settings",
 ]
-# Firecracker and qemu providers.
 vm = ["host"]
-# ovnfs checkouts for isolated runs.
 ovnfs = ["host"]
 
 [dependencies]
@@ -28,7 +27,9 @@ loa-util.workspace = true
 postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true
 loa-core = { workspace = true, optional = true }
+loa-bus = { path = "../loa-bus", optional = true }
 loa-contracts = { workspace = true, optional = true }
+loa-settings = { path = "../loa-settings", optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }

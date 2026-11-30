@@ -1,27 +1,26 @@
-//! The Usage window and the sidebar's usage meter: provider limits and saved resets from `omp usage --json`.
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 use iced::widget::{column, container, row, rule, scrollable};
 use iced::{Alignment, Element, Fill, Subscription, Task};
-use loa_util::exec::NoWindow;
 use loa_util::time::{ago, now_ms};
 use serde_json::Value;
 use crate::app::{App, Message};
-use crate::commands::Command;
 use crate::kit::icons::Icon;
+use crate::kit::text::capitalized;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
 use crate::kit::widgets::{card, collapsible, icon_button, label, meter as bar, section_header, text_button};
-use crate::shell::sidebar::UsageMeter;
 
-/// How often the sidebar's meter re-reads usage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageMeter {
+    pub fraction: f32,
+    pub label: String,
+}
+
 const REFRESH: Duration = Duration::from_secs(300);
-/// One limit window of an account, e.g. "Claude 7 Day" at 51% in window "7d", resetting at a Unix ms time.
 #[derive(Clone, Debug)]
 pub struct Limit { label: String, window: String, fraction: Option<f32>, resets_at: Option<i64> }
-/// One signed-in account; `reset_target` is `<provider>/<credential>`; `resets` = (saved, usable now).
 #[derive(Clone, Debug)]
 pub struct Account { label: String, reset_target: Option<String>, limits: Vec<Limit>, resets: (u64, u64) }
 #[derive(Clone, Debug)]
@@ -31,7 +30,6 @@ pub struct Usage { generated_at: i64, providers: Vec<Provider> }
 fn fractions<'a>(accounts: impl Iterator<Item = &'a Account>) -> impl Iterator<Item = (f32, &'a Limit)> {
     accounts.flat_map(|a| a.limits.iter().filter_map(|l| l.fraction.map(|f| (f, l))))
 }
-/// Reads `omp usage --json`.
 pub fn parse(json: &str) -> Result<Usage, String> {
     let root: Value = serde_json::from_str(json).map_err(|error| format!("omp usage printed invalid JSON: {error}"))?;
     let mut providers: Vec<Provider> = Vec::new();
@@ -59,17 +57,12 @@ pub fn parse(json: &str) -> Result<Usage, String> {
 }
 fn provider_name(id: &str) -> String {
     let known = match id { "anthropic" => "Anthropic", "openai-codex" => "OpenAI Codex", "openai" => "OpenAI", "google" | "gemini" => "Google", _ => "" };
-    let mut c = id.chars();
-    if known.is_empty() { c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } else { known.into() }
+    if known.is_empty() { capitalized(id) } else { known.into() }
 }
-/// Runs `<omp> <args>`; its stdout, or its stderr as the error.
 async fn omp(program: PathBuf, args: Vec<String>) -> Result<String, String> {
     let what = args[..2].join(" ");
-    let output = tokio::process::Command::new(program).no_window().args(&args).output().await.map_err(|error| format!("Couldn't run omp {what}: {error}"))?;
-    if !output.status.success() { return Err(format!("omp {what} failed: {}", String::from_utf8_lossy(&output.stderr).trim())) }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    loa_util::exec::run_checked(loa_util::exec::command(&program, &args, &[], None)).await.map_err(|e| format!("omp {what} failed: {e}"))
 }
-/// "35m", "4h 35m", "2d 12h" for a span of `ms` milliseconds.
 fn until(ms: i64) -> String {
     let m = (ms / 60_000).max(0);
     match (m / 1440, (m / 60) % 24) { (0, 0) => format!("{}m", m % 60), (0, h) => format!("{h}h {}m", m % 60), (d, h) => format!("{d}d {h}h") }
@@ -79,12 +72,11 @@ fn until(ms: i64) -> String {
 pub struct State { usage: Option<Result<Usage, String>>, loading: bool, open: BTreeSet<String>, spending: Option<String> }
 #[derive(Clone, Debug)]
 pub enum Msg { Refresh, Loaded(Result<Usage, String>), Toggle(String), Spend(String), Spent(Result<(), String>), Close }
-pub const COMMANDS: &[Command] = &[];
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn subscription(_app: &App) -> Subscription<Message> { iced::time::every(REFRESH).map(|_| Message::Usage(Msg::Refresh)) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     app.usage.loading = true;
-    let program = app.services.omp.clone();
+    let program = app.services.harnesses.program(loa_harness::omp::HARNESS);
     Task::perform(async move { parse(&omp(program, vec!["usage".into(), "--json".into()]).await?) }, |r| Message::Usage(Msg::Loaded(r)))
 }
 
@@ -96,7 +88,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Toggle(id) => if !s.open.remove(&id) { s.open.insert(id); },
         Msg::Spend(target) => {
             s.spending = Some(target.clone());
-            let program = app.services.omp.clone();
+            let program = app.services.harnesses.program(loa_harness::omp::HARNESS);
             let args = vec!["usage".into(), "reset".into(), target];
             return Task::perform(async move { omp(program, args).await.map(drop) }, |r| Message::Usage(Msg::Spent(r)));
         }
@@ -105,7 +97,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
     Task::none()
 }
-/// The sidebar meter: the tightest limit across every provider.
 pub fn meter(app: &App) -> Option<UsageMeter> {
     let usage = app.usage.usage.as_ref()?.as_ref().ok()?;
     fractions(usage.providers.iter().flat_map(|p| &p.accounts)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(fraction, l)| UsageMeter { fraction, label: l.window.clone() })
