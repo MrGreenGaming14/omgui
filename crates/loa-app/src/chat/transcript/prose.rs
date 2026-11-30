@@ -1,5 +1,3 @@
-//! Assistant Markdown: parsed incrementally while it streams, and drawn in the transcript's look.
-
 use super::rows::copy_button;
 use super::selection::Group;
 use super::Message;
@@ -14,16 +12,12 @@ use crate::kit::widgets::label;
 use std::cell::Cell;
 use std::fmt::Write as _;
 
-/// Line height of body text, relative to its size.
 pub(crate) const LINE_HEIGHT: f32 = 1.6;
 
-/// Parsed markdown of one message, fed only the text that arrives.
 #[derive(Debug, Default)]
 pub struct Streamed {
     content: markdown::Content,
-    /// Bytes of message text handed to the parser so far.
     pub fed: usize,
-    /// Newlines so far, for height estimates.
     pub lines: usize,
 }
 
@@ -40,7 +34,6 @@ impl Streamed {
         self.lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
 
-    /// Catches up with `text` after `chunk` was appended: pushes the chunk when the parse holds exactly the text before it, re-parses otherwise.
     pub(crate) fn append(&mut self, text: &str, chunk: &str) {
         if self.fed + chunk.len() == text.len() && text.ends_with(chunk) { self.push(chunk) } else { *self = Self::new(text) }
     }
@@ -48,7 +41,6 @@ impl Streamed {
     pub(crate) fn items(&self) -> &[Item] { self.content.items() }
 }
 
-/// Every newline as a markdown hard break, so replies keep the model's line breaks.
 pub(crate) fn hard_breaks(text: &str) -> String {
     let mut result = String::with_capacity(text.len() + 2 * text.bytes().filter(|&b| b == b'\n').count());
     for line in text.split_inclusive('\n') {
@@ -62,7 +54,6 @@ pub(crate) fn hard_breaks(text: &str) -> String {
     result
 }
 
-/// Undo the transcript's hard-break decoration on fenced code only.
 fn code_text(code: &str) -> String {
     let mut result = String::with_capacity(code.len());
     for line in code.split_inclusive('\n') {
@@ -70,7 +61,6 @@ fn code_text(code: &str) -> String {
             result.push_str(content);
             result.push('\n');
         } else if line == " \n" {
-            // Indented fences can consume one of the two synthetic spaces on a blank line.
             result.push('\n');
         } else {
             result.push_str(line);
@@ -79,31 +69,6 @@ fn code_text(code: &str) -> String {
     result
 }
 
-fn code_spans(settings: Settings, code: &str, lines: &[Text]) -> Vec<iced::widget::text::Span<'static, markdown::Uri>> {
-    let tokens = tokens();
-    let mut spans = Vec::new();
-    for (index, line) in code.split('\n').enumerate() {
-        if index > 0 { spans.push(span("\n")); }
-        let mut remaining = line.len();
-        if let Some(styled) = lines.get(index) {
-            for token in styled.spans(settings.style).iter() {
-                if remaining == 0 { break; }
-                let mut token = token.clone();
-                let len = remaining.min(token.text.len());
-                // The parser sees synthetic hard-break spaces; the code does not.
-                if len < token.text.len() { token.text.to_mut().truncate(len); }
-                if let Some(font) = &mut token.font { font.family = settings.style.code_block_font.family; }
-                token.color = token.color.map(|color| syntax_color(color, &tokens));
-                remaining -= len;
-                spans.push(token);
-            }
-        }
-        if remaining > 0 { spans.push(span(line[line.len() - remaining..].to_owned())); }
-    }
-    spans
-}
-
-/// Colour-taking widget settings of one token generation; rebuilt when it changes.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub markdown: Settings,
@@ -204,19 +169,34 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
     fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> Element<'a, Message> {
         let plain = code_text(code);
         let plain = plain.strip_suffix('\n').unwrap_or(&plain);
-        let mut numbers = String::new();
-        for number in 1..=plain.split('\n').count() { writeln!(numbers, "{number}").unwrap(); }
-        numbers.pop();
-        let numbers = text(numbers).size(settings.code_size).font(settings.style.code_block_font)
-            .line_height(LineHeight::default()).align_x(iced::alignment::Horizontal::Right).style(kit::text(Tone::Muted));
-        let content = self.selection.text(code_spans(settings, plain, lines), settings.code_size, LineHeight::default(), settings.style.code_block_font);
+        let (mut numbers, mut spans) = (String::new(), Vec::new());
+        let t = tokens();
+        for (index, line) in plain.split('\n').enumerate() {
+            if index > 0 { numbers.push('\n'); spans.push(span("\n")); }
+            write!(numbers, "{}", index + 1).unwrap();
+            let mut rest = line;
+            if let Some(styled) = lines.get(index) {
+                for token in styled.spans(settings.style).iter() {
+                    let len = rest.len().min(token.text.len());
+                    if len == 0 || rest.as_bytes()[..len] != token.text.as_bytes()[..len] { break; }
+                    let mut token = token.clone();
+                    token.text.to_mut().truncate(len);
+                    if let Some(font) = &mut token.font { font.family = settings.style.code_block_font.family; }
+                    token.color = token.color.map(|color| syntax_color(color, &t));
+                    rest = &rest[len..];
+                    spans.push(token);
+                }
+            }
+            if !rest.is_empty() { spans.push(span(rest.to_owned())); }
+        }
+        let numbers = text(numbers).size(settings.code_size).font(settings.style.code_block_font).align_x(iced::Right).style(kit::text(Tone::Muted));
+        let content = self.selection.text(spans, settings.code_size, LineHeight::default(), settings.style.code_block_font);
         let rail = sp(Sp::Xs);
         let bar = scrollable::Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
         let body = row![numbers, scrollable(content).direction(scrollable::Direction::Horizontal(bar))].spacing(sp(Sp::M)).padding(sp(Sp::M));
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
-        // Display-only hard breaks and Iced's streaming tail handling must not alter clipboard code.
         let copy = copy_button("Copy code block", move || {
             let mut index = index;
             take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))
@@ -233,27 +213,29 @@ mod tests {
 
     #[test]
     fn code_selection_and_copy_exclude_line_numbers() {
-        let raw = "fn main() {\n    let café = \"🦀\"; // This deliberately long comment checks horizontal scrolling, the fixed gutter, and selection beside the scrollbar.  \n\n    println!(\"{café}\");\n}\n";
+        let raw = "fn main() {\n    let café = \"🦀 Unicode and trailing spaces remain intact while this long string makes the code block scroll horizontally beside its fixed gutter\";  \n\n    println!(\"{café}\");\n}\n";
         let look = Look::new(&crate::kit::theme::builtin_tokens(crate::kit::theme::Variant::Dark));
-        for (language, closing) in [("rust", ""), ("rust", "```"), ("unknown", "```"), ("", "```")] {
-            let source = format!("```{language}\n{raw}{closing}");
+        for (language, source, raw) in [
+            ("rust", format!("```rust\n{raw}"), raw),
+            ("rust", format!("```rust\n{raw}```"), raw),
+            ("unknown", format!("```unknown\n{raw}```"), raw),
+            ("", format!("```\n{raw}```"), raw),
+            ("go", "- x\n  ```go\n  func main() {\n\té()\n  }\n  ```".into(), "func main() {\n  é()\n}\n"),
+        ] {
             let mut streamed = Streamed::default();
             for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
             for target in ["gutter", "code", "last line"] {
                 let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(streamed.items(), &source, look));
                 ui.find(if language.is_empty() { "text" } else { language }).unwrap();
-                let bounds = if target == "gutter" {
-                    ui.find("1\n2\n3\n4\n5").unwrap().bounds()
-                } else {
-                    ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
-                        iced_test::selector::Candidate::Text { bounds, content, .. } if content.starts_with("fn") => Some(bounds),
-                        _ => None,
-                    }).unwrap()
-                };
+                let bounds = ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
+                    iced_test::selector::Candidate::Text { bounds, content, .. }
+                        if content.starts_with(if target == "gutter" { "1\n2\n3" } else { "f" }) => Some(bounds),
+                    _ => None,
+                }).unwrap();
                 let y = if target == "last line" { bounds.y + bounds.height - 1.0 } else { bounds.y + 1.0 };
                 ui.point_at(Point::new(bounds.x + 1.0, y));
                 ui.simulate([Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
-                let end = if target == "last line" { Point::new(bounds.x + 20.0, y) } else { Point::new(bounds.x + bounds.width - 1.0, bounds.y + bounds.height + 1.0) };
+                let end = if target == "last line" { Point::new(bounds.x + 20.0, y) } else { Point::new(bounds.x + bounds.width - 1.0, bounds.y + bounds.height - 1.0) };
                 ui.point_at(end);
                 ui.simulate([
                     Event::Mouse(mouse::Event::CursorMoved { position: end }),
@@ -267,7 +249,7 @@ mod tests {
                 ui.click("Copy code block").unwrap();
                 let copied: Vec<_> = ui.into_messages().filter_map(|message| if let Message::Copy(text) = message { Some(text) } else { None }).collect();
                 let expected = match target { "gutter" => vec![raw], "last line" => vec!["}", raw], _ => vec![raw.strip_suffix('\n').unwrap(), raw] };
-                assert_eq!(copied, expected, "language={language:?}, closing={closing:?}, target={target}");
+                assert_eq!(copied, expected, "language={language:?}, target={target}, source={source:?}");
             }
         }
     }
