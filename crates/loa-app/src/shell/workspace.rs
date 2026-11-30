@@ -162,10 +162,7 @@ pub fn clear_project(app: &mut App) {
 /// Drops every trace of the deleted `project`: its tab, its pin, its place as the active project.
 pub fn forget_project(app: &mut App, project: &str) {
     app.shell.open_projects.retain(|open| open != project);
-    if app.shell.sidebar.pinned_projects.remove(project) {
-        let pins = app.shell.sidebar.pinned_projects.clone();
-        app.edit_config("settings", |config| config.pinned_projects = pins.into_iter().collect());
-    }
+    crate::shell::sidebar::save_pin(app, true, project, false);
     if app.live.project.as_deref() == Some(project) {
         clear_project(app);
     }

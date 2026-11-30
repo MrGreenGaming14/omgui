@@ -15,7 +15,6 @@ use std::time::SystemTime;
 
 use loa_util::LockExt;
 use loa_util::error::{Context, Errc, Error, Result, fail};
-use tokio::sync::watch;
 use toml::{Table, Value};
 
 /// An [`Errc::InvalidArgument`] error naming the dotted `key`.
@@ -31,24 +30,23 @@ pub(crate) struct UnknownKey {
 }
 
 /// Modification time and length of the file: the read cache's key.
-type Stamp = (SystemTime, u64);
+pub type Stamp = (SystemTime, u64);
 
 fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Reads and writes `config.toml` in one directory; clones share the save counter and the read cache.
+/// Reads and writes `config.toml` in one directory; clones share the read cache.
 #[derive(Clone, Debug)]
 pub struct ConfigStore {
     path: PathBuf,
-    saves: Arc<watch::Sender<u64>>,
     cache: Arc<Mutex<Option<(Stamp, Config)>>>,
 }
 
 impl ConfigStore {
     pub fn in_dir(config_dir: &Path) -> Self {
-        Self { path: config_dir.join("config.toml"), saves: Arc::new(watch::Sender::new(0)), cache: Arc::default() }
+        Self { path: config_dir.join("config.toml"), cache: Arc::default() }
     }
 
     pub fn path(&self) -> &Path { &self.path }
@@ -78,7 +76,6 @@ impl ConfigStore {
         *self.cache.locked() = None;
         loa_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
         *self.cache.locked() = stamp(&self.path).map(|at| (at, config.clone()));
-        self.saves.send_modify(|n| *n += 1);
         Ok(())
     }
 
@@ -93,8 +90,8 @@ impl ConfigStore {
         Ok(out)
     }
 
-    /// Counts the saves made through this store and its clones.
-    pub fn watch(&self) -> watch::Receiver<u64> { self.saves.subscribe() }
+    /// The file's modification time and length now, `None` while it does not exist: changes when anyone saves it.
+    pub fn stamp(&self) -> Option<Stamp> { stamp(&self.path) }
 }
 
 /// Turns a document into a validated [`Config`], keeping the keys the schema ignores.

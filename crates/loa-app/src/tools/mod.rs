@@ -26,7 +26,7 @@ use loa_util::text::first_line;
 
 use self::page::Draft;
 use self::remote::Remote;
-use crate::app::{App, Message, task};
+use crate::app::{App, Message, notice, task};
 use crate::commands::Command;
 use crate::live::{Change, PtrKey, Target, watch};
 use crate::shell;
@@ -237,7 +237,7 @@ fn refresh_servers(app: &mut App) {
 }
 
 fn refresh_projects(app: &mut App) {
-    let config = app.services.config.load().unwrap_or_default();
+    let config = app.read_config("tool settings").unwrap_or_default();
     let mut ids: BTreeSet<String> = config.projects.keys().cloned().collect();
     ids.extend(app.live.project.clone());
     ids.remove("");
@@ -385,7 +385,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let harness = load_omp_tools(app);
     refresh_servers(app);
     let (store, manager) = (app.services.config.clone(), app.services.node.mcp.clone());
-    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)));
+    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)), notice);
     let tools = app.tools.remote.tools.clone();
     let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::Tools(Msg::RemoteServing(result)));
     Task::batch([open, serve, harness])
@@ -456,7 +456,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let picked: Vec<Found> = tools.imports.iter().flatten().filter(|import| import.selected).map(|import| import.found.clone()).collect();
             let Some(registry) = registry(app).filter(|_| !picked.is_empty()) else { return Task::none() };
             let import = async move { registry.import_found(picked).await.context("Can't import the servers") };
-            return task(import, |report| Message::Tools(Msg::Imported(report)));
+            return task(import, |report| Message::Tools(Msg::Imported(report)), notice);
         }
         Msg::ImportClose => (tools.imports, tools.scanning) = (None, false),
         Msg::ImportSshHosts => import_ssh_hosts(app),
@@ -580,6 +580,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
+/// The project's tool settings; when `config.toml` doesn't read, the defaults (`live::session_config` reported it).
 fn session_settings(app: &App, config: &SessionConfig) -> ProjectSettings {
     let project = config.project.as_deref().or(app.live.project.as_deref()).unwrap_or_default();
     app.services.config.load().unwrap_or_default().project(project)

@@ -251,9 +251,11 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     c
 }
 
-fn target<'a>(app: &App, session: &'a SessionId, harness: &'a str, resume: bool) -> Target<'a> {
+/// The [`config`] of `session` on `harness`; features fill it from `config.toml`, so a file that doesn't read is reported.
+fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: bool, dom: Option<&Dom>) -> SessionConfig {
+    app.read_config("settings, starting the session on the defaults");
     let capabilities = app.services.harnesses.adapter(harness).map(|a| a.capabilities()).unwrap_or_default();
-    Target { session, harness, capabilities, resume }
+    config(app, &Target { session, harness, capabilities, resume }, dom)
 }
 
 /// A unique session id: creation time, process and a counter.
@@ -290,7 +292,7 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     app.live.sessions.insert(id.clone(), Session { writer: Arc::clone(&writer), dom: Dom::new(), harness: None });
     app.live.starting = Some(id.clone());
     app.shell.notice = None;
-    let config = config(app, &target(app, &id, &harness, false), None);
+    let config = session_config(app, &id, &harness, false, None);
     Task::perform(
         async move {
             let sink: Arc<dyn PatchSink> = writer;
@@ -308,7 +310,7 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     }
     let Spawn { id, harness, start, prompt } = spawn;
     app.live.starting = Some(id.clone());
-    let config = config(app, &target(app, &id, &harness, false), None);
+    let config = session_config(app, &id, &harness, false, None);
     Task::perform(async move { start(config).await.map_err(|e| Error::new(Errc::Io, e)) }, move |result| {
         Message::Live(Msg::Started { id: id.clone(), how: How::Spawned, prompt: prompt.clone(), result })
     })
@@ -363,7 +365,7 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     let (dom, sink) = (session.dom.clone(), Arc::clone(&session.writer) as Arc<dyn PatchSink>);
     app.live.harness = Some(harness.clone());
     app.live.starting = Some(id.clone());
-    let config = config(app, &target(app, &id, &harness, true), Some(&dom));
+    let config = session_config(app, &id, &harness, true, Some(&dom));
     let prompt = Some(prompt);
     Task::perform(async move { adapter.resume(config, &dom, sink).await.map(Arc::from) }, move |result| {
         Message::Live(Msg::Started { id: id.clone(), how: How::Resumed, prompt: prompt.clone(), result })
@@ -417,8 +419,7 @@ pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     if id == app.live.access.as_deref().unwrap_or(ACCESS_DEFAULT) {
         return Task::none();
     }
-    let saved = id.clone();
-    app.edit_config("settings", |config| config.harness.approval_mode = Some(saved));
+    settings::harness::save_access(app, &id);
     let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
     app.live.access = Some(id);
     let running = app.live.active().filter(|s| s.harness.is_some()).map(Session::busy);

@@ -22,16 +22,15 @@ use loa_settings::models::settings::{ModelSettings, ValidationError};
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result};
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, notice, task};
 use crate::commands::Command;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
-use crate::kit::widgets::{Tab, icon_button, label, tab_strip, two_line_row};
+use crate::kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
 use crate::live::{Change, Target};
 use crate::sessions::composer::{self, Choice, capitalized, picker, picker_with};
 use crate::shell;
-use super::{field, status};
 
 /// The composer lists every model of a harness offering at most this many; otherwise the current model and the ones serving a role.
 const COMPOSER_MODELS: usize = 12;
@@ -58,7 +57,7 @@ pub enum Msg {
     Catalog(Result<Catalog>),
     ModelSet { session: SessionId, model: String, role: Option<String>, result: Result<()> },
     EffortSet { harness: String, effort: String, result: Result<()> },
-    PendingRole { session: Option<String>, harness: String, role: String, result: Result<(String, Option<String>)> },
+    PendingRole { session: Option<String>, harness: String, role: String, model: String, effort: Option<String> },
     EffortSlid(u8),
     EffortReleased,
     Providers(Vec<ProviderEntry>),
@@ -330,7 +329,7 @@ pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
         let model = selector.model_name().ok_or_else(|| Error::new(Errc::InvalidArgument, format!("The role alias {candidate} can't be used as a model")))?;
         Ok::<_, Error>((model.to_owned(), selector.thinking().map(str::to_owned)))
     };
-    Task::perform(read, move |result| own(Msg::PendingRole { session: session.clone(), harness: harness.clone(), role: role.clone(), result }))
+    task(read, move |(model, effort)| own(Msg::PendingRole { session: session.clone(), harness: harness.clone(), role: role.clone(), model, effort }), notice)
 }
 
 /// Asks the active session's running harness for its models, once per harness.
@@ -509,11 +508,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.screen = None;
             Task::none()
         }
-        Msg::PendingRole { session, harness, role, result } => {
-            match result {
-                Ok((model, effort)) => drop(app.models.pending.locked().insert(session, Pending { harness, model: Some((model, Some(role))), effort })),
-                Err(error) => app.notify(error.msg),
-            }
+        Msg::PendingRole { session, harness, role, model, effort } => {
+            app.models.pending.locked().insert(session, Pending { harness, model: Some((model, Some(role))), effort });
             Task::none()
         }
         Msg::EffortSlid(level) => {

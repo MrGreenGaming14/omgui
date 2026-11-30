@@ -67,14 +67,27 @@ pub struct App {
     pub files: panels::files::State,
     pub diff: panels::diff::State,
     pub usage: usage::State,
+    /// The `config.toml` stamp the app's copies of saved settings (look, pins, access, unattended policy) match.
+    pub config_stamp: Option<loa_settings::app::Stamp>,
 }
 
-/// Runs `fut` off the UI thread; its value becomes `ok(value)`, its error a notice.
-pub fn task<T: Send + 'static>(fut: impl Future<Output = Result<T>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static) -> Task<Message> {
-    Task::perform(fut, move |result| match result {
-        Ok(value) => ok(value),
-        Err(error) => Message::Notice(error.msg),
-    })
+/// Runs `fut` off the UI thread; its value becomes `ok(value)`, its error `err(error)` ([`notice`] shows it).
+pub fn task<T: Send + 'static, E: Send + 'static>(fut: impl Future<Output = Result<T, E>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static, err: impl Fn(E) -> Message + Send + 'static) -> Task<Message> {
+    Task::perform(fut, move |result| result.map_or_else(&err, &ok))
+}
+
+pub fn notice(error: loa_util::error::Error) -> Message { Message::Notice(error.msg) }
+
+/// Re-applies `config.toml` to the app's copies of saved settings when it changed since the app last read or wrote it.
+pub fn sync_config(app: &mut App) {
+    let stamp = app.services.config.stamp();
+    if stamp == app.config_stamp { return }
+    app.config_stamp = stamp;
+    let Some(config) = app.read_config("settings") else { return };
+    app.shell.apply(&config);
+    shell::sidebar::reorder(app);
+    app.live.access = config.harness.approval_mode;
+    app.decisions.policy = config.unattended;
 }
 
 impl App {
@@ -116,11 +129,11 @@ impl App {
             files: Default::default(),
             diff: Default::default(),
             usage: Default::default(),
+            config_stamp: None,
         };
         let boots = [
             settings::harness::boot(&mut app),
             sessions::boot(&mut app),
-            decisions::boot(&mut app),
             tools::boot(&mut app),
             surfaces::boot(&mut app),
             settings::models::boot(&mut app),
@@ -136,6 +149,7 @@ impl App {
             usage::boot(&mut app),
             shell::boot(&mut app),
         ];
+        sync_config(&mut app); // the saved copies below the shell; a file that doesn't read shows a notice
         (app, Task::batch(boots.into_iter().chain([setup])))
     }
 
@@ -153,9 +167,11 @@ impl App {
         self.report(&format!("Can't read the {what}"), read)
     }
 
-    /// Edits the central config; on failure a `Can't save the {what}` notice.
+    /// Edits the central config; on failure a `Can't save the {what}` notice. Outside edits since the last read reach the app too.
     pub fn edit_config<R>(&mut self, what: &str, change: impl FnOnce(&mut loa_settings::app::Config) -> R) -> Option<R> {
+        let outside = self.services.config.stamp() != self.config_stamp;
         let edited = self.services.config.edit(change);
+        if outside { sync_config(self) } else { self.config_stamp = self.services.config.stamp() }
         self.report(&format!("Can't save the {what}"), edited)
     }
 

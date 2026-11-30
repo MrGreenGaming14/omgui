@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use iced::widget::{Button, TextInput, button, column, container, row, rule, scrollable, space, svg::Svg, text, text_input};
+use iced::widget::{Button, button, column, container, row, rule, scrollable, space, svg::Svg, text};
 use iced::{Center, Element, Fill, Padding, Subscription, Task, Theme};
 use loa_bus::SessionId;
 use loa_contracts::harness::SessionConfig;
@@ -19,13 +19,13 @@ use loa_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
 use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom};
 use loa_util::error::Context;
 
-use crate::app::{App, Message, task};
+use crate::app::{App, Message, notice, task};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::truncate_trailing;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, label, tab_strip};
+use crate::kit::widgets::{Tab, action, field, label, section, tab_strip};
 use crate::live::{self, Change, PtrKey, Target, watch};
 use crate::shell::PanelTab;
 use crate::tools::Shared;
@@ -136,7 +136,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     };
     #[cfg(not(feature = "remote-video"))]
     let encoders = Task::none();
-    let endpoint = task(async move { McpEndpoint::start(hub).await.map(|endpoint| Shared(Arc::new(endpoint))).context("The surface MCP servers didn't start") }, |e| m(Msg::Endpoint(e)));
+    let endpoint = task(async move { McpEndpoint::start(hub).await.map(|endpoint| Shared(Arc::new(endpoint))).context("The surface MCP servers didn't start") }, |e| m(Msg::Endpoint(e)), notice);
     Task::batch([endpoint, refresh_declared(app), list(app), encoders])
 }
 
@@ -415,18 +415,20 @@ fn launcher_view(s: &State) -> Element<'_, Message> {
     #[cfg(feature = "remote-video")]
     let content = content.push(video_section(&s.video));
     let documents = column![picker_view(s), hint("PDF, XLSX, DOCX, PPTX, PNG, JPEG, GIF, WebP and BMP. Pages render here, so scrolling and zoom stay local.")];
-    let content = content.push(section(kind("", SurfaceMode::Document), documents.spacing(sp(Sp::Xs)))).push(vm_section(s));
+    let (glyph, title) = kind("", SurfaceMode::Document);
+    let content = content.push(section(Some(glyph), title, documents.spacing(sp(Sp::Xs)))).push(vm_section(s));
     let declared: Vec<&Listed> = s.available.iter().filter(|a| a.origin.server() != VM).collect();
     let declared = if declared.is_empty() { hint("No MCP server declares a surface. Surface servers added in Tools show up here.").into() } else { available_rows(declared) };
-    let content = content.push(section(kind(MCP, SurfaceMode::Pixel), declared));
+    let (glyph, title) = kind(MCP, SurfaceMode::Pixel);
+    let content = content.push(section(Some(glyph), title, declared));
     scrollable(content.spacing(sp(Sp::L)).padding([sp(Sp::M), sp(Sp::L)])).height(Fill).into()
 }
 
 fn browser_section<'a>(s: &'a State, hub: &'a SurfaceHub) -> Element<'a, Message> {
     let browser = hub.config().browser.as_ref();
-    let url = field("Search or enter a URL", &s.url, |url| m(Msg::Url(url)));
+    let url = field("Search or enter a URL", &s.url, |url| m(Msg::Url(url))).size(text_size(TextRole::Label)).padding(field_padding());
     let url = if browser.is_some() { url.on_submit(m(Msg::OpenUrl)) } else { url };
-    let open = action("Open", (browser.is_some() && !s.url.trim().is_empty()).then_some(m(Msg::OpenUrl)));
+    let open = action("Open", ButtonKind::Accent, (browser.is_some() && !s.url.trim().is_empty()).then_some(m(Msg::OpenUrl))).padding([sp(Sp::Xs), sp(Sp::M)]);
     let capture = hub.capture();
     let note = match browser {
         Some(browser) => {
@@ -447,21 +449,23 @@ fn browser_section<'a>(s: &'a State, hub: &'a SurfaceHub) -> Element<'a, Message
         (None, CaptureMode::Screencast, false) => None,
     };
     let form = column![row![url, open].spacing(sp(Sp::Xs)).align_y(Center), note, choices.spacing(sp(Sp::Xs)).align_y(Center)].push(capture_note);
-    section(kind(BROWSER, SurfaceMode::Pixel), form.spacing(sp(Sp::Xs)))
+    let (glyph, title) = kind(BROWSER, SurfaceMode::Pixel);
+    section(Some(glyph), title, form.spacing(sp(Sp::Xs)))
 }
 
 fn vm_section(s: &State) -> Element<'_, Message> {
-    let address = field("host:port, e.g. localhost:5900", &s.address, |a| m(Msg::Address(a))).on_submit(m(Msg::Connect));
-    let password = field("Password (if the server asks)", &s.password, |p| m(Msg::Password(p))).on_submit(m(Msg::Connect)).secure(true);
-    let connect = action("Connect", (!s.address.trim().is_empty()).then_some(m(Msg::Connect)));
+    let address = field("host:port, e.g. localhost:5900", &s.address, |a| m(Msg::Address(a))).size(text_size(TextRole::Label)).padding(field_padding()).on_submit(m(Msg::Connect));
+    let password = field("Password (if the server asks)", &s.password, |p| m(Msg::Password(p))).size(text_size(TextRole::Label)).padding(field_padding()).on_submit(m(Msg::Connect)).secure(true);
+    let connect = action("Connect", ButtonKind::Accent, (!s.address.trim().is_empty()).then_some(m(Msg::Connect))).padding([sp(Sp::Xs), sp(Sp::M)]);
     let vms: Vec<&Listed> = s.available.iter().filter(|a| a.origin.server() == VM).collect();
     let form = column![address, row![password, connect].spacing(sp(Sp::Xs)).align_y(Center)].push((!vms.is_empty()).then(|| available_rows(vms))).spacing(sp(Sp::Xs));
-    section(kind(VM, SurfaceMode::Pixel), form)
+    let (glyph, title) = kind(VM, SurfaceMode::Pixel);
+    section(Some(glyph), title, form)
 }
 
 fn picker_view(s: &State) -> Element<'_, Message> {
     let up = button(icon(Icon::ChevronUp)).on_press_maybe(s.dir.parent().map(|_| m(Msg::Picker(Pick::Up)))).padding(sp(Sp::Xs)).style(style::button(ButtonKind::Row { selected: false }));
-    let path = field("Folder or file path", &s.path, |p| m(Msg::Picker(Pick::Path(p)))).on_submit(m(Msg::Picker(Pick::Submit)));
+    let path = field("Folder or file path", &s.path, |p| m(Msg::Picker(Pick::Path(p)))).size(text_size(TextRole::Label)).padding(field_padding()).on_submit(m(Msg::Picker(Pick::Submit)));
     let rows = s.entries.iter().map(|(path, name, is_dir)| {
         let (glyph, pick) = if *is_dir { (Icon::Folder, Pick::Enter(path.clone())) } else { (Icon::FileText, Pick::Choose(path.clone())) };
         list_row(row![icon(glyph), body(name)].spacing(sp(Sp::S)).align_y(Center), m(Msg::Picker(pick))).into()
@@ -484,7 +488,7 @@ fn video_section(video: &Video) -> Element<'_, Message> {
     };
     let hardware = (video.hardware.len() > 1).then(|| Element::from(hint(format!("Hardware encoders: {}", video.hardware.join(", ")))));
     let status = column![choices.spacing(sp(Sp::Xs)).align_y(Center), hint(encoder), hint("Tabs here show the source frames: no encode or decode in the way")];
-    section((Icon::Monitor, "Live video"), status.push(hardware).spacing(sp(Sp::Xs)))
+    section(Some(Icon::Monitor), "Live video", status.push(hardware).spacing(sp(Sp::Xs)))
 }
 
 fn available_rows(available: Vec<&Listed>) -> Element<'_, Message> {
@@ -495,10 +499,6 @@ fn available_rows(available: Vec<&Listed>) -> Element<'_, Message> {
         list_row(row.spacing(sp(Sp::S)).align_y(Center), m(Msg::OpenAvailable(info.uri.clone()))).into()
     }))
     .into()
-}
-
-fn section<'a>((glyph, title): (Icon, &'static str), content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    column![row![icon(glyph), body(title)].spacing(sp(Sp::S)).align_y(Center), content.into()].spacing(sp(Sp::S)).into()
 }
 
 /// How the launcher names the browser: Playwright's builds by their kind, others by their executable name.
@@ -527,14 +527,6 @@ fn icon<'a>(icon: Icon) -> Svg<'a, Theme> { tinted(icon, TextRole::Body, Tone::M
 fn field_padding() -> Padding { Padding::from([sp(Sp::Xs), sp(Sp::S)]) }
 fn chip<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
     container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)).style(style::container(Surface::Badge)).into()
-}
-
-fn field<'a>(placeholder: &str, value: &str, on_input: impl Fn(String) -> Message + 'a) -> TextInput<'a, Message> {
-    text_input(placeholder, value).on_input(on_input).size(text_size(TextRole::Label)).padding(field_padding()).style(style::input)
-}
-
-fn action(s: &str, on: Option<Message>) -> Button<'_, Message> {
-    button(text(s).size(text_size(TextRole::Label))).on_press_maybe(on).padding([sp(Sp::Xs), sp(Sp::M)]).style(style::button(ButtonKind::Accent))
 }
 
 fn choice(s: &str, selected: bool, on: Option<Message>) -> Button<'_, Message> {

@@ -10,11 +10,10 @@ use loa_settings::models::login::{Auth, Credential, LoginUpdate, ProviderEntry, 
 use loa_util::error::Result;
 
 use super::{Load, Msg as ModelsMsg, own};
-use crate::settings::{action, dot, field, scroll, section};
+use crate::kit::widgets::{action, dot, field, label, mono_block, scroll, section};
 use crate::app::{App, Message};
 use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{label, mono_block};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
@@ -197,7 +196,7 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let mut harnesses: Vec<&str> = self.providers.iter().map(|e| e.harness_name.as_str()).collect();
         harnesses.dedup();
-        let groups = harnesses.into_iter().map(|h| section(h, column(self.providers.iter().filter(|e| e.harness_name == h).map(|e| self.row(e))).spacing(sp(SpaceRole::M))));
+        let groups = harnesses.into_iter().map(|h| section(None, h, column(self.providers.iter().filter(|e| e.harness_name == h).map(|e| self.row(e))).spacing(sp(SpaceRole::M))));
         let list = column(groups).spacing(sp(SpaceRole::L));
         scroll(if self.providers.is_empty() { column![label("No providers", TextRole::Label, Tone::Muted)] } else { list })
     }

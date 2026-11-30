@@ -38,9 +38,9 @@ pub enum Msg {
 fn own(msg: Msg) -> Message { Message::Harness(msg) }
 
 /// `probes` numbers each harness's latest probe (older answers are dropped); `probing` the ones that haven't answered;
-/// `drafts` the executable fields; `default` is `[harness] default`, the harness new sessions start on.
+/// `drafts` the executable fields. `[harness] default`, the harness new sessions start on, is read from the config.
 #[derive(Default)]
-pub struct State { probes: HashMap<String, u64>, probing: Vec<String>, next_probe: u64, drafts: HashMap<String, String>, default: Option<String> }
+pub struct State { probes: HashMap<String, u64>, probing: Vec<String>, next_probe: u64, drafts: HashMap<String, String> }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("harness.", "", "Harness", |app, id| switch(app, id.to_owned()))
@@ -60,9 +60,8 @@ pub fn boot(app: &mut App) -> Task<Message> {
             app.harness.drafts.insert(id.to_owned(), settings.executables[id].display().to_string());
         }
         if app.live.active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) {
-            app.live.harness = Some(settings.default.clone());
+            app.live.harness = Some(settings.default);
         }
-        app.harness.default = Some(settings.default);
     }
     probe_all(app)
 }
@@ -85,6 +84,9 @@ fn probe(app: &mut App, id: String) -> Task<Message> {
     Task::perform(async move { adapter.availability().await }, move |availability| own(Msg::Probed { id: id.clone(), probe, availability }))
 }
 
+/// Saves approval mode `mode` for new sessions: the `[harness]` table's writer, with `default` and `executables` below.
+pub fn save_access(app: &mut App, mode: &str) { app.edit_config("settings", |config| config.harness.approval_mode = Some(mode.to_owned())); }
+
 /// Routes new sessions to harness `id` and makes it the default; an empty idle session gives way to a new one.
 fn switch(app: &mut App, id: String) -> Task<Message> {
     if !app.services.harnesses.get(&id).is_some_and(|h| h.available) {
@@ -98,9 +100,7 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
         return Task::none();
     }
     app.live.harness = Some(id.clone());
-    if app.harness.default.as_deref() != Some(id.as_str()) && app.edit_config("harness settings", |config| config.harness.default.clone_from(&id)).is_some() {
-        app.harness.default = Some(id.clone());
-    }
+    app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
     let Some(session) = app.live.active() else { return live::start(app, None) };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
@@ -133,7 +133,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let harnesses = &app.services.harnesses;
             let runnable = |id: &str| harnesses.get(id).is_some_and(|h| h.available);
             if app.live.active.is_none() && app.live.starting.is_none() && !app.live.harness.as_deref().is_some_and(runnable) {
-                app.live.harness = app.harness.default.clone().filter(|default| runnable(default)).or_else(|| harnesses.default_id());
+                let default = app.services.config.load().ok().map(|config| config.harness.default);
+                app.live.harness = default.filter(|default| runnable(default)).or_else(|| harnesses.default_id());
             }
             Task::none()
         }

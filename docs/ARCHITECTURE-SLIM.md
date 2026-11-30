@@ -97,7 +97,8 @@ loa-app (iced GUI) → every lib
    `ALL: &[&[Command]]` lists every feature's `COMMANDS`; palette, `/` popup and keymap read it. An id ending
    in `.` takes the rest as its argument.
 5. **Views pull.** Every `view(app: &App)` reads the owning data directly; no `set_*` setters, no mirror structs.
-6. **Async has one helper:** `app::task(fut, ok)`; errors become `Message::Notice(String)`.
+6. **Async has one helper:** `app::task(fut, ok, err)` maps a `Result<T, E>` future to `ok(value)` or `err(error)`;
+   `app::notice` is the `err` that shows a `loa_util` error as `Message::Notice(String)`.
 7. **Kit.** `kit/{theme,style,widgets,text,icons}`; `scripts/lint-ui-literals.sh` holds outside `kit/theme`.
 8. **Tests.** `App::test()` on temp dirs with `loa_harness::testing::ScriptedAdapter`, driving `app.update(msg)`;
    a few table-driven cases per feature.

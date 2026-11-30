@@ -10,13 +10,12 @@ use loa_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBloc
 use loa_util::error::{Errc, Error, Result};
 
 use super::models::{self, Page, frame};
-use super::{action, editor, errors, field, status};
+use crate::kit::widgets::{action, editor, errors, field, label, status, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use crate::kit::widgets::{label, two_line_row};
 use crate::live::{Change, Target};
 use crate::sessions::composer::{Choice, picker, tip};
 
@@ -151,7 +150,7 @@ fn workflow_label(w: &Workflow) -> &str {
 /// The composer's Rules button.
 pub fn rules(app: &App) -> Option<Element<'_, Message>> {
     let enabled = omp(app);
-    let rules = button(text("Rules").size(text_size(TextRole::Label))).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)).on_press_maybe(enabled.then(|| own(Msg::Open)));
+    let rules = action("Rules", ButtonKind::Ghost, enabled.then(|| own(Msg::Open)));
     Some(if enabled { rules.into() } else { tip(rules, OMP_ONLY) })
 }
 

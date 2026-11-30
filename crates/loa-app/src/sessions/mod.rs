@@ -326,8 +326,8 @@ pub fn delete(app: &mut App, id: &str) -> Task<Message> {
         }
         Task::none()
     };
-    if app.shell.sidebar.pins.remove(id) {
-        app.edit_config("pins", |config| config.pinned.remove(id));
+    if app.shell.sidebar.pins.contains(id) {
+        sidebar::save_pin(app, false, id, false);
         sidebar::reorder(app);
     }
     Task::batch([task, tree::forget(app, id)])

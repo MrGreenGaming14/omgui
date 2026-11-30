@@ -4,7 +4,7 @@ mod form;
 mod popover;
 mod virtual_list;
 
-pub use form::{Field, Form, Picker, form_view, list_editor, reorder};
+pub use form::{Field, Form, Picker, action, check, dot, editor, errors, field, form_view, labeled, list_editor, pick, reorder, scroll, section, status};
 pub use popover::popover;
 pub use virtual_list::{Heights, scroll_target};
 
@@ -31,10 +31,8 @@ pub fn badge<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'
     container(label(s, TextRole::Caption, tone)).padding(Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs))).style(style::container(Surface::Badge)).into()
 }
 
-/// A labelled button of `kind`; disabled without `on`.
-pub fn text_button<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> Element<'a, M> {
-    button(text(s).size(size(TextRole::Label))).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(kind)).on_press_maybe(on).into()
-}
+/// A labelled button of `kind` as an element; disabled without `on`.
+pub fn text_button<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> Element<'a, M> { action(s, kind, on).into() }
 
 /// A ghost icon button with a tooltip; disabled without `on`.
 pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, tip: &'a str, on: Option<M>) -> Element<'a, M> {

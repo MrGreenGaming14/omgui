@@ -109,6 +109,14 @@ fn short(key: &str) -> &str { key.char_indices().nth(8).map_or(key, |(cut, _)| &
 
 fn name_of(nodes: &[NodeStatus], key: &str) -> String { nodes.iter().find(|n| n.key == key).map_or_else(|| short(key).to_owned(), |n| n.name.clone()) }
 
+/// Pins or unpins `key` in the sidebar and in `pinned` (`pinned_projects` for a `project`): the one writer of both tables.
+pub fn save_pin(app: &mut App, project: bool, key: &str, on: bool) {
+    let set = |pins: &mut BTreeSet<String>| if on { pins.insert(key.to_owned()); } else { pins.remove(key); };
+    let s = &mut app.shell.sidebar;
+    set(if project { &mut s.pinned_projects } else { &mut s.pins });
+    app.edit_config("pins", |config| set(if project { &mut config.pinned_projects } else { &mut config.pinned }));
+}
+
 /// Rebuilds the listed orders from the sessions, pins, search, machine and the peers' nodes.
 pub fn reorder(app: &mut App) {
     let nodes = settings::peers::nodes(app);
@@ -195,18 +203,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return if settings::peers::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::live::open(app, loa_bus::SessionId::from(id)) };
         }
         Msg::TogglePin(id) => {
-            if !s.pins.remove(&id) {
-                s.pins.insert(id);
-            }
-            let pins = s.pins.clone();
-            app.edit_config("settings", |config| config.pinned = pins.into_iter().collect());
+            let on = !s.pins.contains(&id);
+            save_pin(app, false, &id, on);
         }
         Msg::ToggleProjectPin(project) => {
-            if !s.pinned_projects.remove(&project) {
-                s.pinned_projects.insert(project);
-            }
-            let pins = s.pinned_projects.clone();
-            app.edit_config("settings", |config| config.pinned_projects = pins.into_iter().collect());
+            let on = !s.pinned_projects.contains(&project);
+            save_pin(app, true, &project, on);
             return Task::none();
         }
         Msg::ShowMoreRecents => {

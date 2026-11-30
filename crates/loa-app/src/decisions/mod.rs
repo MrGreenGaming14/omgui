@@ -76,7 +76,7 @@ impl Cards {
 #[derive(Default)]
 pub struct State {
     sessions: HashMap<String, Cards>,
-    policy: UnattendedSettings,
+    pub(crate) policy: UnattendedSettings,
     /// The window is in the background: new waiting cards raise a system notification.
     background: bool,
     notify_failed: bool,
@@ -94,11 +94,6 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 fn own(msg: Msg) -> Message { Message::Decisions(msg) }
-
-pub fn boot(app: &mut App) -> Task<Message> {
-    app.decisions.policy = app.read_config(WHAT).map(|c| c.unattended).unwrap_or_default();
-    Task::none()
-}
 
 fn enabled(policy: &UnattendedSettings) -> bool { KINDS.into_iter().any(|k| policy.for_kind(k).is_some()) }
 

@@ -13,13 +13,12 @@ use loa_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_product
 use loa_util::error::Result;
 use semver::Version;
 
-use super::{action, dot, errors, labeled, scroll, section};
+use crate::kit::widgets::{action, badge, dot, errors, label, labeled, scroll, section};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{badge, label};
 use crate::live::{Change, Target};
 
 /// Detail lines shown per gate check before the rest is folded.
@@ -315,7 +314,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let intro = label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.", TextRole::Label, Tone::Muted);
     let products = Column::with_children(s.overview.iter().flat_map(|o| &o.products).map(|p| product(s, p))).spacing(sp(SpaceRole::S));
     let limit = s.overview.as_ref().and_then(|o| o.github_rate_limit).map(|l| label(format!("GitHub API: {} requests left this hour", l.remaining), TextRole::Caption, Tone::Muted));
-    let body = scroll(column![head, intro, section("Products", products), limit, section("Peers", peers_view(s))].spacing(sp(SpaceRole::L)));
+    let body = scroll(column![head, intro, section(None, "Products", products), limit, section(None, "Peers", peers_view(s))].spacing(sp(SpaceRole::L)));
     container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into()
 }
 

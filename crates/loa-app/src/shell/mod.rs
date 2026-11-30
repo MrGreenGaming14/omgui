@@ -36,6 +36,8 @@ const TOPBAR_HEIGHT: f32 = 52.0;
 const WHEEL_LINE: f32 = 40.0;
 /// How often running sessions redraw, so elapsed times advance.
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often `config.toml` is checked for edits made outside the app: one `stat` each time.
+const CONFIG_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 /// How many recent sessions the start screen lists.
 const RECENTS: usize = 4;
 /// Prefix of the `Open X tab` commands.
@@ -139,6 +141,8 @@ pub enum Msg {
     FolderChosen(Result<Option<std::path::PathBuf>, String>),
     /// A recent session picked on the start screen.
     OpenRecent(String),
+    /// Time to look whether `config.toml` changed on disk.
+    CheckConfig,
 }
 
 impl Shell {
@@ -146,7 +150,7 @@ impl Shell {
     pub fn new(saved: &Config) -> (Self, Task<Message>) {
         let mut shell = Self {
             sidebar: sidebar::State::default(),
-            appearance: saved.appearance.clone(),
+            appearance: Appearance::default(),
             system: Mode::None,
             theme: Theme::Dark,
             variant: Variant::Dark,
@@ -158,7 +162,7 @@ impl Shell {
             tabs: Vec::new(),
             active_tab: None,
             frame: None,
-            project_tabs: saved.project_tabs,
+            project_tabs: false,
             open_projects: Vec::new(),
             sidebar_width: SIDEBAR_WIDTH,
             dragging: None,
@@ -168,13 +172,19 @@ impl Shell {
             windows: Windows::default(),
             workspace: workspace::Workspace::default(),
         };
-        shell.refresh_theme();
+        shell.apply(saved);
         let problems: Vec<_> = shell.theme_errors.iter().map(|e| format!("Theme: {e}")).collect();
         shell.notice = (!problems.is_empty()).then(|| problems.join("; "));
         shell.sidebar.active_project = saved.active_project.as_ref().filter(|active| active.cwd.is_dir()).map(|active| active.name.clone());
-        shell.sidebar.pins = saved.pinned.iter().cloned().collect();
-        shell.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
+    }
+
+    /// Takes the look, the pins and the project tabs setting from `saved`.
+    pub fn apply(&mut self, saved: &Config) {
+        (self.appearance, self.project_tabs) = (saved.appearance.clone(), saved.project_tabs);
+        self.sidebar.pins = saved.pinned.iter().cloned().collect();
+        self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
+        self.refresh_theme();
     }
 
     fn refresh_theme(&mut self) {
@@ -289,6 +299,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell.system = mode;
             shell.refresh_theme();
         }
+        Msg::CheckConfig => crate::app::sync_config(app),
         Msg::SelectTab(id) => {
             if shell.tabs.iter().any(|t| t.id == id) {
                 shell.active_tab = Some(id);
@@ -421,6 +432,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         }),
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
+        iced::time::every(CONFIG_CHECK).map(|_| Message::Shell(Msg::CheckConfig)),
         app.shell.palette.subscription().map(|m| Message::Shell(Msg::Palette(m))),
     ])
 }

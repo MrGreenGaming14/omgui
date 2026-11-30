@@ -12,12 +12,11 @@ use loa_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSource
 use loa_settings::models::selector::THINKING_LEVELS;
 use loa_util::error::{Errc, Error, Result};
 
-use super::{action, check, editor, errors, field, pick};
+use crate::kit::widgets::{action, check, editor, errors, field, label, pick, section_header, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{label, section_header, two_line_row};
 
 const OMP: &str = "omp";
 const OMP_ONLY: &str = "Available with OMP sessions";

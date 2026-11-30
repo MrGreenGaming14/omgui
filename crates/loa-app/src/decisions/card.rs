@@ -414,8 +414,7 @@ fn node_name<'a>(by: &'a str, (local, name): (&str, &'a str)) -> &'a str {
 }
 
 fn action<'a>(label: &'a str, on: Option<CardMsg>, primary: bool) -> button::Button<'a, CardMsg> {
-    let kind = if primary { ButtonKind::Accent } else { ButtonKind::Secondary };
-    button(text(label).size(ts(T::Label))).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(on)
+    crate::kit::widgets::action(label, if primary { ButtonKind::Accent } else { ButtonKind::Secondary }, on).padding([sp(Sp::Xs), sp(Sp::M)])
 }
 
 fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {

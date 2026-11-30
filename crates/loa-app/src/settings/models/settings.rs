@@ -1,13 +1,12 @@
 //! Model settings: roles with their fallback chains, enabled models, provider order, per model
 //! overrides over [`OVERRIDE_FIELDS`], custom providers and the other harnesses' default models.
 
-use crate::settings::{action, check, errors, field, labeled, pick, scroll, section};
+use crate::kit::widgets::{Field, Form, action, check, errors, field, form_view, label, labeled, list_editor, pick, reorder, scroll, section};
 use iced::widget::{Column, column, container, row};
 use iced::{Alignment, Element, Fill};
 use loa_settings::models::settings::{AuthMode, CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OVERRIDE_FIELDS, OverrideField, RoleChain, ValidationError, is_env_var_name, is_provider_id};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{Field, Form, form_view, label, list_editor, reorder};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -203,12 +202,12 @@ impl State {
         let app_errors = (!self.app_errors.is_empty()).then(|| errors(self.app_errors.iter().map(|e| format!("{}: {}", e.location, e.message))));
         let local_errors = (!self.local_errors.is_empty()).then(|| errors(self.local_errors.iter().cloned()));
         let sections = [
-            section("Model roles", self.roles()),
-            section("Enabled models", self.models()),
-            section("Providers (order)", self.providers()),
-            section("Model overrides", self.overrides()),
-            section("Custom providers", self.custom_providers()),
-            section("Other harnesses", self.harnesses()),
+            section(None, "Model roles", self.roles()),
+            section(None, "Enabled models", self.models()),
+            section(None, "Providers (order)", self.providers()),
+            section(None, "Model overrides", self.overrides()),
+            section(None, "Custom providers", self.custom_providers()),
+            section(None, "Other harnesses", self.harnesses()),
         ];
         scroll(column![head.spacing(sp(SpaceRole::S)).align_y(Alignment::Center), app_errors, local_errors].extend(sections).spacing(sp(SpaceRole::L)))
     }

@@ -122,10 +122,9 @@ fn saved_files_hold_only_what_is_set() {
 fn edits_save_only_changes_and_loads_see_external_edits() {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::in_dir(dir.path());
-    let saves = store.clone().watch();
     assert!(!store.edit(|c| c.project_tabs).unwrap() && !store.path().exists(), "an edit that changes nothing doesn't save");
     store.edit(|c| c.pinned.insert("s1".into())).unwrap();
-    assert_eq!(*saves.borrow(), 1);
+    assert!(store.stamp().is_some(), "the edit saved");
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(names, [store.path()], "no temp files are left");
     // A longer file, so the length alone shows the edit.

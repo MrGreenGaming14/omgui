@@ -237,7 +237,7 @@ fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message>
 }
 
 fn servers_view<'a>(t: &'a State, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>, wide: bool) -> Element<'a, Message> {
-    let actions = row![ghost("Add server", Some(Icon::Plus)).on_press(m(Msg::FormOpen(true))), action("Import", Msg::ImportScan)].spacing(sp(Sp::Xs) / 2.0);
+    let actions = row![ghost("Add server", Some(Icon::Plus)).on_press(m(Msg::FormOpen(true))), ghost("Import", None).on_press(m(Msg::ImportScan))].spacing(sp(Sp::Xs) / 2.0);
     let header = row![label("Servers", T::Caption, Tone::Muted), label(servers.len().to_string(), T::Caption, Tone::Faint), space().width(Fill), actions].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let empty = servers.is_empty().then(|| card([note_row(if t.filtering() { "No server matches the filter" } else { "No MCP servers" })]));
     let add = t.server_form.as_ref().map(|f| {
@@ -317,7 +317,7 @@ fn hosts_view<'a>(t: &'a State, hosts: Vec<(&'a String, &'a RemoteHost)>, wide: 
         Column::new().push(head).extend(t.prompts.iter().map(prompt_card)).spacing(sp(Sp::Xs))
     });
     let add = t.host_form.as_ref().map(|f| form_card("Add host", None, form_view(f, &f.errors, |k, v| m(Msg::FormEdit(false, k, v)), None), Msg::FormSubmit(false), Msg::FormCancel(false)));
-    let actions = row![action("Import from ssh config", Msg::ImportSshHosts), ghost("Add host", Some(Icon::Plus)).on_press(m(Msg::FormOpen(false)))].spacing(sp(Sp::Xs) / 2.0);
+    let actions = row![ghost("Import from ssh config", None).on_press(m(Msg::ImportSshHosts)), ghost("Add host", Some(Icon::Plus)).on_press(m(Msg::FormOpen(false)))].spacing(sp(Sp::Xs) / 2.0);
     let header = block_header(t, "hosts", "Hosts".to_owned(), hosts.len(), Some(actions.into()));
     let list = t.block_open("hosts").then(|| if hosts.is_empty() { card([note_row("No remote hosts")]) } else { card(hosts.into_iter().map(|(alias, h)| host_view(t, alias, h, wide))) });
     column![prompts, add, header, list].spacing(sp(Sp::S)).into()
@@ -330,8 +330,8 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
     let paths = if host.allowed_paths.is_empty() { "no paths".to_owned() } else { host.allowed_paths.join(", ") };
     let flags = [(host.read_only, "read only", "read write"), (host.commands, "commands allowed", "no commands"), (host.auto_approve, "runs without asking", "asks first")].map(|(on, yes, no)| if on { yes } else { no });
     let summary = clipped(label(format!("{} · {paths}", flags.join(" · ")), T::Caption, Tone::Faint).wrapping(text::Wrapping::None));
-    let actions = row![action("Edit limits", Msg::EditLimits(alias.into())), action("Terminal", Msg::OpenShell(alias.into())), action("Audit log", Msg::ShowAudit(alias.into()))];
-    let actions = actions.push(action("Remove", Msg::RemoveHost(alias.into())).style(style::button(ButtonKind::Danger))).spacing(sp(Sp::Xs) / 2.0);
+    let actions = row![ghost("Edit limits", None).on_press(m(Msg::EditLimits(alias.into()))), ghost("Terminal", None).on_press(m(Msg::OpenShell(alias.into()))), ghost("Audit log", None).on_press(m(Msg::ShowAudit(alias.into())))];
+    let actions = actions.push(ghost("Remove", None).on_press(m(Msg::RemoveHost(alias.into()))).style(style::button(ButtonKind::Danger))).spacing(sp(Sp::Xs) / 2.0);
     let target = clipped(text(target).size(ts(T::Caption)).style(style::text(Tone::Muted)).font(Font::MONOSPACE).wrapping(text::Wrapping::None));
     let name = row![text(alias).size(ts(T::Label)).font(BOLD).wrapping(text::Wrapping::None), target].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let head: Element<'a, Message> = if wide { column![row![name, actions].spacing(sp(Sp::S)).align_y(Alignment::Center), summary].into() } else { column![name, summary, actions].into() };
@@ -340,7 +340,7 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
         let paths = list_editor(&l.host.allowed_paths, Clone::clone, |i| m(Msg::RemovePath(i)), None, &l.path, |p| m(Msg::LimitPath(p)), m(Msg::AddPath));
         let flags = row![check(l.host.read_only, "Read only", 0), check(l.host.commands, "Commands allowed", 1)].spacing(sp(Sp::L));
         let error = l.error.map(|e| label(e, T::Caption, Tone::Danger));
-        let buttons = row![primary("Save", Some(Msg::SaveLimits)), action("Cancel", Msg::CancelLimits)].spacing(sp(Sp::S));
+        let buttons = row![primary("Save", Some(Msg::SaveLimits)), ghost("Cancel", None).on_press(m(Msg::CancelLimits))].spacing(sp(Sp::S));
         inset(column![flags, check(l.host.auto_approve, "Run writes and commands without asking", 2), label("Allowed paths", T::Caption, Tone::Muted), paths, error, buttons].spacing(sp(Sp::S)))
     });
     let audit = t.audit.as_ref().filter(|(h, _)| h == alias).map(|(_, rows)| inset(audit_log(rows)));
@@ -397,7 +397,7 @@ fn prompt_card(p: &PromptView) -> Element<'_, Message> {
             loa_core::answer::DENY => "Deny",
             other => other,
         };
-        let answer = action(shown, Msg::AnswerPrompt(p.id, *value));
+        let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });
     let title = row![tinted(Icon::TriangleAlert, T::Caption, Tone::Warn), text(remote::title(&p.prompt)).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Alignment::Center);
@@ -419,7 +419,7 @@ fn card<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a,
 
 fn form_card<'a>(title: &'a str, trailing: Option<Element<'a, Message>>, content: Element<'a, Message>, on_submit: Msg, on_cancel: Msg) -> Element<'a, Message> {
     let head = row![text(title).size(ts(T::Label)).font(BOLD), space().width(Fill), trailing].align_y(Alignment::Center);
-    let buttons = row![primary("Add", Some(on_submit)), action("Cancel", on_cancel)].spacing(sp(Sp::S));
+    let buttons = row![primary("Add", Some(on_submit)), ghost("Cancel", None).on_press(m(on_cancel))].spacing(sp(Sp::S));
     crate::kit::widgets::card(column![head, content, buttons].spacing(sp(Sp::S))).width(Fill).into()
 }
 
@@ -454,4 +454,3 @@ fn ghost<'a>(s: impl text::IntoFragment<'a>, icon: Option<Icon>) -> button::Butt
     button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Ghost))
 }
 
-fn action<'a>(s: impl text::IntoFragment<'a>, on: Msg) -> button::Button<'a, Message> { ghost(s, None).on_press(m(on)) }

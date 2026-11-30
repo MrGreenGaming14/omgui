@@ -283,3 +283,18 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
     assert!(!test.app.live.running(&first), "disk recents are never marked running");
 }
+
+#[test]
+fn outside_config_edits_reach_the_app_and_survive_its_saves() {
+    let mut test = App::test("omp");
+    let config = test.app.services.config.clone();
+    // Each outside edit lengthens the file, so its stamp changes within the clock's resolution too.
+    config.edit(|c| (c.pinned.insert("outside".into()), c.project_tabs = true)).unwrap();
+    test.send(Message::Shell(shell::Msg::CheckConfig));
+    assert!(test.app.shell.sidebar.pins.contains("outside") && test.app.shell.project_tabs, "the check applies the edit");
+    config.edit(|c| c.pinned_projects.insert("outside".into())).unwrap();
+    test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::TogglePin("mine".into()))));
+    let saved = config.load().unwrap();
+    assert!(saved.pinned.contains("mine") && saved.pinned.contains("outside") && saved.pinned_projects.contains("outside"), "{saved:?}");
+    assert!(test.app.shell.sidebar.pinned_projects.contains("outside"), "the app's save picks up the edit before it");
+}

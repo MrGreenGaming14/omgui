@@ -26,11 +26,10 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{label, list_editor};
+use crate::kit::widgets::{action, check, editor, field, label, list_editor, scroll, section};
 use crate::live::{self, Change, PtrKey, Target, watch};
 use crate::sessions::composer::{Choice, picker};
 use crate::shell::{self, sidebar, workspace};
-use super::{action, check, editor, field, scroll, section};
 
 /// Palette command id prefixes that open a project and toggle its sidebar pin, followed by its name.
 const OPEN_COMMAND: &str = "open:";
@@ -819,7 +818,7 @@ impl Page {
                 container(Column::with_children(rows)).style(style::container(Surface::Card)).into()
             }
         };
-        section("OMP terminal history", column![hint, content].spacing(sp(SpaceRole::S)))
+        section(None, "OMP terminal history", column![hint, content].spacing(sp(SpaceRole::S)))
     }
 
     /// The Delete project section; after a press it asks to confirm.
@@ -839,7 +838,7 @@ impl Page {
         } else {
             row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(own(Msg::Edit(Edit::AskDelete(true)))))]
         };
-        section("Delete project", column![label(kept, TextRole::Label, Tone::Muted), actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S)))
+        section(None, "Delete project", column![label(kept, TextRole::Label, Tone::Muted), actions.spacing(sp(SpaceRole::S)).align_y(Alignment::Center)].spacing(sp(SpaceRole::S)))
     }
 
     fn header(&self) -> Element<'_, Message> {
@@ -881,7 +880,7 @@ impl Page {
         let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving && !self.ideas_reloading).then_some(own(Msg::Save)));
         let actions = row![status, Space::new().width(Fill), revert, save].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
-        column![section("Shared instructions", instructions.spacing(gap)), section("Ideas", ideas.spacing(gap)), section("Pinned files", column![empty, pins, note].spacing(gap)), section("Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
+        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Ideas", ideas.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
     }
 }
 
@@ -894,7 +893,7 @@ fn sessions_view(sessions: &[SessionRow], now: i64) -> Element<'_, Message> {
     } else {
         container(Column::with_children(sessions.iter().map(|s| session_row(s, now)))).style(style::container(Surface::Card)).into()
     };
-    section("Sessions", column![hint, rows].spacing(sp(SpaceRole::S)))
+    section(None, "Sessions", column![hint, rows].spacing(sp(SpaceRole::S)))
 }
 
 /// A session: title, meta line ending in the digest state, the digest and the context toggle; the row opens it.
@@ -971,7 +970,7 @@ impl NewProject {
         let error = self.error.as_deref().map(|e| label(e, TextRole::Caption, Tone::Danger));
         let actions = row![error, Space::new().width(Fill), action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelForm))), action(if self.creating { "Creating…" } else { "Create project" }, ButtonKind::Primary, create)];
         let gap = sp(SpaceRole::S);
-        let content = column![title, section("Name", name), section("Folder", folder.spacing(gap)), section("Shared instructions", instructions.spacing(gap)), actions.spacing(gap).align_y(Alignment::Center)];
+        let content = column![title, section(None, "Name", name), section(None, "Folder", folder.spacing(gap)), section(None, "Shared instructions", instructions.spacing(gap)), actions.spacing(gap).align_y(Alignment::Center)];
         scroll(container(content.spacing(sp(SpaceRole::L)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
     }
 }

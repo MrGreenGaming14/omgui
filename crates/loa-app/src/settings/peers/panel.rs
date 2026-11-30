@@ -4,8 +4,7 @@ use super::Msg as M;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind as B, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as S, TextRole as T, sp, width};
-use crate::kit::widgets::{label, menu_row};
-use crate::settings::{action, check, dot, field, pick, scroll, section};
+use crate::kit::widgets::{action, check, dot, field, label, menu_row, pick, scroll, section};
 use iced::widget::{Column, button, column, row, rule};
 use iced::{Alignment, Element, Fill};
 use loa_p2p::{Availability, DiscoverySource, Endpoint, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
@@ -272,11 +271,11 @@ impl Panel {
         let near_add = column![field("Public key", &self.add_key, |s| M::Edit(Edit::Key(s))), field("Address (optional)", &self.add_address, |s| M::Edit(Edit::Address(s)))];
         let near_add = near_add.push((!valid && !self.add_key.trim().is_empty()).then(|| label("Invalid public key", T::Caption, Tone::Danger))).push(action("Add peer", B::Primary, valid.then_some(M::AddPeer)));
         let divider = || rule::horizontal(1).style(style::rule);
-        scroll(column![self.node(), divider(), section("Peers", peers.spacing(sp(S::S))), section("Discovered nearby", near.spacing(sp(S::S))), section("Add by public key", near_add.spacing(sp(S::S))), divider(), self.sessions(), self.folders(), divider(), self.grants(), divider(), self.received()].spacing(sp(S::M)))
+        scroll(column![self.node(), divider(), section(None, "Peers", peers.spacing(sp(S::S))), section(None, "Discovered nearby", near.spacing(sp(S::S))), section(None, "Add by public key", near_add.spacing(sp(S::S))), divider(), self.sessions(), self.folders(), divider(), self.grants(), divider(), self.received()].spacing(sp(S::M)))
     }
 
     fn node(&self) -> Element<'_, M> {
-        let Some(s) = &self.data.status else { return section("This node", caption("The peer node isn't running")) };
+        let Some(s) = &self.data.status else { return section(None, "This node", caption("The peer node isn't running")) };
         let line = |name: &'static str, value: String, tone| row![dot(tone), caption(name).width(width(LayoutRole::LabelColumn) / 2.0), label(value, T::Caption, Tone::Normal)].spacing(sp(S::S)).align_y(Alignment::Center);
         let availability = |name, a: &Availability| match a {
             Availability::Off(s) => line(name, format!("off: {s}"), Tone::Faint),
@@ -297,7 +296,7 @@ impl Panel {
         let key = s.key.to_string();
         let name = row![label(s.name.as_str(), T::Body, Tone::Normal), caption(key.chars().take(12).collect::<String>())].spacing(sp(S::S));
         let buttons = row![action("Copy key", B::Ghost, Some(M::Copy(key))), action("Refresh", B::Ghost, Some(M::Check)), self.data.tailnet.then(|| action("Scan tailnet", B::Ghost, Some(M::ScanTailnet)))];
-        section("This node", column![name, line("Key", source, Tone::Ok), endpoint, availability("LAN", &s.mdns), availability("Tailscale", &s.tailscale), buttons.spacing(sp(S::Xs))].spacing(sp(S::Xs)))
+        section(None, "This node", column![name, line("Key", source, Tone::Ok), endpoint, availability("LAN", &s.mdns), availability("Tailscale", &s.tailscale), buttons.spacing(sp(S::Xs))].spacing(sp(S::Xs)))
     }
 
     fn contacts(&self, nearby: bool) -> Vec<Contact<'_>> {
@@ -361,7 +360,7 @@ impl Panel {
             let title = if s.title.is_empty() { format!("Session {}", s.id) } else { s.title.clone() };
             item(up, title, column![caption(format!("{} · {} · {access}", self.data.peer_name(s.peer), s.harness)), row![open, fork].spacing(sp(S::Xs))])
         });
-        section("Shared with you", Column::with_children(rows).push(self.data.remote.is_empty().then(|| caption("No peer has shared a session with this node"))).spacing(sp(S::S)))
+        section(None, "Shared with you", Column::with_children(rows).push(self.data.remote.is_empty().then(|| caption("No peer has shared a session with this node"))).spacing(sp(S::S)))
     }
 
     fn folders(&self) -> Element<'_, M> {
@@ -371,14 +370,14 @@ impl Panel {
             let browse = button(row![tinted(Icon::Folder, T::Caption, Tone::Muted), caption("Browse")].spacing(sp(S::Xs))).style(style::button(B::Ghost)).on_press_maybe(browse);
             item(up, f.path.as_str(), column![caption(format!("{} · {}", self.data.peer_name(f.peer), if f.can_write { "read, write" } else { "read" })), browse])
         });
-        section("Shared folders", Column::with_children(rows).push(self.data.folders.is_empty().then(|| caption("No peer has shared a folder with this node"))).spacing(sp(S::S)))
+        section(None, "Shared folders", Column::with_children(rows).push(self.data.folders.is_empty().then(|| caption("No peer has shared a folder with this node"))).spacing(sp(S::S)))
     }
 
     fn received(&self) -> Element<'_, M> {
         let received = self.data.grants.iter().filter(|g| g.direction == GrantDirection::Received);
         let empty = received.clone().next().is_none();
         let rows = received.map(|g| caption(format!("From {}: {}", self.data.peer_name(g.peer), self.data.summary(g))).into());
-        section("Received grants", Column::with_children(rows).push(empty.then(|| caption("No peer has granted this node anything"))).spacing(sp(S::Xs)))
+        section(None, "Received grants", Column::with_children(rows).push(empty.then(|| caption("No peer has granted this node anything"))).spacing(sp(S::Xs)))
     }
 
     fn grants(&self) -> Element<'_, M> {
@@ -393,7 +392,7 @@ impl Panel {
             let line = row![caption(format!("{direction}: {} · {reshare}", self.data.summary(g))).width(Fill), renew, revoke].spacing(sp(S::S)).align_y(Alignment::Center);
             column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke"))].into()
         });
-        column![section(format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section("Create grant", self.form())].spacing(sp(S::M)).into()
+        column![section(None, format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section(None, "Create grant", self.form())].spacing(sp(S::M)).into()
     }
 
     fn form(&self) -> Column<'_, M> {
