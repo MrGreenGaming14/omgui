@@ -662,7 +662,6 @@ fn permission_response(pending: &Pending) -> Value {
     match (pending.kind, value) {
         (DecisionKind::Approval, answer::ALLOW_SESSION) => {
             let mut rules = pending.suggestions.clone().unwrap_or_else(|| json!([{"type": "addRules", "rules": [{"toolName": pending.tool}], "behavior": "allow"}]));
-            // "For this session" never writes a settings file, whatever Claude suggested.
             rules.as_array_mut().into_iter().flatten().filter_map(serde_json::Value::as_object_mut).for_each(|rule| drop(rule.insert("destination".into(), "session".into())));
             return json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules});
         }

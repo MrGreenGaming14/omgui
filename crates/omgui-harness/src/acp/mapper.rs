@@ -513,7 +513,6 @@ fn canonical(kind: OptionKind) -> &'static str {
     }
 }
 
-/// The offered option `value` names: a [`omgui_core::answer`] constant matched by option kind, or an option's id or label.
 fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a PermissionOption> {
     let kinds: &[OptionKind] = match value {
         answer::ALLOW_ONCE => &[OptionKind::AllowOnce],
