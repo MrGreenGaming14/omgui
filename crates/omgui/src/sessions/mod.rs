@@ -62,6 +62,9 @@ pub enum Msg {
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
+    Rewound { session: SessionId, node: NodeId, result: Result<String, String> },
+    StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
+    Notify(Result<String, String>),
 }
 
 impl std::fmt::Debug for Msg { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("sessions::Msg") } }
@@ -114,6 +117,7 @@ pub struct Session {
     pub tabbed: bool,
     pub model_pick: std::cell::RefCell<Option<settings::models::Pending>>,
     pub surfaces: Vec<(omgui_contracts::surface::SurfaceUri, NodeId)>,
+    pub stats: Option<omgui_contracts::harness::SessionStats>,
 }
 
 impl Session {
@@ -122,6 +126,7 @@ impl Session {
         Self {
             source, writer, dom, harness: None, sent: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
+            stats: None,
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
@@ -200,7 +205,8 @@ fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<Change> {
     let status = || node.str_attr(attr::STATUS);
     match (&patch.op, node.kind) {
         (Op::Insert { .. }, ElementKind::Turn) => Some(Change::TurnStarted { session, turn: node.id }),
-        (Op::Insert { .. }, ElementKind::Compaction) => Some(Change::Compaction { session, node: node.id }),
+        (Op::Set { name, .. }, ElementKind::Compaction) if name != attr::STATUS => None,
+        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Compaction) if status().is_none_or(|s| s == JobStatus::Done.as_str()) => Some(Change::Compaction { session, node: node.id }),
         (Op::Set { name, .. }, ElementKind::Decision) if name != attr::STATUS => None,
         (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => match status().and_then(DecisionStatus::parse)? {
             DecisionStatus::Waiting => Some(Change::DecisionWaiting { session, decision: node.id }),
@@ -273,7 +279,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) => {
             plan::restore(app);
-            Task::batch([roles::locate_if_missing(app), branch::activated(app, id), follow_active(app)])
+            Task::batch([roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
         }
         Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
         Change::Loaded(id) if app.sessions.is_active(id.as_str()) => {
@@ -288,6 +294,9 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             {
                 turns.push((patch.node, patch.seq));
             }
+            if matches!(&patch.op, Op::Set { name, .. } if name == "x-advisor-cost") {
+                return branch::refresh_stats(app, id);
+            }
             Task::none()
         }
         Change::DecisionWaiting { session, decision } => plan::gate(app, session, *decision),
@@ -295,7 +304,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
             let role = roles::turn_ended(app, session);
             let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
-            Task::batch([plan, role, advise])
+            Task::batch([plan, role, advise, branch::refresh_stats(app, session)])
         }
         _ => Task::none(),
     }
@@ -403,6 +412,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
+        Msg::Rewound { session, node, result } => branch::rewound(app, session, node, result),
+        Msg::StatsLoaded { session, result } => {
+            if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
+                open.stats = Some(stats);
+            }
+            Task::none()
+        }
+        Msg::Notify(result) => {
+            app.notify(match result { Ok(msg) | Err(msg) => msg });
+            Task::none()
+        }
         msg => ops::update(app, msg),
     }
 }

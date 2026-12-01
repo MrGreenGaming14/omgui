@@ -1,12 +1,12 @@
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromptAck, PromptStatus, RpcClient, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -196,7 +196,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -209,7 +209,11 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        Ok(Box::new(self.launch(config, Some(&file), sink, root, titled).await?))
+        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
+            let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
+        }
+        Ok(Box::new(session))
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -245,6 +249,41 @@ fn harness_model(model: &ModelInfo) -> HarnessModel {
     let efforts = efforts.into_iter().flatten().filter_map(|l| l.as_str().map(str::to_owned)).collect();
     let name = if model.name.is_empty() { model.id.clone() } else { model.name.clone() };
     HarnessModel { id: model.selector(), name, provider: model.provider.clone(), efforts }
+}
+
+fn picker_model(row: &RpcModelPickerRow) -> HarnessModel {
+    let id = if row.provider.is_empty() { row.id.clone() } else { format!("{}/{}", row.provider, row.id) };
+    let name = if row.name.is_empty() { row.id.clone() } else { row.name.clone() };
+    HarnessModel { id, name, provider: row.provider.clone(), efforts: row.thinking.clone() }
+}
+
+const X_REWIND_ENTRY: &str = "x-rewind-entry";
+
+fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
+    fn path_to<'a>(nodes: &'a [Json], target: &str, out: &mut Vec<&'a Json>) -> bool {
+        for node in nodes {
+            let entry = &node["entry"];
+            out.push(entry);
+            if entry["id"].as_str() == Some(target) || node["children"].as_array().is_some_and(|c| path_to(c, target, out)) {
+                return true;
+            }
+            out.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    path_to(tree, leaf_id, &mut path);
+    path.into_iter().filter_map(|e| {
+        if e["type"].as_str() != Some("message") || e["message"]["role"].as_str() != Some("user") { return None }
+        let id = e["id"].as_str()?.to_owned();
+        let content = &e["message"]["content"];
+        let text = match content {
+            Json::String(s) => s.clone(),
+            Json::Array(parts) => parts.iter().filter(|p| p["type"].as_str() == Some("text")).filter_map(|p| p["text"].as_str()).collect(),
+            _ => String::new(),
+        };
+        (!text.is_empty()).then_some((id, text))
+    }).collect()
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
@@ -372,6 +411,7 @@ impl HarnessSession for OmpSession {
                 return Err(error.into());
             }
         };
+        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
         if ack.agent_invoked == Some(false) {
             let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
             self.shared.feed(Input::Frame(Incoming::Event(settled)))?;
@@ -410,7 +450,14 @@ impl HarnessSession for OmpSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.open()?;
-        Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
+        match self.client.request::<RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await {
+            Ok(picker) if picker.total <= picker.rows.len() => Ok(picker.rows.iter().map(picker_model).collect()),
+            Ok(_) => Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect()),
+            Err(RpcError::Command { message, .. }) if message.contains("Unknown command") => {
+                Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
@@ -525,6 +572,56 @@ impl HarnessSession for OmpSession {
         }
     }
 
+    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
+        self.open()?;
+        let entry_id = match entry {
+            Some(id) => id.to_owned(),
+            None => {
+                let data: Json = self.request(Command::GetTree).await?;
+                let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
+                let msgs = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
+                let (id, msg_text) = msgs.get(user_index).ok_or_else(|| Error::new(Errc::NotFound, "branch message out of range"))?;
+                if msg_text != text {
+                    return fail(Errc::NotFound, "branch message text mismatch");
+                }
+                id.clone()
+            }
+        };
+        let res: NavigateTreeResult = self.request(Command::NavigateTree { entry_id: entry_id.clone() }).await?;
+        if res.cancelled || res.aborted {
+            return fail(Errc::Cancelled, "rewind cancelled");
+        }
+        self.shared.update(|mapper, _| {
+            mapper.reset_after_rewind();
+            Ok(())
+        })?;
+        self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, entry_id.as_str()))?;
+        Ok(res.editor_text.unwrap_or_default())
+    }
+
+    async fn stats(&self) -> Result<SessionStats> {
+        self.open()?;
+        self.request(Command::GetSessionStats).await
+    }
+
+    async fn goal(&self, op: GoalOp) -> Result<Option<GoalInfo>> {
+        self.open()?;
+        let res: Json = self.request(Command::Goal { op }).await?;
+        res.get("goal").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| Error::new(Errc::Protocol, e.to_string()))
+    }
+
+    async fn handoff(&self, instructions: Option<String>) -> Result<()> {
+        self.open()?;
+        let _: Option<Json> = self.request(Command::Handoff { custom_instructions: instructions }).await?;
+        Ok(())
+    }
+
+    async fn export_html(&self, output_path: Option<String>) -> Result<String> {
+        self.open()?;
+        let res: Json = self.request(Command::ExportHtml { output_path }).await?;
+        res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+    }
+
     fn harness(&self) -> &'static str {
         HARNESS
     }
@@ -578,6 +675,32 @@ mod tests {
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
         assert!(tools.starts_with("--tools=read,") && !tools.contains("find") && !tools.contains("lsp") && !tools.contains("bash"), "{tools}");
         assert!(!drop_unavailable_tools(&mut opts, "Error: Built-in tool unavailable in this session: find."));
+    }
+
+    #[test]
+    fn rpc_commands_and_picker_mapping() {
+        let nav = serde_json::to_value(Command::NavigateTree { entry_id: "e1".into() }).unwrap();
+        assert_eq!(nav, json!({"type": "navigate_tree", "entryId": "e1"}));
+        let goal = serde_json::to_value(Command::Goal { op: GoalOp::Create { objective: "ship it".into(), token_budget: Some(5000) } }).unwrap();
+        assert_eq!(goal, json!({"type": "goal", "op": "create", "objective": "ship it", "token_budget": 5000}));
+        let picker = serde_json::to_value(Command::GetModelPicker { query: None, limit: Some(10_000) }).unwrap();
+        assert_eq!(picker, json!({"type": "get_model_picker", "limit": 10000}));
+        let ev: Event = serde_json::from_value(json!({"type": "advisor_cost_changed"})).unwrap();
+        assert_eq!(ev, Event::AdvisorCostChanged);
+        let gev: Event = serde_json::from_value(json!({"type": "goal_updated", "goal": {"id": "g1", "objective": "test", "status": "active", "tokensUsed": 42, "tokenBudget": 100}})).unwrap();
+        assert!(matches!(gev, Event::GoalUpdated { goal: Some(g) } if g.objective == "test" && g.tokens_used == 42 && g.token_budget == Some(100)));
+        let row = RpcModelPickerRow { provider: "anthropic".into(), id: "claude".into(), name: "Claude".into(), thinking: vec!["low".into(), "high".into()] };
+        let m = picker_model(&row);
+        assert_eq!(m.id, "anthropic/claude");
+        assert_eq!(m.efforts, vec!["low", "high"]);
+        let tree = vec![json!({
+            "entry": {"id": "u1", "type": "message", "message": {"role": "user", "content": "first"}},
+            "children": [
+                {"entry": {"id": "u2-old", "type": "message", "message": {"role": "user", "content": "abandoned"}}, "children": []},
+                {"entry": {"id": "u2-live", "type": "message", "message": {"role": "user", "content": "active"}}, "children": []}
+            ]
+        })];
+        assert_eq!(branch_user_messages(&tree, "u2-live"), vec![("u1".into(), "first".into()), ("u2-live".into(), "active".into())]);
     }
 
     #[test]

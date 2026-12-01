@@ -1,9 +1,9 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::TEXT;
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, TodoState, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -60,12 +60,14 @@ pub struct Mapper {
     commands: Option<Json>,
     titled: bool,
     rename: Rename,
+    retrying: Option<NodeId>,
+    compaction: Option<NodeId>,
 }
 
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle }
+        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -128,6 +130,13 @@ impl Mapper {
         self.queued.retain(|(queued, _)| queued != id);
     }
 
+    pub fn reset_after_rewind(&mut self) {
+        self.open = Open::default();
+        self.ledger = TurnLedger::new(self.session());
+        self.turns.clear();
+        self.current_message = None;
+    }
+
     fn close(&mut self, w: &DomWriter, node: NodeId, status: impl Into<Value>) -> Result<()> {
         self.open.closed.insert(node);
         w.set(node, attr::STATUS, status)
@@ -136,7 +145,10 @@ impl Mapper {
     fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let prompt = self.queued.pop_front();
-        let turn = self.ledger.begin_with(w, prompt.as_ref().map(|(_, p)| p))?;
+        let turn = self.ledger.begin_with(w, None)?;
+        if let Some((_, p)) = &prompt {
+            w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())], p.text.as_str())?;
+        }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
         self.open.echo = prompt.is_some();
@@ -179,12 +191,34 @@ impl Mapper {
                 Some(node) => w.append(node, format!("{}\n", json_text(&p.progress))),
                 None => Ok(()),
             },
-            Event::CompactionEnd { result: Some(result), aborted: false, skipped: false } => {
-                let covers: Vec<Value> = self.turns.iter().map(|id| Value::from(*id)).collect();
-                let mut attrs = vec![(attr::COVERS, Value::List(covers))];
-                attrs.extend(result.tokens_before.map(|t| (attr::TOKENS_BEFORE, t.into())));
-                w.insert(session, K::Compaction, attrs, result.summary.clone()).map(drop)
+            Event::AutoCompactionStart { reason, .. } => self.compaction_start(w, Some(reason.as_str())),
+            Event::ManualCompactionStart { mode } => self.compaction_start(w, mode.as_deref()),
+            Event::CompactionEnd { result, aborted, skipped, error_message } => self.compaction_end(w, result.as_ref(), *aborted, *skipped, error_message.as_deref()),
+            Event::AutoRetryStart { attempt, max_attempts, delay_ms, error_message } => {
+                let delay = if *delay_ms >= 1000 { format!("{}s", (*delay_ms + 500) / 1000) } else { format!("{delay_ms}ms") };
+                self.retry_row(w, MessageStatus::Streaming, with_detail(format!("Retrying ({attempt}/{max_attempts}) in {delay}"), ": ", Some(error_message), ""), false)
             }
+            Event::AutoRetryEnd { success, attempt, final_error } => {
+                let (status, text) = if *success {
+                    (MessageStatus::Done, format!("Retry succeeded on attempt {attempt}"))
+                } else {
+                    (MessageStatus::Error, with_detail(format!("Retry failed after attempt {attempt}"), ": ", final_error.as_deref(), ""))
+                };
+                self.retry_row(w, status, text, true)
+            }
+            Event::RetryFallbackApplied { from, to, role, reason } => self.status(w, Some(MessageKind::Warning), MessageStatus::Done, "fallback", with_detail(format!("Fallback ({role}): {from} -> {to}"), " (", reason.as_deref(), ")")).map(drop),
+            Event::RetryFallbackSucceeded { model, role } => self.status(w, None, MessageStatus::Done, "fallback", format!("Fallback ({role}) succeeded with {model}")).map(drop),
+            Event::TtsrTriggered { rules } => {
+                let names: Vec<&str> = rules.iter().filter_map(|r| r.get("name").and_then(Json::as_str)).collect();
+                let text = if names.is_empty() { "TTSR rule triggered".into() } else { format!("TTSR triggered: {}", names.join(", ")) };
+                self.status(w, None, MessageStatus::Done, "ttsr", text).map(drop)
+            }
+            Event::IrcMessage { message } => {
+                let text = message.get("content").map(|c| super::native::content_text(Some(c))).filter(|s| !s.is_empty()).unwrap_or_else(|| json_text(message));
+                self.status(w, None, MessageStatus::Done, "irc", text).map(drop)
+            }
+            Event::ExtensionError { extension_path, event, error } => self.status(w, None, MessageStatus::Error, "extension", format!("Extension error ({extension_path} on {event}): {error}")).map(drop),
+            Event::ConfigWarningsChanged => self.status(w, Some(MessageKind::Warning), MessageStatus::Done, "config", "Configuration warnings updated").map(drop),
             Event::ConfigUpdate { model, thinking_level } => {
                 model.iter().try_for_each(|m| w.set(session, attr::MODEL, m.selector()))?;
                 thinking_level.iter().try_for_each(|l| w.set(session, attr::EFFORT, l.as_str()))
@@ -198,7 +232,24 @@ impl Mapper {
                 }
                 Ok(())
             }
-            Event::Notice { level, message, source } => self.ext(w, "notice", &json!({"level":level,"message":message,"source":source})),
+            Event::Notice { level, message, source } => {
+                let (kind, status) = match level.as_str() {
+                    "error" => (None, MessageStatus::Error),
+                    "warning" | "warn" => (Some(MessageKind::Warning), MessageStatus::Done),
+                    _ => (None, MessageStatus::Done),
+                };
+                self.status(w, kind, status, source.as_deref().unwrap_or("notice"), message.as_str()).map(drop)
+            }
+            Event::AdvisorCostChanged => w.set(session, "x-advisor-cost", w.now()),
+            Event::GoalUpdated { goal } => {
+                let (obj, status, tokens, budget) = goal.as_ref().map_or(("", "", 0, 0), |g| {
+                    (g.objective.as_str(), g.status.as_str(), g.tokens_used as i64, g.token_budget.unwrap_or(0) as i64)
+                });
+                w.set(session, "x-goal-objective", obj)?;
+                w.set(session, "x-goal-status", status)?;
+                w.set(session, "x-goal-tokens", tokens)?;
+                w.set(session, "x-goal-budget", budget)
+            }
             Event::Unknown(raw) => self.unknown(w, raw),
             _ => Ok(()),
         }
@@ -609,6 +660,7 @@ impl Mapper {
             }
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
+        self.retrying = None;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
         Ok(())
@@ -618,6 +670,53 @@ impl Mapper {
         let mut raw = raw.clone();
         raw.sort_all_objects();
         w.ext(self.turn().unwrap_or(self.session()), HARNESS, kind, raw).map(drop)
+    }
+
+    fn status(&self, w: &DomWriter, kind: Option<MessageKind>, status: MessageStatus, by: &str, text: impl Into<String>) -> Result<NodeId> {
+        let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, Role::System.into()), (attr::STATUS, status.into()), (attr::BY, by.into())];
+        attrs.extend(kind.map(|k| (attr::KIND, k.into())));
+        w.insert(self.turn().unwrap_or(self.session()), K::Message, attrs, text)
+    }
+
+    fn retry_row(&mut self, w: &DomWriter, status: MessageStatus, text: String, end: bool) -> Result<()> {
+        if let Some(id) = if end { self.retrying.take() } else { self.retrying } {
+            if end { w.set(id, attr::STATUS, status)?; }
+            w.set_text(id, text)?;
+        } else {
+            let id = self.status(w, None, status, "retry", text)?;
+            if !end { self.retrying = Some(id); }
+        }
+        Ok(())
+    }
+
+    fn compaction_start(&mut self, w: &DomWriter, reason: Option<&str>) -> Result<()> {
+        let mut attrs = vec![(attr::STATUS, Value::from(JobStatus::Running))];
+        attrs.extend(reason.filter(|r| !r.is_empty()).map(|r| (attr::REASON, Value::from(r))));
+        self.compaction = Some(w.insert(self.session(), K::Compaction, attrs, "")?);
+        Ok(())
+    }
+
+    fn compaction_end(&mut self, w: &DomWriter, result: Option<&CompactionResult>, aborted: bool, skipped: bool, error_message: Option<&str>) -> Result<()> {
+        let id = match self.compaction.take() {
+            Some(id) => id,
+            None => w.insert(self.session(), K::Compaction, std::iter::empty::<(&str, Value)>(), "")?,
+        };
+        let status = if aborted { JobStatus::Cancelled } else if !skipped && result.is_none() && error_message.is_some() { JobStatus::Error } else { JobStatus::Done };
+        w.set(id, attr::STATUS, status)?;
+        if skipped { w.set(id, attr::REASON, "skipped")?; }
+        if let Some(r) = result {
+            w.set(id, attr::COVERS, Value::List(self.turns.iter().map(|t| Value::from(*t)).collect()))?;
+            if let Some(t) = r.tokens_before { w.set(id, attr::TOKENS_BEFORE, t)?; }
+        }
+        if let Some(text) = result.map(|r| r.summary.as_str()).or(error_message) { w.set_text(id, text)?; }
+        Ok(())
+    }
+}
+
+fn with_detail(base: String, sep: &str, detail: Option<&str>, end: &str) -> String {
+    match detail.filter(|s| !s.is_empty()) {
+        Some(d) => format!("{base}{sep}{d}{end}"),
+        None => base,
     }
 }
 

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use omgui_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_contracts::harness::{GoalInfo, GoalOp};
 use omgui_util::LockExt;
 use omgui_util::exec::NoWindow;
 use serde::de::DeserializeOwned;
@@ -89,6 +90,18 @@ pub enum Command {
     Login { provider_id: String },
     GetLogoutAccounts { provider_id: String },
     Logout { provider_id: String, credential_id: i64 },
+    NavigateTree { entry_id: String },
+    GetTree,
+    GetSessionStats,
+    Goal { #[serde(flatten)] op: GoalOp },
+    Handoff { #[serde(skip_serializing_if = "Option::is_none")] custom_instructions: Option<String> },
+    ExportHtml { #[serde(skip_serializing_if = "Option::is_none")] output_path: Option<String> },
+    GetModelPicker {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -147,10 +160,37 @@ pub struct CancellationResult {
     pub cancelled: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavigateTreeResult {
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub aborted: bool,
+    pub editor_text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RpcModelPickerRow {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub thinking: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClearContextResult {
     pub dropped_count: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RpcModelPickerResult {
+    pub rows: Vec<RpcModelPickerRow>,
+    pub total: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -258,8 +298,18 @@ pub enum Event {
     ToolExecutionStart { tool_call_id: String, tool_name: String, args: Option<Value>, intent: Option<String> },
     ToolExecutionUpdate { tool_call_id: String, args: Option<Value>, partial_result: Option<Value> },
     ToolExecutionEnd { tool_call_id: String, result: Option<Value>, #[serde(default)] is_error: bool },
+    AutoCompactionStart { reason: String, action: String },
+    ManualCompactionStart { mode: Option<String> },
     #[serde(rename = "auto_compaction_end", alias = "manual_compaction_end")]
-    CompactionEnd { result: Option<CompactionResult>, #[serde(default)] aborted: bool, #[serde(default)] skipped: bool },
+    CompactionEnd { result: Option<CompactionResult>, #[serde(default)] aborted: bool, #[serde(default)] skipped: bool, error_message: Option<String> },
+    AutoRetryStart { attempt: u32, max_attempts: u32, delay_ms: u64, #[serde(default)] error_message: String },
+    AutoRetryEnd { #[serde(default)] success: bool, attempt: u32, final_error: Option<String> },
+    RetryFallbackApplied { from: String, to: String, role: String, reason: Option<String> },
+    RetryFallbackSucceeded { model: String, role: String },
+    TtsrTriggered { #[serde(default)] rules: Vec<Value> },
+    IrcMessage { #[serde(default)] message: Value },
+    ExtensionError { extension_path: String, event: String, error: String },
+    ConfigWarningsChanged,
     ThinkingLevelChanged { thinking_level: Option<String> },
     TodoReminder { #[serde(default)] todos: Vec<TodoItem> },
     TodoAutoClear,
@@ -272,6 +322,8 @@ pub enum Event {
     SubagentProgress(SubagentProgress),
     ConfigUpdate { model: Option<ModelInfo>, thinking_level: Option<String> },
     SessionInfoUpdate { title: Option<String>, #[serde(default)] session_id: String },
+    AdvisorCostChanged,
+    GoalUpdated { goal: Option<GoalInfo> },
     #[serde(skip)]
     Unknown(Value),
 }

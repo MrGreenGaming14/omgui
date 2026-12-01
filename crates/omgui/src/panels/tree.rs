@@ -69,6 +69,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(_) | Change::Closed(_) => refresh(app),
         Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions.is_active(id.as_str()) => refresh(app),
+        Change::Patch(id, patch) if app.sessions.is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove { .. }) => refresh(app),
         _ => Task::none(),
     }
 }
