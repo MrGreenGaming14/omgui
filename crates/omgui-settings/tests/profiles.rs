@@ -1,0 +1,273 @@
+use omgui_settings::app::{Appearance, Axis, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, Tile, valid_slug};
+use omgui_util::error::Errc;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn store() -> (tempfile::TempDir, ProfileStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path().join("profiles"));
+    (dir, store)
+}
+
+fn complex_profile() -> Profile {
+    Profile {
+        version: 1,
+        name: "Original".into(),
+        origin: Origin::Imported,
+        appearance: Appearance { theme: ThemeRef("nord".into()), overrides: toml::Table::new() },
+        layout: Layout {
+            main: Tile::Split {
+                split: Axis::Column,
+                ratio: 0.5,
+                a: Box::new(Tile::Stack { tabs: vec!["chat".into()], active: 0 }),
+                b: Box::new(Tile::Stack { tabs: vec!["tools".into()], active: 0 }),
+            },
+            hidden: vec![],
+            windows: vec![],
+        },
+        bars: vec![Bar { id: "main".into(), place: Place::Topbar, buttons: vec!["review".into(), "run".into()] }],
+        buttons: vec![
+            Button { id: "review".into(), label: "Review".into(), icon: Some("eye".into()), tooltip: None, keys: Some("ctrl+shift+r".into()), icon_only: false, steps: vec![], script: None, file: None },
+            Button { id: "run".into(), label: "Run".into(), icon: None, tooltip: Some("run it".into()), keys: None, icon_only: false, steps: vec!["shell cargo test".into()], script: None, file: None },
+            Button { id: "macro".into(), label: "Macro".into(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: Some("macro.rhai".into()), file: None },
+            Button { id: "play".into(), label: "Play".into(), icon: Some("play".into()), tooltip: None, keys: None, icon_only: true, steps: vec![], script: None, file: Some(PathBuf::from("play.rhai")) },
+        ],
+    }
+}
+
+#[test]
+fn creating_profiles_round_trip_collide_and_reserve_new() {
+    let (_dir, store) = store();
+
+    let d = Profile::default();
+    assert_eq!((d.version, d.name.as_str()), (1, "Default"));
+    assert_eq!(d.origin, Origin::Local);
+    assert_eq!(d.appearance.theme.as_str(), ThemeRef::SYSTEM);
+    assert_eq!((d.bars.len(), d.buttons.len()), (0, 0));
+
+    let slug = store.create("My Profile", &complex_profile()).unwrap();
+    assert_eq!(slug, "my-profile");
+    assert_eq!(store.path(&slug), store.dir(&slug).join("profile.toml"));
+    let mut expected = complex_profile();
+    expected.name = "My Profile".into();
+    assert_eq!(store.load(&slug).unwrap(), expected);
+
+    // colliding names get -2, -3 suffixes; case differences collapse
+    assert_eq!(store.create("My Profile", &Profile::default()).unwrap(), "my-profile-2");
+    assert_eq!(store.create("MY PROFILE", &Profile::default()).unwrap(), "my-profile-3");
+
+    // `new` is owned by the exact `profile.new` palette command
+    assert_eq!(store.create("New", &Profile::default()).unwrap(), "new-2");
+    assert_eq!(store.create("NEW", &Profile::default()).unwrap(), "new-3");
+
+    // a `new` profile created externally stays readable and is never clobbered
+    fs::create_dir_all(store.dir("new")).unwrap();
+    fs::write(store.path("new"), "version = 1\nname = \"External\"\n").unwrap();
+    assert!(store.list().contains(&("new".to_owned(), "External".to_owned())));
+    assert_eq!(store.load("new").unwrap().name.as_str(), "External");
+    assert_eq!(store.create("New", &Profile::default()).unwrap(), "new-4");
+
+    // save keeps a load round trip intact
+    let mut edited = expected;
+    edited.buttons[0].label = "Reviewed".into();
+    store.save(&slug, &edited).unwrap();
+    assert_eq!(store.load(&slug).unwrap(), edited);
+}
+
+#[test]
+fn versions_are_validated() {
+    let (_dir, store) = store();
+    fs::create_dir_all(store.dir("v2")).unwrap();
+
+    fs::write(store.path("v2"), "version = 2\nname = \"Future\"\n").unwrap();
+    let err = store.load("v2").unwrap_err();
+    assert!(err.code == Errc::Unsupported && err.msg.contains("schema version 2") && err.msg.contains("update the app"), "{err:?}");
+
+    // missing version loads as 1; malformed TOML is a parse error; unknown profile
+    fs::write(store.path("v2"), "name = \"NoVersion\"\n").unwrap();
+    assert_eq!(store.load("v2").unwrap().version, 1);
+    fs::write(store.path("v2"), "[broken\n").unwrap();
+    assert_eq!(store.load("v2").unwrap_err().code, Errc::Parse);
+    assert_eq!(store.load("nope").unwrap_err().code, Errc::NotFound);
+}
+
+#[test]
+fn stamps_track_files_assets_and_changes() {
+    let (_dir, store) = store();
+    let slug = store.create("assets", &Profile::default()).unwrap();
+    let scripts = store.dir(&slug).join("scripts");
+    let fonts = store.dir(&slug).join("fonts");
+    fs::create_dir_all(scripts.join("sub")).unwrap();
+    fs::create_dir_all(fonts.join("sub")).unwrap();
+    fs::write(scripts.join("play.rhai"), "print(1);").unwrap();
+    fs::write(scripts.join("sub/helper.rhai"), "fn h() {}").unwrap();
+    fs::write(fonts.join("sub/code.ttf"), b"font").unwrap();
+
+    let s = store.stamps(&slug);
+    assert!(s.profile.is_some());
+    assert_eq!(s.scripts.len(), 2);
+    assert!(s.scripts.contains_key(Path::new("play.rhai")) && s.scripts.contains_key(Path::new("sub/helper.rhai")));
+    assert_eq!(s.fonts.keys().cloned().collect::<Vec<_>>(), vec![PathBuf::from("sub/code.ttf")]);
+
+    // unchanged trees stamp identically; same-format same-size edits flip them
+    assert_eq!(store.stamps(&slug).scripts, s.scripts);
+    fs::write(scripts.join("play.rhai"), "print(22); // now longer").unwrap();
+    let edited = store.stamps(&slug);
+    assert_ne!(edited.scripts, s.scripts);
+
+    // additions and deletions flip the maps
+    fs::write(scripts.join("extra.rhai"), "x").unwrap();
+    assert_eq!(store.stamps(&slug).scripts.len(), 3);
+    fs::remove_file(scripts.join("extra.rhai")).unwrap();
+    assert_eq!(store.stamps(&slug).scripts, edited.scripts);
+
+    // the profile stamp reads bytes, so an external edit flips it
+    fs::write(store.path(&slug), format!("version = 1\nname = \"assets\"\n# {}\n", "x".repeat(64))).unwrap();
+    assert_ne!(store.stamps(&slug).profile, s.profile);
+
+    // the fingerprint catches same-size same-time rewrites
+    assert_eq!(store.profile_stamp(&slug), store.stamps(&slug).profile);
+    let before = store.profile_stamp(&slug).unwrap();
+    let text = fs::read_to_string(store.path(&slug)).unwrap();
+    let twin = format!("{}{}", &text[..text.len() - 1], "z");
+    assert_eq!(twin.len(), text.len());
+    fs::write(store.path(&slug), twin).unwrap();
+    let after = store.profile_stamp(&slug).unwrap();
+    assert_eq!((after.len, after.fingerprint != before.fingerprint), (before.len, true));
+    assert!(store.profile_stamp("../escape").is_none());
+    assert!(store.profile_stamp("nope").is_none());
+}
+
+#[test]
+fn create_from_copies_assets_and_keeps_origin() {
+    let (_dir, store) = store();
+    let source = store.create("source", &complex_profile()).unwrap();
+    let scripts = store.dir(&source).join("scripts");
+    let fonts = store.dir(&source).join("fonts");
+    fs::create_dir_all(scripts.join("sub")).unwrap();
+    fs::create_dir_all(&fonts).unwrap();
+    fs::write(scripts.join("play.rhai"), "print(1);").unwrap();
+    fs::write(scripts.join("sub/h.rhai"), "h").unwrap();
+    fs::write(fonts.join("code.otf"), b"font").unwrap();
+
+    let imported = { let mut p = complex_profile(); p.origin = Origin::Imported; p };
+    let slug = store.create_from("derived", &imported, &source).unwrap();
+    let loaded = store.load(&slug).unwrap();
+    assert_eq!(loaded.origin, Origin::Imported, "imported origin is preserved");
+    assert_eq!(loaded.name.as_str(), "derived");
+    assert_eq!(loaded.buttons[3].file.as_deref(), Some(Path::new("play.rhai")));
+    assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/play.rhai")).unwrap(), "print(1);");
+    assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/sub/h.rhai")).unwrap(), "h");
+    assert_eq!(fs::read(store.dir(&slug).join("fonts/code.otf")).unwrap(), b"font");
+
+    // assets are copies, not shared references; the source profile is untouched
+    fs::write(scripts.join("play.rhai"), "print(99);").unwrap();
+    assert_eq!(fs::read_to_string(store.dir(&slug).join("scripts/play.rhai")).unwrap(), "print(1);");
+    assert_eq!(store.load(&source).unwrap().name.as_str(), "source");
+
+    // copying from a source with no assets works; an absent source falls back
+    // to a profile with no assets
+    let plain = store.create_from("plain", &Profile::default(), &source).unwrap();
+    assert!(store.dir(&plain).join("scripts").exists());
+    let orphan = store.create_from("orphan", &Profile::default(), "gone").unwrap();
+    assert!(!store.dir(&orphan).join("scripts").exists(), "no assets are fabricated");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_from_does_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (_dir, store) = store();
+    let source = store.create("source", &complex_profile()).unwrap();
+    let scripts = store.dir(&source).join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    let secret = tempfile::tempdir().unwrap();
+    fs::write(secret.path().join("secret.txt"), "top secret").unwrap();
+    symlink(secret.path().join("secret.txt"), scripts.join("leak.txt")).unwrap();
+    let slug = store.create_from("copy", &Profile::default(), &source).unwrap();
+    assert!(!store.dir(&slug).join("scripts/leak.txt").exists(), "symlinks are not copied");
+}
+
+#[test]
+fn recover_never_touches_the_active_profile() {
+    let (dir, store) = store();
+    let slug = store.create("keep", &Profile::default()).unwrap();
+    let original = fs::read_to_string(store.path(&slug)).unwrap();
+
+    let r1 = store.recover(&slug, &complex_profile()).unwrap();
+    assert_ne!(r1, store.path(&slug));
+    assert!(r1.starts_with(dir.path().join("profiles/.recovery")), "{r1:?}");
+    assert_eq!(fs::read_to_string(&r1).unwrap().parse::<toml::Table>().unwrap()["name"].as_str(), Some("Original"));
+    assert_eq!(fs::read_to_string(store.path(&slug)).unwrap(), original, "the active TOML is untouched");
+    let r2 = store.recover(&slug, &complex_profile()).unwrap();
+    assert_ne!(r1, r2, "a second recovery never overwrites the first");
+    assert!(r1.exists() && r2.exists());
+    assert_eq!(store.load(&slug).unwrap().name.as_str(), "keep");
+
+    // a `.recovery` regular file blocks recovery but leaves everything alone
+    fs::remove_dir_all(dir.path().join("profiles/.recovery")).unwrap();
+    fs::write(dir.path().join("profiles/.recovery"), "not a directory").unwrap();
+    assert!(store.recover(&slug, &complex_profile()).is_err());
+    assert_eq!(store.load(&slug).unwrap().name.as_str(), "keep");
+    assert!(!store.list().iter().any(|(s, _)| s == ".recovery"), "list never reports .recovery");
+}
+
+#[test]
+fn manage_profiles_rename_delete_and_broken() {
+    let (_dir, store) = store();
+    store.create("good", &Profile::default()).unwrap();
+    fs::create_dir_all(store.dir("broken")).unwrap();
+    fs::write(store.path("broken"), "this is not toml [").unwrap();
+    let active = store.create("active", &Profile::default()).unwrap();
+    store.create("other", &Profile::default()).unwrap();
+
+    // broken profiles still list with their slug as name and stay deletable
+    assert!(store.list().contains(&("broken".to_string(), "broken".to_string())));
+    assert_eq!(store.load("broken").unwrap_err().code, Errc::Parse);
+
+    // rename changes only the name, never the slug
+    store.rename("good", "After").unwrap();
+    assert!(store.list().contains(&("good".to_string(), "After".to_string())));
+    assert!(store.rename("good", "   ").unwrap_err().code == Errc::InvalidArgument);
+    assert_eq!(store.load("good").unwrap().name.as_str(), "After");
+
+    // deleting the active profile is refused as Busy; others delete down to the
+    // last profile, which the refused
+    assert!(store.delete(&active, &active).unwrap_err().code == Errc::Busy);
+    assert!(store.dir(&active).exists());
+    store.delete("broken", &active).unwrap();
+    assert!(!store.dir("broken").exists());
+    store.delete("other", &active).unwrap();
+    store.delete("good", &active).unwrap();
+    assert_eq!(store.list().len(), 1);
+    assert!(store.delete(&active, "elsewhere").unwrap_err().code == Errc::Rejected);
+    assert!(store.dir(&active).exists());
+}
+
+#[test]
+fn slug_validation() {
+    for good in ["default", "a", "my-profile", "a1-b2", "0"] {
+        assert!(valid_slug(good), "{good}");
+    }
+    for bad in ["", "A", "My Profile", "a/b", "a\\b", "..", ".", "a.b", "café", "con", "CON", "nul", "com1", "lpt9", "aux", "prn"] {
+        assert!(!valid_slug(bad), "{bad}");
+    }
+
+    let (_dir, store) = store();
+    assert!(store.load("../escape").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.load("con").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.save("a/b", &Profile::default()).unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.delete("..", "default").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.create_from("x", &Profile::default(), "../nope").unwrap_err().code == Errc::InvalidArgument);
+}
+
+#[test]
+fn create_fails_instead_of_reporting_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "not a directory").unwrap();
+    let store = ProfileStore::new(blocker);
+    assert!(store.create("p", &Profile::default()).is_err());
+    assert!(store.create_from("q", &Profile::default(), "s").is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no stray staging dirs");
+}
