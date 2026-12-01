@@ -1,7 +1,7 @@
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
@@ -209,6 +209,7 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
+        cancel_running_subagents(dom, &*sink);
         let session = self.launch(config, Some(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
             let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
@@ -236,6 +237,15 @@ impl Adapter for OmpAdapter {
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
         Ok(std::fs::write(out, native::export_string(dom)?)?)
     }
+}
+
+fn cancel_running_subagents(dom: &Dom, sink: &dyn PatchSink) {
+    let w = DomWriter::new(sink);
+    dom.iter()
+        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
+        .for_each(|n| {
+            let _ = w.set(n.id, attr::STATUS, JobStatus::Cancelled);
+        });
 }
 
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
@@ -337,6 +347,7 @@ impl Shared {
     }
 
     fn fail(&self, message: String) {
+        let _ = self.update(|mapper, w| mapper.cancel_subagents(w));
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
     }
@@ -399,7 +410,7 @@ impl HarnessSession for OmpSession {
         }
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() })?;
-        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("followUp") };
+        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
             Err(error) => {
@@ -424,10 +435,15 @@ impl HarnessSession for OmpSession {
         if self.bash_running.load(Ordering::Relaxed) > 0 {
             self.request::<Json>(Command::AbortBash).await?;
         }
-        if self.state() != SessionState::Idle {
-            self.request::<Json>(Command::AbortAndRestoreQueue).await?;
+        if self.state() == SessionState::Idle {
+            return Ok(());
         }
-        Ok(())
+        let restored = self.request::<RestoredQueue>(Command::AbortAndRestoreQueue).await?;
+        let text = restored.steering.into_iter().chain(restored.follow_up).map(|m| m.text).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -640,6 +656,7 @@ impl HarnessSession for OmpSession {
 
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
+        let _ = self.shared.update(|mapper, w| mapper.cancel_subagents(w));
         self.shared.state.send_replace(SessionState::Closed);
         Ok(())
     }
@@ -728,6 +745,8 @@ mod tests {
         }
         let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
         assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
+        let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();
+        assert_eq!((restored.steering[0].text.as_str(), restored.follow_up[0].text.as_str()), ("a", "b"));
     }
 
     #[test]

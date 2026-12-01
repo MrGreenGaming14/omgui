@@ -426,7 +426,7 @@ impl State {
 
 fn is_suppressed_ext(node: &Node) -> bool {
     let kind = node.str_attr(attr::TYPE);
-    kind == Some(crate::sessions::COMMANDS_EXT) || (node.str_attr(attr::HARNESS) == Some("omp") && matches!(kind, Some("subagent_progress" | "set_editor_text")))
+    kind == Some(crate::sessions::COMMANDS_EXT) || (node.str_attr(attr::HARNESS) == Some("omp") && matches!(kind, Some("subagent_progress" | "set_editor_text" | "restore_editor_text")))
 }
 
 fn top_of(dom: &Dom, id: NodeId) -> Option<NodeId> {

@@ -53,30 +53,39 @@ fn turns_record_their_times_and_only_an_untitled_completed_one_asks_for_a_title_
 }
 
 #[test]
-fn subagent_progress_finds_its_job_by_nested_id_or_legacy_id_only() {
-    let lifecycle = |id: &str, status: &str| json!({"type": "subagent_lifecycle", "payload": {"id": id, "agent": "explore", "status": status}});
-    let progress = |payload: Value| json!({"type": "subagent_progress", "payload": payload});
-    let mut lines = vec![json!({"$": "send", "id": "p1", "text": "go"}), json!({"type": "agent_start"})];
-    lines.push(json!({"type": "tool_execution_start", "toolCallId": "bash-1", "toolName": "bash", "args": {"command": "echo ok"}}));
-    lines.push(json!({"type": "tool_execution_end", "toolCallId": "bash-1", "toolName": "bash", "result": "ok"}));
-    lines.extend([lifecycle("sub-a", "started"), lifecycle("sub-b", "started"), lifecycle("agent:call-l:0", "started")]);
-    lines.extend([
-        progress(json!({"index": 0, "progress": {"id": "sub-b", "currentTool": "grep"}})),
-        progress(json!({"index": 9, "parentToolCallId": "wrong", "progress": {"id": "sub-a", "currentTool": "read"}})),
-        progress(json!({"index": 0, "parentToolCallId": "call-l", "progress": {"step": "legacy"}})),
-        progress(json!({"index": 0, "parentToolCallId": "call-l", "progress": {"id": "missing", "step": "unmatched"}})),
-        progress(json!({"parentToolCallId": "call-l", "progress": {"step": "no-index"}})),
-        progress(json!({"index": 0, "progress": {"id": "bash-1", "step": "shell"}})),
-    ]);
-    lines.extend([lifecycle("sub-a", "completed"), lifecycle("sub-b", "completed"), lifecycle("agent:call-l:0", "completed")]);
-    lines.extend([json!({"type": "prompt_result", "id": "p1", "agentInvoked": true, "status": "completed"}), json!({"type": "session_settled"})]);
-    lines.push(progress(json!({"index": 0, "progress": {"id": "sub-a", "step": "late"}})));
+fn a_cancelled_turn_keeps_running_subagents_and_late_lifecycles_update_the_same_card() {
+    let lifecycle = |id: &str, status: &str| json!({"type": "subagent_lifecycle", "payload": {"id": id, "agent": "code-builder", "status": status, "description": "build it"}});
+    let start = vec![
+        json!({"$": "send", "id": "p1", "text": "go"}), json!({"type": "agent_start"}),
+        lifecycle("sub-a", "started"), lifecycle("sub-b", "started"),
+        json!({"type": "subagent_progress", "payload": {"index": 0, "progress": {"id": "sub-a", "currentTool": "grep"}}}),
+        json!({"type": "prompt_result", "id": "p1", "agentInvoked": true, "status": "aborted"}),
+    ];
+    let cards = |dom: &Dom| dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::ID).is_some()).map(|n| (n.str_attr(attr::ID).unwrap_or("").to_owned(), n.str_attr(attr::STATUS).unwrap_or("").to_owned(), n.text.clone())).collect::<Vec<_>>();
+    let (_, dom) = feed(Mapper::new, &start);
+    assert_eq!(cards(&dom), vec![("sub-a".into(), "running".into(), "build it".into()), ("sub-b".into(), "running".into(), "build it".into())]);
+    for (status, expected) in [("completed", "done"), ("failed", "error"), ("aborted", "cancelled")] {
+        let lines = [start.clone(), vec![lifecycle("sub-a", status), json!({"type": "session_settled"})]].concat();
+        let (_, dom) = feed(Mapper::new, &lines);
+        assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "running".into(), "build it".into())], "{status}");
+        assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1, "{status}: a carried-over card opens no turn");
+    }
+}
+
+#[test]
+fn a_steered_message_lands_in_the_running_turn() {
+    let said = |id: &str, text: &str| json!({"type": "message_start", "messageId": id, "message": {"role": "user", "content": text}});
+    let lines = vec![
+        json!({"$": "send", "id": "p1", "text": "go"}), json!({"type": "agent_start"}), said("m1", "go"),
+        json!({"$": "send", "id": "p2", "text": "steer now"}), said("m2", "steer now"),
+        json!({"type": "prompt_result", "id": "p2", "agentInvoked": true, "status": "completed"}),
+        json!({"type": "prompt_result", "id": "p1", "agentInvoked": true, "status": "completed"}),
+    ];
     let (_, dom) = feed(Mapper::new, &lines);
-    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1);
-    let job = |id: &str| dom.iter().find(|n| n.kind == ElementKind::Job && n.str_attr(attr::ID) == Some(id)).map(|n| n.text.clone()).unwrap();
-    assert!(job("sub-a").contains("\"currentTool\":\"read\"") && job("sub-b").contains("\"currentTool\":\"grep\""));
-    assert!(job("agent:call-l:0").contains("legacy") && !job("agent:call-l:0").contains("unmatched") && !job("agent:call-l:0").contains("no-index"));
-    assert_eq!(job("bash-1"), "");
+    let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+    assert_eq!(turns.len(), 1);
+    let users: Vec<&str> = dom.children_of_kind(turns[0].id, ElementKind::Message).filter(|m| m.str_attr(attr::ROLE) == Some("user")).map(|m| m.text.as_str()).collect();
+    assert_eq!(users, ["go", "steer now"]);
 }
 
 #[test]

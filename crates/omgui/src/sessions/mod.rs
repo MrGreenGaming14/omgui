@@ -64,6 +64,7 @@ pub enum Msg {
     Remote(remote::Msg),
     Rewound { session: SessionId, node: NodeId, result: Result<String, String> },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
+    StopSubagents(SessionId),
     Notify(Result<String, String>),
 }
 
@@ -106,6 +107,7 @@ pub struct Session {
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub sent: bool,
+    pub stop: bool,
     summary: Option<SessionSummary>,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
@@ -124,7 +126,7 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, sent: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None,
         }
@@ -287,6 +289,9 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             follow_active(app)
         }
         Change::Patch(id, patch) => {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && running_subagents(app, id) == 0 {
+                app.shell.ask = None;
+            }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
                 && let Some(session) = app.sessions.get_mut(id.as_str())
                 && session.dom.root().is_some_and(|root| root.id == *parent)
@@ -300,10 +305,18 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             Task::none()
         }
         Change::DecisionWaiting { session, decision } => plan::gate(app, session, *decision),
+        Change::TurnStarted { session, .. } => {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == session) {
+                app.shell.ask = None;
+            }
+            Task::none()
+        }
         Change::TurnEnded { session, turn, status } => {
+            let stopped = app.sessions.get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
             let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
             let role = roles::turn_ended(app, session);
             let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
+            if *status == TurnStatus::Cancelled && stopped { ask_stop_subagents(app, session) }
             Task::batch([plan, role, advise, branch::refresh_stats(app, session)])
         }
         _ => Task::none(),
@@ -349,6 +362,11 @@ pub fn busy(app: &App, key: Option<&SessionId>) -> bool {
 
 pub fn running(app: &App, key: Option<&SessionId>) -> bool {
     key.and_then(|id| app.sessions.get(id.as_str())).is_some_and(Session::running)
+}
+
+pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
+    let harness = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.harness.as_ref()).map(|h| h.harness());
+    harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
 pub fn rewindable(app: &App, id: &SessionId) -> bool { app.sessions.get(id.as_str()).is_some_and(|s| matches!(s.source, Source::Local | Source::Remote(_))) }
@@ -432,6 +450,20 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     hooks::before_send(app, session, prompt);
     plan::before_send(app, session, prompt);
     settings::updates::before_send(app, session, prompt);
+}
+
+fn running_subagents(app: &App, id: &SessionId) -> usize {
+    app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
+}
+
+fn ask_stop_subagents(app: &mut App, id: &SessionId) {
+    let supported = app.sessions.get(id.as_str()).and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, Feature::CancelSubagent));
+    let running = running_subagents(app, id);
+    if !supported || running == 0 || !app.sessions.is_active(id.as_str()) {
+        return;
+    }
+    let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
+    app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::Sessions(Msg::StopSubagents(id.clone())));
 }
 
 fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> { if app.sessions.is_active(id.as_str()) && roles::hold(app) { Task::none() } else { chat::release(app, id) } }

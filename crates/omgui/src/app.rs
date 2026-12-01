@@ -155,6 +155,8 @@ impl App {
 
     pub fn notify(&mut self, text: impl Into<String>) { self.shell.notice = Some(text.into()) }
 
+    pub fn ask(&mut self, session: omgui_bus::SessionId, text: impl Into<String>, yes: Message) { self.shell.ask = Some(shell::Ask { session, text: text.into(), yes }) }
+
     pub fn open_link(&mut self, link: &str) {
         if let Err(error) = self.services.opener.open_url(link) {
             self.notify(format!("Can't open {link}: {error}"));

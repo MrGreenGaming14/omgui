@@ -60,7 +60,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Cancel(n) => {
-            if node(app, n).is_some_and(|n| job_status(n) == JobStatus::Running) && app.sessions.active().is_some_and(|s| s.harness.is_some()) {
+            let Some(job) = node(app, n).filter(|job| job_status(job) == JobStatus::Running) else { return Task::none() };
+            if job_kind(job) == Some(JobKind::Subagent)
+                && let Some(id) = attr_of(job, attr::ID)
+            {
+                return Task::done(Message::Subagents(super::subagents::Msg::Cancel(id.to_owned())));
+            }
+            if app.sessions.active().is_some_and(|s| s.harness.is_some()) {
                 app.notify("Interrupting the turn that runs this job");
                 return app.sessions.active.clone().map_or_else(Task::none, |id| sessions::interrupt(app, &id));
             }
@@ -129,7 +135,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
         space().width(Fill),
         can_open.then(|| action("Open", Msg::Open(n))),
         (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Detach(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
-        running.then(|| action("Cancel", Msg::Cancel(n))),
+        running.then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
     let output = job.text.as_str();

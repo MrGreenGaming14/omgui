@@ -127,6 +127,18 @@ pub struct PromptAck {
     pub agent_invoked: Option<bool>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RestoredQueue {
+    pub steering: Vec<RestoredMessage>,
+    pub follow_up: Vec<RestoredMessage>,
+}
+
+#[derive(Deserialize)]
+pub struct RestoredMessage {
+    pub text: String,
+}
+
 use omgui_settings::models::rpc::ModelInfo;
 
 #[derive(Deserialize)]
