@@ -343,7 +343,7 @@ impl Card {
 
     fn option<'a>(&self, i: usize, label: &'a str, active: bool, primary: bool) -> Element<'a, CardMsg> {
         let content = row![text(i + 1).font(Font::MONOSPACE).size(ts(T::Caption)), text(label).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Vertical::Center);
-        let kind = if primary { ButtonKind::Accent } else if self.selected == Some(i) { ButtonKind::Tab { active: true } } else { ButtonKind::Secondary };
+        let kind = if self.selected == Some(i) { ButtonKind::Tab { active: true } } else if primary { ButtonKind::Accent } else { ButtonKind::Secondary };
         button(content).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(active.then_some(CardMsg::Choose(self.decision.id, i))).into()
     }
 

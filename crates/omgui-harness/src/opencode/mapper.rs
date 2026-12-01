@@ -872,7 +872,8 @@ impl Mapper {
         let title = if request.patterns.is_empty() { request.permission.clone() } else { format!("{}: {}", request.permission, request.patterns.join(", ")) };
         let body = ["/command", "/diff", "/filepath"].iter().find_map(|p| str_at(&request.metadata, p)).map_or_else(|| request.patterns.join("\n"), str::to_owned);
         let oc = json!({ "permission": request.permission, "patterns": request.patterns, "always": request.always, "metadata": request.metadata });
-        let options = Value::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()]);
+        let session = (!request.always.is_empty()).then_some(answer::ALLOW_SESSION);
+        let options = Value::List([Some(answer::ALLOW_ONCE), session, Some(answer::DENY)].into_iter().flatten().map(Into::into).collect());
         let attrs = vec![(attr::TITLE, title.into()), (attr::OPTIONS, options), (X_OC, oc.to_string().into())];
         self.decide(w, &request.id, request.tool.as_ref(), child, attrs, &body, RequestKind::Permission)
     }
