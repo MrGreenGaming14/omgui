@@ -272,17 +272,28 @@ pub struct AskOption {
     pub label: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SelectOptionDetail {
+    pub description: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UiRequest {
-    Select { id: String, title: String, options: Vec<String>, timeout: Option<u64> },
+    Select { id: String, title: String, options: Vec<String>, #[serde(default)] option_details: Vec<SelectOptionDetail>, initial_index: Option<usize>, selection_marker: Option<String>, #[serde(default)] checked_indices: Vec<usize>, markable_count: Option<usize>, timeout: Option<u64> },
     Confirm { id: String, title: String, #[serde(default)] message: String, timeout: Option<u64> },
     Input { id: String, title: String, placeholder: Option<String>, timeout: Option<u64>, #[serde(default)] secret: bool },
     Editor { id: String, title: String, prefill: Option<String> },
     Ask { id: String, questions: Vec<AskQuestion>, timeout: Option<u64> },
+    Form { id: String, html: String, timeout: Option<u64> },
     Cancel { id: String, target_id: String },
     Notify { id: String, message: String, notify_type: Option<String> },
+    SetStatus { id: String, status_key: String, status_text: Option<String> },
+    SetWidget { id: String, widget_key: String, widget_lines: Option<Vec<String>>, widget_placement: Option<String> },
     SetTitle { id: String, title: String },
+    #[serde(rename = "set_editor_text")]
+    SetEditorText { id: String, text: String },
     #[serde(rename = "open_url")]
     OpenUrl { id: String, url: String, launch_url: Option<String>, instructions: Option<String> },
 }
@@ -291,12 +302,12 @@ impl UiRequest {
     pub fn id(&self) -> &str {
         use UiRequest::*;
         match self {
-            Select { id, .. } | Confirm { id, .. } | Input { id, .. } | Editor { id, .. } | Ask { id, .. } | Cancel { id, .. } | Notify { id, .. } | SetTitle { id, .. } | OpenUrl { id, .. } => id,
+            Select { id, .. } | Confirm { id, .. } | Input { id, .. } | Editor { id, .. } | Ask { id, .. } | Form { id, .. } | Cancel { id, .. } | Notify { id, .. } | SetStatus { id, .. } | SetWidget { id, .. } | SetTitle { id, .. } | SetEditorText { id, .. } | OpenUrl { id, .. } => id,
         }
     }
 
     pub fn is_dialog(&self) -> bool {
-        matches!(self, UiRequest::Select { .. } | UiRequest::Confirm { .. } | UiRequest::Input { .. } | UiRequest::Editor { .. } | UiRequest::Ask { .. })
+        matches!(self, UiRequest::Select { .. } | UiRequest::Confirm { .. } | UiRequest::Input { .. } | UiRequest::Editor { .. } | UiRequest::Ask { .. } | UiRequest::Form { .. })
     }
 }
 
@@ -309,12 +320,14 @@ pub struct AskAnswer {
     pub custom_input: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum UiResponse {
     Value { id: String, value: String },
     Confirmed { id: String, confirmed: bool },
     Cancelled { id: String },
+    TimedOut { id: String },
     Answers { id: String, answers: Vec<AskAnswer> },
+    Data { id: String, data: serde_json::Map<String, Value> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -490,10 +503,13 @@ impl RpcClient {
         let (id, key, value) = match response {
             UiResponse::Value { id, value } => (id, "value", json!(value)),
             UiResponse::Confirmed { id, confirmed } => (id, "confirmed", json!(confirmed)),
-            UiResponse::Cancelled { id } => (id, "cancelled", json!(true)),
+            UiResponse::Cancelled { id } | UiResponse::TimedOut { id } => (id, "cancelled", json!(true)),
             UiResponse::Answers { id, answers } => (id, "answers", json!(answers)),
+            UiResponse::Data { id, data } => (id, "data", json!(data)),
         };
-        self.inner.rpc.send(&json!({"type": "extension_ui_response", "id": id, key: value}))
+        let mut frame = json!({"type": "extension_ui_response", "id": id, key: value});
+        if matches!(response, UiResponse::TimedOut { .. }) { frame["timedOut"] = json!(true); }
+        self.inner.rpc.send(&frame)
     }
 
     pub fn downgrade(&self) -> WeakRpcClient {

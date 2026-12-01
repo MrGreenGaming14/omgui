@@ -105,7 +105,7 @@ schema! {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
         opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt FORKED_AT: Int, opt NATIVE_ID: Str,
-        opt EXCLUDED: Bool,
+        opt EXCLUDED: Bool, opt STATUS: Str,
     }
     Turn = "turn" under [Session] {
         opt ID: Str, opt STATUS: Str(TurnStatus), opt STARTED: Int, opt ENDED: Int,
