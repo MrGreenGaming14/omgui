@@ -7,7 +7,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use crate::kit::widgets::label;
+use crate::kit::widgets::{label, plain};
 
 fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     let walk = ignore::WalkBuilder::new(dir).max_depth(Some(1)).hidden(false).require_git(false).parents(true).filter_entry(|e| e.file_name() != ".git").build();
@@ -123,7 +123,7 @@ fn node_row(s: &State, i: usize) -> Element<'_, Message> {
         (false, _) => Space::new().width(indent()).into(),
         (true, open) => muted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ts(T::Caption)).width(indent()).into(),
     };
-    let name = text(n.name.as_str()).size(ts(T::Body)).wrapping(text::Wrapping::None).width(Fill);
+    let name = plain(n.name.as_str(), T::Body).wrapping(text::Wrapping::None).width(Fill);
     let content = row![Space::new().width((n.depth - 1) as f32 * indent()), chevron, icon(if n.is_dir { Icon::Folder } else { Icon::FileText }, ts(T::Body)), name];
     let style = kit::button(ButtonKind::Row { selected: s.selected == Some(i) });
     button(content.spacing(sp(Sp::S)).align_y(Alignment::Center).height(Fill)).width(Fill).height(row_height()).padding(pad_x(Sp::S)).style(style).on_press(Message::Files(Msg::Click(i))).into()

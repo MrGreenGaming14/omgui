@@ -28,6 +28,8 @@ use windows::{Detached, Overlay, Windows};
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 const CONFIG_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+const SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+const SAVE_TICK: std::time::Duration = std::time::Duration::from_millis(200);
 const RECENTS: usize = 4;
 pub const TAB_COMMAND: &str = "tab.";
 
@@ -44,6 +46,8 @@ pub struct Shell {
     pub windows: Windows,
     pub workspace: workspace::Workspace,
     pub picker: Option<&'static str>,
+    pub(crate) themes_stamp: Option<std::time::SystemTime>,
+    pub(crate) appearance_dirty: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +63,7 @@ pub enum Msg {
     FolderChosen(Option<std::path::PathBuf>),
     OpenRecent(String),
     CheckConfig,
+    SaveAppearance,
     TogglePicker(&'static str),
     Folder(std::path::PathBuf),
     Browse,
@@ -81,6 +86,8 @@ impl Shell {
             windows: Windows::default(),
             workspace: workspace::Workspace::default(),
             picker: None,
+            themes_stamp: None,
+            appearance_dirty: None,
         };
         shell.apply(saved);
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
@@ -93,7 +100,7 @@ impl Shell {
         self.refresh_theme()
     }
 
-    fn refresh_theme(&mut self) -> Vec<Error> {
+    pub(crate) fn refresh_theme(&mut self) -> Vec<Error> {
         let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
         let (set, errors) = resolve(&self.appearance, preferred);
         self.theme = set.theme();
@@ -197,6 +204,29 @@ pub fn chat_hidden(app: &App) -> bool {
         || (!shell.windows.is_detached("chat")
             && (shell.windows.overlay.is_some() || !shell.tiles.rendered("chat")))
 }
+pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
+    change(&mut app.shell.appearance);
+    let errors = app.shell.refresh_theme();
+    if !errors.is_empty() {
+        app.notify(errors.iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; "));
+    }
+    app.shell.appearance_dirty = Some(std::time::Instant::now());
+}
+
+pub fn themes_dir(app: &App) -> std::path::PathBuf {
+    app.services.dirs.data.join("themes")
+}
+
+pub fn rescan_themes(app: &mut App) {
+    let dir = themes_dir(app);
+    let notices = crate::kit::theme::scan_themes(&dir);
+    if !notices.is_empty() { app.notify(notices.join("; ")) }
+    app.shell.themes_stamp = crate::kit::theme::themes_stamp(&dir);
+    let errors = app.shell.refresh_theme();
+    if !errors.is_empty() {
+        app.notify(errors.iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; "));
+    }
+}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let shell = &mut app.shell;
@@ -221,7 +251,20 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell.system = mode;
             shell.refresh_theme();
         }
-        Msg::CheckConfig => crate::app::sync_config(app),
+        Msg::CheckConfig => {
+            let stamp = shell.themes_stamp;
+            if crate::kit::theme::themes_stamp(&themes_dir(app)) != stamp {
+                rescan_themes(app);
+            }
+            crate::app::sync_config(app);
+        }
+        Msg::SaveAppearance => {
+            let Some(edited_at) = shell.appearance_dirty else { return Task::none() };
+            if edited_at.elapsed() < SAVE_DEBOUNCE { return Task::none() }
+            let appearance = shell.appearance.clone();
+            shell.appearance_dirty = None;
+            app.edit_config("appearance", |config| config.appearance = appearance);
+        }
         Msg::CloseProjectTab(project) => workspace::close_tab(app, &project),
         Msg::FolderChosen(Some(path)) => return workspace::switch_folder(app, path),
         Msg::FolderChosen(None) => {}
@@ -303,6 +346,11 @@ fn escape(app: &mut App) -> Task<Message> {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     let busy = app.sessions.active().is_some_and(sessions::Session::busy);
+    let save_appearance = if app.shell.appearance_dirty.is_some() {
+        iced::time::every(SAVE_TICK).map(|_| Message::Shell(Msg::SaveAppearance))
+    } else {
+        Subscription::none()
+    };
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, status, window| match (event, status) {
@@ -313,6 +361,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
         iced::time::every(CONFIG_CHECK).map(|_| Message::Shell(Msg::CheckConfig)),
+        save_appearance,
         app.shell.palette.subscription().map(|m| Message::Shell(Msg::Palette(m))),
     ])
 }
@@ -360,7 +409,7 @@ fn view_screen<'a>(app: &'a App, screen: &str) -> Element<'a, Message> {
         "projects" => settings::projects::view_screen(app),
         "peers" => settings::peers::view_screen(app),
         "updates" => settings::updates::view_screen(app),
-        _ => text("Unknown screen").into(),
+        _ => label("Unknown screen", T::Body, Tone::Normal).into(),
     }
 }
 

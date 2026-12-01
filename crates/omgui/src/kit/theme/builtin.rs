@@ -36,6 +36,9 @@ fn set(variant: Variant) -> TokenSet {
         alphas: [0.55, 0.4, 0.35, 0.9],
         layout: [700.0, 272.0, 380.0, 520.0, 760.0, 160.0, 190.0, 1440.0, 900.0, 900.0, 640.0, 660.0, 640.0, 560.0, 780.0, 360.0, 280.0, 52.0],
         styles: styles(),
+        line_height: 1.3,
+        text_scale: 1.0,
+        space_scale: 1.0,
     }
     .with_mono()
 }

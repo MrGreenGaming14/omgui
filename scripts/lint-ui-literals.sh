@@ -22,6 +22,8 @@ rules=(
 pattern=$(IFS='|'; echo "${rules[*]}")
 
 hits=$(grep -rnE --include='*.rs' "$pattern" "${dirs[@]}" | grep -Ev '^crates/(omgui-ui-kit/src|omgui/src/kit)/theme' || true)
+raw_text=$(grep -rnE --include='*.rs' '(^|[^_.a-z])text\(' "${dirs[@]}" | grep -Ev '^crates/(omgui-ui-kit/src|omgui/src/kit)/' || true)
+hits=$(printf '%s\n%s\n' "$hits" "$raw_text" | grep . || true)
 count=$(printf '%s' "$hits" | grep -c . || true)
 
 if [[ $count -gt 0 ]]; then

@@ -28,6 +28,7 @@ pub enum Message {
     Projects(settings::projects::Msg),
     Peers(settings::peers::Msg),
     Updates(settings::updates::Msg),
+    Appearance(settings::appearance::Msg),
     Tools(tools::Msg),
     Sandbox(sandbox::Msg),
     Surfaces(surfaces::Msg),
@@ -58,6 +59,7 @@ pub struct App {
     pub projects: settings::projects::State,
     pub peers: settings::peers::State,
     pub updates: settings::updates::State,
+    pub appearance: settings::appearance::State,
     pub tools: tools::State,
     pub sandbox: sandbox::State,
     pub surfaces: surfaces::State,
@@ -105,9 +107,12 @@ impl App {
 
     pub fn build_with_layout(services: Services, layout: &omgui_settings::app::Layout) -> (Self, Task<Message>) {
         let saved = services.config.load().unwrap_or_default();
+        let themes = services.dirs.data.join("themes");
+        let theme_notices = crate::kit::theme::scan_themes(&themes);
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
         let (mut shell, setup) = Shell::new(&saved, layout);
+        shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
         let harness = settings::harness::State::new(services.harnesses.default_id());
         let mut app = Self {
@@ -133,8 +138,10 @@ impl App {
             files: Default::default(),
             diff: Default::default(),
             usage: Default::default(),
+            appearance: Default::default(),
             config_stamp: None,
         };
+        if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")) }
         chat::boot(&mut app);
         let boots = [
             settings::harness::boot(&mut app),
@@ -200,6 +207,7 @@ impl App {
             Message::Projects(msg) => settings::projects::update(self, msg),
             Message::Peers(msg) => settings::peers::update(self, msg),
             Message::Updates(msg) => settings::updates::update(self, msg),
+            Message::Appearance(msg) => settings::appearance::update(self, msg),
             Message::Tools(msg) => tools::update(self, msg),
             Message::Sandbox(msg) => sandbox::update(self, msg),
             Message::Surfaces(msg) => surfaces::update(self, msg),
@@ -288,12 +296,16 @@ pub const COMMANDS: &[Command] = &[
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
         .each(|_| tiles::KINDS.iter().filter(|(id, ..)| *id != "agents").map(|(id, title, ..)| ((*id).to_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
-        if !crate::kit::theme::THEMES.iter().any(|(key, ..)| *key == theme) {
+        if !crate::kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);
         }
         shell::update(app, shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
     })
-    .each(|_| crate::kit::theme::THEMES.iter().map(|(key, label, _)| ((*key).to_owned(), format!("Theme: {label}"))).collect()),
+    .each(|_| crate::kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
+    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| settings::appearance::open(app)),
+    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| settings::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
+    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| settings::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
+    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| settings::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),
     Command::new("session.next", "Next session", "Commands", |app, _| shell::sidebar::step(app, true)).keys(&[(N(Named::Tab), CTRL)]),
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),

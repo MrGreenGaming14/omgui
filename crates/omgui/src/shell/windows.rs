@@ -448,11 +448,12 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
 
 fn general_settings(app: &App) -> Element<'_, Message> {
     let current = app.shell.appearance.theme.as_str();
-    let choices = crate::kit::theme::THEMES.iter().map(|&(id, name, _)| {
+    let choices = crate::kit::theme::theme_choices().into_iter().map(|(id, name)| {
         let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
-        text_button(name, kind, Some(Message::Shell(crate::shell::Msg::SetTheme(ThemeRef(id.to_owned())))))
+        text_button(name, kind, Some(Message::Shell(crate::shell::Msg::SetTheme(ThemeRef(id)))))
     });
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    column![setting, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
+    let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
+    column![setting, appearance, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
 }

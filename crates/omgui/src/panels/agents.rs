@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, container, row, scrollable, space, text, tooltip};
-use iced::{Center, Element, Fill, Font, Subscription, Task};
+use iced::widget::{Column, button, container, row, scrollable, space, tooltip};
+use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
 use crate::app::{App, Message};
@@ -11,7 +11,7 @@ use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::text::format_duration;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
-use crate::kit::widgets::{badge, label, text_button, tip};
+use crate::kit::widgets::{badge, code, label, plain, text_button, tip};
 use crate::sessions::{self, Change};
 
 const TAIL_LINES: usize = 200;
@@ -116,7 +116,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
     let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
     let can_open = subagent && attr_of(job, attr::ID).is_some();
-    let title = row![icon(if subagent { Icon::Cpu } else { Icon::Terminal }, ts(T::Body)), text(job_label(job)).size(ts(T::Body)).wrapping(Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
+    let title = row![icon(if subagent { Icon::Cpu } else { Icon::Terminal }, ts(T::Body)), plain(job_label(job), T::Body).wrapping(Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
     let lead: Element<'a, Message> = if can_open { button(title).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Msg::Open(n))).into() } else { title.into() };
     let action = |s: &'a str, m| text_button(s, ButtonKind::Ghost, Some(own(m)));
     let expanded = state.expanded.contains(&n);
@@ -143,7 +143,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
             let label = if full { format!("Show last {TAIL_LINES} lines") } else { format!("Show all {lines} lines") };
             text_button(label, ButtonKind::Ghost, Some(own(Msg::ToggleFull(n))))
         });
-        let body = Column::new().push(text(shown).font(Font::MONOSPACE).size(ts(T::Label))).push(toggle).spacing(sp(Sp::S));
+        let body = Column::new().push(code(shown, T::Label)).push(toggle).spacing(sp(Sp::S));
         Some(container(body).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::fill(C::Raised, 0.0)).into())
     } else {
         output.rsplit('\n').map(str::trim).find(|l| !l.is_empty()).map(|l| row![space().width(sp(Sp::Xl)), label(l, T::Caption, Tone::Muted).wrapping(Wrapping::None)].into())

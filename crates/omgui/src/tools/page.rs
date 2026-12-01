@@ -13,12 +13,12 @@ use super::{Limits, Msg, OMP, Section, Server, ServerAction, State, ToolId, Tool
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};
-use crate::kit::widgets::{Field, Form, dot, form_view, label, list_editor, tab_scroll};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
+use crate::kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, tab_scroll};
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
-const BOLD: Font = Font { weight: font::Weight::Bold, ..Font::DEFAULT };
+fn bold() -> iced::Font { Font { weight: font::Weight::Bold, ..tokens().font(T::Label) } }
 type Errors = BTreeMap<&'static str, String>;
 const NAME: Field = Field { key: "name", label: "Name", placeholder: "my-server" };
 const COMMAND: Field = Field { key: "command", label: "Command", placeholder: "npx -y @scope/server" };
@@ -229,7 +229,7 @@ fn servers_view<'a>(t: &'a State, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>,
     let header = row![label("Servers", T::Caption, Tone::Muted), label(servers.len().to_string(), T::Caption, Tone::Faint), space().width(Fill), actions].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let empty = servers.is_empty().then(|| card([note_row(if t.filtering() { "No server matches the filter" } else { "No MCP servers" })]));
     let add = t.server_form.as_ref().map(|f| {
-        let kind = |name: &'static str, http: bool| button(text(name).size(ts(T::Caption))).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active: f.http == http })).on_press(m(Msg::FormKind(http)));
+        let kind = |name: &'static str, http: bool| button(plain(name, T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active: f.http == http })).on_press(m(Msg::FormKind(http)));
         let kinds = row![kind("stdio", false), kind("HTTP", true)].spacing(sp(Sp::Xs) / 2.0);
         form_card("Add server", Some(kinds.into()), form_view(f, &f.errors, |k, v| m(Msg::FormEdit(true, k, v)), None), Msg::FormSubmit(true), Msg::FormCancel(true))
     });
@@ -249,7 +249,7 @@ fn server_view<'a>(t: &'a State, s: &'a Server, tools: Vec<&'a ToolInfo>) -> Ele
     let kind = if s.hosted { "app" } else if s.surface { "surface" } else { "" };
     let chevron = (!filtering).then(|| tinted(if open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Caption, Tone::Muted));
     let status = clipped(label(status, T::Caption, tone).wrapping(text::Wrapping::None).width(Fill).align_x(Alignment::End));
-    let title = row![dot(tone), text(name).size(ts(T::Label)).font(BOLD).wrapping(text::Wrapping::None), label(kind, T::Caption, Tone::Faint), status, label(s.tools.len().to_string(), T::Caption, Tone::Faint), chevron];
+    let title = row![dot(tone), plain(name, T::Label).font(bold()).wrapping(text::Wrapping::None), label(kind, T::Caption, Tone::Faint), status, label(s.tools.len().to_string(), T::Caption, Tone::Faint), chevron];
     let title = row_button(title.spacing(sp(Sp::S)).align_y(Alignment::Center).into(), (!filtering).then(|| m(Msg::Block(key.clone(), !open))));
     let running = matches!(s.status, Status::Running | Status::Starting);
     let act = |l: &'a str, a: ServerAction, on: bool| ghost(l, None).on_press_maybe(on.then(|| m(Msg::Server(name.to_owned(), a))));
@@ -260,7 +260,7 @@ fn server_view<'a>(t: &'a State, s: &'a Server, tools: Vec<&'a ToolInfo>) -> Ele
         McpTransport::Stdio { command, args, .. } => std::iter::once(command).chain(args).cloned().collect::<Vec<_>>().join(" "),
         McpTransport::Http { url, .. } => url.clone(),
     };
-    let transport = text(transport).size(ts(T::Caption)).style(style::text(Tone::Faint)).font(Font::MONOSPACE).wrapping(text::Wrapping::WordOrGlyph);
+    let transport = label(transport, T::Caption, Tone::Faint).font(tokens().font(T::Mono)).wrapping(text::Wrapping::WordOrGlyph);
     let below = column![transport, row![toggle, controls].spacing(sp(Sp::Xs) / 2.0)].spacing(sp(Sp::Xs) / 2.0);
     let head = column![title, container(below).padding(Padding::ZERO.right(sp(Sp::Xs)).bottom(sp(Sp::Xs)).left(sp(Sp::M))).width(Fill)];
     let rows = match (open, tools.is_empty()) {
@@ -273,7 +273,7 @@ fn server_view<'a>(t: &'a State, s: &'a Server, tools: Vec<&'a ToolInfo>) -> Ele
 
 fn import_view(t: &State) -> Option<Element<'_, Message>> {
     let entries = t.imports.as_ref()?;
-    let header = row![text("Import from .claude, .cursor, .codex").size(ts(T::Label)).font(BOLD), space().width(Fill), ghost("Close", Some(Icon::X)).on_press(m(Msg::ImportClose))].align_y(Alignment::Center);
+    let header = row![plain("Import from .claude, .cursor, .codex", T::Label).font(bold()), space().width(Fill), ghost("Close", Some(Icon::X)).on_press(m(Msg::ImportClose))].align_y(Alignment::Center);
     let note = match (t.scanning, entries.is_empty()) {
         (true, _) => Some(note_row("Scanning...")),
         (false, true) => Some(note_row("No server configs found")),
@@ -317,8 +317,8 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
     let summary = clipped(label(format!("{} · {paths}", flags.join(" · ")), T::Caption, Tone::Faint).wrapping(text::Wrapping::None));
     let actions = row![ghost("Edit limits", None).on_press(m(Msg::EditLimits(alias.into()))), ghost("Terminal", None).on_press(m(Msg::OpenShell(alias.into()))), ghost("Audit log", None).on_press(m(Msg::ShowAudit(alias.into())))];
     let actions = actions.push(ghost("Remove", None).on_press(m(Msg::RemoveHost(alias.into()))).style(style::button(ButtonKind::Danger))).spacing(sp(Sp::Xs) / 2.0);
-    let target = clipped(text(target).size(ts(T::Caption)).style(style::text(Tone::Muted)).font(Font::MONOSPACE).wrapping(text::Wrapping::None));
-    let name = row![text(alias).size(ts(T::Label)).font(BOLD).wrapping(text::Wrapping::None), target].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let target = clipped(label(target, T::Caption, Tone::Muted).font(tokens().font(T::Mono)).wrapping(text::Wrapping::None));
+    let name = row![plain(alias, T::Label).font(bold()).wrapping(text::Wrapping::None), target].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let head: Element<'a, Message> = if wide { column![row![name, actions].spacing(sp(Sp::S)).align_y(Alignment::Center), summary].into() } else { column![name, summary, actions].into() };
     let editor = t.limits.as_ref().filter(|l| l.alias == alias).map(|l| {
         let check = |on, s, index| checkbox(on).label(s).size(ts(T::Body)).text_size(ts(T::Caption)).spacing(sp(Sp::S)).style(style::check).on_toggle(move |v| m(Msg::Limit(index, v)));
@@ -363,7 +363,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
     let entries = rows.iter().enumerate().map(|(i, e)| {
         let outcome = if e.detail.is_empty() { e.outcome.as_str().to_owned() } else { format!("{}: {}", e.outcome.as_str(), e.detail) };
         let ok = e.outcome == omgui_remote::Outcome::Ok;
-        let what = row![label(e.action.as_str(), T::Caption, Tone::Normal), clipped(text(e.target.as_str()).size(ts(T::Caption)).font(Font::MONOSPACE).wrapping(text::Wrapping::None)), label(remote::utc(e.at_ms), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
+        let what = row![label(e.action.as_str(), T::Caption, Tone::Normal), clipped(code(e.target.as_str(), T::Caption).wrapping(text::Wrapping::None)), label(remote::utc(e.at_ms), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         let how = row![clipped(label(outcome, T::Caption, if ok { Tone::Ok } else { Tone::Danger }).wrapping(text::Wrapping::None)), label(e.session_id.as_str(), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         column![(i > 0).then(|| rule::horizontal(1).style(style::rule)), what, how].spacing(sp(Sp::Xs) / 2.0).into()
     });
@@ -378,8 +378,8 @@ fn prompt_card(p: &PromptView) -> Element<'_, Message> {
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });
-    let title = row![tinted(Icon::TriangleAlert, T::Caption, Tone::Warn), text(remote::title(&p.prompt)).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Alignment::Center);
-    let body = text(remote::body(&p.prompt)).size(ts(T::Caption)).font(Font::MONOSPACE).style(style::text(Tone::Muted));
+    let title = row![tinted(Icon::TriangleAlert, T::Caption, Tone::Warn), plain(remote::title(&p.prompt), T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let body = label(remote::body(&p.prompt), T::Caption, Tone::Muted).font(tokens().font(T::Mono));
     container(column![title, body, row(answers).spacing(sp(Sp::Xs) / 2.0)].spacing(sp(Sp::Xs))).padding(sp(Sp::M)).width(Fill).style(style::container(Surface::Attention)).into()
 }
 
@@ -396,7 +396,7 @@ fn card<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a,
 }
 
 fn form_card<'a>(title: &'a str, trailing: Option<Element<'a, Message>>, content: Element<'a, Message>, on_submit: Msg, on_cancel: Msg) -> Element<'a, Message> {
-    let head = row![text(title).size(ts(T::Label)).font(BOLD), space().width(Fill), trailing].align_y(Alignment::Center);
+    let head = row![plain(title, T::Label).font(bold()), space().width(Fill), trailing].align_y(Alignment::Center);
     let buttons = row![primary("Add", Some(on_submit)), ghost("Cancel", None).on_press(m(on_cancel))].spacing(sp(Sp::S));
     crate::kit::widgets::card(column![head, content, buttons].spacing(sp(Sp::S))).width(Fill).into()
 }
@@ -419,11 +419,11 @@ fn note_row<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Message> { contai
 fn clipped<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> { container(content).width(Fill).clip(true).into() }
 
 fn primary(s: &str, on: Option<Msg>) -> button::Button<'_, Message> {
-    button(text(s).size(ts(T::Caption))).padding([sp(Sp::Xs), sp(Sp::M)]).style(style::button(ButtonKind::Primary)).on_press_maybe(on.map(m))
+    button(plain(s, T::Caption)).padding([sp(Sp::Xs), sp(Sp::M)]).style(style::button(ButtonKind::Primary)).on_press_maybe(on.map(m))
 }
 
 fn ghost<'a>(s: impl text::IntoFragment<'a>, icon: Option<Icon>) -> button::Button<'a, Message> {
-    let content = row![icon.map(|i| tinted(i, T::Caption, Tone::Normal)), text(s).size(ts(T::Caption))].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
+    let content = row![icon.map(|i| tinted(i, T::Caption, Tone::Normal)), plain(s, T::Caption)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Ghost))
 }
 

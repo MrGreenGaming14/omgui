@@ -16,8 +16,19 @@ use iced::widget::{Space, button, column, container, mouse_area, row, rule, stac
 use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Theme, Vector, border, mouse};
 use crate::kit::icons::Icon;
 
+/// Token size + token font + token line height; inherits its colour (use inside buttons, or chain .style/.color).
+pub fn plain<'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a> {
+    text(s).size(size(r)).font(tokens().font(r)).line_height(text::LineHeight::Relative(tokens().line_height))
+}
+
+/// `plain` with the `font.mono` family (keeps role `r`'s size).
+pub fn code<'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a> {
+    plain(s, r).font(tokens().font(TextRole::Mono))
+}
+
+/// Unchanged signature; now = plain(s, r).style(style::text(tone)), so it also gets the token line height.
 pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> text::Text<'a> {
-    text(s).size(size(r)).font(tokens().font(r)).style(style::text(tone))
+    plain(s, r).style(style::text(tone))
 }
 
 pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
@@ -92,7 +103,7 @@ pub struct Tab<'a, M> {
 fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tracked: bool) -> Element<'a, M> {
     let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
     if let Some(i) = t.icon { r = r.push(tinted(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted })) }
-    let r = r.push(text(t.label).size(size(TextRole::Label)));
+    let r = r.push(plain(t.label, TextRole::Label));
     let pill = if tracked {
         let style = style::button(ButtonKind::Tab { active: t.active });
         button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(move |theme, _| style(theme, iced::widget::button::Status::Active))

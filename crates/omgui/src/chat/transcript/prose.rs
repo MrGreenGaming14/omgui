@@ -5,7 +5,7 @@ use super::Message;
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
-use iced::widget::{checkbox, column, container, row, scrollable, space, span, text};
+use iced::widget::{checkbox, column, container, row, scrollable, space, span};
 use iced::{Color, Element, Fill, Padding};
 use crate::kit::style::{self as kit, Surface, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
@@ -183,8 +183,8 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         column(bullets.iter().map(|bullet| {
             let (mark, items): (Element<'a, Message>, _) = match bullet {
                 Bullet::Point { items } => {
-                    let dot = text("•").size(settings.text_size * 0.75).line_height(LineHeight::Absolute(line.into()));
-                    (dot.align_y(Vertical::Center).style(kit::text(Tone::Muted)).into(), items)
+                    let dot = label("•", T::Body, Tone::Muted).size(settings.text_size * 0.75).line_height(LineHeight::Absolute(line.into()));
+                    (dot.align_y(Vertical::Center).into(), items)
                 }
                 Bullet::Task { items, done } => (container(checkbox(*done).size(settings.text_size)).center_y(line).into(), items),
             };
@@ -218,7 +218,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
             }
             if !rest.is_empty() { spans.push(span(rest.to_owned())); }
         }
-        let numbers = text(numbers).size(settings.code_size).font(settings.style.code_block_font).align_x(iced::Right).style(kit::text(Tone::Muted));
+        let numbers = label(numbers, T::Mono, Tone::Muted).size(settings.code_size).align_x(iced::Right);
         let content = self.selection.text(spans, settings.code_size, LineHeight::default(), settings.style.code_block_font);
         let rail = sp(Sp::Xs);
         let bar = scrollable::Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);

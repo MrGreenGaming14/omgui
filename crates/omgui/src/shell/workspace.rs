@@ -12,7 +12,7 @@ use crate::kit::icons::{Icon, icon, tinted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Tab, tab_strip, width_responsive};
+use crate::kit::widgets::{Tab, label, plain, tab_strip, width_responsive};
 use crate::{panels, sessions, settings, terminal};
 
 const CHIP_ID: &str = "omgui-composer-workspace";
@@ -52,9 +52,9 @@ pub fn chip(app: &App) -> Element<'_, Message> {
         let font = tokens().font(T::Label);
         let size = ts(T::Label);
         let (path, branch) = fit_folder_parts(&current, available, size, font);
-        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), text(path).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
+        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), plain(path, T::Label).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
         if let Some(branch) = branch {
-            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(text(branch).size(size).font(font).style(kit::text(Tone::Faint)).wrapping(text::Wrapping::None));
+            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(label(branch, T::Label, Tone::Faint).size(size).font(font).wrapping(text::Wrapping::None));
         }
         let folders = std::iter::once(cwd.clone()).chain(app.shell.workspace.recent.iter().filter(|f| **f != cwd).cloned());
         let mut choices: Vec<Choice> = folders.map(|folder| {

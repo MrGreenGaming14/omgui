@@ -242,7 +242,7 @@ pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<Message> {
     composer::file_dropped(app, &key, path)
 }
 
-pub fn text(app: &App, key: Option<&SessionId>) -> String { app.chat.convs.get(&key.cloned()).map(|c| c.composer.text()).unwrap_or_default() }
+pub fn draft_text(app: &App, key: Option<&SessionId>) -> String { app.chat.convs.get(&key.cloned()).map(|c| c.composer.draft()).unwrap_or_default() }
 
 pub fn bar_width(app: &App) -> f32 { app.chat.bar_width.get() }
 

@@ -1,14 +1,14 @@
 use std::ops::Range;
 use std::path::PathBuf;
 use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
-use iced::{Alignment, Element, Fill, Font, Padding, Task, Theme};
+use iced::{Alignment, Element, Fill, Padding, Task, Theme};
 use omgui_util::exec::NoWindow;
 use similar::{Algorithm, DiffOp, TextDiff};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole as T, for_theme, pad_x, sp, text_size as ts};
-use crate::kit::widgets::label;
+use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole as T, for_theme, pad_x, sp, text_size as ts, tokens};
+use crate::kit::widgets::{code, label, plain};
 
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
@@ -192,14 +192,14 @@ fn toolbar<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let flat = |content: Element<'a, Message>, msg| button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::button(ButtonKind::Row { selected: false })).on_press(on(msg));
     let chevron = muted(if s.collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, ts(T::Body));
     let counts = [label(format!("+{}", file.count(Tag::Insert)), T::Caption, Tone::Ok), label(format!("-{}", file.count(Tag::Delete)), T::Caption, Tone::Danger)].map(Element::from);
-    let head = row![flat(chevron.into(), Msg::Toggle), flat(text(file.path()).size(ts(T::Body)).wrapping(text::Wrapping::None).into(), Msg::Toggle), space::horizontal()];
+    let head = row![flat(chevron.into(), Msg::Toggle), flat(plain(file.path(), T::Body).wrapping(text::Wrapping::None).into(), Msg::Toggle), space::horizontal()];
     let switch = flat(label(if s.split { "Unified" } else { "Split" }, T::Caption, Tone::Muted).into(), Msg::Split(!s.split));
     head.extend(counts).push(switch).spacing(sp(Sp::Xs)).padding([sp(Sp::Xs), sp(Sp::S)]).align_y(Alignment::Center).into()
 }
 fn file_list(s: &State) -> Element<'_, Message> {
     let small = |t: String, tone| label(t, T::Label, tone).line_height(1.0);
     let entries = s.files.iter().enumerate().map(|(i, f)| {
-        let line = row![small(f.marker().into(), Tone::Muted).font(Font::MONOSPACE), small(f.path().into(), Tone::Normal).wrapping(text::Wrapping::None).width(Fill), small(format!("+{}", f.count(Tag::Insert)), Tone::Ok), small(format!("-{}", f.count(Tag::Delete)), Tone::Danger)];
+        let line = row![small(f.marker().into(), Tone::Muted).font(tokens().font(T::Mono)), small(f.path().into(), Tone::Normal).wrapping(text::Wrapping::None).width(Fill), small(format!("+{}", f.count(Tag::Insert)), Tone::Ok), small(format!("-{}", f.count(Tag::Delete)), Tone::Danger)];
         let style = kit::button(ButtonKind::Row { selected: i == s.selected });
         button(line.spacing(sp(Sp::S))).width(Fill).height(file_row_height()).padding([sp(Sp::Xs), sp(Sp::S)]).style(style).on_press(on(Msg::Select(i))).into()
     });
@@ -224,8 +224,9 @@ pub fn patch_view<'a, M: 'a>(patch: &str, limit: usize) -> Element<'a, M> {
     column(rows.into_iter().take(limit)).width(Fill).into()
 }
 fn sized<'a, M: 'a>(row: Element<'a, M>) -> Element<'a, M> { container(row).width(Fill).height(row_height()).clip(true).into() }
-fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { text(content).size(ts(T::Mono)).line_height(1.0).font(Font::MONOSPACE).wrapping(text::Wrapping::None) }
-fn muted_mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { mono(content).style(kit::text(Tone::Muted)) }
+fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { code(content, T::Mono).line_height(1.0).wrapping(text::Wrapping::None) }
+fn muted_mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { toned_mono(content, Tone::Muted) }
+fn toned_mono<'a>(content: impl text::IntoFragment<'a>, tone: Tone) -> text::Text<'a> { label(content, T::Mono, tone).font(tokens().font(T::Mono)).line_height(1.0).wrapping(text::Wrapping::None) }
 fn paint<'a, M: 'a>(content: Element<'a, M>, tag: Tag) -> Element<'a, M> {
     let painted = container(content).width(Fill).height(Fill);
     match tag { Tag::Delete => painted.style(kit::fill(C::RemovedBg, 0.0)).into(), Tag::Insert => painted.style(kit::fill(C::AddedBg, 0.0)).into(), _ => painted.into() }
@@ -237,7 +238,7 @@ fn row_view<'a, M: 'a>(file: &FileDiff, r: Row, digits: usize) -> Element<'a, M>
         Row::One(i) => {
             let l = &file.lines[i];
             let (sign, tone) = match l.tag { Tag::Delete => ("-", Tone::Danger), Tag::Insert => ("+", Tone::Ok), _ => (" ", Tone::Muted) };
-            let sign = container(mono(sign).style(kit::text(tone))).padding(Padding::ZERO.left(sp(Sp::M)).right(sp(Sp::S)));
+            let sign = container(toned_mono(sign, tone)).padding(Padding::ZERO.left(sp(Sp::M)).right(sp(Sp::S)));
             paint(row![number(l.old), number(l.new), sign, line_content(l)].into(), l.tag)
         }
         Row::Pair(old, new) => {
