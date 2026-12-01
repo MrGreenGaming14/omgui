@@ -4,7 +4,7 @@ use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
 use iced::alignment::Vertical;
 use iced::widget::{Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
-use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, TodoState, attr};
+use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, TodoState, attr};
 use crate::kit::icons::{self, Icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
@@ -28,16 +28,34 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
     match item.kind {
         ItemKind::User => user(cx),
         ItemKind::Assistant => assistant(cx),
-        ItemKind::System => muted(node.text.as_str()).size(ts(T::Label)).into(),
+        ItemKind::System => {
+            let tone = if node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Error) {
+                Tone::Danger
+            } else if node.str_attr(attr::KIND).and_then(MessageKind::parse) == Some(MessageKind::Warning) {
+                Tone::Normal
+            } else {
+                Tone::Muted
+            };
+            text(node.text.as_str()).size(ts(T::Label)).style(kit::text(tone)).into()
+        }
         ItemKind::Thinking => {
             let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
             note(cx, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true)
         }
         ItemKind::Compaction => {
-            let label = match node.attr(attr::COVERS).and_then(|v| v.as_list()).map_or(0, <[_]>::len) {
-                0 => "Conversation compacted".into(),
-                1 => "Compacted 1 turn".into(),
-                n => format!("Compacted {n} turns"),
+            let label = match node.str_attr(attr::STATUS).and_then(JobStatus::parse) {
+                Some(JobStatus::Running) => match node.str_attr(attr::REASON) {
+                    Some(r) => format!("Compacting ({r})…"),
+                    None => "Compacting…".into(),
+                },
+                Some(JobStatus::Cancelled) => "Compaction cancelled".into(),
+                Some(JobStatus::Error) => "Compaction failed".into(),
+                _ if node.str_attr(attr::REASON) == Some("skipped") => "Compaction skipped".into(),
+                _ => match node.attr(attr::COVERS).and_then(|v| v.as_list()).map_or(0, <[_]>::len) {
+                    0 => "Conversation compacted".into(),
+                    1 => "Compacted 1 turn".into(),
+                    n => format!("Compacted {n} turns"),
+                },
             };
             note(cx, label, false)
         }
