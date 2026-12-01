@@ -1,0 +1,20 @@
+[package]
+name = "omgui-session"
+description = "The session domain on any harness: the journal-backed library, fork, rewind, compaction, plan mode and turn hooks"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+omgui-settings = { path = "../omgui-settings" }
+omgui-bus = { path = "../omgui-bus" }
+tempfile.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true

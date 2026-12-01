@@ -1,6 +1,6 @@
-# GUI parity inventory (`crates/loa-app` @ 2cbc690e)
+# GUI parity inventory (`crates/omgui` @ 2cbc690e)
 
-This file lists every user-visible interaction of the old iced GUI crate `crates/loa-app`, so the rewrite can be checked row by row. Each row has a globally unique id `P<n>`, the user action, the observable effect (with exact notice text where the old code shows one), and an anchor `path:line` relative to `crates/loa-app/src/`. Rows that mark behaviour present in code but reachable from no control say `dropped: unreachable` with evidence. Notice helpers: `ctx.notify(text)`; `ctx.report(what, r)` → `{what}: {error}`; `read_config(what)` → `Can't read the {what}: {error}`; `edit_config(what, …)` → `Can't save the {what}: {error}` (`area.rs:112-130`). `Primary` = Cmd on macOS, Ctrl elsewhere. Some interactions appear in more than one section, seen from different sides (for example a control in §4 and its lifecycle effect in §7); each such row must be satisfied.
+This file lists every user-visible interaction of the old iced GUI crate `crates/omgui`, so the rewrite can be checked row by row. Each row has a globally unique id `P<n>`, the user action, the observable effect (with exact notice text where the old code shows one), and an anchor `path:line` relative to `crates/omgui/src/`. Rows that mark behaviour present in code but reachable from no control say `dropped: unreachable` with evidence. Notice helpers: `ctx.notify(text)`; `ctx.report(what, r)` → `{what}: {error}`; `read_config(what)` → `Can't read the {what}: {error}`; `edit_config(what, …)` → `Can't save the {what}: {error}` (`area.rs:112-130`). `Primary` = Cmd on macOS, Ctrl elsewhere. Some interactions appear in more than one section, seen from different sides (for example a control in §4 and its lifecycle effect in §7); each such row must be satisfied.
 
 | Section | Rows |
 |---|---|
@@ -241,10 +241,10 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P211 | Overlay Settings | Click X "Close" | Closes overlay | app/windows.rs:386 |
 | P212 | Overlay Usage | Open Usage | Usage window; refreshes `omp usage --json` | app/windows.rs:192 |
 | P213 | Overlay | Click scrim behind overlay | Closes overlay | app.rs:658 |
-| P214 | Window | Main window | Opened once at boot; title `Loa` | app/windows.rs:182 |
+| P214 | Window | Main window | Opened once at boot; title `Oh My GUI` | app/windows.rs:182 |
 | P215 | Window | Detach panel tab | Opens OS window for tab (or focuses existing); size DetachWidth×DetachHeight (surface tabs PopupWidth×TallHeight); tab marked detached in shell | app/windows.rs:260 |
 | P216 | Window | Detached transcript (subagent) | Read-only transcript in own window; only link opens pass through; window shows `This transcript is no longer open` if gone; decisions drawn as "Decision" | app/windows.rs:287 |
-| P217 | Window | Detached window header | ExternalLink icon, title, "Reattach" button; OS title `{title} — Loa` (transcript fallback `Subagent`) | app/windows.rs:316 |
+| P217 | Window | Detached window header | ExternalLink icon, title, "Reattach" button; OS title `{title} — Oh My GUI` (transcript fallback `Subagent`) | app/windows.rs:316 |
 | P218 | Window | Click Reattach | Closes window, shows tab back in panel (transcript → shows `agents` tab) | app/windows.rs:240 |
 | P219 | Window | Show detached tab | Focuses its window | app/windows.rs:232 |
 | P220 | Window | Close detached window via OS | Forgets window, tab returns to panel | app/windows.rs:248 |
@@ -335,7 +335,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P300 | Sessions: subagent tabs | Click subagent tab `{title} · {id}` | Selects; fetches transcript if missing or live | areas/sessions/subagents.rs:171 |
 | P301 | Sessions: subagent tabs | Tab X close button | Closes subagent tab | areas/sessions/subagents.rs:303 |
 | P302 | Sessions: subagent tabs | View when parent not running | Note `Parent session is not running` / `This conversation isn't running, so its subagents can't be reached. Resume it to message live subagents.` | areas/sessions/subagents.rs:334 |
-| P303 | Sessions: subagent tabs | View when harness lacks subagent messaging | Note `Subagent messaging not supported` / `{harness} doesn't let Loa message its subagents. Use Transcript in the Agents tab to read a copy.` | areas/sessions/subagents.rs:337 |
+| P303 | Sessions: subagent tabs | View when harness lacks subagent messaging | Note `Subagent messaging not supported` / `{harness} doesn't let Oh My GUI message its subagents. Use Transcript in the Agents tab to read a copy.` | areas/sessions/subagents.rs:337 |
 | P304 | Sessions: subagent tabs | Async transcript fetch fails | Error box with error text | areas/sessions/subagents.rs:228 |
 | P305 | Sessions: subagent tabs | Empty/loading states | `Syncing…`, `No transcript messages yet`, `Loading subagent transcript…`, `No transcript loaded` | areas/sessions/subagents.rs:348 |
 | P306 | Sessions: subagent tabs | Non-addressable subagent | `{id} has finished, so OMP no longer accepts messages for it. Its conversation stays readable here.` or `{id} isn't accepting messages right now. Its conversation stays readable here.` | areas/sessions/subagents.rs:354 |
@@ -414,7 +414,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P379 | Workflows screen | Read failure | Error shown in form (not on startup refresh) | areas/workflows/mod.rs:389 |
 | P380 | Workflows screen | List row (role, `{models} · {preview}`; `No rules in RULES.md for this role`) | Selects for editing | areas/workflows/mod.rs:250 |
 | P381 | Workflows screen | "Copy from {role}…" | New managed draft named `{name} copy`/`{role} copy` | areas/workflows/mod.rs:251 |
-| P382 | Workflows screen | Role input (`ROLE`); External shows `Edited outside Loa — edit the raw Markdown below; this workflow cannot be renamed here.` | Edits role | areas/workflows/mod.rs:268 |
+| P382 | Workflows screen | Role input (`ROLE`); External shows `Edited outside Oh My GUI — edit the raw Markdown below; this workflow cannot be renamed here.` | Edits role | areas/workflows/mod.rs:268 |
 | P383 | Workflows screen | Models input (`provider/model`, comma separated) | Edits models; bad selector errors on save | areas/workflows/mod.rs:271 |
 | P384 | Workflows screen | Name (`Research`) / Description inputs (managed) | Edit fields | areas/workflows/mod.rs:273 |
 | P385 | Workflows screen | Agent Allow/Disallow/Not set radios (tooltip `{Access} {agent}`; `(disabled)` suffix) | Set access; non-Allow drops routing note | areas/workflows/mod.rs:283 |
@@ -424,7 +424,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P389 | Workflows screen | Notes / Rules markdown editor | Edit text | areas/workflows/mod.rs:312 |
 | P390 | Workflows screen | "Save" | Async save; notice `Workflow saved`; error shown in form | areas/workflows/mod.rs:396 |
 | P391 | Workflows screen | "Delete" → "Confirm delete"/"Cancel" | Async delete; notice `Workflow deleted` | areas/workflows/mod.rs:318 |
-| P392 | Workflows screen | Conflict error | `Changed outside Loa — reload before saving` + "Reload" button | areas/workflows/mod.rs:263 |
+| P392 | Workflows screen | Conflict error | `Changed outside Oh My GUI — reload before saving` + "Reload" button | areas/workflows/mod.rs:263 |
 | P393 | Workflows screen | Session start on omp with role | Instructions `The active model role is `{role}`. Follow the RULES.md section for that role.` | areas/workflows/mod.rs:356 |
 | P394 | Models screen | Command `models.model` "Switch model…" (group Models) | Shows Models screen on Model (picker) page | areas/models/mod.rs:364 |
 | P395 | Models screen | Command `models.settings` "Model settings" | Shows Models screen on Settings page | areas/models/mod.rs:365 |
@@ -502,7 +502,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P467 | Projects screen | Concurrent op on same project | Notice `Wait for the current project operation to finish` | areas/projects/mod.rs:241 |
 | P468 | Projects screen | "New chat" button | New chat in this project | settings/projects/mod.rs:268 |
 | P469 | Projects screen | Shared instructions editor | Edits instructions (placeholder "Conventions, constraints, where things live…") | settings/projects/mod.rs:274 |
-| P470 | Projects screen | Ideas editor (when readable, not reloading) | Edits notes; "Changed outside Loa — reload before saving" + "Reload"; "Reloading the notes…" | settings/projects/mod.rs:278 |
+| P470 | Projects screen | Ideas editor (when readable, not reloading) | Edits notes; "Changed outside Oh My GUI — reload before saving" + "Reload"; "Reloading the notes…" | settings/projects/mod.rs:278 |
 | P471 | Projects screen | "Use ideas as agent context" checkbox | Toggles ideas_in_context | settings/projects/mod.rs:275 |
 | P472 | Projects screen | Pinned files list: path input + Enter / + ; "Why it matters (optional)" + Enter; X | Adds pin (trimmed, unique path, optional note) / removes | settings/projects/mod.rs:151 |
 | P473 | Projects screen | "Digest model" field (placeholder "@smol") | Edits digest model | settings/projects/mod.rs:288 |
@@ -572,7 +572,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P537 | Updater screen | `Download {offer}` | Stages; "Downloading…" | settings/updates.rs:109 |
 | P538 | Updater screen | "Run gate checks" | Gate; clean → swap with note; harmful → notice `{label} {to} held: {n} gate check(s) found harmful changes` | areas/updater/mod.rs:85 |
 | P539 | Updater screen | "Verify signature" (app, staged) | Verifies; "Checking signature…" | settings/updates.rs:114 |
-| P540 | Updater screen | `Swap to {pending}` / `Roll back to {v}` | Swap notes: `{name} swaps in once the running turn ends`; `{name} {to} is installed; restart Loa to use it`; `{name} is now {to}; new sessions use it` | areas/updater/mod.rs:257 |
+| P540 | Updater screen | `Swap to {pending}` / `Roll back to {v}` | Swap notes: `{name} swaps in once the running turn ends`; `{name} {to} is installed; restart Oh My GUI to use it`; `{name} is now {to}; new sessions use it` | areas/updater/mod.rs:257 |
 | P541 | Updater screen | Held: `Update anyway to {v}` / `Pin {current}` / "Wait" | Choose hold choice; update-anyway swaps; the pin lives in the updater's state | areas/updater/mod.rs:201 |
 | P542 | Updater screen | "Unpin" | Unpins in the updater's state | areas/updater/mod.rs:208 |
 | P543 | Updater screen | Turns finish (running 0) | Applies pending swaps, notifies notes joined by `; ` | areas/updater/mod.rs:133 |
@@ -925,7 +925,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P875 | Lifecycle: start | Start with no harness selected/available | notice `No harness is available on this machine`; prompt returned to composer | runtime/lifecycle.rs:177 |
 | P876 | Lifecycle: start | Start on harness whose probe says unavailable | notice `{label} is unavailable`; prompt returned | runtime/lifecycle.rs:180 |
 | P877 | Lifecycle: start | Journal creation fails | notice `Can't create session {id}: {error}`; prompt returned | runtime/session.rs:205 |
-| P878 | Lifecycle: start | New session id format | `loa-{now_ms}-{pid}-{counter}` | runtime/session.rs:345 |
+| P878 | Lifecycle: start | New session id format | `omgui-{now_ms}-{pid}-{counter}` | runtime/session.rs:345 |
 | P879 | Lifecycle: start | Prepared config base | session_id, node, cwd (DOM `cwd` attr else runtime cwd), project (DOM attr else active project), mode (DOM else Normal), executable (harness entry), approval_mode (access) | runtime/lifecycle.rs:155 |
 | P880 | Lifecycle: start | PrepareSession for a fresh start (not resume) | clears the current notice before preparing | app/lifecycle.rs:133 |
 | P881 | Lifecycle: start | Harness start fails | journal deleted; notice `{error}` or `{error}; Can't close session {id}: {e}`; StartFailed → composer turn ended, harness picker re-synced, carried draft handed back to center | runtime/lifecycle.rs:344 |
@@ -1071,7 +1071,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P1021 | Lifecycle: subagents | Type + Send/Enter to subagent | harness.message_subagent; `Sending…`; error box with msg, draft restored, Closed → not addressable; refetch | areas/sessions/subagents.rs:204 |
 | P1022 | Lifecycle: subagents | Live polling | every 1s while selected tab live and messaging supported | areas/sessions/mod.rs:627 |
 | P1023 | Lifecycle: subagents | Subagent job ends | tab refetched; status badge | areas/sessions/subagents.rs:290 |
-| P1024 | Lifecycle: subagents | Notes | `Parent session is not running` / `Subagent messaging not supported` (`{harness} doesn't let Loa message its subagents. Use Transcript in the Agents tab to read a copy.`) / finished `{id} has finished, so OMP no longer accepts messages for it...` / `{id} isn't accepting messages right now...`; empty `No transcript messages yet`, `Loading subagent transcript…`, `No transcript loaded` | areas/sessions/subagents.rs:334 |
+| P1024 | Lifecycle: subagents | Notes | `Parent session is not running` / `Subagent messaging not supported` (`{harness} doesn't let Oh My GUI message its subagents. Use Transcript in the Agents tab to read a copy.`) / finished `{id} has finished, so OMP no longer accepts messages for it...` / `{id} isn't accepting messages right now...`; empty `No transcript messages yet`, `Loading subagent transcript…`, `No transcript loaded` | areas/sessions/subagents.rs:334 |
 | P1025 | Lifecycle: jobs | Cancel job in Agents/Jobs tab | `Interrupting the turn that runs this job`; harness.interrupt | areas/sessions/mod.rs:160 |
 | P1026 | Lifecycle: links | Transcript link click | non-http: `Only web links open in the browser: {link}`; failure `Can't open {link}: {error}` | areas/sessions/mod.rs:288 |
 | P1027 | Lifecycle: advisor | Turn ends done on harness without advisor | small model reviews turn; note recorded and joined to next prompt; `The advisor failed: {error}`; `Can't record the advisor's note: {error}` | areas/sessions/hooks.rs:57 |
@@ -1171,10 +1171,10 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 
 | P | area / screen | user action | observable effect | old anchor |
 |---|---|---|---|---|
-| P1119 | Boot | Run `loa omp-bridge …` | Serves omp tools over stdio MCP (loa_mcp::bridge::run_cli with remaining args), no GUI; runtime failure prints `omp-bridge: can't start the async runtime: {error}` and exits FAILURE | main.rs:13 |
+| P1119 | Boot | Run `omgui omp-bridge …` | Serves omp tools over stdio MCP (omgui_mcp::bridge::run_cli with remaining args), no GUI; runtime failure prints `omp-bridge: can't start the async runtime: {error}` and exits FAILURE | main.rs:13 |
 | P1120 | Boot | Launch app | iced daemon (multi-window) with App::boot/update/view_window, per-window title, theme, subscription, default font "Noto Sans"; run error printed to stderr, exit FAILURE | main.rs:23 |
 | P1121 | Boot | Windows build | No console window (windows_subsystem) | main.rs:3 |
-| P1122 | Boot | Data dir | `loa` data dir, else `{temp}/loa`; dirs data, data/sessions, data/omp | services.rs:83 |
+| P1122 | Boot | Data dir | `omgui` data dir, else `{temp}/omgui`; dirs data, data/sessions, data/omp | services.rs:83 |
 | P1123 | Boot | Node identity | Loads app identity from keychain/key file; failure → warning `Neither the OS keychain nor the key file works ({error}); this node uses a temporary key until restart` and in-memory key; keygen failure panics `Can't create a node key: {error}` | services.rs:84 |
 | P1124 | Boot | Node services | Creates data dir (`Can't create the data directory {path}: {error}`), grant store `grants.db` (`Can't open the grant store {path}: {error}`), MCP manager (`Can't set up the MCP client: {error}`); errors panic at startup | services.rs:35 |
 | P1125 | Boot | Hostname label | Kernel hostname, /etc/hostname, HOSTNAME, COMPUTERNAME, else `this device` | services.rs:124 |
@@ -1202,7 +1202,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P1147 | Boot | Model catalog | models read_catalog at boot; failure while picker open → `Can't read omp's models: {error}` | app.rs:157 |
 | P1148 | Boot | Area harness new | Reads `harness settings` (`Can't read the harness settings: {error}`), probes availability of every harness | areas/harness/mod.rs:221 |
 | P1149 | Boot | Area sessions new | Locates omp config file (ConfigLocated); small model only if `omp` on PATH | areas/sessions/mod.rs:415 |
-| P1150 | Boot | Area decisions new | Reads `unattended prompt settings` (`Can't read the unattended prompt settings: {error}`); desktop notifier "loa" | areas/decisions/mod.rs:163 |
+| P1150 | Boot | Area decisions new | Reads `unattended prompt settings` (`Can't read the unattended prompt settings: {error}`); desktop notifier "omgui" | areas/decisions/mod.rs:163 |
 | P1151 | Boot | Area tools new | Remote service warning notice; reload ssh hosts, projects, omp tools, servers; opens MCP registry (`Can't load the MCP servers: {error}`); starts remote HTTP (`The remote server can't serve MCP clients: {error}`) | areas/tools/mod.rs:460 |
 | P1152 | Boot | Area surfaces new | Reads `surface settings`; registers hub tools; starts surface MCP endpoint (`The surface MCP servers didn't start: {error}`), refreshes declared, lists surfaces, video encoders (feature) | areas/surfaces/mod.rs:206 |
 | P1153 | Boot | Area models new | No task (Loading state) | areas/models/mod.rs:371 |

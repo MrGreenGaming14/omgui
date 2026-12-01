@@ -8,10 +8,10 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-loa-util = { path = "crates/loa-util" }
-loa-core = { path = "crates/loa-core" }
-loa-contracts = { path = "crates/loa-contracts" }
-loa-harness = { path = "crates/loa-harness", default-features = false }
+omgui-util = { path = "crates/omgui-util" }
+omgui-core = { path = "crates/omgui-core" }
+omgui-contracts = { path = "crates/omgui-contracts" }
+omgui-harness = { path = "crates/omgui-harness", default-features = false }
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"

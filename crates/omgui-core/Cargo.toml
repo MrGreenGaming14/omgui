@@ -1,0 +1,11 @@
+[package]
+name = "omgui-core"
+description = "Session DOM: element schema v1, typed tree, patches, single-writer sink contract, xml export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util.workspace = true
+serde.workspace = true
+base64 = "0.22"
