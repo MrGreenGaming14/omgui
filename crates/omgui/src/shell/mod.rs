@@ -11,7 +11,7 @@ use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, opaque, row, rule, scrollable, space, stack, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Padding, Subscription, Task, Theme, mouse};
-use omgui_settings::app::{Appearance, Config, Layout, ThemeRef};
+use omgui_settings::app::{Appearance, Config, ThemeRef};
 use omgui_util::error::Error;
 use omgui_util::time::{ago, now_ms};
 
@@ -21,15 +21,13 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
-use crate::{chat, decisions, panels, sessions, settings};
+use crate::{chat, decisions, panels, profiles, sessions, settings};
 use keymap::{Keymap, Platform};
 use windows::{Detached, Overlay, Windows};
 
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
-const CONFIG_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
-const SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
-const SAVE_TICK: std::time::Duration = std::time::Duration::from_millis(200);
+const PROFILE_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 const RECENTS: usize = 4;
 pub const TAB_COMMAND: &str = "tab.";
 
@@ -47,7 +45,6 @@ pub struct Shell {
     pub workspace: workspace::Workspace,
     pub picker: Option<&'static str>,
     pub(crate) themes_stamp: Option<std::time::SystemTime>,
-    pub(crate) appearance_dirty: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,8 +59,8 @@ pub enum Msg {
     CloseProjectTab(String),
     FolderChosen(Option<std::path::PathBuf>),
     OpenRecent(String),
-    CheckConfig,
-    SaveAppearance,
+    CheckProfile,
+    ProfileFontsLoaded(Option<String>),
     TogglePicker(&'static str),
     Folder(std::path::PathBuf),
     Browse,
@@ -72,7 +69,7 @@ pub enum Msg {
 }
 
 impl Shell {
-    pub fn new(saved: &Config, layout: &Layout) -> (Self, Task<Message>) {
+    pub fn new(saved: &Config) -> (Self, Task<Message>) {
         let mut shell = Self {
             sidebar: sidebar::State::default(),
             appearance: Appearance::default(),
@@ -80,24 +77,22 @@ impl Shell {
             theme: Theme::Dark,
             notice: None,
             screen: None,
-            tiles: tiles::Tiles::from_layout(layout),
+            tiles: tiles::Tiles::default(),
             palette: palette::State::new(),
             keymap: crate::commands::keymap(Platform::current()),
             windows: Windows::default(),
             workspace: workspace::Workspace::default(),
             picker: None,
             themes_stamp: None,
-            appearance_dirty: None,
         };
-        shell.apply(saved);
+        shell.apply_config(saved);
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
     }
 
-    pub fn apply(&mut self, saved: &Config) -> Vec<Error> {
-        (self.appearance, self.workspace.project_tabs) = (saved.appearance.clone(), saved.project_tabs);
+    pub(crate) fn apply_config(&mut self, saved: &Config) {
+        self.workspace.project_tabs = saved.project_tabs;
         self.sidebar.pins = saved.pinned.iter().cloned().collect();
         self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
-        self.refresh_theme()
     }
 
     pub(crate) fn refresh_theme(&mut self) -> Vec<Error> {
@@ -109,14 +104,9 @@ impl Shell {
     }
 }
 
-pub fn boot(app: &mut App) -> Task<Message> {
-    let duplicates = app.shell.tiles.take_duplicates();
-    if !duplicates.is_empty() {
-        app.notify(format!("Duplicate tiles removed: {}", duplicates.join(", ")));
-    }
+pub fn boot(app: &mut App) {
     let cwd = app.shell.workspace.cwd.clone();
     workspace::remember(app, &cwd);
-    windows::restore_tiles(app)
 }
 
 pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
@@ -210,7 +200,7 @@ pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     if !errors.is_empty() {
         app.notify(errors.iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; "));
     }
-    app.shell.appearance_dirty = Some(std::time::Instant::now());
+    profiles::mark_dirty(app);
 }
 
 pub fn themes_dir(app: &App) -> std::path::PathBuf {
@@ -242,28 +232,21 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             };
             return if x == 0.0 { Task::none() } else { operation::scroll_by(id, AbsoluteOffset { x, y: 0.0 }) };
         }
-        Msg::SetTheme(theme) => {
-            shell.appearance.theme = theme.clone();
-            shell.refresh_theme();
-            app.edit_config("settings", |config| config.appearance.theme = theme);
-        }
+        Msg::SetTheme(theme) => edit_appearance(app, |appearance| appearance.theme = theme),
         Msg::SystemTheme(mode) => {
             shell.system = mode;
             shell.refresh_theme();
         }
-        Msg::CheckConfig => {
-            let stamp = shell.themes_stamp;
+        Msg::CheckProfile => {
+            crate::app::sync_config(app);
+            let stamp = app.shell.themes_stamp;
             if crate::kit::theme::themes_stamp(&themes_dir(app)) != stamp {
                 rescan_themes(app);
             }
-            crate::app::sync_config(app);
+            return profiles::check(app);
         }
-        Msg::SaveAppearance => {
-            let Some(edited_at) = shell.appearance_dirty else { return Task::none() };
-            if edited_at.elapsed() < SAVE_DEBOUNCE { return Task::none() }
-            let appearance = shell.appearance.clone();
-            shell.appearance_dirty = None;
-            app.edit_config("appearance", |config| config.appearance = appearance);
+        Msg::ProfileFontsLoaded(warning) => {
+            return profiles::fonts_loaded(app, warning);
         }
         Msg::CloseProjectTab(project) => workspace::close_tab(app, &project),
         Msg::FolderChosen(Some(path)) => return workspace::switch_folder(app, path),
@@ -346,11 +329,6 @@ fn escape(app: &mut App) -> Task<Message> {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     let busy = app.sessions.active().is_some_and(sessions::Session::busy);
-    let save_appearance = if app.shell.appearance_dirty.is_some() {
-        iced::time::every(SAVE_TICK).map(|_| Message::Shell(Msg::SaveAppearance))
-    } else {
-        Subscription::none()
-    };
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, status, window| match (event, status) {
@@ -360,8 +338,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         }),
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
-        iced::time::every(CONFIG_CHECK).map(|_| Message::Shell(Msg::CheckConfig)),
-        save_appearance,
+        iced::time::every(PROFILE_CHECK).map(|_| Message::Shell(Msg::CheckProfile)),
         app.shell.palette.subscription().map(|m| Message::Shell(Msg::Palette(m))),
     ])
 }

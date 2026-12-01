@@ -143,6 +143,7 @@ fn grid_event(tiles: &mut Tiles, event: pane_grid::DragEvent) -> Task<Message> {
         tiles.grid.drop(pane, target);
         tiles.focus_pane(pane);
         tiles.reconcile();
+        tiles.touch();
     }
     Task::none()
 }
@@ -240,6 +241,7 @@ fn release(app: &mut App) -> Task<Message> {
     }
     tiles.drag.sizes.retain(|pane, _| tiles.grid.get(*pane).is_some());
     tiles.reconcile();
+    tiles.touch();
     Task::none()
 }
 

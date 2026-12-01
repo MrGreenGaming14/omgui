@@ -28,6 +28,7 @@ pub struct Tiles {
     pub(crate) windows: Vec<WindowTab>,
     hidden: Vec<HiddenStack>,
     duplicates: Vec<String>,
+    pub(crate) revision: u64,
 }
 
 struct Placement {
@@ -103,6 +104,7 @@ impl Tiles {
             windows,
             hidden,
             duplicates,
+            revision: 0,
         }
     }
 
@@ -119,6 +121,20 @@ impl Tiles {
     pub fn take_duplicates(&mut self) -> Vec<String> {
         std::mem::take(&mut self.duplicates)
     }
+    /// A monotonically increasing revision bumped whenever the serialized
+    /// layout ([`Layout`]) changes: selection, open/close, dock/reset,
+    /// resize, drops and detached window rows/sizes. Cursor, focus-only,
+    /// menu and maximization events do not bump it.
+    pub fn layout_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Marks the serialized layout as changed. Call after any mutation that
+    /// affects [`Self::to_layout`] output.
+    pub(crate) fn touch(&mut self) {
+        self.revision += 1;
+    }
+
 
     /// Finds the pane and tab index holding `id` in the visible grid.
     pub fn find(&self, id: &str) -> Option<(Pane, usize)> {
@@ -162,7 +178,11 @@ impl Tiles {
     /// Selects tab `index` of `pane` and focuses the pane.
     pub fn select(&mut self, pane: Pane, index: usize) {
         if let Some(stack) = self.grid.get_mut(pane) {
-            stack.active = index.min(stack.tabs.len().saturating_sub(1));
+            let target = index.min(stack.tabs.len().saturating_sub(1));
+            if stack.active != target {
+                stack.active = target;
+                self.touch();
+            }
             self.set_focus(pane);
         }
     }
@@ -190,6 +210,7 @@ impl Tiles {
             if activate {
                 self.set_focus(dock);
             }
+            self.touch();
             return;
         }
         let target = self
@@ -204,6 +225,7 @@ impl Tiles {
             if activate {
                 self.set_focus(new_pane);
             }
+            self.touch();
         }
     }
 
@@ -222,11 +244,13 @@ impl Tiles {
                 Stack { tabs: vec![tab], active: 0 },
             ) {
                 self.set_focus(new_pane);
+                self.touch();
             }
         } else if let Some(stack) = self.grid.get_mut(pane) {
             stack.tabs.push(tab);
             stack.active = stack.tabs.len() - 1;
             self.set_focus(pane);
+            self.touch();
         }
     }
 
@@ -263,6 +287,7 @@ impl Tiles {
                 stack.active -= 1;
             }
         }
+        self.touch();
         Some(removed)
     }
 
@@ -277,8 +302,13 @@ impl Tiles {
     pub fn toggle_dock(&mut self) {
         if let Some(hidden) = self.hidden.pop() {
             self.restore_hidden(hidden);
+            self.touch();
         } else if let Some(pane) = self.dock() {
+            let hidden_count = self.hidden.len();
             self.hide(pane);
+            if self.hidden.len() > hidden_count {
+                self.touch();
+            }
         }
     }
 
@@ -387,13 +417,18 @@ impl Tiles {
     }
 
     pub(in crate::shell) fn remove_hidden_tab(&mut self, id: &str) {
+        let mut removed = false;
         self.hidden.retain_mut(|stack| {
             if let Some(index) = stack.tabs.iter().position(|tab| tab == id) {
                 stack.tabs.remove(index);
                 stack.active = active_after_remove(stack.active, index, stack.tabs.len());
+                removed = true;
             }
             !stack.tabs.is_empty()
         });
+        if removed {
+            self.touch();
+        }
     }
 
     /// Restores a hidden stack next to its sibling at the recorded side and
@@ -999,5 +1034,61 @@ mod tests {
         assert!(tiles.rendered("chat"));
         tiles.close(chat, 0);
         assert!(!tiles.rendered("chat"));
+    }
+
+    #[test]
+    fn layout_revision_tracks_serialized_changes_only() {
+        let mut tiles = Tiles::from_layout(&Layout {
+            main: stack(&["chat", "jobs"], 0),
+            hidden: Vec::new(),
+            windows: Vec::new(),
+        });
+        let (chat, _) = tiles.find("chat").unwrap();
+        assert_eq!(tiles.layout_revision(), 0);
+        // selection changes bump; reselecting the active tab does not
+        tiles.select(chat, 1);
+        tiles.select(chat, 1);
+        assert_eq!(tiles.layout_revision(), 1);
+        // focus-only, maximization and opening a visible tab are not serialized
+        tiles.focus_pane(chat);
+        tiles.toggle_maximize(chat);
+        tiles.toggle_maximize(chat);
+        tiles.open("jobs", false);
+        assert_eq!(tiles.layout_revision(), 1);
+        // opening a missing tab splits off a new pane and bumps
+        tiles.open("files", true);
+        assert_eq!(tiles.layout_revision(), 2);
+        let (files, _) = tiles.find("files").unwrap();
+        tiles.close(files, 0);
+        assert_eq!(tiles.layout_revision(), 3);
+        // dock hide/restore each bump once
+        tiles.open("tools", true);
+        let (tools, _) = tiles.find("tools").unwrap();
+        tiles.focus_pane(tools);
+        let rev = tiles.layout_revision();
+        tiles.toggle_dock();
+        assert!(!tiles.contains("tools"));
+        assert_eq!(tiles.layout_revision(), rev + 1);
+        tiles.toggle_dock();
+        assert!(tiles.contains("tools"));
+        assert_eq!(tiles.layout_revision(), rev + 2);
+        tiles.toggle_dock();
+        tiles.toggle_dock();
+        assert_eq!(tiles.layout_revision(), rev + 4);
+        // toggling with nothing to hide does not bump
+        let mut tiles = Tiles::from_layout(&Layout { main: stack(&["chat"], 0), hidden: Vec::new(), windows: Vec::new() });
+        tiles.toggle_dock();
+        tiles.toggle_dock();
+        assert_eq!(tiles.layout_revision(), 0);
+        // removing a hidden tab bumps; a miss does not
+        let mut tiles = Tiles::from_layout(&Layout {
+            main: stack(&["chat"], 0),
+            hidden: vec![HiddenStack { tabs: s(&["files", "tools"]), active: 0, beside: "chat".to_owned(), beside_end: None, axis: Axis::Row, after: true, ratio: 0.5 }],
+            windows: Vec::new(),
+        });
+        tiles.remove_hidden_tab("files");
+        assert_eq!(tiles.layout_revision(), 1);
+        tiles.remove_hidden_tab("nope");
+        assert_eq!(tiles.layout_revision(), 1);
     }
 }

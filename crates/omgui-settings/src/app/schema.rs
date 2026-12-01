@@ -22,34 +22,53 @@ serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, Upd
 fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
 fn port() -> u16 { DEFAULT_PORT }
+fn default_profile() -> String { "default".to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
 fn docker_image() -> String { "debian:stable-slim".to_owned() }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// There is intentionally no `#[serde(default)]` on the struct: it would fill
+// missing fields from `Config::default()`, which deserializes an empty table
+// and would recurse forever. Every field carries its own default instead.
 pub struct Config {
-    #[serde(rename = "theme")]
-    pub appearance: Appearance,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default = "default_profile")]
+    pub profile: String,
+    #[serde(rename = "theme", skip_serializing)]
+    pub legacy_theme: Option<Appearance>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approved_scripts: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned: BTreeSet<String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pinned_projects: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_project: Option<ActiveProject>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_tabs: bool,
+    #[serde(default)]
     pub harness: HarnessSettings,
+    #[serde(default)]
     pub network: NetworkSettings,
+    #[serde(default)]
     pub updater: UpdaterSettings,
+    #[serde(default)]
     pub unattended: UnattendedSettings,
+    #[serde(default)]
     pub surfaces: SurfaceSettings,
+    #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServer>,
+    #[serde(default)]
     pub remote_hosts: BTreeMap<String, RemoteHost>,
+    #[serde(default)]
     pub projects: BTreeMap<String, ProjectTools>,
-    #[serde(skip_serializing_if = "SandboxSettings::is_default")]
+    #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
     pub sandbox: SandboxSettings,
     #[serde(skip)]
     pub(crate) unknown: Vec<UnknownKey>,
+}
+
+impl Default for Config {
+    fn default() -> Self { Table::new().try_into().expect("serde defaults deserialize") }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

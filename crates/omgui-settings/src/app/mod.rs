@@ -2,7 +2,7 @@ mod profile;
 mod schema;
 mod validate;
 
-pub use profile::{Axis, HiddenStack, Layout, Tile, WindowTab};
+pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
 pub use schema::{
     ActiveProject, Appearance, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
@@ -68,7 +68,9 @@ impl ConfigStore {
         config.validate()?;
         *self.cache.locked() = None;
         omgui_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
-        *self.cache.locked() = stamp(&self.path).map(|at| (at, config.clone()));
+        let mut cached = config.clone();
+        cached.legacy_theme = None; // what's on disk never keeps the legacy theme
+        *self.cache.locked() = stamp(&self.path).map(|at| (at, cached));
         Ok(())
     }
 

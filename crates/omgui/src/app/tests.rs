@@ -13,7 +13,7 @@ use omgui_contracts::harness::Adapter;
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
-use omgui_settings::app::{Axis, Layout, Tile};
+use omgui_settings::app::{Axis, Layout, ProfileStore, Tile};
 use omgui_settings::models::files::OmpFiles;
 use omgui_settings::models::login::UrlOpener;
 use omgui_trust::NodeIdentity;
@@ -47,14 +47,18 @@ pub(crate) struct TestApp {
 
 impl App {
     pub(crate) fn test(id: &'static str) -> TestApp {
+        Self::test_with_opener(id, Arc::new(NoBrowser))
+    }
+
+    pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> TestApp {
         let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        TestApp::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"))
+        TestApp::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
     }
 }
 
 impl TestApp {
-    fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir) -> Self {
+    fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>) -> Self {
         let dirs = Dirs::new(dir.path().join("omgui"));
         let config = omgui_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
@@ -69,7 +73,7 @@ impl TestApp {
         let launch = OmpLaunch { executable: dir.path().join("no-omp"), cwd: None, env: Vec::new() };
         let models = omgui_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
         let summarize: omgui_contracts::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
-        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener: Arc::new(NoBrowser) };
+        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
         let (app, startup) = App::build(services);
@@ -88,7 +92,7 @@ impl TestApp {
             drop((app, tracker));
         }
         runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
-        Self::open(runtime, harness, &name, dir)
+        Self::open(runtime, harness, &name, dir, Arc::new(NoBrowser))
     }
 
     pub(crate) fn send(&mut self, message: Message) {
@@ -99,7 +103,7 @@ impl TestApp {
         self.run(task);
     }
 
-    fn run(&mut self, task: Task<Message>) {
+    pub(crate) fn run(&mut self, task: Task<Message>) {
         let mut pending = vec![task];
         while let Some(task) = pending.pop() {
             let Some(stream) = iced_runtime::task::into_stream(task) else { continue };
@@ -118,6 +122,11 @@ impl TestApp {
     }
 
     pub(crate) fn command(&mut self, id: &str) { self.send(Message::Run(id.to_owned())) }
+
+    fn flush_profile(&mut self) {
+        self.app.profiles.dirty = self.app.profiles.dirty.map(|_| Instant::now() - Duration::from_secs(1));
+        self.send(Message::Shell(shell::Msg::CheckProfile));
+    }
 
     fn type_text(&mut self, text: &str) {
         for c in text.chars() {
@@ -293,7 +302,7 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let mut test = App::test("omp");
     let config = test.app.services.config.clone();
     config.edit(|c| (c.pinned.insert("outside".into()), c.project_tabs = true)).unwrap();
-    test.send(Message::Shell(shell::Msg::CheckConfig));
+    test.send(Message::Shell(shell::Msg::CheckProfile));
     assert!(test.app.shell.sidebar.pins.contains("outside") && test.app.shell.workspace.project_tabs, "the check applies the edit");
     config.edit(|c| c.pinned_projects.insert("outside".into())).unwrap();
     test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::TogglePin("mine".into()))));
@@ -355,7 +364,7 @@ fn panel_toggle_hides_and_restores_the_dock_arrangement() {
 }
 
 #[test]
-fn detaching_and_reattaching_a_tab_tracks_its_window_entry() {
+fn detaching_and_reattaching_a_tab_tracks_its_saved_window_entry() {
     let mut test = App::test("fake");
     assert!(!test.app.shell.windows.is_detached("files"));
 
@@ -369,6 +378,10 @@ fn detaching_and_reattaching_a_tab_tracks_its_window_entry() {
     test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
     let layout = test.app.shell.tiles.to_layout();
     assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
+    test.flush_profile();
+    let mut test = test.reopen();
+    let id = detached_window_id(&test.app, "files");
+    assert_eq!(test.app.shell.tiles.to_layout().windows, layout.windows);
     test.send(Message::Shell(shell::Msg::Window(windows::Msg::Reattach(id))));
     assert!(!test.app.shell.windows.is_detached("files"), "reattach forgets the window");
     assert!(test.app.shell.tiles.contains("files"), "the tab is visible again");
@@ -543,25 +556,22 @@ fn primary_plus_minus_zero_rescale_text() {
 }
 
 #[test]
-fn appearance_save_is_debounced_to_500ms() {
+fn profile_appearance_save_is_debounced_to_500ms() {
     let mut test = App::test("appearance_save_debounce");
+    let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
     crate::shell::edit_appearance(&mut test.app, |appearance| {
         appearance.overrides.insert("scale.text".to_owned(), toml::Value::Float(1.1));
     });
-    assert!(test.app.shell.appearance_dirty.is_some());
-    test.send(Message::Shell(shell::Msg::SaveAppearance));
-    assert!(test.app.shell.appearance_dirty.is_some());
-    let saved = test.app.services.config.load().expect("config loads");
+    test.send(Message::Shell(shell::Msg::CheckProfile));
+    let saved = store.load("default").expect("profile loads");
     assert_eq!(saved.appearance.overrides.get("scale.text"), None);
-    test.app.shell.appearance_dirty = Some(Instant::now() - Duration::from_secs(1));
-    test.send(Message::Shell(shell::Msg::SaveAppearance));
-    assert!(test.app.shell.appearance_dirty.is_none());
-    let saved = test.app.services.config.load().expect("config loads");
+    test.flush_profile();
+    let saved = store.load("default").expect("profile loads");
     assert_eq!(saved.appearance.overrides.get("scale.text").and_then(toml::Value::as_float), Some(1.1));
 }
 
 #[test]
-fn user_theme_command_and_checkconfig_rescan_update_palette() {
+fn user_theme_command_and_profile_tick_rescan_update_palette() {
     let mut test = App::test("user_theme_palette");
     let themes = test.app.services.dirs.data.join("themes");
     std::fs::create_dir_all(&themes).expect("themes dir");
@@ -574,18 +584,19 @@ fn user_theme_command_and_checkconfig_rescan_update_palette() {
     std::fs::File::options().write(true).open(&file).expect("theme opened")
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)))
         .expect("theme mtime bumped");
-    test.send(Message::Shell(shell::Msg::CheckConfig));
+    test.send(Message::Shell(shell::Msg::CheckProfile));
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0x00ff00));
 }
 
 #[test]
-fn boot_with_user_theme_config_gives_no_notice() {
+fn boot_with_user_theme_profile_gives_no_notice() {
     let mut test = App::test("user_theme_boot");
     let themes = test.app.services.dirs.data.join("themes");
     std::fs::create_dir_all(&themes).expect("themes dir");
     std::fs::write(themes.join("moon.toml"), "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
     crate::shell::rescan_themes(&mut test.app);
     test.command("theme.moon");
+    test.flush_profile();
     let reopened = test.reopen();
     assert_eq!(reopened.notice(), "");
     assert_eq!(reopened.app.shell.appearance.theme.as_str(), "moon");

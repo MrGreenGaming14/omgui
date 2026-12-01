@@ -27,7 +27,7 @@ fn raw(store: &ConfigStore) -> toml::Table {
 fn full_config_loads_typed_and_round_trips() {
     let (_dir, store) = store_with(FULL);
     let c = store.load().unwrap();
-    assert_eq!((&c.appearance.theme, c.project_tabs, c.harness.executable("omp")), (&ThemeRef("dark".into()), true, Some(Path::new("/opt/omp/bin/omp"))));
+    assert_eq!((c.legacy_theme.as_ref().unwrap().theme.as_str(), c.project_tabs, c.harness.executable("omp")), ("dark", true, Some(Path::new("/opt/omp/bin/omp"))));
     assert_eq!((c.network.port, &c.network.relay, c.network.discovery.mdns), (4242, &Relay::Url("https://relay.example.test".into()), false));
     assert_eq!(c.updater.check_interval(), Duration::from_secs(3600));
     assert_eq!((c.unattended.for_kind(DecisionKind::Approval).unwrap().answer.as_str(), c.unattended.for_kind(DecisionKind::Question)), ("deny", None));
@@ -38,29 +38,30 @@ fn full_config_loads_typed_and_round_trips() {
     let project = c.project_tools("omgui");
     assert!(!project.mcp_tool_enabled("files", "delete") && project.mcp_tool_enabled("files", "read"));
     store.save(&c).unwrap();
-    assert_eq!(load_from_disk(&store), c);
-    assert_eq!(raw(&store), FULL.parse::<toml::Table>().unwrap(), "every key survives a round trip unchanged");
+    let mut after_save = c.clone();
+    after_save.legacy_theme = None;
+    assert_eq!(load_from_disk(&store), after_save);
+    let mut expected = FULL.parse::<toml::Table>().unwrap();
+    expected.remove("theme");
+    expected.insert("profile".to_owned(), toml::Value::String("default".to_owned()));
+    assert_eq!(raw(&store), expected, "every key survives a round trip unchanged except the legacy theme");
 
     let (_dir, store) = store_with("version = 1\n[remote_hosts.box]\nhost = \"box\"\n");
     let c = store.load().unwrap();
-    assert_eq!((c.network.port, &c.network.relay, c.harness.default.as_str(), c.appearance.theme.as_str()), (31415, &Relay::Default, "omp", ThemeRef::SYSTEM));
+    assert!((c.network.port, &c.network.relay, c.harness.default.as_str(), c.legacy_theme.as_ref().is_none()) == (31415, &Relay::Default, "omp", true));
     assert!(c.surfaces.video && c.remote_hosts["box"].read_only);
 }
 
 #[test]
 fn unknown_keys_survive_load_edit_save() {
     let (_dir, store) = store_with(include_str!("fixtures/unknown.toml"));
-    store
-        .edit(|c| {
-            c.appearance.theme = ThemeRef("light".into());
-            c.mcp_servers.remove("drop");
-        })
-        .unwrap();
+    store.edit(|c| c.mcp_servers.remove("drop")).unwrap();
     let edited = raw(&store);
-    assert_eq!((edited["theme"].as_str(), edited["future_flag"].as_bool(), edited["network"]["x-mtu"].as_integer()), (Some("light"), Some(true), Some(1200)));
+    assert_eq!((edited["future_flag"].as_bool(), edited["network"]["x-mtu"].as_integer()), (Some(true), Some(1200)));
     assert!(matches!(edited["future_section"]["when"], toml::Value::Datetime(_)));
     assert_eq!((edited["unattended"]["plan"]["escalate_to"].as_str(), edited["mcp_servers"]["keep"]["x-color"].as_str()), (Some("owner"), Some("red")));
     assert_eq!((edited["mcp_servers"].get("drop"), edited["projects"]["p"]["future_digest_mode"].as_str()), (None, Some("dense")));
+    assert!(edited.get("theme").is_none(), "the legacy theme never survives a save:\n{edited}");
     store.save(&load_from_disk(&store)).unwrap();
     assert_eq!(raw(&store), edited);
 }
@@ -97,11 +98,11 @@ fn refused_files_name_the_key_and_are_left_alone() {
 fn saved_files_hold_only_what_is_set() {
     let cases = [
         ("", "version = 1", true),
-        ("", "theme = \"system\"", true),
+        ("", "profile = \"default\"", true),
+        ("", "theme", false),
         ("", "project_tabs", false),
         ("", "github_token", false),
-        ("[theme]\nname = \"dark\"", "theme = \"dark\"", true),
-        ("[theme]\nname = \"nord\"\naccent = \"#88c0d0\"", "accent = \"#88c0d0\"", true),
+        ("[theme]\nname = \"nord\"\naccent = \"#88c0d0\"", "theme", false),
         ("[network]\nrelay = \"off\"", "relay = \"off\"", true),
         ("[surfaces]\nbrowser_capture = \"virtual-display\"", "browser_capture = \"virtual-display\"", true),
         ("[mcp_servers.s]\ncommand = \"a\"", "args", false),
@@ -112,7 +113,9 @@ fn saved_files_hold_only_what_is_set() {
         store.save(&c).unwrap();
         let saved = fs::read_to_string(store.path()).unwrap();
         assert_eq!(saved.contains(needle), present, "{needle:?} after loading {snippet:?}:\n{saved}");
-        assert_eq!(load_from_disk(&store), c);
+        let mut after_save = c.clone();
+        after_save.legacy_theme = None;
+        assert_eq!(load_from_disk(&store), after_save);
     }
 }
 
@@ -127,5 +130,46 @@ fn edits_save_only_changes_and_loads_see_external_edits() {
     assert_eq!(names, [store.path()], "no temp files are left");
     let saved = fs::read_to_string(store.path()).unwrap();
     fs::write(store.path(), format!("version = 1\ntheme = \"light\"\n# {}\n", "x".repeat(saved.len()))).unwrap();
-    assert_eq!(store.load().unwrap().appearance.theme, ThemeRef("light".into()));
+    assert_eq!(store.load().unwrap().legacy_theme.as_ref().unwrap().theme, ThemeRef("light".into()));
+}
+
+#[test]
+fn legacy_theme_accepts_both_shapes_and_drops_on_save() {
+    let (_dir, store) = store_with("version = 1\ntheme = \"dark\"\n");
+    let c = store.load().unwrap();
+    assert_eq!(c.legacy_theme.as_ref().unwrap().theme.as_str(), "dark");
+    store.save(&c).unwrap();
+    assert!(raw(&store).get("theme").is_none(), "legacy theme is dropped on save");
+    assert!(store.load().unwrap().legacy_theme.is_none(), "the cached copy also drops the legacy theme");
+
+    let (_dir, store) = store_with("version = 1\n[theme]\nname = \"nord\"\naccent = \"#88c0d0\"\n");
+    let c = store.load().unwrap();
+    let legacy = c.legacy_theme.as_ref().unwrap();
+    assert_eq!(legacy.theme.as_str(), "nord");
+    assert_eq!(legacy.overrides.get("accent").and_then(toml::Value::as_str), Some("#88c0d0"));
+    store.edit(|c| c.pinned.insert("s1".into())).unwrap();
+    let saved = raw(&store);
+    assert!(saved.get("theme").is_none() && saved["pinned"].as_array().is_some(), "saving keeps later keys but drops the legacy theme:\n{saved}");
+    assert!(store.load().unwrap().legacy_theme.is_none(), "the cached copy also drops the legacy theme");
+}
+
+#[test]
+fn default_config_matches_empty_deserialize() {
+    let empty: Config = toml::from_str("").unwrap();
+    assert_eq!(Config::default(), empty);
+    assert_eq!(Config::default().profile.as_str(), "default");
+    assert!(Config::default().legacy_theme.is_none() && Config::default().approved_scripts.is_empty());
+}
+
+#[test]
+fn profile_and_approved_scripts_round_trip() {
+    let (_dir, store) = store_with("version = 1\n");
+    store.edit(|c| {
+        c.profile = "second".into();
+        c.approved_scripts.insert("x.rhai".into());
+    }).unwrap();
+    let c = store.load().unwrap();
+    assert_eq!((c.profile.as_str(), c.approved_scripts.iter().next().map(String::as_str)), ("second", Some("x.rhai")));
+    let saved = raw(&store);
+    assert_eq!((saved["profile"].as_str(), saved["approved_scripts"].as_array().map(|a| a.len())), (Some("second"), Some(1)));
 }

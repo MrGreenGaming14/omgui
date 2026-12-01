@@ -1,0 +1,154 @@
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
+
+pub(super) async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
+    run_with_timeout(cwd, script, Duration::from_secs(600)).await
+}
+
+async fn run_with_timeout(
+    cwd: PathBuf,
+    script: String,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        use omgui_util::exec::NoWindow;
+        let mut raw = std::process::Command::new("cmd");
+        raw.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
+        let mut command = Command::from(raw);
+        command.no_window();
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        command
+    };
+    let mut child = command.current_dir(cwd).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
+        .spawn().map_err(|error| format!("`{script}` could not start: {error}"))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (mut out, mut err) = (Tail::default(), Tail::default());
+    let status = tokio::time::timeout(timeout, async {
+        tokio::try_join!(child.wait(), out.drain(&mut stdout), err.drain(&mut stderr))
+    }).await;
+    let failed = |code: String| {
+        let detail = err.finish().map_or_else(String::new, |line| format!(": {line}"));
+        format!("`{script}` exited with {code}{detail}")
+    };
+    match status {
+        Ok(Ok((status, (), ()))) if status.success() => Ok(out.finish()),
+        Ok(Ok((status, (), ()))) => Err(failed(status.code().map_or_else(|| status.to_string(), |code| code.to_string()))),
+        Ok(Err(error)) => Err(format!("`{script}` could not complete: {error}")),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(failed(timeout_message(timeout)))
+        }
+    }
+}
+
+fn timeout_message(timeout: Duration) -> String {
+    let secs = timeout.as_secs();
+    match secs {
+        0 => format!("timeout after {} milliseconds", timeout.as_millis()),
+        n if n % 60 == 0 => format!("timeout after {} minutes", n / 60),
+        n => format!("timeout after {n} seconds"),
+    }
+}
+
+const LINE_LIMIT: usize = 8192;
+
+/// Retain at most the suffix of the current and last meaningful lines.
+#[derive(Default)]
+struct Tail {
+    current: Vec<u8>,
+    last: Vec<u8>,
+    truncated: bool,
+    last_truncated: bool,
+}
+
+impl Tail {
+    async fn drain(&mut self, mut input: impl AsyncRead + Unpin) -> std::io::Result<()> {
+        let mut buf = [0; 4096];
+        loop {
+            let read = input.read(&mut buf).await?;
+            if read == 0 { return Ok(()) }
+            self.push(&buf[..read]);
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        for part in bytes.split_inclusive(|&b| b == b'\n') {
+            let (line, ended) = part.strip_suffix(b"\n").map_or((part, false), |line| (line, true));
+            let excess = (self.current.len() + line.len()).saturating_sub(LINE_LIMIT);
+            let dropped = excess.min(self.current.len());
+            self.truncated |= self.current[..dropped].iter().chain(&line[..excess - dropped])
+                .any(|b| !b.is_ascii_whitespace());
+            self.current.drain(..dropped);
+            self.current.extend_from_slice(&line[excess - dropped..]);
+            if ended { self.end_line() }
+        }
+    }
+
+    fn end_line(&mut self) {
+        if self.truncated || !String::from_utf8_lossy(&self.current).trim().is_empty() {
+            std::mem::swap(&mut self.current, &mut self.last);
+            self.last_truncated = self.truncated;
+        }
+        self.current.clear();
+        self.truncated = false;
+    }
+
+    fn finish(mut self) -> Option<String> {
+        self.end_line();
+        if self.last.is_empty() { return None }
+        let line = String::from_utf8_lossy(&self.last);
+        let line = line.trim();
+        Some(if self.last_truncated { format!("…{line}") } else { line.to_owned() })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn output_tail_keeps_the_final_meaningful_line() {
+    let mut tail = Tail::default();
+    tail.push(b"previous\r\n  final");
+    tail.push(b" line  \r\n \t\n");
+    assert_eq!(tail.finish().as_deref(), Some("final line"));
+
+    let mut tail = Tail::default();
+    tail.push(&[b'x'; LINE_LIMIT / 2]);
+    tail.push(&[b'x'; LINE_LIMIT / 2]);
+    tail.push(b"end");
+    let line = tail.finish().unwrap();
+    assert!(line.starts_with('…') && line.ends_with("end"));
+    assert_eq!(line.strip_prefix('…').unwrap().len(), LINE_LIMIT);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn timeout_stops_long_running_process_and_reports_it() {
+    use std::time::Instant;
+
+    let script = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 >nul"
+    } else {
+        "sleep 5"
+    }
+    .to_owned();
+    let started = Instant::now();
+    let result = run_with_timeout(std::env::temp_dir(), script.clone(), Duration::from_millis(150))
+        .await;
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "process was not stopped: {elapsed:?}");
+    let error = result.expect_err("expected a timeout error");
+    assert!(error.contains("timeout after 150 milliseconds"), "{error}");
+    assert!(error.contains(&script), "{error}");
+}

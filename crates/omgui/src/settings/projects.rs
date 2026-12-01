@@ -173,6 +173,17 @@ pub fn shown(app: &App) -> Option<&str> {
 }
 
 pub fn open(app: &mut App, project: String) -> Task<Message> {
+    if crate::script::in_transition(app) {
+        let problem = match app.projects.projects.iter().find(|summary| summary.name == project) {
+            None => Some(format!("No project named `{project}`")),
+            Some(row) => row.cwd.as_deref().filter(|cwd| !std::path::Path::new(cwd).is_dir())
+                .map(|cwd| format!("Project `{project}` folder `{cwd}` is missing")),
+        };
+        if let Some(problem) = problem {
+            crate::script::transition_failed(app, &problem);
+            return Task::none();
+        }
+    }
     let cwd = folder(app, &project);
     open_in(app, project, cwd)
 }
