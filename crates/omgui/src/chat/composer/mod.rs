@@ -340,7 +340,7 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
     key.as_ref().map_or_else(Task::none, |id| sessions::interrupt(app, id))
 }
 
-fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
@@ -362,16 +362,28 @@ fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
 }
 
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
-    let busy = sessions::busy(app, key.as_ref());
     let Some(state) = composer(app, key) else { return Task::none() };
     let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
     state.content = Content::new();
     state.reset_editing();
-    if busy {
-        state.queue.push(message);
+    script_prompt(app, key, &message)
+}
+
+pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    let text = text.trim();
+    if text.is_empty() { return Task::none() }
+    if sessions::busy(app, key.as_ref()) {
+        if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
         return Task::none();
     }
-    send_text(app, key, &message)
+    send_text(app, key, text)
+}
+
+pub(crate) fn script_insert(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    if text.is_empty() { return Task::none() }
+    let Some(state) = composer(app, key) else { return Task::none() };
+    state.edit(Action::Move(text_editor::Motion::DocumentEnd));
+    update(app, key.clone(), Message::Edit(Action::Edit(Edit::Paste(Arc::new(text.to_owned())))))
 }
 
 pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {

@@ -52,6 +52,7 @@ pub(crate) const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("surfaces", "Surfaces", Some(Icon::Globe), |app| surfaces::view_tab(app, "surfaces").unwrap()),
     ("peers", "Peers", None, |app| settings::peers::view_tab(app, "peers").unwrap()),
     ("sandbox", "Sandbox", None, |app| sandbox::view_tab(app, "sandbox").unwrap()),
+    ("profiles", "Profiles", Some(Icon::Settings), settings::profiles::view),
     ("screen.sessions", "Sessions", Some(Icon::GitFork), crate::sessions::transfer::view_screen),
     ("screen.decisions", "Decisions", Some(Icon::Shield), crate::decisions::view_screen),
     ("screen.models", "Models", Some(Icon::Cpu), settings::models::view_screen),
@@ -110,7 +111,9 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Msg::Maximize(pane) => tiles.toggle_maximize(pane),
                 Msg::Reset => {
                     let windows = std::mem::take(&mut tiles.windows);
+                    let revision = tiles.revision.wrapping_add(1);
                     *tiles = Tiles::from_layout(&Layout::default());
+                    tiles.revision = revision;
                     for win in &windows {
                         if !tiles.contains(&win.tab) {
                             tiles.open(&win.tab, false);
@@ -119,7 +122,10 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     tiles.windows = windows;
                 }
                 Msg::ToggleDock => tiles.toggle_dock(),
-                Msg::Resize(split, ratio) => tiles.grid.resize(split, ratio.clamp(MIN_RATIO, MAX_RATIO)),
+                Msg::Resize(split, ratio) => {
+                    tiles.grid.resize(split, ratio.clamp(MIN_RATIO, MAX_RATIO));
+                    tiles.touch();
+                }
                 Msg::StripWheel(pane, delta) => {
                     let x = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,
@@ -275,4 +281,52 @@ fn menu_view<'a>(app: &'a App, pane: Pane) -> Element<'a, Message> {
 
 pub(super) fn cancel_drag(app: &mut App) -> bool {
     drag::cancel(&mut app.shell.tiles.drag)
+}
+
+/// The ids of the tiles currently shown: the active tab of every visible
+/// grid pane (in deterministic pane order, shadowed panes excluded) followed
+/// by every detached tab window. Hidden dock stacks are not included, and a
+/// tab present both inline and detached appears once.
+pub fn shown_ids(app: &App) -> Vec<String> {
+    let tiles = &app.shell.tiles;
+    let maximized = tiles.grid.maximized();
+    let mut ids = Vec::new();
+    for (pane, stack) in tiles.grid.panes.iter() {
+        if maximized.is_some_and(|m| m != *pane) {
+            continue;
+        }
+        if let Some(id) = stack.tabs.get(stack.active) {
+            if !ids.iter().any(|shown| shown == id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    for (_, what) in &app.shell.windows.detached {
+        if let crate::shell::windows::Detached::Tab(tab) = what {
+            if !ids.iter().any(|shown| shown == tab) {
+                ids.push(tab.clone());
+            }
+        }
+    }
+    ids
+}
+
+/// Focuses an existing tab: selects it in the grid, or focuses its detached
+/// window when it lives there. Tabs in neither place are ignored.
+pub fn focus_tab(app: &mut App, id: &str) -> Task<Message> {
+    if let Some((pane, index)) = app.shell.tiles.find(id) {
+        app.shell.tiles.select(pane, index);
+        Task::none()
+    } else if app.shell.windows.is_detached(id) {
+        windows::update(app, windows::Msg::Show(id.to_owned()))
+    } else {
+        Task::none()
+    }
+}
+
+/// Closes an existing tab the same way its Remove action does: it is removed
+/// from the grid (unless it is the last remaining tile) and a detached
+/// window hosting it is dismissed. Tabs in neither place are ignored.
+pub fn close_tab(app: &mut App, id: &str) -> Task<Message> {
+    windows::update(app, windows::Msg::Remove(id.to_owned()))
 }

@@ -10,7 +10,7 @@ use crate::services::Services;
 use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
-use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
+use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -29,6 +29,8 @@ pub enum Message {
     Peers(settings::peers::Msg),
     Updates(settings::updates::Msg),
     Appearance(settings::appearance::Msg),
+    Profiles(settings::profiles::Msg),
+    Script(script::Msg),
     Tools(tools::Msg),
     Sandbox(sandbox::Msg),
     Surfaces(surfaces::Msg),
@@ -60,6 +62,9 @@ pub struct App {
     pub peers: settings::peers::State,
     pub updates: settings::updates::State,
     pub appearance: settings::appearance::State,
+    pub(crate) profiles: profiles::State,
+    pub(crate) profile_ui: settings::profiles::State,
+    pub(crate) script: script::State,
     pub tools: tools::State,
     pub sandbox: sandbox::State,
     pub surfaces: surfaces::State,
@@ -83,11 +88,11 @@ pub fn sync_config(app: &mut App) {
     if stamp == app.config_stamp { return }
     app.config_stamp = stamp;
     let Some(config) = app.read_config("settings") else { return };
-    let problems: Vec<_> = app.shell.apply(&config).iter().map(|e| format!("Theme: {e}")).collect();
-    if !problems.is_empty() { app.notify(problems.join("; ")) }
+    app.shell.apply_config(&config);
     shell::sidebar::reorder(app);
     app.harness.access = config.harness.approval_mode;
     app.decisions.policy = config.unattended;
+    profiles::configured(app, &config.profile);
 }
 
 impl App {
@@ -95,29 +100,35 @@ impl App {
         let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
         let (mut app, task) = Self::build(services);
         if !warnings.is_empty() {
-            app.notify(warnings.join("; "));
+            let mut notices = warnings;
+            notices.extend(app.shell.notice.take());
+            app.notify(notices.join("; "));
         }
         let open = shell::windows::open_main(&mut app);
         (app, Task::batch([open, task]))
     }
 
     pub fn build(services: Services) -> (Self, Task<Message>) {
-        Self::build_with_layout(services, &omgui_settings::app::Layout::default())
-    }
-
-    pub fn build_with_layout(services: Services, layout: &omgui_settings::app::Layout) -> (Self, Task<Message>) {
-        let saved = services.config.load().unwrap_or_default();
+        let config_stamp = services.config.stamp();
+        let (saved, config_error) = match services.config.load() {
+            Ok(config) => (config, None),
+            Err(error) => (Default::default(), Some(error)),
+        };
         let themes = services.dirs.data.join("themes");
         let theme_notices = crate::kit::theme::scan_themes(&themes);
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
-        let (mut shell, setup) = Shell::new(&saved, layout);
+        let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
+        let (mut shell, setup) = Shell::new(&saved);
         shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
         let harness = settings::harness::State::new(services.harnesses.default_id());
         let mut app = Self {
             services,
             shell,
+            profiles,
+            profile_ui: Default::default(),
+            script: Default::default(),
             sessions: sessions::State::default(),
             chat: chat::State::default(),
             jobs: Default::default(),
@@ -139,8 +150,11 @@ impl App {
             diff: Default::default(),
             usage: Default::default(),
             appearance: Default::default(),
-            config_stamp: None,
+            config_stamp,
         };
+        app.harness.access = saved.harness.approval_mode;
+        app.decisions.policy = saved.unattended;
+        if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
         if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")) }
         chat::boot(&mut app);
         let boots = [
@@ -160,9 +174,17 @@ impl App {
             panels::files::boot(&mut app),
             panels::diff::boot(&mut app),
             usage::boot(&mut app),
-            shell::boot(&mut app),
+            profiles::boot(&mut app),
         ];
-        sync_config(&mut app);
+        shell::boot(&mut app);
+        shell::sidebar::reorder(&mut app);
+        if let Some(notice) = profile_notice {
+            if let Some(previous) = app.shell.notice.take() {
+                app.notify(format!("{previous}; {notice}"));
+            } else {
+                app.notify(notice);
+            }
+        }
         (app, Task::batch(boots.into_iter().chain([setup])))
     }
 
@@ -208,6 +230,8 @@ impl App {
             Message::Peers(msg) => settings::peers::update(self, msg),
             Message::Updates(msg) => settings::updates::update(self, msg),
             Message::Appearance(msg) => settings::appearance::update(self, msg),
+            Message::Profiles(msg) => settings::profiles::update(self, msg),
+            Message::Script(msg) => script::update(self, msg),
             Message::Tools(msg) => tools::update(self, msg),
             Message::Sandbox(msg) => sandbox::update(self, msg),
             Message::Surfaces(msg) => surfaces::update(self, msg),
@@ -224,6 +248,7 @@ impl App {
                 Task::none()
             }
         };
+        profiles::observe_layout(self);
         if was_hidden && !shell::chat_hidden(self) { Task::batch([task, chat::restore_scroll(self)]) } else { task }
     }
 

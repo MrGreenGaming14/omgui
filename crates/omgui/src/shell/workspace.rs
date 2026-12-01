@@ -167,7 +167,10 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
 }
 
 pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
-    app.shell.workspace.cwd = path.clone();
+    if app.shell.workspace.cwd != path {
+        app.shell.workspace.cwd = path.clone();
+        crate::script::context_changed(app);
+    }
     remember(app, &path);
     app.notify(format!("Working in {}", describe(&path).path));
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path)])
@@ -188,6 +191,7 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
     }
     app.shell.workspace.project = Some(project.clone());
     app.shell.workspace.cwd = cwd.clone();
+    crate::script::context_changed(app);
     remember(app, &cwd);
     crate::tools::project_activated(app, &project);
     let saved = omgui_settings::app::ActiveProject { name: project, cwd: cwd.clone() };
@@ -196,7 +200,9 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
 }
 
 pub fn clear_project(app: &mut App) {
-    app.shell.workspace.project = None;
+    if app.shell.workspace.project.take().is_some() {
+        crate::script::context_changed(app);
+    }
     app.edit_config("settings", |config| config.active_project = None);
 }
 
@@ -247,11 +253,13 @@ pub fn sync_project_tabs(app: &mut App) {
 
 pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
     if !app.shell.workspace.project_tabs {
+        crate::script::transition_failed(app, "Project tabs are off; turn them on from the palette");
         app.notify("Project tabs are off; turn them on from the palette");
         return Task::none();
     }
     let tabs = &app.shell.workspace.open_projects;
     let Some(last) = tabs.len().checked_sub(1) else {
+        crate::script::transition_failed(app, "No project tabs are open");
         app.notify("No project tabs are open");
         return Task::none();
     };

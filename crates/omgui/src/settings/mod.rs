@@ -3,6 +3,7 @@ pub mod harness;
 pub mod models;
 pub mod peers;
 pub mod projects;
+pub mod profiles;
 pub mod updates;
 pub mod workflows;
 pub mod appearance;

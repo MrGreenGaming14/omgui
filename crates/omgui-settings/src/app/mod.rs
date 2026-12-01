@@ -68,7 +68,9 @@ impl ConfigStore {
         config.validate()?;
         *self.cache.locked() = None;
         omgui_util::fs::write_atomic(&self.path, encode(config)?.as_bytes(), None).with_context(|| format!("can't write {}", self.path.display()))?;
-        *self.cache.locked() = stamp(&self.path).map(|at| (at, config.clone()));
+        let mut cached = config.clone();
+        cached.legacy_theme = None; // what's on disk never keeps the legacy theme
+        *self.cache.locked() = stamp(&self.path).map(|at| (at, cached));
         Ok(())
     }
 

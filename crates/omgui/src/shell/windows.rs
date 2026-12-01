@@ -1,15 +1,17 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, rule, scrollable, space};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::{ThemeRef, WindowTab};
+use omgui_settings::app::{Layout, ThemeRef, WindowTab};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use crate::shell::tiles::Tiles;
 use crate::{settings, tools, usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,16 +297,25 @@ pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
     detach_at(app, what, size)
 }
 
-fn detach_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
+/// Opens an OS window for `what` at `size` without touching the tile
+/// layout's window rows (`apply_layout` manages those itself).
+fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
     }
     let (id, open) = window::open(settings_for(size));
-    app.shell.windows.detached.push((id, what.clone()));
-    if let Detached::Tab(tab) = what {
-        app.shell.tiles.windows.push(WindowTab { tab, width: size.width, height: size.height });
-    }
+    app.shell.windows.detached.push((id, what));
     open.discard()
+}
+
+fn detach_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
+    if app.shell.windows.find(&what).is_none() {
+        if let Detached::Tab(tab) = &what {
+            app.shell.tiles.windows.push(WindowTab { tab: tab.clone(), width: size.width, height: size.height });
+            app.shell.tiles.touch();
+        }
+    }
+    spawn_at(app, what, size)
 }
 
 fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
@@ -313,6 +324,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     let (_, what) = windows.detached.remove(index);
     if let Detached::Tab(tab) = &what {
         app.shell.tiles.windows.retain(|w| w.tab != *tab);
+        app.shell.tiles.touch();
     }
     let closed = match &what {
         Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) => crate::sessions::close(app, key.as_str(), false),
@@ -325,21 +337,53 @@ fn resized(app: &mut App, id: window::Id, size: Size) {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return };
     let Detached::Tab(tab) = what else { return };
     if let Some(win) = app.shell.tiles.windows.iter_mut().find(|w| w.tab == *tab) {
-        (win.width, win.height) = (size.width, size.height);
+        if (win.width - size.width).abs() > 0.5 || (win.height - size.height).abs() > 0.5 {
+            (win.width, win.height) = (size.width, size.height);
+            app.shell.tiles.touch();
+        }
     }
 }
 
 pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> { detach(app, Detached::Transcript(id)) }
-pub(super) fn restore_tiles(app: &mut App) -> Task<Message> {
-    let windows = std::mem::take(&mut app.shell.tiles.windows);
-    let tasks: Vec<_> = windows.into_iter().map(|win| {
-        let size = if win.width.is_finite() && win.height.is_finite() && win.width > 0.0 && win.height > 0.0 {
-            Size::new(win.width, win.height)
+/// Replaces the tile layout with `layout` and reconciles open windows:
+/// detached tab windows the layout lacks are closed (never reattached),
+/// unrelated transcript windows stay open, missing tabs are opened at their
+/// saved size, and windows whose size differs from the saved row are
+/// resized. Window rows keep the saved order and are never duplicated;
+/// duplicate tab ids are left in the tiles for the caller to report via
+/// `Tiles::take_duplicates`.
+pub(crate) fn apply_layout(app: &mut App, layout: &Layout) -> Task<Message> {
+    let old_sizes: HashMap<String, (f32, f32)> = app.shell.tiles.windows.iter()
+        .map(|w| (w.tab.clone(), (w.width, w.height)))
+        .collect();
+    app.shell.tiles = Tiles::from_layout(layout);
+    let wanted: HashMap<&str, ()> = app.shell.tiles.windows.iter()
+        .map(|w| (w.tab.as_str(), ()))
+        .collect();
+    let mut tasks = Vec::new();
+    let mut kept = Vec::with_capacity(app.shell.windows.detached.len());
+    for (id, what) in std::mem::take(&mut app.shell.windows.detached) {
+        match &what {
+            Detached::Transcript(_) => kept.push((id, what)),
+            Detached::Tab(tab) if wanted.contains_key(tab.as_str()) => kept.push((id, what)),
+            Detached::Tab(_) => tasks.push(window::close(id)),
+        }
+    }
+    app.shell.windows.detached = kept;
+    let rows = app.shell.tiles.windows.clone();
+    for win in &rows {
+        let size = Size::new(win.width, win.height);
+        if let Some(id) = app.shell.windows.find(&Detached::Tab(win.tab.clone())) {
+            let moved = old_sizes.get(&win.tab).is_some_and(|&(w, h)| {
+                (w - size.width).abs() > 0.5 || (h - size.height).abs() > 0.5
+            });
+            if moved {
+                tasks.push(window::resize(id, size));
+            }
         } else {
-            default_size(&win.tab)
-        };
-        detach_at(app, Detached::Tab(win.tab), size)
-    }).collect();
+            tasks.push(spawn_at(app, Detached::Tab(win.tab.clone()), size));
+        }
+    }
     Task::batch(tasks)
 }
 
@@ -455,5 +499,6 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    column![setting, appearance, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
+    let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
+    column![setting, appearance, profiles, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
 }
