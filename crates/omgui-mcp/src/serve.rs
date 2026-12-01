@@ -127,8 +127,7 @@ impl ServerHandler for ToolServer {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let parts = context.extensions.get::<http::request::Parts>();
-        let ctx = parts.and_then(|parts| parts.extensions.get::<CallCtx>()).cloned().unwrap_or_default();
+        let ctx = request_ctx(&context).cloned().unwrap_or_default();
         let output = tokio::select! {
             output = (tool.run)(ctx, args) => output.unwrap_or_else(|e| ToolOutput::error(e.msg)),
             () = context.ct.cancelled() => ToolOutput::error("tool call cancelled"),
@@ -251,4 +250,8 @@ impl Drop for HttpHost {
     fn drop(&mut self) {
         self.stop.cancel();
     }
+}
+
+pub fn request_ctx(context: &RequestContext<RoleServer>) -> Option<&CallCtx> {
+    context.extensions.get::<http::request::Parts>().and_then(|parts| parts.extensions.get::<CallCtx>())
 }

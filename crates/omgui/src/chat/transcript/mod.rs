@@ -97,6 +97,21 @@ impl Default for State {
 }
 
 impl State {
+    pub fn saved_scroll(&self) -> Option<f32> { (!self.follow).then_some(self.metrics.offset) }
+
+    pub fn restore(&mut self, saved: Option<f32>) -> Task<Message> {
+        match saved {
+            Some(offset) => {
+                self.follow = false;
+                self.metrics.offset = offset;
+                widget::operation::scroll_to(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: None, y: Some(offset) })
+            }
+            None => {
+                self.follow = true;
+                widget::operation::snap_to_end(self.scroll_id.clone())
+            }
+        }
+    }
     fn look(&self) -> prose::Look {
         let look = self.look.get();
         if look.generation == generation() { return look }
@@ -192,7 +207,7 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
+        let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::SCROLLBAR).scroller_width(crate::kit::widgets::SCROLLBAR);
         let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
@@ -422,4 +437,65 @@ fn top_of(dom: &Dom, id: NodeId) -> Option<NodeId> {
         top = ancestor;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, Message as AppMsg};
+    use crate::chat;
+    use crate::sessions::Change;
+    use crate::shell;
+    use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
+
+    #[test]
+    fn scroll_position_survives_screen_close_and_session_switch() {
+        let mut test = App::test("fake");
+        let first = test.session("first");
+        let first_key = Some(first.clone().into());
+        let _ = test.app.update(AppMsg::Chat(chat::Msg::Transcript(first_key.clone(), Message::Scrolled(ScrollMetrics { offset: 400.0, viewport: 600.0, content: 1000.0 }))));
+        let _ = test.app.update(AppMsg::Chat(chat::Msg::Transcript(first_key, Message::Scrolled(ScrollMetrics { offset: 120.0, viewport: 600.0, content: 1000.0 }))));
+        assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
+        assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
+
+        shell::show_screen(&mut test.app, "models");
+        let esc = keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modified_key: Key::Named(Named::Escape),
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            repeat: false,
+            text: None,
+        };
+        let task = test.app.update(AppMsg::Key(esc));
+        assert!(test.app.shell.screen.is_none());
+        assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
+        assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via Escape issues a scroll restore task");
+
+        shell::show_screen(&mut test.app, "models");
+        let task = test.app.update(AppMsg::Models(crate::settings::models::Msg::Close));
+        assert!(test.app.shell.screen.is_none());
+        assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
+        assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via screen message issues a scroll restore task");
+
+        let second = test.session("second");
+        assert_ne!(first, second);
+        assert_eq!(chat::active_saved_scroll(&test.app), None);
+        assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
+
+        test.app.sessions.active = Some(first.clone().into());
+        let task = chat::changed(&mut test.app, &Change::Activated(Some(first.into())));
+        assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
+        assert!(iced_runtime::task::into_stream(task).is_some(), "switching back issues a scroll restore task");
+    }
+
+    #[test]
+    fn following_session_snaps_to_end_on_restore() {
+        let mut state = State::default();
+        let task = state.restore(None);
+        assert!(state.follow);
+        assert_eq!(state.saved_scroll(), None);
+        assert!(iced_runtime::task::into_stream(task).is_some(), "following sessions snap to end");
+    }
 }

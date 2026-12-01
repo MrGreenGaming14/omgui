@@ -14,7 +14,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};
-use crate::kit::widgets::{Field, Form, dot, form_view, label, list_editor};
+use crate::kit::widgets::{Field, Form, dot, form_view, label, list_editor, tab_scroll};
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
@@ -151,7 +151,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
         button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active })).on_press(m(Msg::Section(section))).into()
     }));
     let thin = sp(Sp::Xs) / 2.0;
-    let tabs = scrollable(tabs.spacing(sp(Sp::L))).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(thin).scroller_width(thin))).style(style::scrollbar(false));
+    let tabs = tab_scroll(tabs.spacing(sp(Sp::L)));
     let projects = matches!(t.section, Section::Builtin | Section::Servers).then(|| {
         let pick = pick_list(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p))).placeholder("Choose a project");
         pick.text_size(ts(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
@@ -169,7 +169,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
     };
     let w = sp(Sp::Xs);
     let body = scrollable(container(body).padding(Padding::ZERO.top(w).bottom(sp(Sp::M)).right(sp(Sp::S)))).direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(w).scroller_width(w).spacing(w)));
-    column![container(header).padding(Padding::ZERO.right(sp(Sp::S))), body.style(style::scrollbar(false)).height(Fill)].spacing(sp(Sp::M)).padding(Padding::ZERO.top(sp(Sp::S)).right(thin).left(sp(Sp::M))).into()
+    column![container(header).padding(Padding::ZERO.right(sp(Sp::S))), body.style(style::scrollbar).height(Fill)].spacing(sp(Sp::M)).padding(Padding::ZERO.top(sp(Sp::S)).right(thin).left(sp(Sp::M))).into()
 }
 
 fn block_header<'a>(t: &State, key: &str, title: String, count: usize, trailing: Option<Element<'a, Message>>) -> Element<'a, Message> {
@@ -367,7 +367,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
         let how = row![clipped(label(outcome, T::Caption, if ok { Tone::Ok } else { Tone::Danger }).wrapping(text::Wrapping::None)), label(e.session_id.as_str(), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         column![(i > 0).then(|| rule::horizontal(1).style(style::rule)), what, how].spacing(sp(Sp::Xs) / 2.0).into()
     });
-    let log = scrollable(container(Column::with_children(entries).spacing(sp(Sp::Xs))).padding(Padding::ZERO.right(sp(Sp::S)))).style(style::scrollbar(false)).height(Shrink);
+    let log = scrollable(container(Column::with_children(entries).spacing(sp(Sp::Xs))).padding(Padding::ZERO.right(sp(Sp::S)))).style(style::scrollbar).height(Shrink);
     column![header, container(log).max_height(width(LayoutRole::MinHeight))].spacing(sp(Sp::Xs)).into()
 }
 

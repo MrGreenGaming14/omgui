@@ -165,17 +165,15 @@ pub fn pick(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     }
 }
 
-pub fn scrollbar(thin: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
-    move |theme, status| {
-        let t = for_theme(theme);
-        let role = match status {
-            scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. } => C::Text3,
-            scrollable::Status::Active { .. } => C::LineStrong,
-        };
-        let scroller = scrollable::Scroller { background: t.color(role).into(), border: border::rounded(if thin { 1 } else { 4 }) };
-        let rail = scrollable::Rail { background: None, border: Border::default(), scroller };
-        scrollable::Style { vertical_rail: rail, horizontal_rail: rail, ..scrollable::default(theme, status) }
-    }
+pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let t = for_theme(theme);
+    let role = match status {
+        scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. } => C::Text3,
+        scrollable::Status::Active { .. } => C::LineStrong,
+    };
+    let scroller = scrollable::Scroller { background: t.color(role).into(), border: border::rounded(4) };
+    let rail = scrollable::Rail { background: None, border: Border::default(), scroller };
+    scrollable::Style { vertical_rail: rail, horizontal_rail: rail, ..scrollable::default(theme, status) }
 }
 
 pub fn rule(theme: &Theme) -> w::rule::Style { w::rule::Style { color: for_theme(theme).color(C::Line), ..w::rule::default(theme) } }

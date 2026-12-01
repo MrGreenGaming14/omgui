@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
-use iced::widget::{column, container, row, rule, scrollable};
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_util::time::{ago, now_ms};
 use serde_json::Value;
@@ -49,7 +49,8 @@ pub fn parse(json: &str) -> Result<Usage, String> {
         let Some(windows) = root["capacity"].get(&p.id).and_then(Value::as_array) else { continue };
         let parts: Vec<String> = windows.iter().map(|w| {
             let meter = w["meter"].as_str().map(|m| format!(" {m}")).unwrap_or_default();
-            format!("{}{meter} {:.2} of {} used", w["window"].as_str().unwrap_or(""), w["usedAccounts"].as_f64().unwrap_or(0.0), w["accounts"].as_u64().unwrap_or(0))
+            let used = w["usedAccounts"].as_f64().unwrap_or(0.0) / w["accounts"].as_f64().unwrap_or(1.0).max(1.0);
+            format!("{}{meter} {:.0}% used", w["window"].as_str().unwrap_or(""), used * 100.0)
         }).collect();
         p.capacity = (!parts.is_empty()).then(|| parts.join(" · "));
     }
@@ -113,8 +114,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(Ok(usage)) if usage.providers.is_empty() => vec![note("No signed-in providers report usage.")],
         Some(Ok(usage)) => usage.providers.iter().map(|p| provider(s, p, now)).collect(),
     };
-    let footer = label("Same numbers as omp’s /usage. Resets apply to an account, not a session.", T::Caption, Tone::Faint);
-    let body = column(body).push(rule::horizontal(1).style(style::rule)).push(footer).spacing(sp(Sp::M));
+    let body = column(body).spacing(sp(Sp::M));
     let window = column![section_header("Usage", actions), scrollable(body)].spacing(sp(Sp::M));
     container(window).padding(sp(Sp::L)).style(style::container(Surface::Popup)).width(width(LayoutRole::DialogWidth)).max_height(width(LayoutRole::TallHeight)).into()
 }
@@ -161,7 +161,7 @@ mod tests {
         let anthropic = &usage.providers[0];
         let accounts: Vec<_> = anthropic.accounts.iter().map(|a| (a.label.as_str(), a.reset_target.as_deref(), a.resets, a.limits.last().unwrap().fraction)).collect();
         assert_eq!(accounts, [("Personal", Some("anthropic/c1"), (3, 1), Some(0.51)), ("work@example.com", None, (0, 0), None)]);
-        assert_eq!((usage.providers[1].name.as_str(), anthropic.capacity.as_deref()), ("OpenAI Codex", Some("7d 0.70 of 2 used")));
+        assert_eq!((usage.providers[1].name.as_str(), anthropic.capacity.as_deref()), ("OpenAI Codex", Some("7d 35% used")));
         let tightest = fractions(usage.providers.iter().flat_map(|p| &p.accounts)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(f, l)| (f, l.window.as_str()));
         assert_eq!(tightest, Some((0.51, "7d")), "the meter takes the tightest limit");
         for (ms, want) in [(35 * 60_000, "35m"), (275 * 60_000, "4h 35m"), (60 * 60 * 60_000, "2d 12h")] { assert_eq!(until(ms), want) }

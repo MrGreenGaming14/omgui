@@ -60,7 +60,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Task::none()
             }
             msg => match app.chat.convs.get_mut(&key) {
-                Some(conv) => conv.transcript.update(msg).map(move |m| Message::Chat(Msg::Transcript(key.clone(), m))),
+                Some(conv) => {
+                    let task = conv.transcript.update(msg);
+                    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) {
+                        session.scroll = conv.transcript.saved_scroll();
+                    }
+                    task.map(move |m| Message::Chat(Msg::Transcript(key.clone(), m)))
+                }
                 None => Task::none(),
             },
         },
@@ -122,22 +128,34 @@ fn ensure(app: &mut App, key: &Key) {
     app.chat.convs.insert(key.clone(), conv);
 }
 
-fn shown(app: &mut App, key: &Key) {
+pub fn restore_scroll(app: &mut App) -> Task<Message> {
+    let key = app.sessions.active.clone();
+    let Some(saved) = app.sessions.active().map(|s| s.scroll) else { return Task::none() };
+    let Some(conv) = app.chat.convs.get_mut(&key) else { return Task::none() };
+    conv.transcript.restore(saved).map(move |m| Message::Chat(Msg::Transcript(key.clone(), m)))
+}
+
+#[cfg(test)]
+pub(crate) fn active_saved_scroll(app: &App) -> Option<f32> {
+    app.chat.convs.get(&app.sessions.active).and_then(|c| c.transcript.saved_scroll())
+}
+
+fn shown(app: &mut App, key: &Key) -> Task<Message> {
     ensure(app, key);
     let left = std::mem::replace(&mut app.chat.shown, key.clone());
     if left != *key && (left.is_some() || !app.chat.pending) && let Some(conv) = app.chat.convs.get_mut(&left) { conv.composer.unqueue() }
-    if left != *key && let Some(conv) = app.chat.convs.get_mut(key) { conv.transcript.reshown() }
     if !sessions::busy(app, key.as_ref()) && let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.unqueue() }
+    if left != *key { restore_scroll(app) } else { Task::none() }
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Activated(key) => shown(app, key),
+        Change::Activated(key) => return shown(app, key),
         Change::Loaded(id) => {
             let key = Some(id.clone());
             ensure(app, &key);
             if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&key), app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
-            if app.sessions.is_active(id.as_str()) { shown(app, &key) }
+            if app.sessions.is_active(id.as_str()) { return shown(app, &key) }
         }
         Change::Patch(id, patch) => {
             if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&Some(id.clone())), app.sessions.get(id.as_str())) { conv.transcript.apply(patch, &session.dom) }

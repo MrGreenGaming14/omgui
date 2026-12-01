@@ -15,7 +15,9 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use omgui_util::LockExt;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 pub const SERVER_PREFIX: &str = "surface-";
 
@@ -50,20 +52,25 @@ impl ServerHandler for Scoped {
         self.tools.call_tool(r, c).await
     }
 
-    async fn list_resources(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListResourcesResult, ErrorData> {
+    async fn list_resources(&self, _: Option<PaginatedRequestParams>, c: RequestContext<RoleServer>) -> Result<ListResourcesResult, ErrorData> {
+        let owner = owner_of(&c);
         let listed = self.hub.list().await;
-        let ours = listed.iter().filter(|l| l.info.uri.server() == self.scope);
+        let ours = listed.iter().filter(|l| l.info.uri.server() == self.scope && super::visible_to(l.owner.as_deref(), owner));
         let resources = ours.filter_map(|l| serde_json::from_value::<Resource>(resource(&l.info)).ok());
         Ok(ListResourcesResult::with_all_items(resources.collect()))
     }
 
-    async fn read_resource(&self, request: ReadResourceRequestParams, _: RequestContext<RoleServer>) -> Result<ReadResourceResponse, ErrorData> {
+    async fn read_resource(&self, request: ReadResourceRequestParams, c: RequestContext<RoleServer>) -> Result<ReadResourceResponse, ErrorData> {
         let not_found = || ErrorData::resource_not_found(request.uri.clone(), None);
         let uri: SurfaceUri = request.uri.parse().map_err(|_| not_found())?;
         if uri.server() != self.scope {
             return Err(not_found());
         }
-        let opened = self.hub.open(&uri).await.map_err(|_| not_found())?;
+        let owner = owner_of(&c);
+        let opened = self.hub.open(&uri, owner.map(str::to_owned)).await.map_err(|_| not_found())?;
+        if !super::visible_to(opened.owner.as_deref(), owner) {
+            return Err(not_found());
+        }
         let failed = |e: Error| ErrorData::internal_error(e.msg, None);
         let (mime, data) = match opened.info.mode {
             SurfaceMode::Document => {
@@ -78,9 +85,13 @@ impl ServerHandler for Scoped {
     }
 }
 
+fn owner_of(c: &RequestContext<RoleServer>) -> Option<&str> {
+    omgui_mcp::request_ctx(c).map(|ctx| ctx.session_id.as_str()).filter(|s| !s.is_empty())
+}
 pub struct McpEndpoint {
     host: HttpHost,
     token: String,
+    tokens: Mutex<HashMap<String, String>>,
 }
 
 impl McpEndpoint {
@@ -91,7 +102,7 @@ impl McpEndpoint {
         });
         let host = HttpHost::start(routes.collect()).await?;
         let token = host.token(CallCtx::default());
-        Ok(Self { host, token })
+        Ok(Self { host, token, tokens: Mutex::default() })
     }
 
     pub fn url(&self, server: &str) -> String {
@@ -102,7 +113,16 @@ impl McpEndpoint {
         &self.token
     }
 
-    pub fn specs(&self) -> Vec<McpServerSpec> {
-        SERVERS.iter().map(|server| self.host.spec(&format!("{SERVER_PREFIX}{server}"), server, &self.token)).collect()
+    pub fn specs(&self, owner: Option<&str>) -> Vec<McpServerSpec> {
+        let token = match owner.filter(|s| !s.is_empty()) {
+            None => self.token.clone(),
+            Some(owner) => self
+                .tokens
+                .locked()
+                .entry(owner.to_owned())
+                .or_insert_with(|| self.host.token(CallCtx { session_id: owner.to_owned() }))
+                .clone(),
+        };
+        SERVERS.iter().map(|server| self.host.spec(&format!("{SERVER_PREFIX}{server}"), server, &token)).collect()
     }
 }

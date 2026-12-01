@@ -186,6 +186,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(note) = note {
                 app.notify(note);
             }
+            return super::harness::probe_all(app);
         }
     }
     Task::none()

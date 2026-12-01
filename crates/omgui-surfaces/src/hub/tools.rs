@@ -27,19 +27,31 @@ fn pretty<T: serde::Serialize>(value: &T) -> Result<ToolOutput> {
 struct Ctx {
     hub: Arc<SurfaceHub>,
     scope: Option<&'static str>,
+    owner: Option<String>,
 }
 
 impl Ctx {
     fn uri(&self, uri: &str) -> Result<SurfaceUri> {
         let uri: SurfaceUri = uri.parse()?;
-        match self.scope {
-            Some(scope) if uri.server() != scope => fail(Errc::InvalidArgument, format!("{uri} isn't a {scope} surface")),
-            _ => Ok(uri),
+        if let Some(scope) = self.scope
+            && uri.server() != scope
+        {
+            return fail(Errc::InvalidArgument, format!("{uri} isn't a {scope} surface"));
         }
+        if let Some(opened) = self.hub.opened(&uri)
+            && !super::visible_to(opened.owner.as_deref(), self.owner.as_deref())
+        {
+            return fail(Errc::Rejected, format!("{uri} belongs to another session"));
+        }
+        Ok(uri)
     }
 
     async fn opened(&self, uri: &str) -> Result<Opened> {
-        self.hub.open(&self.uri(uri)?).await
+        let opened = self.hub.open(&self.uri(uri)?, self.owner.clone()).await?;
+        if !super::visible_to(opened.owner.as_deref(), self.owner.as_deref()) {
+            return fail(Errc::Rejected, format!("{} belongs to another session", opened.info.uri));
+        }
+        Ok(opened)
     }
 
     async fn pixel(&self, uri: &str) -> Result<Opened> {
@@ -83,7 +95,7 @@ impl Ctx {
         Fut: Future<Output = Result<ToolOutput>> + Send + 'static,
     {
         let ctx = self.clone();
-        ToolSpec::typed(name, description, move |_, args| run(ctx.clone(), args))
+        ToolSpec::typed(name, description, move |call, args| run(Ctx { owner: (!call.session_id.is_empty()).then_some(call.session_id), ..ctx.clone() }, args))
     }
 }
 
@@ -208,14 +220,14 @@ struct DataArgs {
 }
 
 pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<ToolSpec> {
-    let c = Ctx { hub: hub.clone(), scope };
+    let c = Ctx { hub: hub.clone(), scope, owner: None };
     let within = |server: &str| scope.is_none_or(|s| s == server);
     let mut tools = vec![
         c.tool("surface_list", "List the surfaces open in the app (browser tabs, documents, VMs) with their uri, size and mode.", |c, _: NoArgs| async move {
             let listed = c.hub.list().await;
             let rows: Vec<Value> = listed
                 .iter()
-                .filter(|l| c.scope.is_none_or(|s| l.info.uri.server() == s))
+                .filter(|l| c.scope.is_none_or(|s| l.info.uri.server() == s) && super::visible_to(l.owner.as_deref(), c.owner.as_deref()))
                 .map(|l| {
                     let i = &l.info;
                     json!({ "uri": i.uri.as_str(), "name": i.name, "width": i.width, "height": i.height,
@@ -255,7 +267,7 @@ pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<
     if within(crate::browser::SERVER_NAME) {
         let open = "Open a new browser tab at a URL. The user sees it in the Surfaces panel. Returns its surface uri.";
         tools.push(c.tool("surface_open_browser", open, |c, a: UrlArgs| async move {
-            let opened = c.hub.open_browser(&a.url).await?;
+            let opened = c.hub.open_browser(&a.url, c.owner.clone()).await?;
             let title = opened.surface.info().name;
             pretty(&json!({ "uri": opened.info.uri.as_str(), "title": title, "width": opened.info.width, "height": opened.info.height }))
         }));

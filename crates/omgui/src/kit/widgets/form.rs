@@ -110,7 +110,7 @@ pub fn errors<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Element<'a,
 }
 
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar(false)).height(Fill).into()
+    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar).height(Fill).into()
 }
 
 pub fn editor<'a, M: Clone + 'a>(content: &'a text_editor::Content, placeholder: &'a str, on: Option<impl Fn(text_editor::Action) -> M + 'a>) -> Element<'a, M> {

@@ -101,6 +101,13 @@ pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) 
     row(pills).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
 
+pub const SCROLLBAR: f32 = 6.0;
+
+pub fn tab_scroll<'a, M: 'a>(tabs: impl Into<Element<'a, M>>) -> iced::widget::Scrollable<'a, M> {
+    let bar = iced::widget::scrollable::Scrollbar::new().width(SCROLLBAR).scroller_width(SCROLLBAR).spacing(iced::Pixels::ZERO);
+    iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(bar)).style(style::scrollbar).width(Fill)
+}
+
 pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
     let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
     let mut group = None;

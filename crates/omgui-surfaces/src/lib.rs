@@ -9,7 +9,7 @@ pub mod vnc;
 
 pub use hub::{
     CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, Origin, SERVER_PREFIX, SurfaceHub, VirtualDisplaySetup,
-    dom, normalize_url,
+    dom, normalize_url, visible_to,
 };
 #[cfg(feature = "remote-video")]
 pub use hub::{RemoteVideo, VideoConfig};

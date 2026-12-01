@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, rule, scrollable, space};
+use iced::widget::{button, column, container, row, rule, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
@@ -13,7 +13,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{Tab, badge, card, label, tab_strip};
+use crate::kit::widgets::{Tab, badge, card, label, tab_scroll, tab_strip};
 use crate::sessions::{self, Change, Session};
 
 #[derive(Clone, Debug)]
@@ -56,6 +56,8 @@ fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {
     let p = &app.sessions.get(parent)?.subagents;
     p.tabs.iter().find(|t| Some(&t.id) == p.selected.as_ref())
 }
+
+pub fn showing_child(app: &App) -> bool { active(app).is_some_and(|p| selected(app, &p).is_some()) }
 
 fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> { app.sessions.get(key(parent, child).as_str()) }
 
@@ -244,9 +246,7 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
         let close = button(tinted(Icon::X, T::Caption, Tone::Muted)).on_press(own(Msg::Close(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding(sp(Sp::Xs) / 2.0);
         Tab { label: c.tab_label.as_str(), icon: Some(Icon::Cpu), active: tabs.selected.as_deref() == Some(c.id.as_str()), on: select(Some(c.id.clone())), id: None, trailing: Some(close.into()) }
     });
-    let thin = sp(Sp::Xs) / 2.0;
-    let strip = scrollable(tab_strip(std::iter::once(tab).chain(children)));
-    let strip = strip.direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(thin).scroller_width(thin))).style(style::scrollbar(true)).width(Fill);
+    let strip = tab_scroll(tab_strip(std::iter::once(tab).chain(children)));
     let strip = container(strip).style(style::container(Surface::Side)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
     let body = selected(app, parent_id).map_or(conversation, |c| view_child(app, parent_id, parent, c));
     column![strip, container(body).height(Fill)].into()

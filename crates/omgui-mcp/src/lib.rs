@@ -7,7 +7,7 @@ mod spec;
 
 pub use manager::{Backoff, Event, Manager, Options, ServerView, Status, ToolView, surface_uri};
 pub use registry::{Registry, session_disabled_tools};
-pub use serve::{HttpHost, ToolServer, detached, host_tools, to_output};
+pub use serve::{HttpHost, ToolServer, detached, host_tools, request_ctx, to_output};
 pub use spec::{ServerSpec, http, parse_command, parse_header, validate_name};
 
 pub use rmcp::model;

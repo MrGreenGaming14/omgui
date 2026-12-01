@@ -103,6 +103,7 @@ pub struct Session {
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub sent: bool,
     summary: Option<SessionSummary>,
+    pub scroll: Option<f32>,
     pub cards: decisions::Cards,
     pub plan: Option<plan::Plan>,
     pub role: roles::Role,
@@ -118,7 +119,7 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, sent: false, summary, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, sent: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
         }
     }
