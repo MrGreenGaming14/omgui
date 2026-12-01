@@ -106,6 +106,7 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
         Box::pin(async move {
             let running = branch.run(adapter.as_ref(), &library, SessionConfig { named: true, ..config }).await?;
             name(&library, &id, &title)?;
+            let _ = running.rename(title).await;
             Ok(Arc::from(running))
         })
     });

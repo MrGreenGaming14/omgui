@@ -18,9 +18,10 @@ use crate::sessions::{self, Change, Session};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    Select(Option<String>), Close(String), Poll,
+    Select(Option<String>), Close(String), Cancel(String), Poll,
     Loaded { parent: String, child: String, generation: u64, result: Result<SubagentTranscript, String> },
     Sent { parent: String, child: String, generation: u64, text: String, result: Result<(), (bool, String)> },
+    Cancelled { parent: String, child: String, result: Result<bool, String> },
 }
 
 struct Child {
@@ -61,13 +62,13 @@ pub fn showing_child(app: &App) -> bool { active(app).is_some_and(|p| selected(a
 
 fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> { app.sessions.get(key(parent, child).as_str()) }
 
-fn messaging(app: &App, parent: &str) -> Option<Arc<dyn HarnessSession>> {
+fn capability(app: &App, parent: &str, feature: Feature) -> Option<Arc<dyn HarnessSession>> {
     let harness = app.sessions.get(parent)?.harness.clone()?;
-    app.services.harnesses.has(harness.harness(), Feature::SubagentMessages).then_some(harness)
+    app.services.harnesses.has(harness.harness(), feature).then_some(harness)
 }
 
 fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    let Some(harness) = messaging(app, parent) else { return Task::none() };
+    let Some(harness) = capability(app, parent, Feature::SubagentMessages) else { return Task::none() };
     let Some(tab) = child(app, parent, id) else { return Task::none() };
     if tab.loading {
         tab.refetch = true;
@@ -126,6 +127,22 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             sessions::close(app, key(&parent, &id).as_str(), false)
         }
+        Msg::Cancel(id) => {
+            let Some(parent) = active(app) else { return Task::none() };
+            let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
+            let child = id.clone();
+            Task::perform(async move { harness.cancel_subagent(&id).await.map_err(|e| e.msg) }, move |result| {
+                own(Msg::Cancelled { parent: parent.clone(), child: child.clone(), result })
+            })
+        }
+        Msg::Cancelled { parent, child: id, result } => {
+            match result {
+                Ok(true) => return fetch(app, &parent, &id),
+                Ok(false) => app.notify(format!("{id} is no longer running")),
+                Err(error) => app.notify(error),
+            }
+            Task::none()
+        }
         Msg::Loaded { parent, child: id, generation, result } => {
             let Some(tab) = child(app, &parent, &id).filter(|t| t.generation == generation) else { return Task::none() };
             tab.loading = false;
@@ -170,7 +187,7 @@ pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
     let Some((parent, id)) = split(app, key) else { return Err(String::new()) };
     let tab = app.sessions.get(&parent).and_then(|p| p.subagents.tabs.iter().find(|t| t.id == id));
     match tab {
-        Some(_) if messaging(app, &parent).is_none() => Err(String::new()),
+        Some(_) if capability(app, &parent, Feature::SubagentMessages).is_none() => Err(String::new()),
         Some(c) if c.addressable => Ok(()),
         Some(c) => Err(match c.status {
             Some(JobStatus::Done | JobStatus::Error | JobStatus::Cancelled) => format!("{} has finished, so OMP no longer accepts messages for it. Its conversation stays readable here.", c.id),
@@ -183,7 +200,7 @@ pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
 pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
     let Some((parent, id)) = split(app, key) else { return Task::none() };
     let ready = can_send(app, key);
-    let Some(harness) = messaging(app, &parent).filter(|_| ready.is_ok()) else {
+    let Some(harness) = capability(app, &parent, Feature::SubagentMessages).filter(|_| ready.is_ok()) else {
         if let Err(reason) = ready && !reason.is_empty() { app.notify(reason) }
         return crate::chat::unsent(app, Some(key), &prompt.text);
     };
@@ -221,7 +238,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let poll = active(app).is_some_and(|p| messaging(app, &p).is_some() && selected(app, &p).is_some_and(Child::live));
+    let poll = active(app).is_some_and(|p| capability(app, &p, Feature::SubagentMessages).is_some() && selected(app, &p).is_some_and(Child::live));
     if poll { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Poll)) } else { Subscription::none() }
 }
 
@@ -253,14 +270,17 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
 }
 
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
-    let messaging = messaging(app, parent_id).is_some();
+    let messaging = capability(app, parent_id, Feature::SubagentMessages).is_some();
     let tone = match c.status {
         Some(JobStatus::Done) => Tone::Ok,
         Some(JobStatus::Error) => Tone::Danger,
         _ => Tone::Muted,
     };
     let syncing = (messaging && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
-    let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing];
+    let stop = (c.live() && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
+        button(label("Stop", T::Caption, Tone::Danger)).on_press(own(Msg::Cancel(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::S)])
+    });
+    let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing, stop];
     let header = container(header.spacing(sp(Sp::S)).align_y(Alignment::Center)).padding([sp(Sp::Xs), sp(Sp::M)]).width(Fill);
     let note = |title: &'a str, body: String| -> Element<'a, Message> {
         container(card(column![label(title, T::Label, Tone::Normal), label(body, T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)))).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).into()

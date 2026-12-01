@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
-use omgui_contracts::harness::{HarnessSession, Prompt, SessionConfig};
+use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionOption};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, NodeId, PatchSink};
+use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -135,10 +135,92 @@ pub(super) fn activate(app: &mut App, id: Option<SessionId>) -> Task<Message> {
     react(app, &Change::Activated(id))
 }
 
+pub(crate) fn parse_shell_command(text: &str) -> Option<(&str, bool)> {
+    if let Some(rest) = text.strip_prefix("!!") {
+        let cmd = rest.trim();
+        (!cmd.is_empty()).then_some((cmd, true))
+    } else if let Some(rest) = text.strip_prefix('!') {
+        let cmd = rest.trim();
+        (!cmd.is_empty()).then_some((cmd, false))
+    } else {
+        None
+    }
+}
+
+pub(super) fn active_has(app: &App, feature: Feature) -> bool {
+    app.sessions.active().and_then(|s| s.harness.as_ref()).is_some_and(|h| app.services.harnesses.has(h.harness(), feature))
+}
+
+pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
+    let name = name.trim();
+    if name.is_empty() {
+        app.notify("Name the session: /rename <name>");
+        return Task::none();
+    }
+    let Some(session) = app.sessions.active() else { return Task::none() };
+    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone());
+    let name = name.to_owned();
+    if let (Some(writer), Some(root)) = (writer, root) {
+        app.report("Can't rename session", writer.commit(Draft::set(root, attr::TITLE, name.clone())).map(drop));
+    }
+    let Some(harness) = harness else { return Task::none() };
+    fallible(async move {
+        match harness.rename(name).await {
+            Err(error) if error.code == Errc::Unsupported => Ok(()),
+            other => other,
+        }
+    })
+}
+
+pub(super) fn clear_context(app: &mut App) -> Task<Message> {
+    let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else {
+        app.notify("Start or resume a session before clearing its context");
+        return Task::none();
+    };
+    fallible(async move { harness.clear_context().await })
+}
+
+const OPTION_ROWS: &[(&str, &str, SessionOption)] = &[
+    ("fast_mode=on", "Fast mode: on", SessionOption::Fast(true)),
+    ("fast_mode=off", "Fast mode: off", SessionOption::Fast(false)),
+    ("slow_mode=on", "Slow mode: on", SessionOption::Slow(true)),
+    ("slow_mode=off", "Slow mode: off", SessionOption::Slow(false)),
+    ("auto_compaction=on", "Auto compaction: on", SessionOption::AutoCompaction(true)),
+    ("auto_compaction=off", "Auto compaction: off", SessionOption::AutoCompaction(false)),
+    ("auto_retry=on", "Auto retry: on", SessionOption::AutoRetry(true)),
+    ("auto_retry=off", "Auto retry: off", SessionOption::AutoRetry(false)),
+    ("cache_warming=off", "Cache warming: off", SessionOption::CacheWarming(CacheWarming::Off)),
+    ("cache_warming=streaming", "Cache warming: streaming", SessionOption::CacheWarming(CacheWarming::Streaming)),
+    ("cache_warming=idle", "Cache warming: idle", SessionOption::CacheWarming(CacheWarming::Idle)),
+    ("steering_mode=all", "Steering mode: all", SessionOption::Steering(QueueMode::All)),
+    ("steering_mode=one-at-a-time", "Steering mode: one-at-a-time", SessionOption::Steering(QueueMode::OneAtATime)),
+    ("follow_up_mode=all", "Follow-up mode: all", SessionOption::FollowUp(QueueMode::All)),
+    ("follow_up_mode=one-at-a-time", "Follow-up mode: one-at-a-time", SessionOption::FollowUp(QueueMode::OneAtATime)),
+    ("interrupt_mode=immediate", "Interrupt mode: immediate", SessionOption::Interrupt(InterruptMode::Immediate)),
+    ("interrupt_mode=wait", "Interrupt mode: wait", SessionOption::Interrupt(InterruptMode::Wait)),
+];
+
+pub(super) fn option_rows(app: &App) -> Vec<(String, String)> {
+    if !active_has(app, Feature::SessionOptions) { return Vec::new() }
+    OPTION_ROWS.iter().map(|&(arg, title, _)| (arg.to_owned(), title.to_owned())).collect()
+}
+
+pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
+    let Some(&(_, _, option)) = OPTION_ROWS.iter().find(|&&(k, ..)| k == arg) else { return Task::none() };
+    let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else { return Task::none() };
+    fallible(async move { harness.set_option(option).await })
+}
+
 pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
     session.sent = true;
     let Some(harness) = session.harness.clone() else { return resume(app, id, prompt) };
+    if app.services.harnesses.has(harness.harness(), Feature::Shell)
+        && let Some((cmd, exclude)) = parse_shell_command(prompt.text.trim())
+    {
+        let (cmd, text) = (cmd.to_owned(), prompt.text);
+        return Task::perform(async move { harness.shell(cmd, exclude).await.map_err(|e| e.msg) }, move |r| own(Msg::ShellDone(id.clone(), text.clone(), r)));
+    }
     super::before_send(app, &id, &mut prompt);
     let text = prompt.text.clone();
     Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), text.clone(), r)))
@@ -239,6 +321,11 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
         Msg::Started { id, how, prompt, result } => started(app, id, how, prompt, result),
         Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::ShellDone(id, _, Ok(())) => {
+            unsend(app, &id);
+            super::turn_ended(app, &id)
+        }
+        Msg::ShellDone(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
         Msg::Interrupted(id, Err(error)) => {
             app.notify(error);
             unsend(app, &id);
@@ -440,3 +527,24 @@ fn turns_read(app: &mut App, read: Vec<(SessionId, Vec<(NodeId, u64)>, Option<Tu
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::parse_shell_command;
+
+    #[test]
+    fn shell_prefix_parsing() {
+        let cases = [
+            ("!ls -la", Some(("ls -la", false))),
+            ("!  git status ", Some(("git status", false))),
+            ("!!echo secret", Some(("echo secret", true))),
+            ("!!  pwd ", Some(("pwd", true))),
+            ("!", None),
+            ("!!", None),
+            ("hello", None),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(parse_shell_command(input), expected, "{input}");
+        }
+    }
+}
