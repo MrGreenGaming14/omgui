@@ -217,7 +217,8 @@ fn keymap_chords_run_app_commands() {
 
 #[test]
 fn commands_slash_names_and_windows_route() {
-    let mut test = App::test("fake");
+    // Usage resolves the OMP executable by harness ID; keep it off the host PATH.
+    let mut test = App::test(omgui_harness::omp::HARNESS);
     for id in ["panel.toggle", "tab.files", "theme.dark", "session.goto.x"] {
         test.app.shell.notice = None;
         test.command(id);
