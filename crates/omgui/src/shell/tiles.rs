@@ -61,6 +61,7 @@ pub(crate) const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("screen.peers", "Peers", Some(Icon::Globe), settings::peers::view_screen),
     ("screen.updates", "Updates", Some(Icon::Gauge), settings::updates::view_screen),
     ("usage", "Usage", Some(Icon::Gauge), usage::view),
+    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), settings::appearance::view),
 ];
 
 #[derive(Debug, Clone)]

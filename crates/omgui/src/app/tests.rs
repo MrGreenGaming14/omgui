@@ -530,3 +530,64 @@ fn detached_unknown_tile_placeholder_removal_dismisses_without_reattach() {
     assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
     assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
 }
+#[test]
+fn primary_plus_minus_zero_rescale_text() {
+    let mut test = App::test("primary_scale_text");
+    test.key(Key::Character("=".into()), Modifiers::CTRL);
+    let scale = |app: &App| app.shell.appearance.overrides.get("scale.text").and_then(toml::Value::as_float);
+    assert_eq!(scale(&test.app), Some(1.1));
+    test.key(Key::Character("-".into()), Modifiers::CTRL);
+    assert_eq!(scale(&test.app), Some(1.0));
+    test.key(Key::Character("0".into()), Modifiers::CTRL);
+    assert_eq!(scale(&test.app), None);
+}
+
+#[test]
+fn appearance_save_is_debounced_to_500ms() {
+    let mut test = App::test("appearance_save_debounce");
+    crate::shell::edit_appearance(&mut test.app, |appearance| {
+        appearance.overrides.insert("scale.text".to_owned(), toml::Value::Float(1.1));
+    });
+    assert!(test.app.shell.appearance_dirty.is_some());
+    test.send(Message::Shell(shell::Msg::SaveAppearance));
+    assert!(test.app.shell.appearance_dirty.is_some());
+    let saved = test.app.services.config.load().expect("config loads");
+    assert_eq!(saved.appearance.overrides.get("scale.text"), None);
+    test.app.shell.appearance_dirty = Some(Instant::now() - Duration::from_secs(1));
+    test.send(Message::Shell(shell::Msg::SaveAppearance));
+    assert!(test.app.shell.appearance_dirty.is_none());
+    let saved = test.app.services.config.load().expect("config loads");
+    assert_eq!(saved.appearance.overrides.get("scale.text").and_then(toml::Value::as_float), Some(1.1));
+}
+
+#[test]
+fn user_theme_command_and_checkconfig_rescan_update_palette() {
+    let mut test = App::test("user_theme_palette");
+    let themes = test.app.services.dirs.data.join("themes");
+    std::fs::create_dir_all(&themes).expect("themes dir");
+    let file = themes.join("moon.toml");
+    std::fs::write(&file, "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
+    crate::shell::rescan_themes(&mut test.app);
+    test.command("theme.moon");
+    assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0xff0000));
+    std::fs::write(&file, "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#00ff00\"\n").expect("theme rewritten");
+    std::fs::File::options().write(true).open(&file).expect("theme opened")
+        .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)))
+        .expect("theme mtime bumped");
+    test.send(Message::Shell(shell::Msg::CheckConfig));
+    assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0x00ff00));
+}
+
+#[test]
+fn boot_with_user_theme_config_gives_no_notice() {
+    let mut test = App::test("user_theme_boot");
+    let themes = test.app.services.dirs.data.join("themes");
+    std::fs::create_dir_all(&themes).expect("themes dir");
+    std::fs::write(themes.join("moon.toml"), "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
+    crate::shell::rescan_themes(&mut test.app);
+    test.command("theme.moon");
+    let reopened = test.reopen();
+    assert_eq!(reopened.notice(), "");
+    assert_eq!(reopened.app.shell.appearance.theme.as_str(), "moon");
+    assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0xff0000));
+}
