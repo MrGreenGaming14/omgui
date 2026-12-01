@@ -192,8 +192,8 @@ fn slider_section<'a>(
 ) -> Element<'a, Message> {
     let value = override_f32(app, key, default).clamp(*range.start(), *range.end());
     let shown = if percent { format!("{:.0}%", value * 100.0) } else { format!("{value:.2}") };
-    let slider = slider(range.clone(), value, move |v| own(msg(v))).step(0.05_f32);
-    section(None, title, row![labeled("Value", slider), label(shown, TextRole::Label, Tone::Muted), text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
+    let slider = slider(range.clone(), value, move |v| own(msg(v))).step(0.05_f32).width(Fill);
+    section(None, title, row![slider, label(shown, TextRole::Label, Tone::Muted), text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
 }
 
 fn advanced_body(app: &App) -> Element<'_, Message> {
