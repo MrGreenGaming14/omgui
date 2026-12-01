@@ -81,12 +81,19 @@ const TAB_VIEWS: [TabView; 10] = [
     sandbox::view_tab,
 ];
 
+pub struct Ask {
+    pub session: omgui_bus::SessionId,
+    pub text: String,
+    pub yes: Message,
+}
+
 pub struct Shell {
     pub sidebar: sidebar::State,
     pub appearance: Appearance,
     system: Mode,
     pub theme: Theme,
     pub notice: Option<String>,
+    pub ask: Option<Ask>,
     pub screen: Option<&'static str>,
     pub panel_open: bool,
     panel_width: f32,
@@ -127,6 +134,7 @@ pub enum Msg {
     Browse,
     Picked(Box<Message>),
     PickerClosed,
+    Ask(bool),
 }
 
 impl Shell {
@@ -137,6 +145,7 @@ impl Shell {
             system: Mode::None,
             theme: Theme::Dark,
             notice: None,
+            ask: None,
             screen: None,
             panel_open: true,
             panel_width: DEFAULT_PANEL_WIDTH,
@@ -265,6 +274,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell.refresh_theme();
         }
         Msg::CheckConfig => crate::app::sync_config(app),
+        Msg::Ask(yes) => return shell.ask.take().filter(|_| yes).map_or_else(Task::none, |ask| Task::done(ask.yes)),
         Msg::SelectTab(id) => {
             if shell.tabs.iter().any(|t| t.id == id) {
                 shell.active_tab = Some(id);
@@ -375,6 +385,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         (None, Some(active)) => panels::subagents::view_center(app, chat::view(app, Some(active))),
         (None, None) => start_view(app),
     };
+    let center = match app.shell.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)) {
+        Some(ask) => column![center, ask_view(ask)].into(),
+        None => center,
+    };
     let center = match &app.shell.notice {
         Some(notice) => column![center, container(label(notice.as_str(), T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::Xl)])].into(),
         None => center,
@@ -390,6 +404,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => frame,
     };
     if app.shell.palette.is_open() { stack![frame, app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))].into() } else { frame }
+}
+
+fn ask_view(ask: &Ask) -> Element<'_, Message> {
+    let confirm = crate::kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
+    container(confirm).padding([sp(Sp::Xs), sp(Sp::Xl)]).into()
 }
 
 fn view_screen<'a>(app: &'a App, screen: &str) -> Element<'a, Message> {

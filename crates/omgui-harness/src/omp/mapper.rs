@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::TEXT;
@@ -105,6 +105,11 @@ impl Mapper {
         due
     }
 
+    pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
+        let running = self.open.subagents.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>();
+        running.into_iter().try_for_each(|id| self.close(w, id, JobStatus::Cancelled))
+    }
+
     pub fn rename_failed(&mut self) {
         if self.rename == Rename::Sent {
             self.rename = Rename::Done;
@@ -169,7 +174,7 @@ impl Mapper {
             self.rename = Rename::Done;
             return Ok(());
         }
-        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. } | Event::ToolExecutionUpdate { .. } | Event::ToolExecutionEnd { .. } | Event::SubagentLifecycle(_));
+        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. } | Event::ToolExecutionUpdate { .. } | Event::ToolExecutionEnd { .. });
         if needs_turn || (command_output && !self.queued.is_empty()) {
             self.ensure_turn(w)?;
         }
@@ -187,10 +192,7 @@ impl Mapper {
             Event::TodoReminder { todos } => self.update_todos(w, todos),
             Event::TodoAutoClear => self.todos.values().try_for_each(|id| w.set(*id, attr::STATE, TodoState::Cancelled)),
             Event::SubagentLifecycle(l) => self.subagent(w, l),
-            Event::SubagentProgress(p) => match self.match_subagent(p) {
-                Some(node) => w.append(node, format!("{}\n", json_text(&p.progress))),
-                None => Ok(()),
-            },
+            Event::SubagentProgress(_) => Ok(()),
             Event::AutoCompactionStart { reason, .. } => self.compaction_start(w, Some(reason.as_str())),
             Event::ManualCompactionStart { mode } => self.compaction_start(w, mode.as_deref()),
             Event::CompactionEnd { result, aborted, skipped, error_message } => self.compaction_end(w, result.as_ref(), *aborted, *skipped, error_message.as_deref()),
@@ -264,8 +266,16 @@ impl Mapper {
         if self.open.echo {
             self.open.echo = false;
         } else if !self.queued.is_empty() {
-            self.open_turn(w)?;
-            self.open.echo = false;
+            match self.turn() {
+                Some(turn) => {
+                    let (_, prompt) = self.queued.pop_front().expect("queued prompt");
+                    w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())], prompt.text.as_str())?;
+                }
+                None => {
+                    self.open_turn(w)?;
+                    self.open.echo = false;
+                }
+            }
         }
         Ok(())
     }
@@ -433,20 +443,12 @@ impl Mapper {
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into())];
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
-        let node = w.insert(self.turn().unwrap_or(self.session()), K::Job, attrs, "")?;
+        let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
         if status != JobStatus::Running {
             self.open.closed.insert(node);
         }
         self.open.subagents.insert(l.id.clone(), node);
         Ok(())
-    }
-
-    fn match_subagent(&self, p: &SubagentProgress) -> Option<NodeId> {
-        if let Some(id) = p.progress.get("id").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
-            return self.open.subagents.get(id).copied();
-        }
-        let parent = p.parent_tool_call_id.as_deref().filter(|s| !s.trim().is_empty())?;
-        self.open.subagents.get(&format!("agent:{parent}:{}", p.index?)).copied()
     }
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {
@@ -655,11 +657,10 @@ impl Mapper {
         still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
         if status == TurnStatus::Cancelled {
             still(&open.calls).into_iter().try_for_each(|id| w.set(id, attr::STATUS, CallStatus::Cancelled))?;
-            for id in open.jobs.values().chain(open.subagents.values()).copied().filter(|id| !open.closed.contains(id)) {
-                w.set(id, attr::STATUS, JobStatus::Cancelled)?;
-            }
+            still(&open.jobs).into_iter().try_for_each(|id| w.set(id, attr::STATUS, JobStatus::Cancelled))?;
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
+        self.open.subagents.extend(open.subagents.iter().filter(|(_, id)| !open.closed.contains(id)).map(|(key, id)| (key.clone(), *id)));
         self.retrying = None;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());

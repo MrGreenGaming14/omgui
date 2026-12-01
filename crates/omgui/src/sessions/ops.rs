@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionOption};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
+use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -250,6 +250,25 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 
 fn unsend(app: &mut App, id: &SessionId) { if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false } }
 
+pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
+    let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
+    let Some(harness) = session.harness.clone().filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent)) else { return Task::none() };
+    let ids = session.dom.iter()
+        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
+        .filter_map(|n| n.str_attr(attr::ID).map(str::to_owned))
+        .collect::<Vec<_>>();
+    Task::batch(ids.into_iter().map(move |subagent| {
+        let harness = harness.clone();
+        fallible(async move {
+            match harness.cancel_subagent(&subagent).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("{subagent} was no longer running")),
+                Err(error) => Err(error.msg),
+            }
+        })
+    }))
+}
+
 pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(harness) = app.sessions.get(id.as_str()).and_then(|s| s.harness.clone()) else { return Task::none() };
     let id = id.clone();
@@ -321,6 +340,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
         Msg::Started { id, how, prompt, result } => started(app, id, how, prompt, result),
         Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, _, Ok(())) => {
             unsend(app, &id);
             super::turn_ended(app, &id)

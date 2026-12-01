@@ -343,6 +343,7 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     if let Some(state) = composer(app, key) { state.unqueue() }
+    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) { session.stop = true }
     key.as_ref().map_or_else(Task::none, |id| sessions::interrupt(app, id))
 }
 
@@ -369,11 +370,13 @@ fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
 
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let busy = sessions::busy(app, key.as_ref());
+    let steer = busy && sessions::steerable(app, key.as_ref());
     let Some(state) = composer(app, key) else { return Task::none() };
     let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
     state.content = Content::new();
     state.reset_editing();
-    if busy {
+    let plain = !message.starts_with(['!', '/']);
+    if busy && (!steer || !plain) {
         state.queue.push(message);
         return Task::none();
     }

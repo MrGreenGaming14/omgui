@@ -334,7 +334,7 @@ impl Panel {
         let presence = if online { "online" } else { "offline" };
         let details = format!("{} · {presence} · {transport} · last seen {age} · {v} ({relation})", peer.source());
         let title = format!("{}  {}", peer.name(&self.data), key.to_string().chars().take(12).collect::<String>());
-        let removing = (self.confirm == Some(Confirm::RemovePeer(key))).then(|| confirm("Remove this peer?", "Confirm remove", Some(M::Confirm), M::Edit(Edit::Ask(None))));
+        let removing = (self.confirm == Some(Confirm::RemovePeer(key))).then(|| confirm("Remove this peer?", "Confirm remove", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None))));
         let rename = self.rename.as_ref().filter(|(k, _)| *k == key).map(|(_, n)| {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
@@ -382,7 +382,7 @@ impl Panel {
             let revoke = (given && !g.ended).then(|| action("Revoke", B::Danger, Some(M::Edit(Edit::Ask(Some(ask.clone()))))));
             let renew = given.then(|| action("Renew", B::Ghost, Some(M::RenewGrant(g.id.0.clone()))));
             let line = row![caption(format!("{direction}: {} · {reshare}", self.data.summary(g))).width(Fill), renew, revoke].spacing(sp(S::S)).align_y(Alignment::Center);
-            column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke", Some(M::Confirm), M::Edit(Edit::Ask(None))))].into()
+            column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None))))].into()
         });
         column![section(None, format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section(None, "Create grant", self.form())].spacing(sp(S::M)).into()
     }
@@ -404,7 +404,7 @@ impl Panel {
             col = col.push(caption("Permission")).extend(Permission::ALL.iter().filter(|p| p.actions(resource).is_some()).map(|&p| menu_row(None, p.as_str(), f.permission == p, M::Edit(Edit::Permission(p)))));
             if f.ssh() && !f.ssh_confirmed {
                 col = col.push(caption("SSH access is off until explicitly confirmed.")).push(action("Enable SSH grant", B::Ghost, Some(M::Edit(Edit::Ask(Some(Confirm::Ssh))))));
-                col = col.push((self.confirm == Some(Confirm::Ssh)).then(|| confirm("Allow this peer to request SSH access through this node?", "Confirm SSH access", Some(M::Confirm), M::Edit(Edit::Ask(None)))));
+                col = col.push((self.confirm == Some(Confirm::Ssh)).then(|| confirm("Allow this peer to request SSH access through this node?", "Confirm SSH access", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None)))));
             }
         }
         let ttl = row![caption("Lasts (hours)"), field("hours", &f.ttl_hours, |s| M::Edit(Edit::Ttl(s))).width(width(LayoutRole::LabelColumn) / 2.0)].spacing(sp(S::S)).align_y(Alignment::Center);

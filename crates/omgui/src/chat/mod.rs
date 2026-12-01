@@ -162,9 +162,12 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
                 conv.transcript.apply(patch, &session.dom);
                 if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
                     && let Some(node) = session.dom.get(patch.node)
-                    && node.str_attr(omgui_core::attr::TYPE) == Some("set_editor_text")
                 {
-                    conv.composer.set_text(&node.text);
+                    match node.str_attr(omgui_core::attr::TYPE) {
+                        Some("set_editor_text") => conv.composer.set_text(&node.text),
+                        Some("restore_editor_text") => return conv.composer.give_back(&node.text),
+                        _ => {}
+                    }
                 }
             }
         }
