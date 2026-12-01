@@ -145,7 +145,8 @@ impl Card {
             self.form = d.fields.as_deref().filter(|_| d.kind == K::Form).map(Form::parse);
         }
         if options {
-            (self.picked, self.selected) = (vec![false; d.options.len()], None);
+            self.picked = d.options.iter().map(|o| d.multi && d.default.contains(o)).collect();
+            self.selected = (!d.multi).then(|| d.default.first().and_then(|v| d.options.iter().position(|o| o == v))).flatten();
         }
         if !d.is_waiting() {
             (self.pending, self.editor) = (false, None);
