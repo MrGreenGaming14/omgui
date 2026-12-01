@@ -169,7 +169,7 @@ impl TestApp {
 
     fn active(&self) -> Option<&str> { self.app.sessions.active.as_ref().map(|id| id.as_str()) }
     fn notice(&self) -> &str { self.app.shell.notice.as_deref().unwrap_or_default() }
-    fn composer(&self) -> String { chat::text(&self.app, self.app.sessions.active.as_ref()) }
+    fn composer(&self) -> String { chat::draft_text(&self.app, self.app.sessions.active.as_ref()) }
 }
 
 struct NoBrowser;
@@ -280,7 +280,7 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert_eq!(test.composer(), "second");
     let delete = crate::sessions::delete(&mut test.app, &second);
     test.run(delete);
-    assert!(chat::text(&test.app, Some(&omgui_bus::SessionId::from(second.clone()))).is_empty(), "a deleted session's draft is dropped");
+    assert!(chat::draft_text(&test.app, Some(&omgui_bus::SessionId::from(second.clone()))).is_empty(), "a deleted session's draft is dropped");
 
     let test = test.reopen();
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();

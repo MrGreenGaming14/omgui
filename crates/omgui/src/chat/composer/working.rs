@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{container, rich_text, row, span, text};
+use iced::widget::{container, rich_text, row, span};
 use iced::{Element, Font, Length, Padding, Radians, Subscription, font};
 use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, Tone};
 use crate::kit::theme::{AlphaRole, ColorRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use crate::kit::widgets::label;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Message;
@@ -80,18 +81,18 @@ pub(super) fn trailer(started: Option<i64>, now: i64) -> String {
     format!("{elapsed} · {INTERRUPT_HINT}")
 }
 
-pub(super) fn view<'a>(label: String, trailer: Option<String>, phase: u8) -> Element<'a, Message> {
+pub(super) fn view<'a>(title: String, trailer: Option<String>, phase: u8) -> Element<'a, Message> {
     let progress = progress(phase);
     let spinner = icon(Icon::LoaderCircle, ts(T::Label)).style(kit::tint(Tone::Accent)).rotation(Radians(std::f32::consts::TAU * (progress * SPINS).fract()));
     let t = tokens();
     let accent = t.color(ColorRole::Accent);
     let colors = [t.color(ColorRole::Text2), accent.scale_alpha(t.alpha(AlphaRole::Muted)), accent];
-    let center = progress * (label.graphemes(true).count() as f32 + 2.0 * BAND) - BAND;
-    let spans: Vec<Span<'a, (), Font>> = runs(&label, center).into_iter().map(|(range, level)| span(label[range].to_owned()).color(colors[level])).collect();
-    let bold = Font { weight: font::Weight::Semibold, ..Font::DEFAULT };
-    let label = rich_text(spans).size(ts(T::Label)).font(bold).wrapping(Wrapping::None);
-    let trailer = trailer.map(|trailer| text(trailer).size(ts(T::Caption)).style(kit::text(Tone::Muted)).wrapping(Wrapping::None));
-    let line = row![spinner, label].push(trailer).spacing(sp(Sp::S)).align_y(Center);
+    let center = progress * (title.graphemes(true).count() as f32 + 2.0 * BAND) - BAND;
+    let spans: Vec<Span<'a, (), Font>> = runs(&title, center).into_iter().map(|(range, level)| span(title[range].to_owned()).color(colors[level])).collect();
+    let bold = Font { weight: font::Weight::Semibold, ..t.font(T::Label) };
+    let heading = rich_text(spans).size(ts(T::Label)).font(bold).wrapping(Wrapping::None);
+    let trailer = trailer.map(|trailer| label(trailer, T::Caption, Tone::Muted).wrapping(Wrapping::None));
+    let line = row![spinner, heading].push(trailer).spacing(sp(Sp::S)).align_y(Center);
     container(line).width(Length::Fill).clip(true).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 

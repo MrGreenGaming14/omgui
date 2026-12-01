@@ -17,7 +17,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::text::format_bytes;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
 use crate::sessions::{self, Change};
 use crate::shell;
@@ -520,7 +520,7 @@ fn browser_view(b: &Browser) -> Element<'_, Msg> {
             let bar = row![tinted(Icon::FileText, TextRole::Body, Tone::Muted), label(file.path.as_str(), TextRole::Label, Tone::Normal).width(Fill), state, icon_button(Icon::X, "Close file", Some(Msg::CloseFile))];
             let body: Element<'_, Msg> = match &file.preview {
                 Preview::Text(content) => {
-                    let editor = text_editor(content).size(ts(TextRole::Label)).font(iced::Font::MONOSPACE).height(Fill).padding(sp(SpaceRole::S));
+                    let editor = text_editor(content).size(ts(TextRole::Label)).font(tokens().font(TextRole::Mono)).height(Fill).padding(sp(SpaceRole::S));
                     if editable { editor.on_action(Msg::EditFile).into() } else { editor.into() }
                 }
                 Preview::Binary(size) => container(label(format!("Binary file, {}; no text preview", format_bytes(*size as u64)), TextRole::Label, Tone::Muted)).center(Fill).into(),

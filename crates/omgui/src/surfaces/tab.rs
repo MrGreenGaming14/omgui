@@ -1,9 +1,9 @@
 use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
 use super::{body, document_palette, hint, warning};
-use crate::kit::widgets::badge;
+use crate::kit::widgets::{badge, plain};
 use crate::kit::Tone;
 use crate::kit::style::{self, ButtonKind, Surface as Look};
-use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size};
+use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
 use futures::Stream;
 use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
@@ -174,7 +174,7 @@ impl State {
                 (stream.map(|s| badge(stream_label(&s), Tone::Faint)).into_iter().chain([badge(latency, tone)]).collect(), pixel.view())
             }
             Mode::Document(doc) => {
-                let zoom = |label: String, message| button(text(label).size(text_size(TextRole::Label))).on_press(message).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected: false }));
+                let zoom = |label: String, message| button(plain(label, TextRole::Label)).on_press(message).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected: false }));
                 let reset = zoom(format!("{:.0}%", doc.zoom * 100.0), Message::Zoom(None));
                 (vec![row![zoom("−".into(), Message::Zoom(Some(false))), reset, zoom("+".into(), Message::Zoom(Some(true)))].align_y(Center).into()], doc.view())
             }

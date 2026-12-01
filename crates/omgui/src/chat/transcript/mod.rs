@@ -3,12 +3,12 @@ mod prose;
 mod rows;
 mod selection;
 
-use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack, text};
+use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Heights, VirtualList};
+use crate::kit::widgets::{Heights, VirtualList, plain};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
 use std::cell::OnceCell;
@@ -216,7 +216,7 @@ impl State {
         if self.follow {
             return root.into();
         }
-        let jump = button(text("Jump to latest ↓").size(ts(T::Label))).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
+        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
         let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
         root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
     }

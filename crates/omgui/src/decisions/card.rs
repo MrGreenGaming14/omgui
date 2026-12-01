@@ -1,6 +1,6 @@
 use iced::alignment::Vertical;
-use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text, text_editor, text_input};
-use iced::{Element, Fill, Font};
+use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text_editor, text_input};
+use iced::{Element, Fill};
 use omgui_contracts::harness::Answer;
 use omgui_core::{DecisionKind as K, DecisionStatus, Dom, ElementKind, Node, NodeId, answer, attr};
 
@@ -8,7 +8,8 @@ use super::form::{FieldType, FieldValue, Form};
 use super::{CardMsg, FieldInput, TIMEOUT_BY};
 use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
+use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use crate::kit::widgets::{code, label, plain};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
@@ -23,26 +24,26 @@ impl Decision {
             return None;
         }
         let strings = |name: &str| -> Vec<String> { node.attr(name).map(|v| v.str_items().map(str::to_owned).collect()).unwrap_or_default() };
-        let text = |name: &str| node.str_attr(name).map(str::to_owned);
+        let attr_text = |name: &str| node.str_attr(name).map(str::to_owned);
         let named = node.int_attr(attr::CALL).and_then(|id| dom.get(NodeId(u64::try_from(id).ok()?))).filter(|n| n.kind == ElementKind::Call);
         let call = named.or_else(|| dom.ancestors(node.id).find(|n| n.kind == ElementKind::Call));
         Some(Self {
             id: node.id,
             kind: node.str_attr(attr::KIND).and_then(K::parse)?,
             status: node.str_attr(attr::STATUS).and_then(DecisionStatus::parse).unwrap_or(DecisionStatus::Waiting),
-            title: text(attr::TITLE),
+            title: attr_text(attr::TITLE),
             body: node.text.clone(),
             options: strings(attr::OPTIONS),
             multi: node.bool_attr(attr::MULTI).unwrap_or(false),
             answer: strings(attr::ANSWER),
-            by: text(attr::BY),
-            reason: text(attr::REASON),
-            fields: text(attr::FIELDS),
+            by: attr_text(attr::BY),
+            reason: attr_text(attr::REASON),
+            fields: attr_text(attr::FIELDS),
             default: strings(attr::DEFAULT),
             timeout_ms: node.int_attr(attr::TIMEOUT_MS),
             created: node.int_attr(attr::CREATED),
             tool: call.and_then(|c| c.str_attr(attr::TOOL)).map(str::to_owned),
-            harness: text(attr::HARNESS).or_else(|| dom.ancestors(node.id).find_map(|n| n.str_attr(attr::HARNESS)).map(str::to_owned)),
+            harness: attr_text(attr::HARNESS).or_else(|| dom.ancestors(node.id).find_map(|n| n.str_attr(attr::HARNESS)).map(str::to_owned)),
         })
     }
 
@@ -265,10 +266,10 @@ impl Card {
             K::Plan => (Icon::FileText, "proposes a plan"),
             K::Form => (Icon::SlidersHorizontal, "needs input"),
         };
-        let accent = |s: String| text(s).size(ts(T::Body)).style(kit::text(Tone::Accent));
+        let accent = |s: String| label(s, T::Body, Tone::Accent);
         let mut head = row![icon(glyph, ts(T::Body)), accent(format!("{} {what}", d.harness.as_deref().unwrap_or("The agent")))].push(d.tool.clone().map(accent));
         if !(d.kind == K::Approval && d.tool.is_some()) {
-            head = head.push(d.title.as_deref().map(|t| text(t).size(ts(T::Label)).style(kit::text(Tone::Muted))));
+            head = head.push(d.title.as_deref().map(|t| label(t, T::Label, Tone::Muted)));
         }
         let active = self.open() && !cx.view_only;
         let body = column![head.spacing(sp(Sp::S)).align_y(Vertical::Center), self.body(active, cx)].push(self.footer(cx)).spacing(sp(Sp::M));
@@ -291,11 +292,11 @@ impl Card {
                     Some(lines) => {
                         let toggle = (lines > PREVIEW_LINES).then(|| {
                             let label = if self.show_full { "Show fewer lines".to_owned() } else { format!("Show all {lines} lines") };
-                            button(text(label).size(ts(T::Label))).style(kit::button(ButtonKind::Ghost)).on_press(CardMsg::ToggleDiff(id))
+                            button(plain(label, T::Label)).style(kit::button(ButtonKind::Ghost)).on_press(CardMsg::ToggleDiff(id))
                         });
                         column![diff_view(&d.body, self.show_full)].push(toggle).spacing(sp(Sp::S)).into()
                     }
-                    None => container(text(&d.body).size(ts(T::Label)).font(Font::MONOSPACE)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
+                    None => container(code(&d.body, T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
                 };
                 let buttons = waiting.then(|| {
                     let list = d.approvals();
@@ -305,7 +306,7 @@ impl Card {
                 column![preview].push(buttons).spacing(sp(Sp::M)).into()
             }
             K::Question => {
-                let mut body = column![text(&d.body).size(ts(T::Body))].spacing(sp(Sp::M));
+                let mut body = column![plain(&d.body, T::Body)].spacing(sp(Sp::M));
                 if waiting {
                     let options = d.options.iter().enumerate().map(|(i, o)| match d.multi {
                         true => checkbox(self.picked[i]).label(format!("{} {o}", i + 1)).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| CardMsg::Choose(id, i))).into(),
@@ -319,7 +320,7 @@ impl Card {
             }
             K::Plan => {
                 if let Some(editor) = &self.editor {
-                    let editor = text_editor(editor).height(320).size(ts(T::Label)).font(Font::MONOSPACE).style(kit::editor);
+                    let editor = text_editor(editor).height(320).size(ts(T::Label)).font(tokens().font(T::Mono)).style(kit::editor);
                     let editor = if active { editor.on_action(move |a| CardMsg::EditPlan(id, a)) } else { editor };
                     let buttons = row![action("Submit edited plan", on(CardMsg::Submit), true), action("Cancel", on(CardMsg::CancelEdit), false)];
                     return column![editor, buttons.spacing(sp(Sp::S))].spacing(sp(Sp::M)).into();
@@ -328,7 +329,7 @@ impl Card {
                 column![markdown::view(&self.plan, cx.markdown).map(CardMsg::Link)].push(buttons).spacing(sp(Sp::M)).into()
             }
             K::Form => {
-                let body = column![].push((!d.body.is_empty()).then(|| text(&d.body).size(ts(T::Body)))).spacing(sp(Sp::M));
+                let body = column![].push((!d.body.is_empty()).then(|| plain(&d.body, T::Body))).spacing(sp(Sp::M));
                 let skip = action("Skip", on(CardMsg::Skip), false);
                 let problem = match &self.form {
                     _ if !waiting => return body.into(),
@@ -336,13 +337,13 @@ impl Card {
                     Some(Err(error)) => format!("This form can't be shown: {error}"),
                     None => "This form declares no fields".to_owned(),
                 };
-                body.push(text(problem).size(ts(T::Label)).style(kit::text(Tone::Danger))).push(skip).into()
+                body.push(label(problem, T::Label, Tone::Danger)).push(skip).into()
             }
         }
     }
 
     fn option<'a>(&self, i: usize, label: &'a str, active: bool, primary: bool) -> Element<'a, CardMsg> {
-        let content = row![text(i + 1).font(Font::MONOSPACE).size(ts(T::Caption)), text(label).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Vertical::Center);
+        let content = row![code(i + 1, T::Caption), plain(label, T::Label)].spacing(sp(Sp::S)).align_y(Vertical::Center);
         let kind = if self.selected == Some(i) { ButtonKind::Tab { active: true } } else if primary { ButtonKind::Accent } else { ButtonKind::Secondary };
         button(content).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(active.then_some(CardMsg::Choose(self.decision.id, i))).into()
     }
@@ -374,13 +375,13 @@ impl Card {
             DecisionStatus::Expired => (by("Expired"), Tone::Muted),
             DecisionStatus::Cancelled => ("Cancelled".to_owned(), Tone::Muted),
         };
-        let mut footer = column![text(status).size(ts(T::Body)).style(kit::text(tone))].spacing(sp(Sp::S));
+        let mut footer = column![label(status, T::Body, tone)].spacing(sp(Sp::S));
         if d.status == DecisionStatus::Answered {
             if let (K::Form, [json]) = (d.kind, d.answer.as_slice()) {
-                footer = footer.push(text(json).size(ts(T::Label)).font(Font::MONOSPACE));
+                footer = footer.push(code(json, T::Label));
             }
             let edited = d.kind == K::Plan && d.answer.first().map(String::as_str) == Some(answer::EDIT);
-            footer = footer.push(d.reason.as_deref().map(|r| text(r).size(ts(T::Label)).style(kit::text(Tone::Muted)).font(if edited { Font::MONOSPACE } else { Font::DEFAULT })));
+            footer = footer.push(d.reason.as_deref().map(|r| label(r, T::Label, Tone::Muted).font(if edited { tokens().font(T::Mono) } else { tokens().font(T::Label) })));
         }
         Some(footer.into())
     }
@@ -393,7 +394,7 @@ fn action<'a>(label: &'a str, on: Option<CardMsg>, primary: bool) -> button::But
 fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
     let fields = form.fields.iter().zip(&form.values).zip(&form.errors).enumerate().map(|(i, ((field, value), error))| {
         let set = move |input| CardMsg::Field(id, i, input);
-        let label = if field.required { format!("{} *", field.label) } else { field.label.clone() };
+        let field_label = if field.required { format!("{} *", field.label) } else { field.label.clone() };
         let labels = match &field.ty {
             FieldType::Enum { labels, .. } | FieldType::Multi { labels, .. } => labels.as_slice(),
             _ => &[],
@@ -404,7 +405,7 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
                 let pick = move |label: String| set(FieldInput::Choice(labels.iter().position(|l| *l == label).unwrap_or_default()));
                 pick_list(labels, choice.and_then(|c| labels.get(c)), pick).placeholder("Choose…").text_size(ts(T::Label)).style(kit::pick).into()
             }
-            FieldValue::Choice(choice) => text(choice.and_then(|c| labels.get(c)).map_or("", String::as_str)).into(),
+            FieldValue::Choice(choice) => plain(choice.and_then(|c| labels.get(c)).map_or("", String::as_str), T::Body).into(),
             FieldValue::Picks(picks) => column(labels.iter().zip(picks).enumerate().map(|(n, (label, on))| {
                 checkbox(*on).label(label.as_str()).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
             })).spacing(sp(Sp::S)).into(),
@@ -413,16 +414,19 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
                 input.on_input_maybe(active.then_some(move |t| set(FieldInput::Text(t)))).on_submit_maybe(active.then_some(CardMsg::Submit(id))).into()
             }
         };
-        let caption = |s: String, tone| text(s).size(ts(T::Caption)).style(kit::text(tone));
-        column![text(label).size(ts(T::Label))].push(field.description.clone().map(|d| caption(d, Tone::Muted))).push(input).push(error.map(|e| caption(e.to_string(), Tone::Danger))).spacing(sp(Sp::Xs)).into()
+        let caption = |s: String, tone| label(s, T::Caption, tone);
+        column![plain(field_label, T::Label)].push(field.description.clone().map(|d| caption(d, Tone::Muted))).push(input).push(error.map(|e| caption(e.to_string(), Tone::Danger))).spacing(sp(Sp::Xs)).into()
     });
     column(fields).spacing(sp(Sp::M)).into()
+}
+
+fn mono<'a>(s: &'a str, tone: Tone) -> iced::widget::text::Text<'a> {
+    label(s, T::Label, tone).font(tokens().font(T::Mono))
 }
 
 fn diff_view(body: &str, full: bool) -> Element<'_, CardMsg> {
     let lines = body.lines().filter(|l| !(l.starts_with("diff ") || l.starts_with("index ") || l.starts_with("--- "))).take(if full { usize::MAX } else { PREVIEW_LINES });
     let lines = lines.map(|line| -> Element<'_, CardMsg> {
-        let mono = |s: &'_ str, tone| text(s.to_owned()).font(Font::MONOSPACE).size(ts(T::Label)).style(kit::text(tone));
         if let Some(path) = line.strip_prefix("+++ ") {
             return mono(path.strip_prefix("b/").unwrap_or(path), Tone::Muted).into();
         }

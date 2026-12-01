@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{self as w, button, column, container, row, space, text, text_input};
+use iced::widget::{self as w, button, column, container, row, space, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Prompt};
@@ -16,8 +16,8 @@ use super::Key;
 use crate::app::{App, Message as AppMessage};
 use crate::kit::icons::{Icon, colored, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, width};
-use crate::kit::widgets::{popover, tip, width_responsive};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
+use crate::kit::widgets::{label, plain, popover, tip, width_responsive};
 use crate::sessions;
 use crate::settings::{self, harness};
 use iced::widget::tooltip::Position::Top;
@@ -120,7 +120,7 @@ impl Default for State {
 }
 
 impl State {
-    pub fn text(&self) -> String { self.content.text() }
+    pub fn draft(&self) -> String { self.content.text() }
 
     pub(super) fn is_idle(&self) -> bool { self.content.text().is_empty() && self.queue.items.is_empty() }
 
@@ -573,14 +573,14 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
 fn slot(content: Option<Element<'_, AppMessage>>) -> Element<'_, AppMessage> { content.unwrap_or_else(|| space().into()) }
 
 fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
-    let bold = iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT };
+    let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Caption) };
     let cards = images.into_iter().map(|image| {
         let color = highlight::image_color(image.n);
         let remove = button(muted(Icon::X, ts(T::Caption))).padding(sp(Sp::Xs) / 2.0).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::RemoveImage(image.n)));
-        let header = row![colored(Icon::Image, ts(T::Body), color), text(format!("#{}", image.n)).size(ts(T::Caption)).font(bold).color(color), space::horizontal(), remove].spacing(sp(Sp::Xs)).align_y(Center);
+        let header = row![colored(Icon::Image, ts(T::Body), color), plain(format!("#{}", image.n), T::Caption).font(bold).color(color), space::horizontal(), remove].spacing(sp(Sp::Xs)).align_y(Center);
         let thumbnail = iced::widget::image(iced::widget::image::Handle::from_path(&image.path)).width(Length::Fill).height(sp(Sp::Xl) * 2.5).content_fit(ContentFit::Contain);
         let size = image.size.map_or_else(String::new, |(w, h)| format!("{w}x{h}"));
-        let card = column![header, thumbnail, text(size).size(ts(T::Caption)).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
+        let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
         container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |_: &Theme| container::Style { border: Border { color, width: 1.0, radius: 8.0.into() }, ..container::Style::default() }).into()
     });
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
@@ -591,7 +591,7 @@ fn queue_view<'a>(state: &'a State, own: &(impl Fn(Message) -> AppMessage + Clon
         let (id, edit) = (item.id, own.clone());
         let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
         let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::Queue(id, None)));
-        row![text("Queued").size(ts(T::Caption)).style(kit::text(Tone::Muted)), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
+        row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
     container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
@@ -599,15 +599,15 @@ fn queue_view<'a>(state: &'a State, own: &(impl Fn(Message) -> AppMessage + Clon
 fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let first = popup.selected.saturating_sub(VISIBLE_POPUP_ROWS - 1);
     let rows = popup.matches.iter().enumerate().skip(first).take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
-        let label = match popup.trigger.kind {
-            PopupKind::Command => row![text(format!("/{name}")).size(ts(T::Body)), text(about).size(ts(T::Caption)).style(kit::text(Tone::Muted))].spacing(sp(Sp::M)),
-            PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), text(name).size(ts(T::Body))].spacing(sp(Sp::S)),
+        let content = match popup.trigger.kind {
+            PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
+            PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Body)].spacing(sp(Sp::S)),
         };
         let style = kit::button(ButtonKind::Row { selected: n == popup.selected });
-        button(label.align_y(Center)).padding(sp(Sp::S)).style(style).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
+        button(content.align_y(Center)).padding(sp(Sp::S)).style(style).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
     });
     let title = if popup.trigger.kind == PopupKind::Command { "Commands" } else { "Files" };
-    let header = container(text(title).size(ts(T::Caption)).style(kit::text(Tone::Muted))).padding([sp(Sp::Xs), sp(Sp::S)]);
+    let header = container(label(title, T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::S)]);
     container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 

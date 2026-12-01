@@ -5,7 +5,7 @@ use crate::kit::icons::tinted;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{Matcher, highlight_runs};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{label, scroll_target};
 use std::{borrow::Cow, cmp::Reverse, ops::Range};
 
@@ -144,7 +144,7 @@ impl State {
         opaque(mouse_area(backdrop).on_press(Message::Close))
     }
     fn row_view<'a>(&'a self, index: usize, r: &'a Row, command: &'a Command) -> Element<'a, Message> {
-        let bold = Font { weight: font::Weight::Bold, ..Font::DEFAULT };
+        let bold = Font { weight: font::Weight::Bold, ..tokens().font(T::Body) };
         let spans: Vec<text::Span<'a, (), Font>> = r.runs.iter().map(|(range, hit)| if *hit { span(&command.title[range.clone()]).font(bold) } else { span(&command.title[range.clone()]) }).collect();
         let content = row![rich_text(spans).size(ts(T::Body)), space::horizontal()].height(Fill).align_y(iced::Center).spacing(sp(Sp::M));
         let content = content.push(r.hint.as_deref().map(|h| label(h, T::Caption, Tone::Muted)));

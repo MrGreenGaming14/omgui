@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use iced::event::{self, Event};
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack, text};
+use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{HarnessModel, LoginUpdate, ModelSelection, SessionConfig};
@@ -254,7 +254,7 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
     let track = text_size(TextRole::Heading) + sp(SpaceRole::S);
     let knob = track / 2.0 + sp(SpaceRole::Xs) / 2.0;
     let dot = sp(SpaceRole::Xs) + 2.0;
-    let mut heading = column![text(title).size(text_size(TextRole::Heading)).style(style::text(Tone::Accent))].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
+    let mut heading = column![label(title, TextRole::Heading, Tone::Accent)].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
     let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), crate::kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
     let toggle = shell::picker::toggle_message("model");
     heading = heading.push(button(name).padding(pad_x(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press(toggle));

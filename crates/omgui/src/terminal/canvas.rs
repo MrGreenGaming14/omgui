@@ -85,10 +85,10 @@ impl<'a> TerminalCanvas<'a> {
             let text: String = run.iter().flat_map(|c| std::iter::once(c.c).chain(c.zerowidth.into_iter().flatten().copied())).collect();
             let (first, text) = (&run[0], text.trim_end());
             let (color, style) = first.run.unwrap_or((first.fg, first.flags));
-            if !text.is_empty() { frame.fill_text(self.text(text.to_owned(), first.row, first.col, color, style)) }
+            if !text.is_empty() { frame.fill_text(self.cell_text(text.to_owned(), first.row, first.col, color, style)) }
         }
     }
-    fn text(&self, content: String, row: usize, col: usize, color: Color, flags: Flags) -> canvas::Text {
+    fn cell_text(&self, content: String, row: usize, col: usize, color: Color, flags: Flags) -> canvas::Text {
         let mut font = self.metrics.font;
         if flags.contains(Flags::BOLD) { font.weight = iced::font::Weight::Bold }
         if flags.contains(Flags::ITALIC) { font.style = iced::font::Style::Italic }
@@ -107,7 +107,7 @@ impl<'a> TerminalCanvas<'a> {
         match shape {
             CursorShape::Block if focused => {
                 frame.fill_rectangle(origin, size, palette.cursor);
-                if cell.c != ' ' { frame.fill_text(self.text(cell.c.to_string(), row as usize, point.column.0, palette.background, cell.flags)) }
+                if cell.c != ' ' { frame.fill_text(self.cell_text(cell.c.to_string(), row as usize, point.column.0, palette.background, cell.flags)) }
             }
             CursorShape::Beam => frame.fill_rectangle(origin, Size::new(thickness, ch), palette.cursor),
             CursorShape::Underline => frame.fill_rectangle(origin + Vector::new(0.0, ch - thickness), Size::new(size.width, thickness), palette.cursor),

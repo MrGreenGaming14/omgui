@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use iced::advanced::text::highlighter::{self, Format};
 use iced::{Color, Font, Theme, font};
-use crate::kit::theme::{ColorRole, for_theme};
+use crate::kit::theme::{ColorRole, TextRole as T, for_theme, tokens};
 
 use super::working;
 
@@ -82,7 +82,7 @@ impl highlighter::Highlighter for Highlighter {
 }
 
 pub fn format(highlight: &Highlight, theme: &Theme) -> Format<Font> {
-    let bold = Font { weight: font::Weight::Semibold, ..Font::DEFAULT };
+    let bold = Font { weight: font::Weight::Semibold, ..tokens().font(T::Body) };
     match *highlight {
         Highlight::Command => Format { color: Some(for_theme(theme).color(ColorRole::Accent)), font: Some(bold) },
         Highlight::Mention => Format { color: Some(MENTION), font: None },

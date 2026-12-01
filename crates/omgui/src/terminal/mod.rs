@@ -14,7 +14,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use bytes::Bytes;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{button, center, column, container, row, rule, text};
-use iced::{Element, Fill, Font, Task, clipboard};
+use iced::{Element, Fill, Task, clipboard};
 use omgui_remote::ShellRead;
 use omgui_util::LockExt;
 use tokio::sync::mpsc;
@@ -24,7 +24,7 @@ use self::pty::{GridSize, PtyChannel};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size, width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size, tokens, width};
 use crate::kit::widgets::label;
 
 const TAB: &str = "terminal";
@@ -159,10 +159,20 @@ impl Tab {
     }
 }
 
-pub struct Pane { tabs: Vec<Tab>, active: Option<u64>, grid: GridSize, metrics: Metrics }
+pub struct Pane { tabs: Vec<Tab>, active: Option<u64>, grid: GridSize, metrics: Metrics, generation: u64 }
 
 impl Pane {
-    fn new(role: T) -> Self { Self { tabs: Vec::new(), active: None, grid: GridSize::default(), metrics: Metrics::measure(Font::MONOSPACE, text_size(role)) } }
+    fn new(role: T) -> Self {
+        Self { tabs: Vec::new(), active: None, grid: GridSize::default(), metrics: Metrics::measure(tokens().font(T::Mono), text_size(role)), generation: generation() }
+    }
+    fn refresh_metrics(&mut self, role: T) {
+        let g = generation();
+        if self.generation != g {
+            self.generation = g;
+            self.metrics = Metrics::measure(tokens().font(T::Mono), text_size(role));
+            for tab in &mut self.tabs { tab.cache.clear() }
+        }
+    }
     fn tab_mut(&mut self, id: u64) -> Option<&mut Tab> { self.tabs.iter_mut().find(|t| t.id == id) }
     fn show(&mut self, id: u64) {
         let grid = self.grid;
@@ -186,6 +196,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
     let service = app.tools.remote_service();
     let state = &mut app.terminal;
+    if remote { state.remote.refresh_metrics(T::Mono) } else { state.local.refresh_metrics(T::Label) }
     let id = state.next;
     state.next += 1;
     let pane = if remote { &mut state.remote } else { &mut state.local };
@@ -210,11 +221,14 @@ pub fn open_remote(app: &mut App, host: String) -> Task<Message> {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    let cwd = app.terminal.cwd.clone();
+    {
+        let state = &mut app.terminal;
+        state.local.refresh_metrics(T::Label);
+        state.remote.refresh_metrics(T::Mono);
+    }
     let id = match &msg {
-        Msg::NewTab(remote) => {
-            let cwd = app.terminal.cwd.clone();
-            return open(app, *remote, Target::Local(cwd));
-        }
+        Msg::NewTab(remote) => return open(app, *remote, Target::Local(cwd)),
         Msg::Select(id) | Msg::Close(id) | Msg::Canvas(id, _) | Msg::Paste(id, _) | Msg::Opened(id, _) | Msg::Output(id, _) => *id,
     };
     let state = &mut app.terminal;
