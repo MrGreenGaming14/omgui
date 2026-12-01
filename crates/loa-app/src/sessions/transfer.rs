@@ -1,6 +1,3 @@
-//! The import and export screen: native sessions found on this machine, a path field for any session file,
-//! and export of the active session as a native file or as debugging XML.
-
 use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, scrollable, text, text_input};
@@ -14,15 +11,14 @@ use crate::commands::Command;
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{badge, card, label, section_header, text_button};
+use crate::services::Harnesses;
 
 
-/// Discovered sessions listed at once; older ones are picked by path.
 const LISTED: usize = 200;
 
 #[derive(Clone, Debug)]
 pub enum Msg { Path(String), ImportPath, Import(PathBuf), Refresh, ExportPath(String), Export { xml: bool }, Close }
 
-/// `export_path`: where the next export goes, the default path when empty; `status`: what the last import or export did.
 #[derive(Default)]
 pub struct State { found: Vec<NativeSession>, path: String, export_path: String, status: Option<String> }
 
@@ -35,7 +31,6 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.import", "", "", |app, _| show(app)).hidden().slash("import", "Import a native session"),
 ];
 
-/// Shows the screen over the native sessions found now.
 fn show(app: &mut App) -> Task<Message> {
     app.sessions.transfer.found = native::discover(&app.services.home);
     app.sessions.transfer.status = None;
@@ -63,7 +58,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-/// Reads the native session file at `path` into a new session and opens it.
 fn import(app: &mut App, path: &Path) -> Task<Message> {
     let s = &app.services;
     let result = native::harness_of(path)
@@ -86,7 +80,6 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
     }
 }
 
-/// Writes the active session to `path` (default: the exports folder) natively or as XML.
 fn export(app: &mut App, xml: bool, path: Option<PathBuf>) -> Task<Message> {
     let Some(session) = app.sessions.active() else {
         app.notify("Open a session to export it");
@@ -129,7 +122,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
         0 => "No native sessions found in ~/.omp, ~/.claude or ~/.codex".to_owned(),
         n => format!("Sessions on this machine ({n})"),
     };
-    let list = column(state.found.iter().take(LISTED).map(|session| found_row(session, now))).spacing(sp(SpaceRole::Xs));
+    let list = column(state.found.iter().take(LISTED).map(|session| found_row(&app.services.harnesses, session, now))).spacing(sp(SpaceRole::Xs));
     let more = state.found.len().saturating_sub(LISTED);
     let more = (more > 0).then(|| hint(format!("{more} older sessions are not listed; import them by path.")));
     let found = column![label(found_title, TextRole::Heading, Tone::Normal), scrollable(list).height(Length::Fixed(width(LayoutRole::ListWidth)))].push(more);
@@ -148,19 +141,13 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     scrollable(container(body).center_x(Fill).padding(sp(SpaceRole::Xl))).height(Fill).into()
 }
 
-fn found_row(session: &NativeSession, now: i64) -> Element<'_, Message> {
+fn found_row<'a>(harnesses: &'a Harnesses, session: &'a NativeSession, now: i64) -> Element<'a, Message> {
     let name = session.title.clone().or_else(|| session.path.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_default();
     let detail = match &session.project {
         Some(project) => format!("{project} · {}", ago(now, session.modified)),
         None => ago(now, session.modified),
     };
-    let harness = match session.harness {
-        native::OMP => "omp",
-        native::CLAUDE => "Claude Code",
-        native::CODEX => "Codex",
-        native::OPENCODE => "OpenCode",
-        other => other,
-    };
+    let harness = harnesses.label(session.harness);
     let text = column![label(name, TextRole::Body, Tone::Normal).wrapping(text::Wrapping::None), label(detail, TextRole::Caption, Tone::Muted).wrapping(text::Wrapping::None)];
     row![badge(harness, Tone::Normal), text.width(Fill), text_button("Import", ButtonKind::Secondary, Some(own(Msg::Import(session.path.clone()))))]
         .spacing(sp(SpaceRole::S)).padding(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()

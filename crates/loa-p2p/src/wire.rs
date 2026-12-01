@@ -1,5 +1,3 @@
-//! One length-prefixed prost codec (4-byte big-endian length) and the messages of every node protocol.
-
 use crate::transport::{RecvHalf, SendHalf, Stream};
 use crate::{protocol, refused};
 use loa_util::error::Result;
@@ -7,14 +5,11 @@ use loa_trust::Action;
 use prost::{Message, Oneof};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The labels of the built-in protocols; dialing checks the exact label.
 pub const CONTROL: &[u8] = b"omp/control/1";
 pub const SESSION: &[u8] = b"omp/session/1";
 pub const FOLDER: &[u8] = b"omp/folder/1";
-/// Largest encoded message, without its length prefix.
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
 
-/// Sends one message; an empty or oversized one is refused before writing.
 pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
     let len = message.encoded_len();
     if len == 0 || len > MAX_FRAME_SIZE {
@@ -26,7 +21,6 @@ pub async fn send<M: Message>(tx: &mut SendHalf, message: &M) -> Result<()> {
     Ok(tx.flush().await?)
 }
 
-/// The next message; `None` only on a clean end of stream before it.
 pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> {
     let mut header = [0u8; 4];
     if rx.read(&mut header[..1]).await? == 0 {
@@ -42,26 +36,20 @@ pub async fn recv<M: Message + Default>(rx: &mut RecvHalf) -> Result<Option<M>> 
     M::decode(data.as_slice()).map(Some).map_err(|e| protocol(format!("decode: {e}")))
 }
 
-/// A protocol's answer type: it can carry an acknowledgement or a refusal.
 pub trait Envelope: Message + Default {
-    /// An acknowledgement, a refusal when `error` is set.
     fn ack(error: Option<String>) -> Self;
-    /// `Err(Rejected)` for a refusal, the message otherwise.
     fn into_ack(self) -> Result<Self>;
 }
 
-/// The next answer, with refusals and an early end as errors.
 pub async fn expect<M: Envelope>(rx: &mut RecvHalf) -> Result<M> {
     recv::<M>(rx).await?.ok_or_else(|| protocol("the stream ended early"))?.into_ack()
 }
 
-/// Sends `request` and waits for its answer.
 pub async fn call<Req: Message, Rep: Envelope>(stream: &mut Stream, request: &Req) -> Result<Rep> {
     send(&mut stream.send, request).await?;
     expect(&mut stream.recv).await
 }
 
-/// Defines a prost message with public fields.
 macro_rules! messages {
     ($($(#[$meta:meta])* $name:ident { $($(#[$f:meta])* $field:ident: $ty:ty),* $(,)? })*) => {$(
         $(#[$meta])* #[derive(Clone, PartialEq, Message)]
@@ -69,7 +57,6 @@ macro_rules! messages {
     )*};
 }
 
-/// Defines a oneof frame `$frame { body: Option<$body> }` and its [`Envelope`] over `$ack`.
 macro_rules! frame {
     ($frame:ident, $body:ident, $name:tt, $tags:tt { $($variant:ident($ty:ty) = $tag:tt),* $(,)? }) => {
         #[derive(Clone, PartialEq, Message)]
@@ -91,30 +78,25 @@ macro_rules! frame {
 }
 
 messages! {
-    /// Accepted when `error` is empty.
     Ack { #[prost(string, tag = "1")] error: String }
     ProtocolVersion { #[prost(string, tag = "1")] name: String, #[prost(uint32, tag = "2")] version: u32 }
-    /// Both sides send it first on a control stream; `name` is a display hint.
     Hello {
         #[prost(string, tag = "1")] app_version: String,
         #[prost(message, repeated, tag = "2")] protocols: Vec<ProtocolVersion>,
         #[prost(string, tag = "3")] name: String,
     }
     Presence { #[prost(bool, tag = "1")] online: bool, #[prost(int64, optional, tag = "2")] last_seen_ms: Option<i64> }
-    /// An opaque Biscuit; `root` is empty when the sender minted it.
     GrantDelivery { #[prost(bytes = "vec", tag = "1")] token: Vec<u8>, #[prost(bytes = "vec", tag = "2")] root: Vec<u8> }
     GrantRenewal { #[prost(bytes = "vec", tag = "1")] grant_id: Vec<u8> }
     GrantRenewalResult { #[prost(bytes = "vec", optional, tag = "1")] token: Option<Vec<u8>>, #[prost(string, tag = "2")] refusal: String }
     GrantRevocation { #[prost(bytes = "vec", tag = "1")] grant_id: Vec<u8> }
 
-    /// A nonce the requester signs over each grant it presents.
     Challenge { #[prost(bytes = "vec", tag = "1")] nonce: Vec<u8> }
     PresentedGrant { #[prost(bytes = "vec", tag = "1")] token: Vec<u8>, #[prost(bytes = "vec", tag = "2")] proof: Vec<u8> }
     Present { #[prost(message, repeated, tag = "1")] grants: Vec<PresentedGrant> }
     ListSessions {}
     SessionEntry {
         #[prost(string, tag = "1")] id: String,
-        /// Empty unless the grant covers the whole session.
         #[prost(string, tag = "2")] title: String,
         #[prost(string, tag = "3")] harness: String,
         #[prost(int64, tag = "4")] created_ms: i64,
@@ -123,7 +105,6 @@ messages! {
         #[prost(uint64, tag = "7")] last_seq: u64,
     }
     SessionList { #[prost(message, repeated, tag = "1")] sessions: Vec<SessionEntry> }
-    /// The requester's visible DOM at the owner's `source_seq`, as patches from 1.
     Seed {
         #[prost(uint64, tag = "1")] source_seq: u64,
         #[prost(message, repeated, tag = "2")] patches: Vec<loa_bus::proto::Patch>,
@@ -135,7 +116,6 @@ messages! {
         #[prost(string, tag = "3")] error: String,
     }
     Prompt { #[prost(string, tag = "1")] session: String, #[prost(string, tag = "2")] text: String }
-    /// An answer to a waiting decision, by its id in the peer's view.
     Answer {
         #[prost(string, tag = "1")] session: String,
         #[prost(uint64, tag = "2")] decision: u64,
@@ -144,7 +124,6 @@ messages! {
     }
     Subscribe { #[prost(string, tag = "1")] session: String, #[prost(uint64, tag = "2")] after_source_seq: u64 }
     WireUpdate { #[prost(uint64, tag = "1")] source_seq: u64, #[prost(message, optional, tag = "2")] patch: Option<loa_bus::proto::Patch> }
-    /// A draft (JSON) against the owner's `base_seq`.
     Drive {
         #[prost(string, tag = "1")] session: String,
         #[prost(uint64, tag = "2")] base_seq: u64,
@@ -152,7 +131,6 @@ messages! {
         #[prost(int64, tag = "4")] ts: i64,
     }
 
-    /// A folder request (`list`, `read`, `write`) and each later chunk of a write (`data` only).
     FolderRequest {
         #[prost(string, tag = "1")] op: String,
         #[prost(string, tag = "2")] folder: String,
@@ -161,7 +139,6 @@ messages! {
         #[prost(bytes = "vec", tag = "5")] data: Vec<u8>,
     }
     WireEntry { #[prost(string, tag = "1")] name: String, #[prost(bool, tag = "2")] dir: bool, #[prost(uint64, tag = "3")] size: u64 }
-    /// Refused (`error`), go ahead (`ready`), then the result; a read's last chunk is `done`.
     FolderReply {
         #[prost(string, tag = "1")] error: String,
         #[prost(bool, tag = "2")] ready: bool,
@@ -193,10 +170,8 @@ impl Seed {
     }
 }
 
-/// Decodes wire patches.
 pub fn patches(wire: Vec<loa_bus::proto::Patch>) -> Result<Vec<loa_core::Patch>> {
     wire.into_iter().map(loa_core::Patch::try_from).collect::<Result<Vec<_>>>().map_err(|e| protocol(e.to_string()))
 }
 
-/// Parses action names, skipping unknown ones.
 pub fn actions(names: &[String]) -> Vec<Action> { names.iter().filter_map(|a| Action::parse(a)).collect() }

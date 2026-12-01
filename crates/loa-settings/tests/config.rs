@@ -15,7 +15,6 @@ fn store_with(text: &str) -> (tempfile::TempDir, ConfigStore) {
     (dir, store)
 }
 
-/// Reads through a new store, so the answer comes from disk, not the read cache.
 fn load_from_disk(store: &ConfigStore) -> Config {
     ConfigStore::in_dir(store.path().parent().unwrap()).load().unwrap()
 }
@@ -30,14 +29,14 @@ fn full_config_loads_typed_and_round_trips() {
     let c = store.load().unwrap();
     assert_eq!((&c.appearance.theme, c.project_tabs, c.harness.executable("omp")), (&ThemeRef("dark".into()), true, Some(Path::new("/opt/omp/bin/omp"))));
     assert_eq!((c.network.port, &c.network.relay, c.network.discovery.mdns), (4242, &Relay::Url("https://relay.example.test".into()), false));
-    assert_eq!((c.updater.check_interval(), c.updater.pins["omp"].as_str()), (Duration::from_secs(3600), "19.0.0"));
+    assert_eq!(c.updater.check_interval(), Duration::from_secs(3600));
     assert_eq!((c.unattended.for_kind(DecisionKind::Approval).unwrap().answer.as_str(), c.unattended.for_kind(DecisionKind::Question)), ("deny", None));
     assert!(matches!(&c.mcp_servers["files"].transport, McpTransport::Stdio { args, env, .. } if args.len() == 2 && env["LOG"] == "debug"));
     assert!(matches!(&c.mcp_servers["search"].transport, McpTransport::Http { url, .. } if url.ends_with("/sse")) && !c.mcp_servers["old"].enabled);
     let host = &c.remote_hosts["build"];
     assert_eq!((host.port, host.read_only, host.commands), (Some(2222), false, true));
-    let project = c.project("loa");
-    assert!(project.token_budget == 12000 && !project.mcp_tool_enabled("files", "delete") && project.mcp_tool_enabled("files", "read"));
+    let project = c.project_tools("loa");
+    assert!(!project.mcp_tool_enabled("files", "delete") && project.mcp_tool_enabled("files", "read"));
     store.save(&c).unwrap();
     assert_eq!(load_from_disk(&store), c);
     assert_eq!(raw(&store), FULL.parse::<toml::Table>().unwrap(), "every key survives a round trip unchanged");
@@ -45,7 +44,7 @@ fn full_config_loads_typed_and_round_trips() {
     let (_dir, store) = store_with("version = 1\n[remote_hosts.box]\nhost = \"box\"\n");
     let c = store.load().unwrap();
     assert_eq!((c.network.port, &c.network.relay, c.harness.default.as_str(), c.appearance.theme.as_str()), (31415, &Relay::Default, "omp", ThemeRef::SYSTEM));
-    assert!(c.surfaces.video && c.remote_hosts["box"].read_only && c.project("other").digest_role == "smol");
+    assert!(c.surfaces.video && c.remote_hosts["box"].read_only);
 }
 
 #[test]
@@ -79,7 +78,6 @@ fn refused_files_name_the_key_and_are_left_alone() {
         ("[unattended.approval]\ntimeout_secs = 5\nanswer = \"maybe\"", "unattended.approval.answer"),
         ("[unattended.form]\ntimeout_secs = 5\nanswer = \"[1]\"", "unattended.form.answer"),
         ("[unattended.question]\ntimeout_secs = 0\nanswer = \"yes\"", "unattended.question.timeout_secs"),
-        ("[projects.p]\ntoken_budget = 0", "projects.p.token_budget"),
         ("version = -1", "version"),
     ];
     for (snippet, key) in invalid {
@@ -127,7 +125,6 @@ fn edits_save_only_changes_and_loads_see_external_edits() {
     assert!(store.stamp().is_some(), "the edit saved");
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(names, [store.path()], "no temp files are left");
-    // A longer file, so the length alone shows the edit.
     let saved = fs::read_to_string(store.path()).unwrap();
     fs::write(store.path(), format!("version = 1\ntheme = \"light\"\n# {}\n", "x".repeat(saved.len()))).unwrap();
     assert_eq!(store.load().unwrap().appearance.theme, ThemeRef("light".into()));

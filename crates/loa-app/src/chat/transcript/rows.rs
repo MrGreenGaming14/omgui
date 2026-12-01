@@ -1,5 +1,3 @@
-//! Row views and height estimates by [`ItemKind`], and the summaries shown on collapsed rows ("Read 3 files 12s ›").
-
 use super::prose::{self, LINE_HEIGHT, Look, Streamed};
 use super::selection::selectable;
 use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
@@ -12,22 +10,19 @@ use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
 
-/// Lines and bytes of a call input, result or job output shown when expanded.
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
 const CHARS_PER_LINE: usize = 90;
 
-/// What a row's view sees of it.
 pub(crate) struct RowCtx<'a> {
     pub dom: &'a Dom,
     pub node: &'a Node,
     pub expanded: bool,
     pub streamed: Option<&'a Streamed>,
     pub look: Look,
-    pub read_only: bool,
+    pub rewind: bool,
 }
 
-/// The row of `item`; a decision is a slot the app fills with its card, so it is never drawn here.
 pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
     let node = cx.node;
     match item.kind {
@@ -74,12 +69,10 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
     }
 }
 
-/// A constant-time height guess for `item`'s row before layout, without padding.
 pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
     let lines = (cx.node.text.len() / CHARS_PER_LINE + 1) as f32;
     match item.kind {
         ItemKind::User | ItemKind::System => LINE * lines + PADDING,
-        // Constant time for a drawn reply, so streaming can refresh it on every append.
         ItemKind::Assistant => match cx.streamed {
             Some(s) => LINE * (s.lines + s.fed / CHARS_PER_LINE + 1) as f32,
             None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / CHARS_PER_LINE + 1) as f32,
@@ -92,7 +85,6 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
     }
 }
 
-/// Past-tense verb and nouns per tool, Claude Code style: "Read 3 files".
 const VERBS: &[(&[&str], &str, &str, &str)] = &[
     (&["read", "read_file", "view"], "Read", "file", "files"),
     (&["edit", "multiedit", "apply_patch", "ast_edit"], "Edited", "file", "files"),
@@ -109,7 +101,6 @@ fn tool_words(tool: &str) -> (&str, &'static str, &'static str) {
     VERBS.iter().find(|(names, ..)| names.iter().any(|n| tool.eq_ignore_ascii_case(n))).map_or((tool, "call", "calls"), |&(_, v, one, many)| (v, one, many))
 }
 
-/// How a call group or job is doing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Status { Running, Done, Error, Cancelled }
 
@@ -121,7 +112,6 @@ fn is_failed(dom: &Dom, call: &Node) -> bool {
     call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) || dom.children_of_kind(call.id, ElementKind::Result).any(|r| r.bool_attr(attr::IS_ERROR) == Some(true))
 }
 
-/// A collapsed call group: its label, status, duration from the first start to the last end, and how many failed.
 fn summarize(dom: &Dom, calls: &[NodeId]) -> (String, Status, Option<i64>, usize) {
     let nodes: Vec<&Node> = calls.iter().filter_map(|id| dom.get(*id)).collect();
     let tool = nodes.first().and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
@@ -154,7 +144,6 @@ fn summarize(dom: &Dom, calls: &[NodeId]) -> (String, Status, Option<i64>, usize
     (label, status, duration_ms, failed)
 }
 
-/// The start of `text`, at most [`MAX_LINES`] lines and [`MAX_BYTES`] bytes, and the bytes left out.
 fn leading(text: &str) -> (&str, usize) {
     let mut end = text.floor_char_boundary(MAX_BYTES);
     if let Some((i, _)) = text[..end].match_indices('\n').nth(MAX_LINES - 1) {
@@ -163,7 +152,6 @@ fn leading(text: &str) -> (&str, usize) {
     (&text[..end], text.len() - end)
 }
 
-/// The end of `text`, bounded like [`leading`], and the bytes left out.
 fn trailing(text: &str) -> (&str, usize) {
     let mut start = text.ceil_char_boundary(text.len().saturating_sub(MAX_BYTES));
     if let Some((i, _)) = text[start..].trim_end_matches('\n').rmatch_indices('\n').nth(MAX_LINES - 1) {
@@ -172,7 +160,6 @@ fn trailing(text: &str) -> (&str, usize) {
     (&text[start..], start)
 }
 
-/// A small button copying what `value` returns.
 pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
     button(text(label).size(ts(T::Caption))).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
 }
@@ -182,7 +169,6 @@ fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { te
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
 fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> { row(parts).spacing(sp(Sp::S)).padding(pad_x(Sp::M)).align_y(Vertical::Center).into() }
 
-/// A header that toggles the row: `parts` in a line, then a chevron.
 fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let chevron = icons::muted(if body.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, ts(T::Caption));
     let line = row(parts).push(chevron).spacing(sp(Sp::S)).align_y(Vertical::Center);
@@ -192,7 +178,6 @@ fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Elem
     column![head, container(body).padding(Padding::ZERO.left(sp(Sp::L) + 1.0).bottom(sp(Sp::Xs)))].spacing(sp(Sp::Xs)).into()
 }
 
-/// A monospace well of `body` with the bytes left out noted below.
 fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
     let body = text(body).font(Font::MONOSPACE).size(ts(T::Mono));
     let mut col = column![if error { body.style(text::danger) } else { body }].spacing(sp(Sp::Xs));
@@ -207,7 +192,7 @@ fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT);
     let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
     let actions = row![
-        (!cx.read_only).then(|| button(text("Rewind").size(ts(T::Caption))).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
+        cx.rewind.then(|| button(text("Rewind").size(ts(T::Caption))).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
     ].spacing(sp(Sp::Xs));
     let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
@@ -226,7 +211,6 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     col.push((status == Some(MessageStatus::Error)).then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
 }
 
-/// A collapsed note whose text shows when expanded: thinking and compactions.
 fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
     let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..Font::DEFAULT };
     let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
@@ -275,12 +259,12 @@ fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
     };
-    let name = [attr::TITLE, attr::COMMAND, attr::AGENT].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_default();
-    let status = match node.str_attr(attr::STATUS).and_then(JobStatus::parse) {
-        Some(JobStatus::Running) | None => Status::Running,
-        Some(JobStatus::Done) => Status::Done,
-        Some(JobStatus::Error) => Status::Error,
-        Some(JobStatus::Cancelled) => Status::Cancelled,
+    let name = crate::panels::agents::job_label(node);
+    let status = match crate::panels::agents::job_status(node) {
+        JobStatus::Running => Status::Running,
+        JobStatus::Done => Status::Done,
+        JobStatus::Error => Status::Error,
+        JobStatus::Cancelled => Status::Cancelled,
     };
     let failed = status == Status::Error;
     let mut parts = vec![glyph(icon, failed), muted(noun).into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(status.word()).into()];

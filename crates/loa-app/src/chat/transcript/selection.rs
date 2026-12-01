@@ -1,4 +1,3 @@
-//! Selectable rich text.
 mod group;
 
 pub(super) use group::Group;
@@ -81,7 +80,6 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
         };
         if state.spans != self.spans {
             let source: String = self.spans.iter().map(|s| s.text.as_ref()).collect();
-            // A streamed append can extend the last span without changing an existing range.
             if !source.starts_with(&state.source) {
                 self.group.set(Gesture::default());
             }
@@ -125,7 +123,6 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if self.group.gesture().press.is_some() => {
-                // Scrollables translate the cursor, not the raw event coordinates.
                 if let Some(at) = at() { self.drag(state, at, in_block(at)); }
                 shell.request_redraw();
             }
@@ -202,7 +199,6 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
                     if lo >= hi || glyph.w <= 0.0 { continue; }
                     let (mut left, mut right) = (0.0, 1.0);
                     if (lo, hi) != (glyph.start, glyph.end) {
-                        // A caret can sit inside a ligature rather than at a glyph edge.
                         let count = run.text[glyph.start..glyph.end].chars().count() as f32;
                         left = run.text[glyph.start..lo].chars().count() as f32 / count;
                         right = 1.0 - run.text[hi..glyph.end].chars().count() as f32 / count;

@@ -1,6 +1,3 @@
-//! The Terminal and Remote shell tabs: sub tabs, each an `alacritty_terminal` emulator on a PTY (a local login shell
-//! or a Remote host's shell), with key presses and pastes encoded as xterm does.
-
 mod canvas;
 mod pty;
 
@@ -17,7 +14,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use bytes::Bytes;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{button, center, column, container, row, rule, text};
-use iced::{Element, Fill, Font, Subscription, Task, clipboard};
+use iced::{Element, Fill, Font, Task, clipboard};
 use loa_remote::ShellRead;
 use loa_util::LockExt;
 use tokio::sync::mpsc;
@@ -25,7 +22,6 @@ use tokio::sync::mpsc;
 use self::canvas::{CanvasEvent, Metrics, TermPalette};
 use self::pty::{GridSize, PtyChannel};
 use crate::app::{App, Message};
-use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size, width};
@@ -37,7 +33,6 @@ pub struct Listener(std::sync::mpsc::Sender<TermEvent>);
 impl EventListener for Listener { fn send_event(&self, event: TermEvent) { let _ = self.0.send(event); } }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewportCell { pub col: usize, pub row: usize }
-/// Where a terminal runs: the login shell in a folder, or on a host the SSH layer knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target { Local(PathBuf), Remote(String) }
 impl Target {
@@ -49,28 +44,22 @@ impl Target {
     }
 }
 
-/// `Failed`: opening or driving the PTY failed; the screen stays for reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status { Connecting, Running, Failed(String) }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// A local shell in the current folder, in the Terminal tab or (`true`) the Remote shell tab.
     NewTab(bool),
     Select(u64),
     Close(u64),
     Canvas(u64, CanvasEvent),
     Paste(u64, Option<String>),
-    /// The opened channel, moved out of the cloneable message exactly once.
     Opened(u64, Arc<Mutex<Option<PtyChannel>>>),
-    /// Program output, or why opening, reading or writing failed; the write side reports `Closed` once its tab is gone.
     Output(u64, Result<ShellRead, String>),
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 enum Input { Bytes(Bytes), Resize(GridSize) }
-/// A sub tab. Dropping `input` ends the write loop, which hangs up; `pending` is the input queued before the channel
-/// opened; `_reader` aborts the read loop when the tab is dropped.
 pub struct Tab {
     id: u64, target: Target, title: String, status: Status,
     term: Term<Listener>, parser: Processor, events: std::sync::mpsc::Receiver<TermEvent>, size: GridSize,
@@ -82,7 +71,6 @@ fn dimensions(s: GridSize) -> TermSize { TermSize::new(usize::from(s.cols.max(2)
 
 impl Tab {
     fn send(&self, input: Input) { let _ = self.input.send(input); }
-    /// Resizes, reflowing text; false when nothing changed.
     fn resize(&mut self, size: GridSize) -> bool {
         if size == self.size { return false }
         if (size.cols, size.rows) != (self.size.cols, self.size.rows) { self.term.resize(dimensions(size)) }
@@ -107,7 +95,6 @@ impl Tab {
                 return Task::batch([read, Task::perform(write_loop(writer, pending), closed)]);
             }
             Msg::Output(_, Ok(ShellRead::Data(bytes))) => return self.output(&bytes),
-            // The first failure is the one worth reading.
             Msg::Output(_, Err(error)) if !matches!(self.status, Status::Failed(_)) => self.status = Status::Failed(error),
             Msg::Canvas(_, event) => return self.canvas(event),
             Msg::Paste(_, Some(text)) => {
@@ -120,7 +107,6 @@ impl Tab {
         Task::none()
     }
 
-    /// Feeds output and acts on what the program asked for: replies, titles, clipboard.
     fn output(&mut self, bytes: &[u8]) -> Task<Message> {
         self.parser.advance(&mut self.term, bytes);
         self.cache.clear();
@@ -155,7 +141,6 @@ impl Tab {
                 Some(KeyAction::Scroll(scroll)) => self.term.scroll_display(scroll),
                 None => {}
             },
-            // Full screen programs (less, vim) get arrow keys for the wheel.
             CanvasEvent::Scroll(lines) if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !mode.intersects(TermMode::MOUSE_MODE) => {
                 let key = [0x1b, if mode.contains(TermMode::APP_CURSOR) { b'O' } else { b'[' }, if lines > 0 { b'A' } else { b'B' }];
                 self.send(Input::Bytes(key.repeat(lines.unsigned_abs() as usize).into()));
@@ -192,14 +177,12 @@ impl Pane {
 
 pub struct State { local: Pane, remote: Pane, next: u64, cwd: PathBuf }
 impl Default for State { fn default() -> Self { Self { local: Pane::new(T::Label), remote: Pane::new(T::Mono), next: 1, cwd: PathBuf::new() } } }
-pub const COMMANDS: &[Command] = &[];
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    app.terminal.cwd = app.cwd().clone();
+    app.terminal.cwd = app.shell.workspace.cwd.clone();
     Task::none()
 }
 
-/// Opens a terminal on `target` in a new sub tab of the Terminal tab (or the Remote shell tab) and shows it.
 fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
     let service = app.tools.remote_service();
     let state = &mut app.terminal;
@@ -242,7 +225,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             pane.grid = grid;
             pane.show(id);
         }
-        // Dropping the tab hangs up its program; its neighbour becomes active.
         Msg::Close(id) | Msg::Output(id, Ok(ShellRead::Closed { .. })) => {
             let Some(index) = pane.tabs.iter().position(|t| t.id == id) else { return Task::none() };
             pane.tabs.remove(index);
@@ -255,8 +237,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
     Task::none()
 }
-
-pub fn subscription(_app: &App) -> Subscription<Message> { Subscription::none() }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     match id {
@@ -293,7 +273,6 @@ fn view<'a>(pane: &'a Pane, cwd: &Path, remote: bool) -> Element<'a, Message> {
     container(column![container(bar).padding(pad).width(Fill), rule::horizontal(1).style(kit::rule), container(body).padding(pad)]).width(Fill).height(Fill).into()
 }
 
-/// New terminals open in `cwd`; an open one there is selected, else one opens when any is open.
 pub fn follow(app: &mut App, cwd: PathBuf) -> Task<Message> {
     app.terminal.cwd = cwd.clone();
     let pane = &app.terminal.local;
@@ -311,7 +290,6 @@ async fn write_loop(mut writer: pty::Writer, mut input: mpsc::UnboundedReceiver<
 
 #[derive(Debug, Clone)]
 pub enum KeyAction { Send(Bytes), Copy, Paste, Scroll(Scroll) }
-/// A named key: fixed bytes (plain, Ctrl), `ESC [ x` (`ESC O x` in app cursor mode), `ESC O x` or `ESC [ n ~`; modifiers add `;m`.
 enum Seq { Text(&'static [u8], &'static [u8]), Cursor(u8), Ss3(u8), Tilde(u8) }
 
 const NAMED: &[(Named, Seq)] = {
@@ -325,15 +303,12 @@ const NAMED: &[(Named, Seq)] = {
     ]
 };
 
-/// Shift plus these keys act on the pane: paste and the scrollback.
 const SHIFTED: &[(Named, KeyAction)] = {
     use KeyAction::Scroll as S;
     &[(Named::Insert, KeyAction::Paste), (Named::PageUp, S(Scroll::PageUp)), (Named::PageDown, S(Scroll::PageDown)), (Named::Home, S(Scroll::Top)), (Named::End, S(Scroll::Bottom))]
 };
 
-/// Ctrl plus these characters send the byte; Ctrl plus a letter sends its alphabet index.
 const CONTROL: &[(&str, u8)] = &[("@ 2", 0), ("[3", 0x1b), ("\\4", 0x1c), ("]5", 0x1d), ("^6", 0x1e), ("_-7", 0x1f), ("?8", 0x7f)];
-/// Pane shortcuts first (Ctrl+Shift+C/V or Cmd+C/V, then [`SHIFTED`]), else the bytes for the program; `text` is what the key typed.
 pub fn key_action(key: &Key, m: Modifiers, text: Option<&str>, mode: TermMode) -> Option<KeyAction> {
     let clip = if cfg!(target_os = "macos") { m.logo() && !m.control() } else { m.control() && m.shift() && !m.alt() };
     match key {
@@ -343,7 +318,6 @@ pub fn key_action(key: &Key, m: Modifiers, text: Option<&str>, mode: TermMode) -
         _ => {}
     }
     let text = text.filter(|t| !t.is_empty());
-    // The xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl.
     let param = 1 + u8::from(m.shift()) + 2 * u8::from(m.alt()) + 4 * u8::from(m.control());
     let letter = |ss3: bool, x: u8| if param == 1 { Bytes::from(vec![0x1b, if ss3 { b'O' } else { b'[' }, x]) } else { Bytes::from(format!("\x1b[1;{param}{}", x as char)) };
     let alt = |b: Bytes| if m.alt() { Bytes::from([&b"\x1b"[..], &b].concat()) } else { b };
@@ -368,7 +342,6 @@ pub fn key_action(key: &Key, m: Modifiers, text: Option<&str>, mode: TermMode) -
     Some(KeyAction::Send(bytes))
 }
 
-/// Pasted text: bracketed (`ESC [ 200 ~`..`ESC [ 201 ~`, escapes removed) when the mode is on, else with line feeds as Enter's CRs.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) { return [b"\x1b[200~".to_vec(), text.bytes().filter(|&b| b != 0x1b).collect(), b"\x1b[201~".to_vec()].concat(); }
     text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()

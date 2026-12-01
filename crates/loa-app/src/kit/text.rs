@@ -1,9 +1,5 @@
-//! Text helpers for views: fuzzy matching and highlighting, ellipsis by measurement, durations and sizes.
-
 use iced::Font;
 use std::ops::Range;
-/// Indices of `candidates` matching `query`, best first (class, score, shorter, earlier), at
-/// most `limit`. An empty query keeps the original order.
 pub fn filter<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>, limit: usize) -> Vec<usize> {
     let mut m = Matcher::new();
     m.set_query(query);
@@ -16,7 +12,8 @@ pub fn filter<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>, li
     hits.into_iter().take(limit).map(|h| h.3).collect()
 }
 
-/// "0.4s", "12s", "2m 5s", "1h 3m".
+pub fn has_terms(hay: &str, query: &str) -> bool { query.split_whitespace().all(|t| hay.contains(t)) }
+
 pub fn format_duration(ms: i64) -> String {
     match ms {
         ..1_000 => format!("{:.1}s", ms as f64 / 1000.0),
@@ -26,7 +23,6 @@ pub fn format_duration(ms: i64) -> String {
     }
 }
 
-/// "512 B", "1.5 KB", "3.0 MB", "2.1 GB".
 pub fn format_bytes(bytes: u64) -> String {
     let mut v = bytes as f64;
     for unit in ["B", "KB", "MB", "GB"] {
@@ -38,26 +34,14 @@ pub fn format_bytes(bytes: u64) -> String {
     unreachable!()
 }
 
-/// `s` cut to at most `max` chars, ending in `…` when cut.
-pub fn truncate_trailing(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max.saturating_sub(1)) {
-        Some((cut, _)) if s.chars().count() > max => format!("{}…", &s[..cut]),
-        _ => s.to_owned(),
-    }
-}
-
 const ELLIPSIS: &str = "…";
 
-/// How overflowing single-line text is shortened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EllipsisMode {
-    /// Keep as much of the start as fits and append `…`.
     End,
-    /// Keep the last path component (`/` or `\`), eliding parent segments.
     Path,
 }
 
-/// The single-line rendered width of `content` at `size` logical pixels in `font`.
 pub fn measure_text_width(content: &str, size: f32, font: Font) -> f32 {
     use iced::advanced::graphics::text::Paragraph;
     use iced::advanced::text::{self, Paragraph as _};
@@ -81,7 +65,6 @@ pub fn measure_text_width(content: &str, size: f32, font: Font) -> f32 {
     paragraph.min_bounds().width
 }
 
-/// `content` shortened to fit `max_width`.
 pub fn ellipsize_text(content: &str, max_width: f32, size: f32, font: Font, mode: EllipsisMode) -> String {
     ellipsize_with(content, max_width, mode, &mut |candidate| measure_text_width(candidate, size, font))
 }
@@ -113,7 +96,6 @@ fn ellipsize_with(text: &str, max_width: f32, mode: EllipsisMode, measure: &mut 
     longest_prefix(text, ELLIPSIS, max_width, measure)
 }
 
-/// The longest char prefix of `text` that fits `max_width` with `suffix` after it.
 fn longest_prefix(text: &str, suffix: &str, max_width: f32, measure: &mut dyn FnMut(&str) -> f32) -> String {
     let boundaries: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
     let (mut lo, mut hi) = (0, boundaries.len());
@@ -125,20 +107,14 @@ fn longest_prefix(text: &str, suffix: &str, max_width: f32, measure: &mut dyn Fn
     if boundaries.is_empty() { suffix.to_owned() } else { with(lo) }
 }
 
-/// How well a query lines up with a title. Lower ranks first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    /// The title starts with the query (`tog` in `Toggle panel`).
     Prefix,
-    /// A word of the title starts with the query (`pan`).
     WordPrefix,
-    /// Every run of matched characters starts a word (`tp`).
     WordBoundary,
-    /// Any in-order subsequence (`gl`).
     Fuzzy,
 }
 
-/// A successful match; `indices` are ascending char (not byte) indices into the title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Match {
     pub class: Class,
@@ -154,7 +130,6 @@ const NONE: i32 = i32::MIN / 2;
 
 fn int(n: usize) -> i32 { i32::try_from(n).unwrap_or(i32::MAX / 4) }
 
-/// Reusable matcher; keeps scratch buffers so filtering on each keystroke does not allocate.
 #[derive(Debug, Default)]
 pub struct Matcher {
     query: Vec<char>,
@@ -167,13 +142,11 @@ pub struct Matcher {
 impl Matcher {
     pub fn new() -> Self { Self::default() }
 
-    /// Sets the query; whitespace is ignored, so `tog pan` and `togpan` behave alike.
     pub fn set_query(&mut self, query: &str) {
         self.query.clear();
         self.query.extend(query.chars().filter(|c| !c.is_whitespace()).map(fold));
     }
 
-    /// Whether the query is empty (every title matches).
     pub fn is_empty(&self) -> bool { self.query.is_empty() }
 
     pub fn matches(&mut self, title: &str) -> Option<Match> {
@@ -201,7 +174,6 @@ impl Matcher {
 
     fn leading(j: usize) -> i32 { int(j).min(MAX_LEADING_PENALTY) }
 
-    /// Score of an alignment, with the same rules as [`Matcher::align`].
     fn score_of(&self, indices: &[usize]) -> i32 {
         indices.iter().enumerate().fold(0, |total, (i, &j)| {
             total + self.base(j) + match i {
@@ -212,8 +184,6 @@ impl Matcher {
         })
     }
 
-    /// Best alignment of the query in the title. With `word_runs`, a matched character must start
-    /// a word or directly follow the previous match.
     fn align(&mut self, word_runs: bool) -> Option<(i32, Vec<usize>)> {
         let (m, n) = (self.query.len(), self.title.len());
         self.score.clear();
@@ -225,8 +195,6 @@ impl Matcher {
         }
         for i in 1..m {
             let (prev_row, row) = ((i - 1) * n, i * n);
-            // Best score[i-1][k] + k over k < j - 1 for gap transitions:
-            // score[i-1][k] - (j - k - 1) == (score[i-1][k] + k) - (j - 1).
             let mut best_gap: Option<(i32, usize)> = None;
             for j in 1..n {
                 if j >= 2 && self.score[prev_row + j - 2] > NONE {
@@ -265,10 +233,8 @@ fn fold(c: char) -> char {
     }
 }
 
-/// Whether `c` starts a word: first character, after a non-alphanumeric, or a camelCase hump.
 fn is_boundary(prev: Option<char>, c: char) -> bool { prev.is_none_or(|p| !p.is_alphanumeric() || (p.is_lowercase() && c.is_uppercase())) }
 
-/// Byte ranges of `title` flagged true where matched, for highlighting `indices`.
 pub fn highlight_runs(title: &str, indices: &[usize]) -> Vec<(Range<usize>, bool)> {
     let mut runs: Vec<(Range<usize>, bool)> = Vec::new();
     let mut next = indices.iter().copied().peekable();
@@ -282,6 +248,11 @@ pub fn highlight_runs(title: &str, indices: &[usize]) -> Vec<(Range<usize>, bool
     runs
 }
 
+pub fn capitalized(label: &str) -> String {
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +261,7 @@ mod tests {
     fn formats_match_and_shorten() {
         assert_eq!([400, 125_000, 3_780_000].map(format_duration), ["0.4s", "2m 5s", "1h 3m"]);
         assert_eq!([512, 1536, 5 << 40].map(format_bytes), ["512 B", "1.5 KB", "5120.0 GB"]);
-        assert_eq!((truncate_trailing("abcdef", 4), filter("main", ["crates/model.rs", "src/main.rs"], 10)), ("abc…".into(), vec![1]));
+        assert_eq!(filter("main", ["crates/model.rs", "src/main.rs"], 10), vec![1]);
         let mut m = Matcher::new();
         for (q, class, indices) in [("tog", Class::Prefix, vec![0, 1, 2]), ("PAN", Class::WordPrefix, vec![7, 8, 9]), ("tp", Class::WordBoundary, vec![0, 7]), ("gl", Class::Fuzzy, vec![3, 4])] {
             m.set_query(q);

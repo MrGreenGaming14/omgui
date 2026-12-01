@@ -1,26 +1,33 @@
-//! The folder and project the app works in: recent folders, project tabs, the composer's folder
-//! chip, git and the desktop folder dialog.
-
 use std::path::{Path, PathBuf};
 
-use iced::Task;
+use iced::Alignment::Center;
+use iced::widget::{button, container, row, text};
+use iced::{Element, Fill, Task};
 use loa_core::attr;
 
+use super::Msg;
+use super::picker::{Choice, menu, toggle};
 use crate::app::{App, Message};
+use crate::kit::icons::{Icon, icon, tinted};
+use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
+use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
+use crate::kit::widgets::{Tab, tab_strip, width_responsive};
 use crate::{panels, sessions, settings, terminal};
 
-/// Where new sessions start: the active project and folder; and the folders worked in this run.
+const CHIP_ID: &str = "loa-composer-workspace";
+const PROJECT_TABS_ID: &str = "loa-project-tabs";
+const PROJECT_TABS_HEIGHT: f32 = 34.0;
+
 #[derive(Default)]
 pub struct Workspace {
-    /// The active project new sessions join.
     pub project: Option<String>,
-    /// The folder new sessions, files and terminals work in.
     pub cwd: PathBuf,
-    /// Most recent first, for the folder menu.
     pub recent: Vec<PathBuf>,
+    pub project_tabs: bool,
+    pub open_projects: Vec<String>,
 }
 
-/// A folder as the composer's chip shows it: home shortened to `~`, `full` on hover, the git branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chip {
     pub path: String,
@@ -28,7 +35,7 @@ pub struct Chip {
     pub branch: Option<String>,
 }
 
-pub fn chip(cwd: &Path) -> Chip {
+pub fn describe(cwd: &Path) -> Chip {
     let full = cwd.display().to_string();
     let path = match loa_util::fs::home().and_then(|home| cwd.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
@@ -38,7 +45,49 @@ pub fn chip(cwd: &Path) -> Chip {
     Chip { path, full, branch: git_branch(cwd) }
 }
 
-/// The branch checked out in the repository `dir` is in, or a short commit id when detached.
+pub fn chip(app: &App) -> Element<'_, Message> {
+    let cwd = sessions::folder(app, app.sessions.active.as_ref().map(|id| id.as_str()));
+    let current = describe(&cwd);
+    width_responsive(move |available| {
+        let font = tokens().font(T::Label);
+        let size = ts(T::Label);
+        let (path, branch) = fit_folder_parts(&current, available, size, font);
+        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), text(path).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
+        if let Some(branch) = branch {
+            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(text(branch).size(size).font(font).style(kit::text(Tone::Faint)).wrapping(text::Wrapping::None));
+        }
+        let folders = std::iter::once(cwd.clone()).chain(app.shell.workspace.recent.iter().filter(|f| **f != cwd).cloned());
+        let mut choices: Vec<Choice> = folders.map(|folder| {
+            let shown = describe(&folder);
+            Choice { label: shown.path, detail: shown.branch, current: folder == cwd, on: Some(Message::Shell(Msg::Folder(folder))) }
+        }).collect();
+        choices.push(Choice { label: "Choose another folder…".to_owned(), detail: None, current: false, on: Some(Message::Shell(Msg::Browse)) });
+        choices.push(Choice { label: "Show in Files".to_owned(), detail: None, current: false, on: Some(Message::Run("tab.files".into())) });
+        let open = app.shell.picker == Some("folder");
+        let chip = toggle(app, "folder", chip.into(), false, menu(choices, false, width(LayoutRole::ListWidth)));
+        let chip = if open { chip } else { crate::kit::widgets::tip(chip, current.full.clone(), iced::widget::tooltip::Position::Top) };
+        container(chip).id(CHIP_ID).max_width(available).clip(true).into()
+    })
+}
+
+fn fit_folder_parts(chip: &Chip, available: f32, size: f32, font: iced::Font) -> (String, Option<String>) {
+    let budget = (available - 2.0 * sp(Sp::S) - sp(Sp::S) - ts(T::Caption) - ts(T::Body) - sp(Sp::S) - if chip.branch.is_some() { 2.0 * sp(Sp::S) + size } else { 0.0 }).max(0.0);
+    let path_w = measure_text_width(&chip.path, size, font);
+    let branch_w = chip.branch.as_deref().map_or(0.0, |b| measure_text_width(b, size, font));
+    if path_w + branch_w <= budget {
+        return (chip.path.clone(), chip.branch.clone());
+    }
+    match chip.branch.as_deref() {
+        None => (ellipsize_text(&chip.path, budget, size, font, EllipsisMode::Path), None),
+        Some(branch) => {
+            let path_budget = (budget - branch_w.min(budget * 0.35)).min(path_w).max(0.0);
+            let path = ellipsize_text(&chip.path, path_budget, size, font, EllipsisMode::Path);
+            let rest = (budget - measure_text_width(&path, size, font)).max(0.0);
+            (path, Some(ellipsize_text(branch, rest, size, font, EllipsisMode::End)))
+        }
+    }
+}
+
 pub fn git_branch(dir: &Path) -> Option<String> {
     let git = dir.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
     let git_dir = if git.is_file() {
@@ -54,7 +103,6 @@ pub fn git_branch(dir: &Path) -> Option<String> {
     }
 }
 
-/// The folder chosen in the desktop's folder dialog, starting in `start`; `Ok(None)` when cancelled.
 #[cfg(windows)]
 pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
     const SCRIPT: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -64,11 +112,11 @@ $dialog.Description = 'Choose a folder'
 $dialog.SelectedPath = $env:LOA_FOLDER_START
 $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
 if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }";
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    use loa_util::exec::NoWindow;
     let output = tokio::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
         .env("LOA_FOLDER_START", start)
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .output()
         .await
         .map_err(|error| format!("The folder dialog failed: {error}"))?;
@@ -79,7 +127,6 @@ if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.Selected
     Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)))
 }
 
-/// The folder chosen with zenity or kdialog, starting in `start`; `Ok(None)` when cancelled.
 #[cfg(not(windows))]
 pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
     let start = format!("{}/", start.display());
@@ -101,12 +148,10 @@ pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
     Err("No folder dialog found: install zenity or kdialog, or pick a recent folder".to_owned())
 }
 
-/// Asks for a folder with the desktop's folder dialog.
 pub fn browse(app: &App) -> Task<Message> {
-    Task::perform(pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
+    crate::app::task(pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
 }
 
-/// Works in `path` from now on; an open session is replaced by a fresh one there.
 pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     let path = path.canonicalize().unwrap_or(path);
     if !path.is_dir() {
@@ -121,15 +166,13 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     Task::batch([moved, start])
 }
 
-/// Points Files, Diff, terminals and new sessions at `path`; the active project stays.
 pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     app.shell.workspace.cwd = path.clone();
     remember(app, &path);
-    app.notify(format!("Working in {}", chip(&path).path));
+    app.notify(format!("Working in {}", describe(&path).path));
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path)])
 }
 
-/// Puts `path` first among the recent folders.
 pub fn remember(app: &mut App, path: &Path) {
     let recent = &mut app.shell.workspace.recent;
     recent.retain(|folder| folder != path);
@@ -137,9 +180,7 @@ pub fn remember(app: &mut App, path: &Path) {
     recent.truncate(8);
 }
 
-/// Makes `project` active with its folder `cwd`: new sessions, terminals, Files and Diff follow, and the choice is saved.
 pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message> {
-    app.shell.sidebar.active_project = Some(project.clone());
     add_project_tab(app, &project);
     let cwd = cwd.unwrap_or_else(|| app.shell.workspace.cwd.clone());
     if app.shell.workspace.project.as_deref() == Some(project.as_str()) && app.shell.workspace.cwd == cwd {
@@ -154,16 +195,13 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
     Task::batch([panels::files::set_root(app, cwd.clone()), panels::diff::refresh(app), terminal::follow(app, cwd)])
 }
 
-/// No project is active: new sessions join none.
 pub fn clear_project(app: &mut App) {
     app.shell.workspace.project = None;
-    app.shell.sidebar.active_project = None;
     app.edit_config("settings", |config| config.active_project = None);
 }
 
-/// Drops every trace of the deleted `project`: its tab, its pin, its place as the active project.
 pub fn forget_project(app: &mut App, project: &str) {
-    app.shell.open_projects.retain(|open| open != project);
+    close_tab(app, project);
     crate::shell::sidebar::save_pin(app, true, project, false);
     if app.shell.workspace.project.as_deref() == Some(project) {
         clear_project(app);
@@ -171,12 +209,30 @@ pub fn forget_project(app: &mut App, project: &str) {
 }
 
 fn add_project_tab(app: &mut App, project: &str) {
-    if !app.shell.open_projects.iter().any(|open| open == project) {
-        app.shell.open_projects.push(project.to_owned());
+    let open = &mut app.shell.workspace.open_projects;
+    if !open.iter().any(|open| open == project) {
+        open.push(project.to_owned());
     }
 }
 
-/// Gives a tab to the project of every session opened since the last call.
+pub fn close_tab(app: &mut App, project: &str) { app.shell.workspace.open_projects.retain(|open| open != project) }
+
+pub fn toggle_tabs(app: &mut App) -> Task<Message> {
+    let enabled = !app.shell.workspace.project_tabs;
+    app.shell.workspace.project_tabs = enabled;
+    app.edit_config("settings", |config| config.project_tabs = enabled);
+    Task::none()
+}
+
+pub fn strip(app: &App) -> Element<'_, Message> {
+    let workspace = &app.shell.workspace;
+    let tabs = tab_strip(workspace.open_projects.iter().map(|p| {
+        let close = button(tinted(Icon::X, T::Caption, Tone::Muted)).on_press(Message::Shell(Msg::CloseProjectTab(p.clone()))).style(kit::button(ButtonKind::Ghost)).padding(sp(Sp::Xs) / 2.0);
+        Tab { label: p.as_str(), icon: None, active: workspace.project.as_deref() == Some(p.as_str()), on: super::sidebar::open_project(p), id: None, trailing: Some(close.into()) }
+    }));
+    container(super::scrolling_strip(PROJECT_TABS_ID, tabs)).style(kit::container(Surface::Side)).padding(pad_x(Sp::S)).center_y(PROJECT_TABS_HEIGHT).width(Fill).into()
+}
+
 pub fn sync_project_tabs(app: &mut App) {
     let mut fresh = Vec::new();
     for session in app.sessions.open.values_mut().filter(|s| !s.tabbed) {
@@ -189,13 +245,12 @@ pub fn sync_project_tabs(app: &mut App) {
     }
 }
 
-/// Opens the project tab after (or before) the active project's, wrapping.
 pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
-    if !app.shell.project_tabs {
+    if !app.shell.workspace.project_tabs {
         app.notify("Project tabs are off; turn them on from the palette");
         return Task::none();
     }
-    let tabs = &app.shell.open_projects;
+    let tabs = &app.shell.workspace.open_projects;
     let Some(last) = tabs.len().checked_sub(1) else {
         app.notify("No project tabs are open");
         return Task::none();

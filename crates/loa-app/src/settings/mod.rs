@@ -1,5 +1,3 @@
-//! Settings features: harnesses, models, agents, workflows, projects, peers, updates.
-
 pub mod agents;
 pub mod harness;
 pub mod models;

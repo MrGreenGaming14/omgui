@@ -1,16 +1,13 @@
-//! Live sessions ([`Bus`], [`SessionWriter`]), their journals ([`Store`], [`Journal`]) and wire format ([`proto`]).
-
 mod bus;
 mod journal;
 pub mod proto;
 
-pub use bus::{Appends, Authorize, Bus, Event, Persist, Policy, SessionWriter, Subscription, WriterConfig};
-pub use journal::{Journal, JournalOptions, Listing, Parent, Patches, SessionInfo, Store};
+pub use bus::{Appends, Authorize, Event, Persist, Policy, SessionWriter, Subscription, WriterConfig};
+pub use journal::{Journal, JournalOptions, Listing, Parent, Patches, SessionInfo, Store, lineage};
 
 use std::fmt;
 use std::sync::Arc;
 
-/// Id of a session, the `id` attribute of its `<session>`. Cheap to clone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(Arc<str>);
 
@@ -36,7 +33,6 @@ impl fmt::Display for SessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
 }
 
-/// A node's ed25519 public key: its address and the identity writes are authorized against.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeKey(pub [u8; 32]);
 

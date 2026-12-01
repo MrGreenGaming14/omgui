@@ -1,16 +1,14 @@
-//! [`JsonRpc2`]: the JSON-RPC 2.0 envelope (acp, codex app-server).
-
 use super::rpc::{Framing, Incoming, RpcError, id_key};
 use serde_json::{Value as Json, json};
 
-/// JSON-RPC 2.0 framing. `header` writes `"jsonrpc":"2.0"`; codex omits it.
 #[derive(Clone, Copy, Debug)]
 pub struct JsonRpc2 {
     pub header: bool,
 }
 
-/// JSON-RPC "internal error", for failures that carry no code.
-const INTERNAL: i64 = -32603;
+pub const METHOD_NOT_FOUND: i64 = -32601;
+pub const INVALID_PARAMS: i64 = -32602;
+pub const INTERNAL: i64 = -32603;
 
 impl JsonRpc2 {
     fn frame(&self, mut msg: Json) -> Json {

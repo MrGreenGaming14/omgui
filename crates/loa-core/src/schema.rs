@@ -1,21 +1,13 @@
-//! Element schema v1, declared once in [`schema!`]; [`Dom::check`](crate::Dom::check) enforces it.
-//! Any element accepts `x-` attributes of any type; `<ext>` accepts any attribute under any element.
-
 use crate::value::{Value, ValueType};
 use loa_util::error::{Errc, Result, fail};
 use serde::{Deserialize, Serialize};
 
-/// Version of the element schema. `<session schema="…">` records it.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Reserved attribute name: a `set` on it replaces (or clears) the node text.
 pub const TEXT: &str = "#text";
 
-/// Prefix of attributes that bypass the schema.
 pub const EXTENSION_PREFIX: &str = "x-";
 
-/// Emits the value enums, the `attr` name constants, [`ElementKind`] and one [`ElementSpec`] per
-/// kind. Attributes read `req|opt NAME: Type` or `opt NAME: Str(Enum)`.
 macro_rules! schema {
     (
         enums { $($enum_name:ident { $($variant:ident => $text:literal),+ $(,)? })* }
@@ -31,10 +23,8 @@ macro_rules! schema {
             }
         )*
 
-        /// Attribute names of schema v1.
         pub mod attr { $(pub const $attr: &str = $attr_name;)* }
 
-        /// Every element of schema v1. `as_str` is the tag name.
         #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
         pub enum ElementKind { $($kind),* }
 
@@ -111,8 +101,6 @@ schema! {
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw",
     }
-    // `node` is the owner's public key; `created` is unix ms; `parent_session`
-    // and `forked_at` record fork lineage; `native_id` is the harness's own id.
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
@@ -122,7 +110,6 @@ schema! {
     Turn = "turn" under [Session] {
         opt ID: Str, opt STATUS: Str(TurnStatus), opt STARTED: Int, opt ENDED: Int,
     }
-    // An absent `kind` means "text".
     Message = "message" under [Turn] {
         req ROLE: Str(Role), opt KIND: Str(MessageKind), opt ID: Str, opt MODEL: Str,
         opt STATUS: Str(MessageStatus), opt BY: Str,
@@ -131,22 +118,17 @@ schema! {
         req TOOL: Str, opt STATUS: Str(CallStatus), opt CALL_ID: Str, opt TITLE: Str, opt STARTED: Int,
         opt ENDED: Int,
     }
-    // Text holds the arguments; `format` is "json" unless stated.
     Input = "input" under [Call] { opt FORMAT: Str }
     Result = "result" under [Call] { opt FORMAT: Str, opt IS_ERROR: Bool, opt TRUNCATED: Bool }
     Usage = "usage" under [Call, Message, Turn, Job] {
         opt INPUT_TOKENS: Int, opt OUTPUT_TOKENS: Int, opt CACHE_READ_TOKENS: Int, opt CACHE_WRITE_TOKENS: Int,
         opt COST: Float, opt DURATION_MS: Int, opt MODEL: Str,
     }
-    // Text holds the body. `answer` holds picked options, typed text or an
-    // [`answer`] value; `call` is the node id of the approved `<call>`;
-    // `default` applies when `timeout_ms` passes; `fields` is a JSON Schema.
     Decision = "decision" under [Turn, Call, Session] {
         req KIND: Str(DecisionKind), opt STATUS: Str(DecisionStatus), opt TITLE: Str, opt OPTIONS: List,
         opt MULTI: Bool, opt ANSWER: List, opt BY: Str, opt REASON: Str, opt CALL: Int, opt DEFAULT: List,
         opt TIMEOUT_MS: Int, opt REQUEST_ID: Str, opt FIELDS: Str, opt CREATED: Int, opt ENDED: Int,
     }
-    // Text holds output so far; `session` links a subagent's child session.
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
@@ -156,16 +138,13 @@ schema! {
         req URI: Str, req MODE: Str(SurfaceMode), opt NAME: Str, opt WIDTH: Int, opt HEIGHT: Int,
         opt SERVER: Str, opt STATUS: Str(SurfaceStatus),
     }
-    // Text holds the summary; `covers` lists the replaced turns' node ids.
     Compaction = "compaction" under [Session] {
         opt COVERS: List, opt TOKENS_BEFORE: Int, opt MODEL: Str, opt CREATED: Int,
     }
-    // `source_seq` is the patch it was built from; `pointers` are turn node ids.
     Digest = "digest" under [Session] {
         req SOURCE_SEQ: Int, opt STALE: Bool, opt DECISIONS: List, opt FILES: List, opt OPEN_ITEMS: List,
         opt POINTERS: List, opt MODEL: Str, opt CREATED: Int,
     }
-    // `raw` or the text keeps the harness's own data so round trips are lossless.
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
 }
 
@@ -181,19 +160,15 @@ impl std::fmt::Display for ElementKind {
     }
 }
 
-/// Canonical `answer` values written on `<decision>` elements.
 pub mod answer {
-    /// Approval: run once, allow for the session, or refuse (`reason` says why).
     pub const ALLOW_ONCE: &str = "allow_once";
     pub const ALLOW_SESSION: &str = "allow_session";
     pub const DENY: &str = "deny";
-    /// Plan review: run as written, run the edited plan in the decision text, or refuse.
     pub const APPROVE: &str = "approve";
     pub const EDIT: &str = "edit";
     pub const REJECT: &str = "reject";
 }
 
-/// One attribute an element accepts; `values` empty means any value of `ty`.
 #[derive(Debug)]
 pub struct AttrSpec {
     pub name: &'static str,
@@ -202,7 +177,6 @@ pub struct AttrSpec {
     pub values: &'static [&'static str],
 }
 
-/// The schema of one element; empty `parents` means document root only, `open` accepts unlisted attributes.
 #[derive(Debug)]
 pub struct ElementSpec {
     pub kind: ElementKind,
@@ -228,7 +202,6 @@ fn required(kind: ElementKind, name: &str) -> Result<()> {
     fail(Errc::InvalidArgument, format!("<{kind}> requires attribute `{name}`"))
 }
 
-/// Checks that `kind` may be inserted under `parent` (`None` is the document) with `attrs`.
 pub fn validate_insert<'a>(
     parent: Option<ElementKind>,
     kind: ElementKind,
@@ -248,7 +221,6 @@ pub fn validate_insert<'a>(
     }
 }
 
-/// Checks a `set` of `name` on an element of `kind`. `None` clears.
 pub fn validate_set(kind: ElementKind, name: &str, value: Option<&Value>) -> Result<()> {
     let spec = kind.spec();
     match (name == TEXT, value) {

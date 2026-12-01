@@ -1,6 +1,3 @@
-//! One browser tab as a pixel surface.
-
-use crate::OrErr;
 use crate::browser::input::{Command, InputMapper};
 use crate::browser::screencast;
 use crate::browser::server::Instance;
@@ -18,7 +15,7 @@ use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverridePar
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
 use loa_contracts::surface::{Document, Frame, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use loa_util::LockExt;
-use loa_util::error::{Errc, Result, fail};
+use loa_util::error::{Errc, OrCode, Result};
 use loa_util::time::now_us;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::Ordering;
@@ -27,11 +24,8 @@ use std::time::Instant;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-/// Where a tab's frames come from.
 pub(crate) enum Capture {
-    /// Chrome's JPEG screencast, pumped into the feed by a task.
     Screencast { pump: JoinHandle<()>, quality: u8 },
-    /// A virtual display grabbed on a thread; the viewport can't outgrow its `screen`.
     #[cfg(target_os = "linux")]
     Display { target: Arc<CaptureTarget>, screen: (u32, u32) },
 }
@@ -62,13 +56,9 @@ impl Capture {
         }
     }
 
-    /// Makes the next frame a whole picture; `subscribe` when a viewer just subscribed.
     fn keyframe(&self, feed: &FrameFeed, subscribe: bool) {
         match self {
-            // Every screencast frame is a whole JPEG and a static page sends none, so the last is sent again; a new
-            // viewer gets it too, as navigation can finish after the only repaint.
             Self::Screencast { .. } => feed.republish_keyframe(),
-            // Grabs are diffed, so only an explicit request needs a whole picture.
             #[cfg(target_os = "linux")]
             Self::Display { target, .. } => {
                 if !subscribe {
@@ -88,16 +78,13 @@ impl Capture {
     }
 }
 
-/// A browser tab: `surface://browser/<tab>`.
 pub struct Tab {
     pub(crate) uri: SurfaceUri,
     pub(crate) page: Page,
-    /// Shared with the other tabs in screencast mode, owned in display mode.
     pub(crate) instance: Arc<Instance>,
     pub(crate) feed: Arc<FrameFeed>,
     pub(crate) log: Arc<Mutex<InputLog>>,
     pub(crate) size: Arc<Mutex<(u32, u32)>>,
-    /// Held while an input is dispatched so inputs reach Chrome in order.
     pub(crate) mapper: tokio::sync::Mutex<InputMapper>,
     pub(crate) label: Mutex<String>,
     pub(crate) capture: Capture,
@@ -108,13 +95,11 @@ impl Tab {
         &self.uri
     }
 
-    /// Loads `url` and waits for the load event.
     pub async fn navigate(&self, url: &str) -> Result<PageInfo> {
         self.page.goto(url).await.map_err(cdp)?;
         self.page_info().await
     }
 
-    /// Current URL and title; also updates the name shown on the surface tab.
     pub async fn page_info(&self) -> Result<PageInfo> {
         let info = structured::page_info(&self.page).await?;
         let label = if info.title.is_empty() { &info.url } else { &info.title };
@@ -122,12 +107,10 @@ impl Tab {
         Ok(info)
     }
 
-    /// Readable text of the page, without markup, scripts or hidden elements.
     pub async fn page_text(&self) -> Result<String> {
         structured::page_text(&self.page).await
     }
 
-    /// Interactive elements with role, name and box in surface coordinates.
     pub async fn outline(&self) -> Result<Vec<OutlineNode>> {
         structured::outline(&self.page, self.size()).await
     }
@@ -136,7 +119,6 @@ impl Tab {
         *self.size.locked()
     }
 
-    /// Dispatches one input, logged once Chrome handled it so frames are only stamped with inputs they can show.
     async fn dispatch(&self, event: &InputEvent) -> Result<()> {
         let mut mapper = self.mapper.lock().await;
         let Some(command) = mapper.map(&event.input, Instant::now()) else { return Ok(()) };
@@ -156,7 +138,6 @@ impl Tab {
         Ok(())
     }
 
-    /// Stops the frame feed; the page itself is closed by the server.
     pub(crate) fn stop_feed(&self) {
         self.capture.stop();
     }
@@ -168,7 +149,6 @@ impl Drop for Tab {
     }
 }
 
-/// Emulates a `width` x `height` viewport at one device pixel per CSS pixel, so surface coordinates are CSS pixels.
 pub(crate) async fn set_viewport(page: &Page, width: u32, height: u32) -> Result<()> {
     page.execute(SetDeviceMetricsOverrideParams::new(i64::from(width), i64::from(height), 1.0, false)).await.map_err(cdp)?;
     Ok(())
@@ -198,12 +178,12 @@ impl Surface for Tab {
     }
 
     async fn document(&self) -> Result<Document> {
-        fail(Errc::Unsupported, format!("{} is a pixel surface", self.uri))
+        Err(crate::mode_error(&self.uri, SurfaceMode::Pixel))
     }
 
     async fn screenshot(&self) -> Result<Bytes> {
         let params = CaptureScreenshotParams { format: Some(CaptureScreenshotFormat::Png), ..Default::default() };
         let shot = self.page.execute(params).await.map_err(cdp)?;
-        Ok(Bytes::from(STANDARD.decode(shot.result.data.as_ref() as &str).or_err(Errc::Protocol)?))
+        Ok(Bytes::from(STANDARD.decode(shot.result.data.as_ref() as &str).or_code(Errc::Protocol)?))
     }
 }

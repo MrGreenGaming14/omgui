@@ -1,5 +1,3 @@
-//! Saved peers (`peers.sqlite`) and what this node saw of every node it met.
-
 use crate::discovery::{NearbyPeer, NearbySource, merge_addresses};
 use crate::transport::TransportKind;
 use crate::wire::{self, Hello};
@@ -14,11 +12,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 loa_util::str_enum! {
-    /// How a saved peer was found.
     pub DiscoverySource { Manual => "manual", Mdns => "mdns", Tailscale => "tailscale" }
 }
 
-/// A saved peer with what this node last observed about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerInfo {
     pub key: NodeId,
@@ -28,11 +24,8 @@ pub struct PeerInfo {
     pub online: bool,
     pub last_seen_ms: Option<i64>,
     pub app_version: Option<String>,
-    /// Transport of the last connection, while online.
     pub transport: Option<TransportKind>,
-    /// Whether it announced `omp/session/1`; `None` until seen.
     pub shared_protocol: Option<bool>,
-    /// The protocol labels of its last hello.
     pub protocols: Vec<String>,
 }
 
@@ -60,7 +53,6 @@ impl PeerDirectory {
         Ok(Self { db: Mutex::new(db), seen: Mutex::default() })
     }
 
-    /// Saves or refreshes a peer and drops it from the nearby list; a missing name or empty hints keep what was saved.
     pub fn save(&self, key: &NodeId, name: Option<&str>, addresses: &[SocketAddr], source: DiscoverySource) -> Result<()> {
         self.db.locked().execute(
             "INSERT INTO net_peers (key, name, addresses, discovery_source) VALUES (?1, ?2, ?3, ?4)
@@ -73,7 +65,6 @@ impl PeerDirectory {
         Ok(())
     }
 
-    /// Saves a nearby node under how it was found.
     pub fn save_nearby(&self, key: &NodeId) -> Result<()> {
         let nearby = self.seen.locked().nearby.get(key).cloned().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown peer {key}")))?;
         let source = match nearby.source {
@@ -113,7 +104,6 @@ impl PeerDirectory {
         nearby
     }
 
-    /// Runs `UPDATE net_peers SET <set> WHERE key = ?1`; whether the peer exists.
     pub fn update(&self, key: &NodeId, set: &str, values: &[&dyn ToSql]) -> bool {
         let key = key.to_string();
         let params: Vec<&dyn ToSql> = std::iter::once(&key as &dyn ToSql).chain(values.iter().copied()).collect();
@@ -127,29 +117,24 @@ impl PeerDirectory {
         self.db.locked().execute("DELETE FROM net_peers WHERE key = ?1", [key.to_string()]).is_ok_and(|n| n != 0)
     }
 
-    /// Discards connection transports when the local endpoint stops.
     pub fn clear_transports(&self) { self.seen.locked().transports.clear(); }
 
-    /// A peer that stopped answering: offline, its last sighting kept.
     pub fn offline(&self, key: &NodeId) {
         self.update(key, "online = 0", &[]);
         self.seen.locked().transports.remove(key);
     }
 
-    /// The user's name for a peer, its announced name, or the start of its key.
     pub fn name(&self, key: &NodeId) -> String {
         let saved = self.lookup(key).and_then(|p| p.name).filter(|n| !n.is_empty());
         saved.or_else(|| self.seen.locked().nearby.get(key).and_then(|n| n.name.clone())).unwrap_or_else(|| key.fmt_short().to_string())
     }
 
-    /// Saved and nearby address hints of `key`.
     pub fn hints(&self, key: &NodeId) -> Vec<SocketAddr> {
         let saved = self.lookup(key).map(|p| p.addresses).unwrap_or_default();
         let nearby = self.seen.locked().nearby.get(key).map(|n| n.addresses.clone()).unwrap_or_default();
         merge_addresses(&nearby, saved, false)
     }
 
-    /// A discovered node: a saved one gets its new addresses, any other is nearby.
     pub fn found(&self, peer: NearbyPeer) {
         match self.lookup(&peer.key) {
             Some(saved) => {
@@ -163,7 +148,6 @@ impl PeerDirectory {
         }
     }
 
-    /// Records what a connection's hello showed about `peer`.
     pub fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind) {
         let labels: Vec<String> = hello.protocols.iter().map(|p| format!("{}/{}", p.name, p.version)).collect();
         let known = self.update(&peer, "app_version = ?2, online = 1, last_seen_ms = ?3, name = CASE WHEN name IS NULL OR name = '' THEN NULLIF(?4, '') ELSE name END",

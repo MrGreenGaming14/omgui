@@ -1,10 +1,6 @@
-//! omp2's wire shapes (oh-my-pi `omp2` branch, commit 2f92f3b5): `patch@1` DOM records and the RPC v1 frames the
-//! mapper reads. `set_dom_subscription` is assumed: omp2's public RPC stream carries no DOM yet.
-
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 
-/// A stable omp2 node id; 1 to 4 are the `<session><meta/><body/><queues/></session>` skeleton.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct Handle(pub u64);
 
@@ -16,7 +12,6 @@ const KNOWN_TAGS: [&str; 26] = [
     "turn", "user", "assistant", "developer", "notice", "steering", "prompts", "prompt", "subagent", "input", "result", "diag", "usage",
 ];
 
-/// An element name; custom (tool) names carry a `tool:` prefix on the wire or aren't known.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "String")]
 pub struct Tag {
@@ -34,13 +29,11 @@ impl From<String> for Tag {
 }
 
 impl Tag {
-    /// True for the structural element `name`.
     pub fn is(&self, name: &str) -> bool {
         !self.custom && self.name == name
     }
 }
 
-/// A property name without the wire `custom:` prefix.
 #[derive(Debug, Deserialize)]
 #[serde(from = "String")]
 pub struct Prop(pub String);
@@ -51,7 +44,6 @@ impl From<String> for Prop {
     }
 }
 
-/// A node to insert or a snapshot node; props are ordered `[name, value]` pairs.
 #[derive(Debug, Deserialize)]
 pub struct NodeSpec {
     pub tag: Tag,
@@ -63,7 +55,6 @@ pub struct NodeSpec {
     pub content: Option<String>,
 }
 
-/// The name leading an [`Op`] array: `ins`, `rm`, `set` or `mv` for `C` 0 to 3.
 #[derive(Debug)]
 pub struct Code<const C: usize>;
 
@@ -74,7 +65,6 @@ impl<'de, const C: usize> Deserialize<'de> for Code<C> {
     }
 }
 
-/// `["ins", parent, after, node]`, `["rm", h]`, `["set", h, prop, value]` or `["mv", h, parent, after]`; `after: null` is first.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Op {
@@ -100,7 +90,6 @@ pub struct SnapshotNode {
     pub node: NodeSpec,
 }
 
-/// A stream open at the snapshot; `text` is what it appended so far.
 #[derive(Debug, Deserialize)]
 pub struct SnapshotStream {
     pub sid: u32,
@@ -118,7 +107,6 @@ pub struct Snapshot {
     pub streams: Vec<SnapshotStream>,
 }
 
-/// One replicated DOM record; a snapshot replaces the replica (first on subscription, after branch navigation).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind")]
 pub enum DomEvent {
@@ -130,7 +118,6 @@ pub enum DomEvent {
     Snapshot { data: Snapshot },
 }
 
-/// The RPC frames the mapper reads; DOM projections are `Other`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Frame {
@@ -161,7 +148,6 @@ pub enum Frame {
     Other,
 }
 
-/// One stdout line: DOM records carry `kind`, RPC frames `type`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Input {
@@ -169,11 +155,9 @@ pub enum Input {
     Frame(Frame),
 }
 
-/// A mapper reply: `approve` goes out as a request, `extension_ui_response` as a bare frame.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Reply {
-    /// Scope is `once`, `call`, `turn`, `session` or `persist`.
     Approve {
         prompt_id: String,
         approved: bool,
@@ -181,7 +165,6 @@ pub enum Reply {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// Answers a `select` UI request: picked labels plus typed text.
     ExtensionUiResponse {
         id: Json,
         values: Vec<String>,
@@ -190,7 +173,6 @@ pub enum Reply {
     },
 }
 
-/// One `get_available_models` entry.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ModelEntry {
     pub id: String,

@@ -7,8 +7,7 @@ publish.workspace = true
 
 [dependencies]
 loa-contracts.workspace = true
-loa-util.workspace = true
-loa-settings = { path = "../loa-settings" }
+loa-util = { workspace = true, features = ["tls"] }
 loa-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
@@ -19,13 +18,11 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 futures.workspace = true
 hex = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11"
 tar = "0.4.46"
 tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-webpki-roots = "1"
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

@@ -1,6 +1,3 @@
-//! omp's ordered RPC stream as session DOM writes. A `<turn>` is one prompt and everything omp did for it:
-//! it opens when omp starts running the prompt and closes with the prompt's `prompt_result`.
-
 use super::HARNESS;
 use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
@@ -12,57 +9,42 @@ use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::take;
 
-/// omp's event listing its slash commands, kept as an `<ext>` of this type on the session root.
 pub const COMMANDS: &str = "available_commands_update";
 const COMMAND_OUTPUT: &str = "command_output";
-/// The slash command that has omp title the session.
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
-/// The row omp's `ask` tool adds to a question's `select` for typed answers.
 const OTHER: &str = "Other (type your own)";
 
-/// omp's RPC modes never title a session, so the first completed turn of an untitled one sends [`RENAME`] once;
-/// its output stays out of the transcript while `Sent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Rename { #[default] Idle, Due, Sent, Done }
 
-/// What the session feeds the [`Mapper`].
 #[derive(Clone, Debug)]
 pub enum Input {
-    /// A prompt about to be sent as command `id`.
     Sent { id: String, prompt: Prompt },
     Frame(Incoming),
 }
 
-/// What answering a dialog sends to omp.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     pub response: UiResponse,
-    /// Steering that tells the model why its tool call was denied.
     pub steer: Option<String>,
 }
 
-/// What lives only as long as the open turn.
 #[derive(Debug, Default)]
 struct Open {
-    /// Command id of the prompt the turn runs.
     prompt: Option<String>,
-    /// omp hasn't delivered the turn's own user message yet.
     echo: bool,
     calls: HashMap<String, NodeId>,
     messages: HashMap<String, NodeId>,
     jobs: HashMap<String, NodeId>,
     subagents: HashMap<String, NodeId>,
-    /// Decisions by omp's request id, and the dialogs they answer.
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
     blocks: HashMap<u32, String>,
     text: HashMap<String, String>,
     inputs: HashMap<String, NodeId>,
     input_text: HashMap<String, String>,
-    /// Nodes that reached a final status.
     closed: HashSet<NodeId>,
-    /// Text typed on a question card whose `select` offered [`OTHER`]; omp asks for it with the next `input`.
     typed: Option<String>,
 }
 
@@ -70,12 +52,10 @@ struct Open {
 pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
-    /// Sent prompts no turn runs yet, oldest first, by command id.
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
     todos: HashMap<String, NodeId>,
     current_message: Option<String>,
-    /// The command list last recorded, so repeats add nothing.
     commands: Option<Json>,
     titled: bool,
     rename: Rename,
@@ -87,7 +67,6 @@ impl Mapper {
         Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle }
     }
 
-    /// Applies one input; the replies are dialog answers the mapper gives itself.
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
         let reply = match input {
             Input::Sent { id, prompt } => {
@@ -104,20 +83,17 @@ impl Mapper {
         Ok(reply.into_iter().collect())
     }
 
-    /// Records `answer` on the waiting `decision` and returns what to send omp.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
         let reply = self.reply(decision, answer)?;
         self.answered(w, decision, answer)?;
         Ok(Some(reply))
     }
 
-    /// A mapper for a session that already has a title, so it never asks for one.
     pub fn titled(mut self, titled: bool) -> Self {
         self.titled = titled;
         self
     }
 
-    /// Whether to send [`RENAME`] now; true at most once per session.
     pub fn take_rename(&mut self) -> bool {
         let due = self.rename == Rename::Due && !self.titled && self.state() == SessionState::Idle;
         if due {
@@ -126,7 +102,6 @@ impl Mapper {
         due
     }
 
-    /// omp refused [`RENAME`] or never answered.
     pub fn rename_failed(&mut self) {
         if self.rename == Rename::Sent {
             self.rename = Rename::Done;
@@ -141,7 +116,6 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    /// Running while a turn is open or a sent prompt waits for omp.
     pub fn state(&self) -> SessionState {
         match self.ledger.state() {
             SessionState::Idle if !self.queued.is_empty() => SessionState::Running,
@@ -149,7 +123,6 @@ impl Mapper {
         }
     }
 
-    /// Forgets a sent prompt omp refused.
     pub fn withdraw(&mut self, id: &str) {
         self.queued.retain(|(queued, _)| queued != id);
     }
@@ -159,7 +132,6 @@ impl Mapper {
         w.set(node, attr::STATUS, status)
     }
 
-    /// Opens the turn of the oldest queued prompt (or of omp's own work), ending the current turn first.
     fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let prompt = self.queued.pop_front();
@@ -227,14 +199,12 @@ impl Mapper {
             }
             Event::Notice { level, message, source } => self.ext(w, "notice", &json!({"level":level,"message":message,"source":source})),
             Event::Unknown(raw) => self.unknown(w, raw),
-            // Model steps inside a turn and omp's TUI bookkeeping have no element.
             _ => Ok(()),
         }
     }
 
     fn message_start(&mut self, w: &DomWriter, message: &Json, message_id: &Option<String>) -> Result<()> {
         self.current_message.clone_from(message_id);
-        // A host prompt, not one an agent or extension wrote.
         let user_prompt = message["role"] == "user" && message.get("attribution").and_then(Json::as_str).is_none_or(|by| by == "user");
         if !user_prompt {
             return Ok(());
@@ -242,7 +212,6 @@ impl Mapper {
         if self.open.echo {
             self.open.echo = false;
         } else if !self.queued.is_empty() {
-            // omp delivered a queued follow-up: the work before it is done.
             self.open_turn(w)?;
             self.open.echo = false;
         }
@@ -262,7 +231,6 @@ impl Mapper {
         }
         if message["role"] == "assistant" {
             self.current_message = None;
-            // Usage and cost of this model call, on its last block.
             if let (Some(target), Some(attrs)) = (blocks.into_iter().max().or(self.turn()), usage(message)) {
                 w.insert(target, K::Usage, attrs, "")?;
             }
@@ -302,7 +270,6 @@ impl Mapper {
             *old = value;
         }
         if let (Some(result), Some(job)) = (partial, self.open.jobs.get(id)) {
-            // Each partial result holds the whole output so far.
             w.set(*job, TEXT, tool_text(result))?;
         }
         Ok(())
@@ -329,7 +296,6 @@ impl Mapper {
                 w.ext(self.session(), HARNESS, COMMANDS, raw)?;
             }
         } else if raw["type"] == COMMAND_OUTPUT {
-            // A slash command omp ran itself answers in its turn, or the turn just closed.
             let text = raw["text"].as_str().unwrap_or_default();
             match self.turn().or_else(|| self.turns.last().copied()) {
                 Some(turn) => {
@@ -423,7 +389,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The job of a progress frame: by its nested `progress.id`, else by `agent:{parentToolCallId}:{index}`.
     fn match_subagent(&self, p: &SubagentProgress) -> Option<NodeId> {
         if let Some(id) = p.progress.get("id").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
             return self.open.subagents.get(id).copied();
@@ -503,7 +468,6 @@ impl Mapper {
         w.set(turn, attr::STATUS, TurnStatus::Waiting)
     }
 
-    /// What answering the waiting `decision` with `answer` sends to omp.
     fn reply(&self, decision: NodeId, answer: &Answer) -> Result<Reply> {
         let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
         let request = self.open.requests.get(&decision).ok_or_else(unknown_decision)?;
@@ -515,7 +479,6 @@ impl Mapper {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {
                 (_, None) => (UiResponse::Cancelled { id }, false),
                 (Some(approval), Some(v)) => (value(id, approval.label(v).ok_or_else(unknown)?), true),
-                // Typed text goes through omp's "Other" row, then its `input`.
                 (None, Some(v)) if !options.iter().any(|o| o == v) && options.iter().any(|o| o == OTHER) => (value(id, OTHER), false),
                 (None, Some(v)) => (value(id, v), false),
             },
@@ -524,17 +487,13 @@ impl Mapper {
             UiRequest::Ask { questions, .. } => (ask_answers(questions, &answer.values).map_or_else(|| UiResponse::Cancelled { id: id.clone() }, |answers| UiResponse::Answers { id: id.clone(), answers }), false),
             _ => return Err(unknown_decision()),
         };
-        // omp's approval prompt carries no reason; the model reads it as steering.
         let reason = answer.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty());
         let steer = reason.filter(|_| approval && first == Some(answer::DENY)).map(|reason| format!("I denied that tool call: {reason}"));
         Ok(Reply { response, steer })
     }
 
     fn answered(&mut self, w: &DomWriter, id: NodeId, answer: &Answer) -> Result<()> {
-        w.set(id, attr::ANSWER, answer.values.clone())?;
-        w.set(id, attr::BY, answer.by.as_str())?;
-        w.set(id, attr::STATUS, DecisionStatus::Answered)?;
-        answer.reason.iter().try_for_each(|reason| w.set(id, attr::REASON, reason.as_str()))?;
+        w.answer(id, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.ledger.answered(id);
         self.turn().iter().try_for_each(|turn| w.set(*turn, attr::STATUS, TurnStatus::Running))?;
         if let Some(UiRequest::Select { options, .. }) = self.open.requests.remove(&id)
@@ -548,7 +507,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The `input` omp opens after its "Other" row was picked gets the text typed on the card.
     fn auto_reply(&mut self, request: &UiRequest) -> Option<UiResponse> {
         match (request, request.is_dialog().then(|| self.open.typed.take()).flatten()) {
             (UiRequest::Input { id, .. }, Some(value)) => Some(UiResponse::Value { id: id.clone(), value }),
@@ -563,7 +521,6 @@ impl Mapper {
             PromptStatus::Error => TurnStatus::Error,
         };
         if let Some(index) = id.and_then(|id| self.queued.iter().position(|(queued, _)| queued == id)) {
-            // omp finished the prompt without running it (an abort dropped it, or it ran locally).
             let (_, prompt) = self.queued.remove(index).expect("position is in the queue");
             let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
             w.set(turn, attr::ENDED, w.now())?;
@@ -576,14 +533,12 @@ impl Mapper {
                 self.rename = Rename::Due;
             }
         }
-        // Otherwise an earlier turn's prompt, settled at the same yield as the current one.
         match error {
             Some(e) => self.ext(w, "prompt_error", &json!({"message":e.message,"provider":e.provider,"model":e.model,"code":e.code,"retryable":e.retryable})),
             None => Ok(()),
         }
     }
 
-    /// Ends the current turn; nothing in it is left streaming, running or waiting.
     fn finish(&mut self, w: &DomWriter, status: TurnStatus) -> Result<()> {
         let Some(turn) = self.turn() else { return Ok(()) };
         let message = match status {
@@ -602,7 +557,6 @@ impl Mapper {
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
         w.close(turn, status)?;
-        // The turn closed here, so the ledger starts over instead of ending it.
         self.ledger = TurnLedger::new(self.session());
         Ok(())
     }
@@ -618,7 +572,6 @@ fn labels(question: &AskQuestion) -> Vec<String> {
     question.options.iter().map(|o| o.label.clone()).collect()
 }
 
-/// JSON Schema of the form card for an `ask` with several questions: one field per question id.
 fn form_fields(questions: &[AskQuestion]) -> String {
     let properties: serde_json::Map<String, Json> = questions
         .iter()
@@ -649,7 +602,6 @@ fn form_fields(questions: &[AskQuestion]) -> String {
     schema.to_string()
 }
 
-/// A question card answers picked labels or typed text, a form card one JSON object keyed by question id; `None` cancels.
 fn ask_answers(questions: &[AskQuestion], values: &[String]) -> Option<Vec<AskAnswer>> {
     let answer = |q: &AskQuestion, selected_options: Vec<String>, custom_input: Option<String>| AskAnswer { id: q.id.clone(), selected_options, custom_input };
     if let [q] = questions {
@@ -671,7 +623,6 @@ fn ask_answers(questions: &[AskQuestion], values: &[String]) -> Option<Vec<AskAn
     Some(questions.iter().map(pick).collect())
 }
 
-/// omp's tool approval `select`: last option `Deny`, `Approve` (or `Approve Once`) and maybe `Approve <tool> for this session`.
 struct Approval<'a> {
     once: &'a str,
     session: Option<&'a str>,
@@ -695,7 +646,6 @@ impl<'a> Approval<'a> {
         [Some(answer::ALLOW_ONCE), session, Some(answer::DENY)].into_iter().flatten().map(str::to_owned).collect()
     }
 
-    /// omp's label for `answer`; a native label (a grant choice) passes through.
     fn label(&self, answer: &str) -> Option<&'a str> {
         match answer {
             answer::ALLOW_ONCE => Some(self.once),
@@ -710,12 +660,10 @@ fn json_text(value: &Json) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
-/// Text of a tool result: its `content` text blocks, as in imported sessions.
 fn tool_text(value: &Json) -> String {
     value.get("content").map_or_else(|| json_text(value), |content| super::native::content_text(Some(content)))
 }
 
-/// `provider/model` of an omp message, or whichever of the two it names.
 pub(crate) fn message_model(message: &Json) -> Option<String> {
     match (message["provider"].as_str(), message["model"].as_str()) {
         (Some(provider), Some(model)) => Some(format!("{provider}/{model}")),
@@ -723,7 +671,6 @@ pub(crate) fn message_model(message: &Json) -> Option<String> {
     }
 }
 
-/// `<usage>` attributes of an omp message's `usage` (token counts, total cost) and its model; `None` without usage.
 pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     let usage = message.get("usage")?.as_object()?;
     let counts = [(attr::INPUT_TOKENS, "input"), (attr::OUTPUT_TOKENS, "output"), (attr::CACHE_READ_TOKENS, "cacheRead"), (attr::CACHE_WRITE_TOKENS, "cacheWrite")];

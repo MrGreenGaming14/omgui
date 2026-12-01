@@ -1,31 +1,22 @@
-//! Frames split into datagram-sized fragments and reassembled on the viewer.
-//! Nothing is resent: incomplete or older frames are dropped once a newer one
-//! completes, and a video loss skips to the next keyframe, asking for one.
-
 use bytes::{Bytes, BytesMut};
 use loa_contracts::surface::Frame;
 use prost::Message;
 use prost::encoding::encoded_len_varint;
 use std::collections::VecDeque;
 
-use crate::proto::wire::{Datagram, DatagramKind, Fragment, FrameHeader, is_video};
+use crate::proto::wire::{Datagram, DatagramKind, Fragment, FrameHeader};
 use loa_util::error::{Errc, Error, Result, fail};
 
-/// Most fragments one frame may have, about 75 MiB at a 1200 byte limit.
 pub const MAX_FRAGMENTS: u32 = 65_536;
 
-/// Frames being reassembled at once; the oldest partial frame is evicted for a newer one.
 const MAX_PENDING: usize = 8;
 
 fn datagram(seq: u64, index: u32, count: u32, header: Option<FrameHeader>, data: Bytes) -> Datagram {
     Datagram { kind: Some(DatagramKind::Fragment(Fragment { seq, index, count, header, data })) }
 }
 
-/// Hands `frame` to `emit` as datagrams of at most `max_datagram` bytes.
 pub fn fragment(frame: &Frame, max_datagram: usize, mut emit: impl FnMut(Bytes) -> Result<()>) -> Result<()> {
     let header = FrameHeader::from(frame);
-    // Worst case index and count with empty data (omitted by prost): add the data
-    // tag, its length varint and the outer varint growth.
     let room = |header: Option<&FrameHeader>| {
         let empty = datagram(frame.seq, u32::MAX, u32::MAX, header.cloned(), Bytes::new());
         max_datagram.saturating_sub(empty.encoded_len() + 1 + 2 * encoded_len_varint(max_datagram as u64))
@@ -49,7 +40,6 @@ pub fn fragment(frame: &Frame, max_datagram: usize, mut emit: impl FnMut(Bytes) 
     Ok(())
 }
 
-/// What the viewer does after one datagram or stream frame.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Pushed {
     pub frame: Option<Frame>,
@@ -58,9 +48,7 @@ pub(crate) struct Pushed {
 
 #[derive(Debug)]
 pub(crate) struct Reassembler {
-    /// Seq of the newest frame delivered or skipped.
     last: Option<u64>,
-    /// Partial frames, sorted by seq.
     pending: VecDeque<Partial>,
     awaiting_keyframe: bool,
 }
@@ -74,12 +62,10 @@ struct Partial {
 }
 
 impl Reassembler {
-    /// The server sends a keyframe on open, so a fresh viewer waits without asking.
     pub fn new() -> Self {
         Self { last: None, pending: VecDeque::new(), awaiting_keyframe: true }
     }
 
-    /// Malformed and unknown datagrams count as lost.
     pub fn push_datagram(&mut self, datagram: Bytes) -> Pushed {
         match Datagram::decode(datagram) {
             Ok(Datagram { kind: Some(DatagramKind::Fragment(fragment)) }) => self.push_fragment(fragment),
@@ -129,13 +115,12 @@ impl Reassembler {
         }
         let lost = self.last.is_some_and(|last| frame.seq > last + 1);
         self.last = Some(frame.seq);
-        // Anything older still in reassembly is lost now.
         self.pending.retain(|p| p.seq > frame.seq);
         if frame.keyframe {
             self.awaiting_keyframe = false;
             return Pushed { frame: Some(frame), request_keyframe: false };
         }
-        let video = is_video(frame.encoding);
+        let video = frame.encoding.is_video();
         self.awaiting_keyframe |= lost && video;
         let frame = (!(video && self.awaiting_keyframe)).then_some(frame);
         Pushed { frame, request_keyframe: lost }
@@ -178,7 +163,6 @@ mod tests {
 
     #[test]
     fn reassembly_orders_drops_and_waits_for_keyframes() {
-        // Reordered and duplicated fragments come back as one frame.
         let original = frame(1, Encoding::Jpeg, true, 10_000);
         let mut parts = datagrams(&original, 1200);
         assert!(parts.len() == 9 && parts.iter().all(|d| d.len() <= 1200));
@@ -193,7 +177,6 @@ mod tests {
             assert_eq!(r.push_datagram(junk), Pushed::default());
         }
 
-        // An incomplete frame is dropped once a newer one completes; older frames never show.
         let mut late = datagrams(&frame(2, Encoding::Jpeg, true, 2000), 600);
         let missing = late.remove(1);
         assert!(late.into_iter().all(|d| r.push_datagram(d).frame.is_none()));
@@ -202,11 +185,9 @@ mod tests {
         assert_eq!(shown, vec![f3]);
         assert_eq!(r.push_datagram(missing), Pushed::default());
         assert_eq!(r.push_frame(frame(1, Encoding::Png, true, 100)), Pushed::default());
-        // Region updates keep flowing after a loss and ask for a refresh.
         let region = frame(5, Encoding::Png, false, 10);
         assert_eq!(r.push_frame(region.clone()), Pushed { frame: Some(region), request_keyframe: true });
 
-        // Video: (seq, keyframe) -> (shown, keyframe requested).
         let mut r = Reassembler::new();
         let steps = [(1, false, false, false), (2, true, true, false), (3, false, true, false), (5, false, false, true)];
         let steps = steps.into_iter().chain([(6, false, false, false), (7, true, true, false), (8, false, true, false)]);

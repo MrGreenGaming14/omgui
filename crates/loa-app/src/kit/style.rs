@@ -1,11 +1,24 @@
-//! Style recipes. Each reads its [`StyleStates`](crate::kit::theme::StyleStates) or roles from the
-//! active tokens at draw time, so overrides and future theme scripts restyle every widget.
-
-use crate::kit::theme::{ColorRole as C, StyleKey, StyleState, TokenSet, for_theme};
+use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, StyleKey, StyleState, TokenSet, for_theme};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, Vector, border};
+use iced::widget::markdown as md;
+use iced::{Background, Border, Color, Font, Padding, Shadow, Theme, Vector, border};
 
-/// Button looks.
+pub fn markdown(t: &TokenSet) -> md::Settings {
+    let style = md::Style {
+        font: Font::DEFAULT,
+        inline_code_highlight: md::Highlight { background: Background::Color(t.color(C::Raised)), border: border::rounded(t.radius(RadiusRole::Pill)) },
+        inline_code_padding: Padding::ZERO.left(t.space(Sp::Xs) / 2.0).right(t.space(Sp::Xs) / 2.0),
+        inline_code_color: t.color(C::Text),
+        inline_code_font: t.font(T::Mono),
+        code_block_font: t.font(T::Mono),
+        link_color: t.color(C::Accent),
+    };
+    let mut settings = md::Settings::with_text_size(t.text(T::Body), style);
+    settings.code_size = t.text(T::Mono).into();
+    settings.spacing = t.space(Sp::M).into();
+    settings
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,
@@ -35,7 +48,6 @@ impl ButtonKind {
 }
 
 loa_util::str_enum! {
-    /// Container looks; the name is the recipe's `container.<name>` key.
     pub Surface {
         Ground => "ground", Side => "side", Card => "card", Attention => "attention", Raised => "raised", Popup => "popup",
         Tooltip => "tooltip", Well => "well", ErrorBox => "error", Badge => "badge", Scrim => "scrim",
@@ -43,7 +55,6 @@ loa_util::str_enum! {
 }
 
 loa_util::str_enum! {
-    /// Text and icon colours by meaning.
     pub Tone { Normal => "normal", Muted => "muted", Faint => "faint", Ok => "ok", Warn => "warn", Danger => "danger", Accent => "accent", OnAccent => "on.accent" }
 }
 
@@ -61,7 +72,6 @@ impl Tone {
         }
     }
 
-    /// This tone's colour in `theme`.
     pub fn color(self, theme: &Theme) -> Color { for_theme(theme).color(self.role()) }
 }
 
@@ -92,7 +102,6 @@ fn surface(t: &TokenSet, s: Surface) -> w::container::Style {
     w::container::Style { background: look.bg.map(Background::Color), text_color: look.fg, border: look.border, shadow, ..w::container::Style::default() }
 }
 
-/// A solid fill of `role`, rounded by `radius` (dots, meter bars, underlines).
 pub fn fill(role: C, radius: f32) -> impl Fn(&Theme) -> w::container::Style {
     move |theme| w::container::Style { background: Some(for_theme(theme).color(role).into()), border: border::rounded(radius), ..w::container::Style::default() }
 }
@@ -118,14 +127,12 @@ pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
-/// A multi-line editor with the [`input`] look.
 pub fn editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
     let focused = matches!(status, text_editor::Status::Focused { .. });
     let i = input(theme, if focused { text_input::Status::Focused { is_hovered: false } } else { text_input::Status::Active });
     text_editor::Style { background: i.background, border: i.border, placeholder: i.placeholder, value: i.value, selection: i.selection }
 }
 
-/// A checkbox: outlined when off, accent filled when on, faded while disabled.
 pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     let t = for_theme(theme);
     let (on, hovered, a) = match status {
@@ -158,7 +165,6 @@ pub fn pick(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     }
 }
 
-/// A rail-less scroller in the line tone, stronger while hovered or dragged; `thin` for tab bars.
 pub fn scrollbar(thin: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     move |theme, status| {
         let t = for_theme(theme);
@@ -172,10 +178,8 @@ pub fn scrollbar(thin: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollabl
     }
 }
 
-/// A 1px line between areas.
 pub fn rule(theme: &Theme) -> w::rule::Style { w::rule::Style { color: for_theme(theme).color(C::Line), ..w::rule::default(theme) } }
 
-/// Under the floating composer: clear at the top, fading into the ground.
 pub fn composer_fade(theme: &Theme) -> w::container::Style {
     let g = for_theme(theme).color(C::Ground);
     let fade = iced::gradient::Linear::new(iced::Degrees(180.0)).add_stop(0.0, g.scale_alpha(0.0)).add_stop(0.14, g.scale_alpha(0.97)).add_stop(1.0, g);

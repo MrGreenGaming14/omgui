@@ -1,6 +1,3 @@
-//! Grants on this node: what peers proved ([`GrantAccess`]), the challenge/present handshake, and
-//! [`GrantService`] over the grant store.
-
 use crate::transport::Stream;
 use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, PresentedGrant};
 use crate::{NodeId, protocol, refused};
@@ -13,17 +10,14 @@ use loa_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// The session actions a grant can carry, strongest last.
 const SESSION_ACTIONS: [Action; 4] = [Action::View, Action::Fork, Action::Suggest, Action::Drive];
 
-/// The grants each peer last proved, checked again on every use; the [`Authorize`] of every session writer.
 pub(crate) struct GrantAccess {
     store: Arc<GrantStore>,
     held: Mutex<HashMap<NodeKey, Vec<VerifiedGrant>>>,
 }
 
 impl GrantAccess {
-    /// Proven grants of `peer` that are neither expired nor revoked at `now`.
     pub fn live_grants(&self, peer: &NodeKey, now: i64) -> Vec<VerifiedGrant> {
         let held = self.held.locked();
         let live = |g: &&VerifiedGrant| g.expires_ms() > now && !g.chain().iter().any(|link| self.store.is_revoked(&link.grant));
@@ -43,7 +37,6 @@ impl GrantAccess {
         self.allows(peer, &Request::turn(Action::View, facts, turn), now_ms())
     }
 
-    /// Whether `peer` may take `action` on the session in `dom`, or on `node` through its turn.
     pub fn allows_in(&self, peer: &NodeKey, dom: &Dom, action: Action, node: Option<DomNodeId>) -> bool {
         let Some(facts) = SessionFacts::from_dom(dom) else { return false };
         let (now, turn) = (now_ms(), node.and_then(|node| turn_of(dom, node)));
@@ -54,7 +47,6 @@ impl GrantAccess {
     }
 }
 
-/// The element a draft acts on.
 pub(crate) fn target(draft: &Draft) -> DomNodeId {
     match draft {
         Draft::Insert { parent, .. } => *parent,
@@ -68,52 +60,36 @@ impl Authorize for GrantAccess {
     }
 }
 
-/// The `Authorize` of mirrors, which take no requests.
 pub(crate) struct Refuse;
 
 impl Authorize for Refuse {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { fail(Errc::PermissionDenied, "this node does not own the session") }
 }
 
-/// Whether a grant was given by this node or is held from a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantDirection {
     Given,
     Received,
 }
 
-/// A grant this node issued or holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantInfo {
     pub id: GrantId,
-    /// The holder of a given grant, the issuer of a received one.
     pub peer: NodeId,
     pub direction: GrantDirection,
     pub scopes: Vec<Scope>,
-    /// When a given grant ends.
     pub until_ms: Option<i64>,
-    /// When a received grant's token expires, and when it renews.
     pub expires_ms: Option<i64>,
     pub renews_at_ms: Option<i64>,
     pub reshare: bool,
-    /// Revoked here, or refused renewal by its issuer.
     pub ended: bool,
 }
 
-impl GrantInfo {
-    /// A received grant that has neither ended nor expired.
-    pub fn live_received(&self, now: i64) -> bool {
-        self.direction == GrantDirection::Received && !self.ended && self.expires_ms.is_none_or(|expires| expires > now)
-    }
-}
-
-/// The grant store with this node's identity: issuing, receiving and proving.
 pub(crate) struct GrantService {
     pub store: Arc<GrantStore>,
     pub access: Arc<GrantAccess>,
     pub identity: NodeIdentity,
     pub renew_margin_ms: i64,
-    /// Grants issued while their holder was unreachable.
     pub undelivered: Mutex<HashSet<GrantId>>,
 }
 
@@ -125,7 +101,6 @@ impl GrantService {
 
     pub fn key(&self) -> PublicKey { self.identity.public_key() }
 
-    /// Owner side of the handshake: challenges `peer` and records the grants it proves.
     pub async fn challenge(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
         let challenge = Challenge::random()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
@@ -140,19 +115,17 @@ impl GrantService {
         Ok(())
     }
 
-    /// Requester side: answers `peer`'s challenge with every live grant held from it.
     pub async fn present(&self, peer: NodeId, stream: &mut Stream) -> Result<()> {
         let Some(Body::Challenge(challenge)) = wire::expect::<Frame>(&mut stream.recv).await?.body else {
             return Err(protocol("expected a challenge"));
         };
         let challenge = Challenge(challenge.nonce.as_slice().try_into().map_err(|_| protocol("challenge is not 32 bytes"))?);
         let (root, now) = (PublicKey::from(peer), now_ms());
-        let grants = self.store.received_all()?.into_iter().filter(|g| g.root == root && g.refused_ms.is_none() && g.expires_ms > now);
+        let grants = self.store.received_all()?.into_iter().filter(|g| g.root == root && g.live(now));
         let grants = grants.map(|g| PresentedGrant { proof: prove(&self.identity, &challenge, &g.token).0.to_vec(), token: g.token }).collect();
         wire::send(&mut stream.send, &Frame::from(Body::Present(Present { grants }))).await
     }
 
-    /// Whether `peer` proved a live grant for `action` on `resource` (sandbox, SSH, surface or folder).
     pub fn covers(&self, peer: NodeId, resource: &Resource, action: Action) -> bool {
         let request = match resource {
             Resource::Sandbox => Request::sandbox(action),
@@ -164,7 +137,6 @@ impl GrantService {
         self.access.allows(&PublicKey::from(peer).into(), &request, now_ms())
     }
 
-    /// Grants issued here, then grants held.
     pub fn infos(&self) -> Vec<GrantInfo> {
         let issued = self.store.issued().unwrap_or_default().into_iter().filter_map(|r| {
             let (scopes, ended) = (r.scopes.unwrap_or_default(), r.revoked_ms.is_some());
@@ -179,13 +151,11 @@ impl GrantService {
         issued.chain(received).collect()
     }
 
-    /// Whether this node holds a grant from `peer` it still renews.
     pub fn holds_from(&self, peer: &NodeId) -> bool {
         let root = PublicKey::from(*peer);
         self.store.received_all().unwrap_or_default().iter().any(|g| g.root == root && g.refused_ms.is_none())
     }
 
-    /// Stores a grant `sender` delivered; only its issuer may deliver it.
     pub fn receive(&self, sender: NodeId, token: &[u8], root: &[u8]) -> Result<()> {
         let root = match root {
             [] => PublicKey::from(sender),
@@ -198,7 +168,6 @@ impl GrantService {
         Ok(())
     }
 
-    /// Ends a held grant on its issuer's notice.
     pub fn revoked_by(&self, sender: NodeId, id: &GrantId) -> Result<()> {
         let Some(held) = self.store.received(id)? else { return Ok(()) };
         if held.issuer != PublicKey::from(sender) {

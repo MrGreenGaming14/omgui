@@ -1,8 +1,3 @@
-//! Codex rollout files (`~/.codex/sessions/**/rollout-*.jsonl`). Every line becomes one node that records its line number in
-//! `x-line`; the fields the node models are taken out of the line and the rest is kept in `x-codex`. Lines with no DOM shape become
-//! `<ext>` holding the raw line. Export puts the fields back, orders lines by `x-line`, and writes nodes of live sessions in the
-//! shapes Codex writes.
-
 use super::{HARNESS, canonical, str_at};
 use crate::kit::residual::{join_parts, split_parts};
 use crate::kit::{NativeCodec, NativeSession, native};
@@ -19,18 +14,13 @@ type Obj = Map<String, Json>;
 
 const X_LINE: &str = "x-line";
 const X_CODEX: &str = "x-codex";
-/// Byte lengths of the text parts joined into the node text.
 const X_PARTS: &str = "x-codex-parts";
-/// Line number and residual of the `task_complete` or `turn_aborted` line that ended a turn.
 const X_LINE_END: &str = "x-line-end";
 const X_CODEX_END: &str = "x-codex-end";
-/// A turn opened because the file had no `task_started` line for it.
 const X_IMPLICIT: &str = "x-codex-implicit";
-/// Top level key on written lines, for DOM data Codex has no field for.
 const LOA_KEY: &str = "x-loa";
 const TEXT_PARTS: &[&str] = &["input_text", "output_text", "summary_text", "reasoning_text", "text"];
 const REASONING: &str = "\n\n";
-/// Starts of user-role messages Codex injects itself.
 const INJECTED: &[&str] = &["<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>", "<turn_aborted>"];
 
 fn format_error(line: usize, detail: impl std::fmt::Display) -> Error {
@@ -51,7 +41,6 @@ fn is_text_part(part: &Obj) -> bool {
     part.get("type").and_then(Json::as_str).is_some_and(|t| TEXT_PARTS.contains(&t))
 }
 
-/// Moves the text of every text part under `keys` into one string, with the part lengths.
 fn take_parts(payload: &mut Obj, keys: &[&str], separator: &str) -> (String, Vec<Value>) {
     let mut texts = Vec::new();
     for key in keys {
@@ -61,7 +50,6 @@ fn take_parts(payload: &mut Obj, keys: &[&str], separator: &str) -> (String, Vec
     join_parts(texts.iter().map(String::as_str), separator)
 }
 
-/// Puts `text` back into the parts [`take_parts`] emptied; edited text all goes to the first part.
 fn restore_parts(payload: &mut Obj, keys: &[&str], separator: &str, text: &str, lengths: &[Value]) {
     let mut arrays: Vec<(usize, &mut Json)> = payload.iter_mut().filter_map(|(k, v)| Some((keys.iter().position(|key| key == k)?, v))).collect();
     arrays.sort_by_key(|(index, _)| *index);
@@ -74,7 +62,6 @@ fn restore_parts(payload: &mut Obj, keys: &[&str], separator: &str, text: &str, 
     }
 }
 
-/// Codex's [`NativeCodec`]: `~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl`; imports are owned by `""`.
 pub struct CodexNative;
 
 impl NativeCodec for CodexNative {
@@ -88,15 +75,12 @@ impl NativeCodec for CodexNative {
         Ok(writer.flush()?)
     }
 
-    /// `$CODEX_HOME/sessions` when `CODEX_HOME` is set, as Codex itself reads it, else `~/.codex/sessions`.
     fn discover(home: &Path) -> Vec<NativeSession> {
-        let codex_home = std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".codex"), std::path::PathBuf::from);
-        let files = native::walk(&codex_home.join("sessions"), 3, &|name| name.starts_with("rollout-") && name.ends_with(".jsonl"));
+        let files = native::walk(&super::home(home).join("sessions"), 3, &|name| name.starts_with("rollout-") && name.ends_with(".jsonl"));
         files.into_iter().filter_map(|path| NativeSession::at(HARNESS, path, None, None)).collect()
     }
 }
 
-/// Reads a rollout into the empty `sink`; `node` is written to `<session node>`.
 pub(super) fn import(reader: impl BufRead, sink: &dyn PatchSink, node: &str) -> Result<()> {
     let mut importer = Importer { sink, node, ts: 0, session: None, turn: None, calls: HashMap::new(), turns: Vec::new(), covered: 0, model: None, effort: None, mode: None };
     for (index, line) in reader.lines().enumerate() {
@@ -115,13 +99,10 @@ struct Turn {
     node: NodeId,
     id: Option<String>,
     implicit: bool,
-    /// The turn holds agent output, so a new user prompt starts a new implicit turn.
     replied: bool,
-    /// Calls without an output yet.
     open_calls: Vec<NodeId>,
 }
 
-/// A line whose payload is an object: its number, the payload, and the rest.
 struct Line {
     at: i64,
     payload: Obj,
@@ -129,7 +110,6 @@ struct Line {
 }
 
 impl Line {
-    /// The line without the fields taken out of it, as JSON.
     fn residual(mut self) -> String {
         self.rest.insert("payload".to_owned(), Json::Object(self.payload));
         canonical(Json::Object(self.rest))
@@ -162,7 +142,6 @@ impl<'a> Importer<'a> {
         DomWriter::new(self.sink).at(self.ts)
     }
 
-    /// Inserts the node of line `l`, recording its number and residual.
     fn put(&self, parent: NodeId, kind: E, mut attrs: Attrs, text: String, l: Line) -> Result<NodeId> {
         attrs.extend([(X_LINE, l.at.into()), (X_CODEX, l.residual().into())]);
         self.w().insert(parent, kind, attrs, text)
@@ -221,7 +200,6 @@ impl<'a> Importer<'a> {
         self.w().insert(parent, E::Ext, attrs, raw).map(drop)
     }
 
-    /// The open turn, opening an implicit one when the file has no turn markers.
     fn turn_for(&mut self, prompt: bool, replied: bool) -> Result<NodeId> {
         if self.turn.as_ref().is_none_or(|t| prompt && t.implicit && t.replied) {
             self.close_turn(TurnStatus::Done)?;
@@ -236,7 +214,6 @@ impl<'a> Importer<'a> {
         Ok(turn.node)
     }
 
-    /// Ends the open turn: calls without output are cancelled; an implicit turn is always `done`.
     fn close_turn(&mut self, status: TurnStatus) -> Result<()> {
         let Some(turn) = self.turn.take() else { return Ok(()) };
         for call in &turn.open_calls {
@@ -388,7 +365,6 @@ impl<'a> Importer<'a> {
     }
 }
 
-/// Writes `dom` as a rollout.
 fn export(dom: &Dom, out: &mut impl Write) -> Result<()> {
     let Some(root) = dom.root().filter(|root| root.kind == E::Session) else { return fail(Errc::Parse, "the DOM root isn't a <session>") };
     let mut exporter = Exporter { dom, lines: Vec::new(), key: -1, ts: root.int_attr(attr::CREATED).unwrap_or(0) };
@@ -403,13 +379,10 @@ fn export(dom: &Dom, out: &mut impl Write) -> Result<()> {
 struct Exporter<'d> {
     dom: &'d Dom,
     lines: Vec<(i64, String)>,
-    /// Highest line number so far; lines of live nodes sort right after it.
     key: i64,
-    /// Timestamp of lines written for live nodes.
     ts: i64,
 }
 
-/// The residual JSON in attribute `name`; an error when malformed.
 fn residual(node: &Node, name: &str) -> Result<Option<Obj>> {
     match node.str_attr(name).map(serde_json::from_str::<Json>) {
         None => Ok(None),
@@ -443,7 +416,6 @@ impl Exporter<'_> {
         line
     }
 
-    /// The line `node` was imported from, else a new `kind` line with `payload`.
     fn line_or(&self, node: &Node, kind: &str, payload: impl FnOnce() -> Json) -> Result<Obj> {
         Ok(residual(node, X_CODEX)?.unwrap_or_else(|| self.line_of(kind, payload())))
     }
@@ -549,7 +521,7 @@ impl Exporter<'_> {
     }
 
     fn message(&mut self, node: &Node, at: Option<i64>) -> Result<()> {
-        let thinking = node.str_attr(attr::KIND) == Some(MessageKind::Thinking.as_str());
+        let thinking = node.is_thinking();
         let mut line = match residual(node, X_CODEX)? {
             Some(mut line) => {
                 let lengths = node.attr(X_PARTS).and_then(Value::as_list).unwrap_or_default();

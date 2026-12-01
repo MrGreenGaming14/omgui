@@ -564,7 +564,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P529 | Peers screen: Folder browser | Close file (X "Close file") / Close (X) | Closes preview / closes screen | areas/peers/folder.rs:198 |
 | P530 | Updater screen | Command `updater.open` "Updates" / Settings Updates tab / sidebar "Updates" | Shows Updates screen and refreshes | areas/updater/mod.rs:143 |
 | P531 | Updater screen | Command `updater.check` "Check for updates" | Opens screen + check all | areas/updater/mod.rs:144 |
-| P532 | Updater screen | Startup config problems | Notice joined by `; `: `Update settings unreadable ({error}); using defaults`, `updater.trusted_keys: {error}`, `updater.pins.{id}: {error}`, `updater.pins: {error}` | areas/updater/mod.rs:157 |
+| P532 | Updater screen | Startup config problems | Notice joined by `; `: `Update settings unreadable ({error}); using defaults`, `updater.trusted_keys: {error}` | areas/updater/mod.rs:157 |
 | P533 | Updater screen | Updater unavailable | Screen shows `Updates are unavailable: {error}` | areas/updater/mod.rs:169 |
 | P534 | Updater screen | "Check all" (enabled when any idle) / periodic interval / startup | Detects + checks feeds; notice `1 update feed couldn't be read; see Updates` / `{n} update feeds couldn't be read; see Updates` | areas/updater/mod.rs:104 |
 | P535 | Updater screen | Click product name | Toggles details (Feed, Newest release, In use, Active, Staged, Pinned, Waiting, Signature, gate report, Release notes) | settings/updates.rs:78 |
@@ -573,8 +573,8 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P538 | Updater screen | "Run gate checks" | Gate; clean → swap with note; harmful → notice `{label} {to} held: {n} gate check(s) found harmful changes` | areas/updater/mod.rs:85 |
 | P539 | Updater screen | "Verify signature" (app, staged) | Verifies; "Checking signature…" | settings/updates.rs:114 |
 | P540 | Updater screen | `Swap to {pending}` / `Roll back to {v}` | Swap notes: `{name} swaps in once the running turn ends`; `{name} {to} is installed; restart Loa to use it`; `{name} is now {to}; new sessions use it` | areas/updater/mod.rs:257 |
-| P541 | Updater screen | Held: `Update anyway to {v}` / `Pin {current}` / "Wait" | Choose hold choice; update-anyway swaps; pins saved (`Can't save the pins: {error}`) | areas/updater/mod.rs:201 |
-| P542 | Updater screen | "Unpin" | Unpins, saves pins (`Can't save the pins: {error}`) | areas/updater/mod.rs:208 |
+| P541 | Updater screen | Held: `Update anyway to {v}` / `Pin {current}` / "Wait" | Choose hold choice; update-anyway swaps; the pin lives in the updater's state | areas/updater/mod.rs:201 |
+| P542 | Updater screen | "Unpin" | Unpins in the updater's state | areas/updater/mod.rs:208 |
 | P543 | Updater screen | Turns finish (running 0) | Applies pending swaps, notifies notes joined by `; ` | areas/updater/mod.rs:133 |
 | P544 | Updater screen | Status lines | "Installed …; restart the app to use it", `{v} held: n harmful checks. Update anyway, pin or wait.`, "Checks passed; …", "Not installed; latest is {n}", "Update available: {v}", "Pinned to {v}", "Up to date", etc. | settings/updates.rs:23 |
 | P545 | Updater screen: Peers | Peer versions list | "No peers yet." / "No peer is behind." / `{n} peers are behind.` | settings/updates.rs:155 |
@@ -1208,7 +1208,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P1153 | Boot | Area models new | No task (Loading state) | areas/models/mod.rs:371 |
 | P1154 | Boot | Area projects new | Starts ProjectService, registers tools, lists projects (`Can't list projects: {error}`), refreshes active project context | areas/projects/mod.rs:316 |
 | P1155 | Boot | Area peers new | Opens peer node, sets peer access; failure → `The peer node can't open its stores: {error}`; starts endpoint (`The peer endpoint didn't start: {error}`) | areas/peers/mod.rs:260 |
-| P1156 | Boot | Area updater new | Loads updater settings (`Update settings unreadable ({error}); using defaults`, `updater.trusted_keys: {error}`, `updater.pins.{id}: {error}`, `updater.pins: {error}`; joined `; `); `Updates are unavailable: {error}`; checks all at boot (`1 update feed couldn't be read; see Updates` / `{n} update feeds couldn't be read; see Updates`) | areas/updater/mod.rs:153 |
+| P1156 | Boot | Area updater new | Loads updater settings (`Update settings unreadable ({error}); using defaults`, `updater.trusted_keys: {error}`; joined `; `); `Updates are unavailable: {error}`; checks all at boot (`1 update feed couldn't be read; see Updates` / `{n} update feeds couldn't be read; see Updates`) | areas/updater/mod.rs:153 |
 | P1157 | Boot | Area sandbox new | Loads sandbox settings (`Can't read the sandbox settings {path}: {error}; using the defaults`), registers peer protocol, publishes tool, probes providers | areas/sandbox/mod.rs:413 |
 | P1158 | Boot | Area agents new | If omp runnable, reads agents (Refresh; errors silent) | areas/agents/mod.rs:405 |
 | P1159 | Boot | Area workflows new | Syncs, reads workflows (Refresh) | areas/workflows/mod.rs:342 |

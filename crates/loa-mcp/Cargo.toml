@@ -6,7 +6,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-loa-util.workspace = true
+loa-util = { workspace = true, features = ["tls"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 base64 = "0.22"
 bytes.workspace = true
 futures.workspace = true
@@ -26,8 +27,8 @@ rmcp = { version = "3.11", default-features = false, features = [
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
     "reqwest-tls-no-provider",
+    "transport-streamable-http-server",
 ] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 shlex = "2"
@@ -36,17 +37,12 @@ toml = "1"
 tokio-util = "0.7"
 tracing.workspace = true
 url = "2"
-webpki-roots = "1"
 
-[target.'cfg(windows)'.dependencies]
-process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
-axum = "0.8"
 libtest-mimic = "0.8"
 loa-harness = { workspace = true, features = ["omp", "testing"] }
-rmcp = { version = "3.11", features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "3.11", features = ["server", "transport-io"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

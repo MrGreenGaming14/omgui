@@ -1,5 +1,3 @@
-//! Whether a harness can run on this machine, for the harness picker.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -7,27 +5,21 @@ use std::time::Duration;
 pub enum AvailabilityStatus {
     Ready,
     NotInstalled,
-    /// A server harness that doesn't answer.
     Unreachable,
     Incompatible,
-    /// The executable didn't run or answer.
     Failed,
     Unknown,
 }
 
-/// What `Adapter::availability` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Availability {
     pub status: AvailabilityStatus,
-    /// Short picker note: the reason when not ready, else the version or address.
     pub detail: Option<String>,
-    /// The executable found, for `SessionConfig::executable`.
     pub executable: Option<PathBuf>,
     pub version: Option<String>,
 }
 
 impl Availability {
-    /// How long [`Availability::probe`] waits for `--version`.
     pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
     pub fn ready(executable: Option<PathBuf>, version: Option<String>) -> Self {
@@ -40,7 +32,6 @@ impl Availability {
 
     pub fn is_ready(&self) -> bool { self.status == AvailabilityStatus::Ready }
 
-    /// Classifies a `loa_util::exec` probe of `program version_args`.
     pub async fn probe(program: &Path, version_args: &[&str]) -> Self {
         use loa_util::exec;
         let Some(exe) = exec::which(program) else {

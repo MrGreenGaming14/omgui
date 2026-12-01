@@ -1,5 +1,3 @@
-//! Launcher for an Xvfb virtual display.
-
 use crate::browser::display_error;
 use loa_util::error::Result;
 use std::path::{Path, PathBuf};
@@ -8,12 +6,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-/// How long Xvfb may take to report its display number.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
-/// Directory holding the X server sockets (`X<n>`).
 const SOCKET_DIR: &str = "/tmp/.X11-unix";
 
-/// A running Xvfb server. Dropping it kills the server.
 pub struct VirtualDisplay {
     child: Child,
     number: u32,
@@ -21,7 +16,6 @@ pub struct VirtualDisplay {
 }
 
 impl VirtualDisplay {
-    /// Starts `xvfb` with one `width` x `height` 24 bit screen on a free display it reports once it accepts connections.
     pub async fn start(xvfb: &Path, width: u32, height: u32) -> Result<Self> {
         let mut child = Command::new(xvfb)
             .args(["-displayfd", "1", "-screen", "0"])
@@ -50,7 +44,6 @@ impl VirtualDisplay {
             let _ = stderr.read_to_string(&mut log).await;
             return Err(display_error(format!("Xvfb did not report a display: {}", log.trim())));
         };
-        // Keep draining stderr so a chatty server never blocks on a full pipe.
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -60,7 +53,6 @@ impl VirtualDisplay {
         Ok(Self { child, number, socket: Path::new(SOCKET_DIR).join(format!("X{number}")) })
     }
 
-    /// Value for `DISPLAY`, e.g. `:99`.
     pub fn display(&self) -> String {
         format!(":{}", self.number)
     }
@@ -69,7 +61,6 @@ impl VirtualDisplay {
         &self.socket
     }
 
-    /// Stops the server and waits for it to exit.
     pub async fn stop(mut self) -> Result<()> {
         self.child.start_kill()?;
         self.child.wait().await?;

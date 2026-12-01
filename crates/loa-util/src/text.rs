@@ -1,27 +1,49 @@
-//! UTF-8-safe cutting, random tokens and MIME lookup.
-
 use std::path::Path;
 
-/// The longest prefix of `s` that is at most `max` bytes and ends on a char boundary.
-pub fn clip(s: &str, max: usize) -> &str { &s[..floor_boundary(s, max)] }
+pub fn clip(s: &str, max: usize) -> &str { &s[..s.floor_char_boundary(max)] }
 
-/// The first non-blank line of `s`, trimmed and cut to `max` chars with a trailing `…`.
 pub fn first_line(s: &str, max: usize) -> String {
-    let line = s.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    line.char_indices().nth(max).map_or_else(|| line.to_owned(), |(cut, _)| format!("{}…", &line[..cut]))
+    ellipsize(s.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default(), max)
 }
 
-/// The largest char boundary of `s` at or below `i`.
-pub fn floor_boundary(s: &str, i: usize) -> usize { (0..=i.min(s.len())).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0) }
+pub fn ellipsize(s: &str, max: usize) -> String {
+    s.char_indices().nth(max).map_or_else(|| s.to_owned(), |(cut, _)| format!("{}…", s[..cut].trim_end()))
+}
 
-/// `bytes` bytes from the OS random source as lowercase hex.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star) = (0, 0, None);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            (pi, ti) = (pi + 1, ti + 1);
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            (pi, ti, star) = (sp + 1, st + 1, Some((sp, st + 1)));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == b'*')
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).expect("OS random source");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The MIME type of the media and document extensions harnesses treat specially.
+pub fn unique(prefix: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("{prefix}-{:x}-{}-{}", crate::time::now_ms(), std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn is_http_url(s: &str) -> bool {
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
+    rest.is_some_and(|rest| !rest.is_empty()) && !s.chars().any(char::is_whitespace)
+}
+
 pub fn mime_of(p: &Path) -> Option<&'static str> {
     Some(match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -40,12 +62,16 @@ mod tests {
 
     #[test]
     fn cuts_and_looks_up() {
-        let s = "aé€b"; // byte offsets: a=0, é=1..3, €=3..6, b=6
-        [(0, 0), (2, 1), (4, 3), (9, 7)].iter().for_each(|&(i, want)| assert_eq!(floor_boundary(s, i), want, "{i}"));
+        let s = "aé€b";
+        [(0, 0), (2, 1), (4, 3), (9, 7)].iter().for_each(|&(i, want)| assert_eq!(s.floor_char_boundary(i), want, "{i}"));
         assert_eq!((clip(s, 5), clip(s, 99)), ("aé", s));
         assert_eq!((first_line("\n  hello world \nx", 5), first_line("hi", 5)), ("hello…".to_owned(), "hi".to_owned()));
+        assert_eq!((ellipsize("abcdef", 3), ellipsize("ab cd", 3), ellipsize("abc", 3)), ("abc…".to_owned(), "ab…".to_owned(), "abc".to_owned()));
         assert!(random_hex(8).len() == 16 && random_hex(8) != random_hex(8));
         let mimes = [("x.PNG", Some("image/png")), ("doc.pdf", Some("application/pdf")), ("a.rs", None), ("noext", None)];
         mimes.iter().for_each(|&(p, m)| assert_eq!(mime_of(Path::new(p)), m));
+        for (pattern, text, want) in [("*.lan", "db.lan", true), ("d?", "db", true), ("*.lan", "db.lan.x", false), ("a*b*c", "aXbYc", true)] {
+            assert_eq!(wildcard_match(pattern, text), want, "{pattern} {text}");
+        }
     }
 }

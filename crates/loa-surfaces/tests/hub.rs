@@ -1,9 +1,6 @@
-//! The hub with its real servers: documents from files, a VM over a loopback RFB server, the surface tools,
-//! the loopback MCP endpoint seen by a second hub, and (feature `remote-video`) network viewers.
-
 use loa_contracts::surface::{Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, SurfaceMode};
 use loa_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec, call};
-use loa_mcp::{HttpSpec, Manager, ServerSpec, Status, Transport, allow_all};
+use loa_mcp::{Manager, ServerSpec, Status, allow_all};
 use loa_surfaces::docs::Fonts;
 use loa_surfaces::pixels::RgbaImage;
 use loa_surfaces::{HubConfig, HubEvent, McpEndpoint, Origin, SurfaceHub};
@@ -17,11 +14,9 @@ use tokio::sync::{broadcast, oneshot};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// A hub without a browser, and `name` written as a `width` x `height` PNG of one colour.
 fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (Arc<SurfaceHub>, PathBuf) {
     let mut config = HubConfig::discover(dir);
     (config.fonts, config.browser) = (Fonts::none(), None);
-    // Software H.264 only: the same on every machine, and no ffmpeg probing.
     #[cfg(feature = "remote-video")]
     {
         config.video.encoders = Some(Arc::new(loa_surfaces::proto::video::LiveVideo::probe(None)));
@@ -32,8 +27,6 @@ fn new_hub(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 4]) -> (
     (SurfaceHub::new(config), image)
 }
 
-/// A loopback RFB 3.8 server without authentication: one `w` x `h` raw update of `rgb` once `update` fires; it
-/// records what the client sends.
 async fn rfb_server(w: u16, h: u16, rgb: [u8; 3]) -> (String, Arc<Mutex<Vec<u8>>>, oneshot::Sender<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -100,7 +93,6 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Opened { origin: Origin::Document, .. }));
     let uri = opened.info.uri.as_str();
     assert!(run(&tools, "surface_list", json!({})).await.unwrap().joined_text().contains(uri));
-    // Host tools give the image and where it was saved, for harnesses that take only text.
     let shot = run(&tools, "surface_screenshot", json!({ "uri": uri })).await.unwrap();
     let saved = shot.joined_text();
     let path = saved.strip_prefix("Screenshot (30x20) saved to ").unwrap_or_else(|| panic!("{shot:?}"));
@@ -114,7 +106,6 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     assert!(hub.list().await.is_empty());
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Closed { .. }));
 
-    // A VM from host and port streams and takes agent clicks; it stays listed after closing.
     assert_eq!(hub.open_vm("no-port", None).await.unwrap_err().code, Errc::InvalidArgument);
     let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
     let vm = hub.open_vm(&address, None).await.unwrap();
@@ -132,7 +123,7 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
 
 fn http_spec(name: &str, url: String, token: &str) -> ServerSpec {
     let headers = vec![("Authorization".to_owned(), format!("Bearer {token}"))];
-    ServerSpec::new(name, Transport::Http(HttpSpec::new(url, headers).unwrap())).unwrap()
+    ServerSpec::new(name, loa_mcp::http(url, headers).unwrap()).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -164,7 +155,6 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let intruder = Manager::new(loa_mcp::Options::default()).unwrap();
     assert!(intruder.probe(&http_spec("x", endpoint.url("vm"), "nope")).await.is_err(), "a bad token is refused");
 
-    // A second hub sees them as third party MCP surfaces and opens them.
     let (other, _) = new_hub(&dir.path().join("other"), "unused.png", 1, 1, [0; 4]);
     assert!(other.refresh_declared(&manager).await.is_empty());
     let listed = other.list().await;
@@ -174,13 +164,11 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let mut frames = remote_vm.surface.frames().unwrap();
     let frame = next_frame(&mut frames).await;
     assert_eq!((frame.encoding, frame.width, frame.height), (Encoding::Png, 6, 3));
-    // A click through the MCP surface reaches the RFB server and stamps the next frame.
     for pressed in [true, false] {
         let input = Input::MouseButton { x: 1.0, y: 1.0, button: MouseButton::Left, pressed, modifiers: Modifiers::default() };
         remote_vm.surface.input(InputEvent { seq: 7, sent_us: 0, input }).await.unwrap();
     }
     while next_frame(&mut frames).await.input_seq != 7 {}
-    // Document mode: the file comes over once through resources/read.
     let remote_doc = other.open(&doc.info.uri).await.unwrap();
     assert_eq!(remote_doc.surface.document().await.unwrap().data, std::fs::read(&image).unwrap());
     let shot = run(&other.tools(), "surface_screenshot", json!({ "uri": doc.info.uri.as_str() })).await.unwrap();
@@ -198,7 +186,6 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
     let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
     let vm = hub.open_vm(&address, None).await.unwrap();
     update.send(()).unwrap();
-    // Datagrams with video, then the stream fallback with source frames.
     for (accepted, datagrams, encoding) in [(&ALL[..], Some(1200), Encoding::H264), (&ALL[..3], None, Encoding::Rgba)] {
         let (server_end, viewer_end) = memory_pair(datagrams);
         tokio::spawn(serve(hub.network_surface(&vm.info.uri).await.unwrap(), server_end));
@@ -218,7 +205,6 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
     }
     wait_until(|| received.lock().unwrap().windows(6).any(|w| w == [5, 0, 0, 3, 0, 2])).await;
 
-    // Documents arrive whole; another surface's uri is rejected.
     let doc = hub.open_document(&image).await.unwrap();
     let (server_end, viewer_end) = memory_pair(Some(1200));
     tokio::spawn(serve(hub.network_surface(&doc.info.uri).await.unwrap(), server_end));

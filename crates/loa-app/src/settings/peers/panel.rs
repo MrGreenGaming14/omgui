@@ -1,16 +1,16 @@
-use std::cmp::Ordering;
-
 use super::Msg as M;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind as B, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as S, TextRole as T, sp, width};
-use crate::kit::widgets::{action, check, dot, field, label, menu_row, pick, scroll, section};
+use crate::kit::widgets::{action, check, confirm, dot, field, label, menu_row, pick, scroll, section};
 use iced::widget::{Column, button, column, row, rule};
 use iced::{Alignment, Element, Fill};
 use loa_p2p::{Availability, DiscoverySource, Endpoint, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
 use loa_trust::{Action, GrantId, Resource, Scope};
 use loa_util::error::{Context, Errc, Error, Result, fail};
 use loa_util::time::ago;
+use loa_updater::model::Standing;
+use loa_updater::peers::{parse_version, standing};
 
 loa_util::str_enum! {
     #[derive(Default)]
@@ -61,27 +61,18 @@ pub(crate) struct Snapshot {
     folders: Vec<SharedFolder>,
     tailnet: bool,
     now: i64,
+    node: Option<Node>,
 }
 
 impl Snapshot {
-    pub fn peer_name(&self, key: NodeId) -> String {
-        self.peers.iter().find(|p| p.key == key).and_then(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| key.fmt_short().to_string())
-    }
+    pub fn peer_name(&self, key: NodeId) -> String { self.node.as_ref().map_or_else(|| key.fmt_short().to_string(), |node| node.peer_name(&key)) }
     fn online(&self, key: NodeId) -> bool { self.peers.iter().any(|p| p.key == key && p.online) }
     fn given(&self, id: &GrantId) -> bool { self.grants.iter().any(|g| &g.id == id && g.direction == GrantDirection::Given) }
 
     fn resource_label(&self, resource: &Resource) -> String {
         if let Some((_, label)) = self.resources.iter().find(|(r, _)| r == resource) { return label.clone(); }
-        match resource {
-            Resource::Session { id } => self.remote.iter().find(|s| s.id == *id && !s.title.is_empty()).map_or_else(|| format!("Session {id}"), |s| s.title.clone()),
-            Resource::Prompt { session, turn } => format!("Prompt {} of session {session}", turn.0),
-            Resource::Project { id } => format!("Project {id}"),
-            Resource::FutureSessions { .. } => "Every future session".into(),
-            Resource::Ssh { host } => format!("SSH {host}"),
-            Resource::Surface { uri } => uri.clone(),
-            Resource::Sandbox => loa_p2p::SANDBOX_LABEL.into(),
-            Resource::Folder { path } => format!("Folder {path}"),
-        }
+        if let Resource::Session { id } = resource { return self.remote.iter().find(|s| s.id == *id).map_or_else(|| format!("Session {id}"), crate::sessions::remote::title); }
+        loa_p2p::resource_label(resource)
     }
 
     fn summary(&self, g: &GrantInfo) -> String {
@@ -123,6 +114,7 @@ pub struct Panel {
     confirm: Option<Confirm>,
     pub(crate) rename: Option<(NodeId, String)>,
     form: GrantForm,
+    pub(crate) extra: Vec<(Resource, String)>,
 }
 
 struct GrantForm {
@@ -177,7 +169,7 @@ impl Panel {
     pub(crate) fn refresh(&mut self, node: &Node, now: i64) {
         let status = node.status();
         let tailnet = node.config().tailscale.is_some() && matches!(status.endpoint, Endpoint::Listening { .. });
-        self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources(), folders: node.shared_folders(), tailnet, now };
+        self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), tailnet, now, node: Some(node.clone()) };
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
         if self.selected.is_some_and(|k| !self.is_peer(k)) { self.selected = None; self.form = GrantForm::default(); }
         if self.form.resource.as_ref().is_some_and(|r| !matches!(r, Resource::Folder { .. }) && !self.data.resources.iter().any(|(k, _)| k == r)) { self.form = GrantForm::default(); }
@@ -305,7 +297,7 @@ impl Panel {
         } else { self.data.peers.iter().map(Contact::Saved).collect() };
         let term = self.filter.trim().to_lowercase();
         if !term.is_empty() {
-            rows.retain(|c| [c.name(), c.key().to_string(), c.source().to_owned()].iter().any(|s| s.to_lowercase().contains(&term)));
+            rows.retain(|c| [c.name(&self.data), c.key().to_string(), c.source().to_owned()].iter().any(|s| s.to_lowercase().contains(&term)));
         }
         rows.sort_by_cached_key(|c| {
             let (online, seen, v) = c.status();
@@ -313,9 +305,9 @@ impl Panel {
                 PeerSort::Name => (false, None, None),
                 PeerSort::OnlineFirst => (!online, None, None),
                 PeerSort::RecentlySeen => (false, seen, None),
-                PeerSort::Version => (false, None, version(v)),
+                PeerSort::Version => (false, None, parse_version(v).ok()),
             };
-            (offline, std::cmp::Reverse(seen), std::cmp::Reverse(v), c.name().to_lowercase(), c.key().to_string())
+            (offline, std::cmp::Reverse(seen), std::cmp::Reverse(v), c.name(&self.data).to_lowercase(), c.key().to_string())
         });
         rows
     }
@@ -327,13 +319,13 @@ impl Panel {
             Contact::Nearby(_) => actions.push(action("Add", B::Ghost, Some(M::AddNearby(key.to_string())))),
             Contact::Saved(_) => actions
                 .push(action("Grants", B::Ghost, Some(M::Edit(Edit::SelectPeer(key)))))
-                .push(action("Rename", B::Ghost, Some(M::Edit(Edit::Rename(Some((key, peer.name())))))))
+                .push(action("Rename", B::Ghost, Some(M::Edit(Edit::Rename(Some((key, peer.name(&self.data))))))))
                 .push(action("Remove", B::Danger, Some(M::Edit(Edit::Ask(Some(Confirm::RemovePeer(key))))))),
         };
-        let local = self.data.status.as_ref().and_then(|s| version(&s.app_version));
+        let local = self.data.status.as_ref().and_then(|s| parse_version(&s.app_version).ok());
         let (online, seen, v) = peer.status();
-        let relation = match version(v).zip(local).map(|(a, b)| a.cmp(&b)) {
-            Some(Ordering::Less) => "behind", Some(Ordering::Equal) => "current", Some(Ordering::Greater) => "ahead", None => "version unknown",
+        let relation = match local.map(|l| standing(&l, parse_version(v).ok().as_ref())) {
+            Some(Standing::Current) => "current", Some(Standing::Behind { .. }) => "behind", Some(Standing::Ahead) => "ahead", _ => "version unknown",
         };
         let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| ago(self.data.now, at)) };
         let (transport, protocol) = match peer { Contact::Saved(p) => (p.transport, p.shared_protocol), Contact::Nearby(_) => (None, None) };
@@ -341,8 +333,8 @@ impl Panel {
         let protocol = match protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" };
         let presence = if online { "online" } else { "offline" };
         let details = format!("{} · {presence} · {transport} · last seen {age} · {v} ({relation})", peer.source());
-        let title = format!("{}  {}", peer.name(), key.to_string().chars().take(12).collect::<String>());
-        let removing = (self.confirm == Some(Confirm::RemovePeer(key))).then(|| confirm("Remove this peer?", "Confirm remove"));
+        let title = format!("{}  {}", peer.name(&self.data), key.to_string().chars().take(12).collect::<String>());
+        let removing = (self.confirm == Some(Confirm::RemovePeer(key))).then(|| confirm("Remove this peer?", "Confirm remove", Some(M::Confirm), M::Edit(Edit::Ask(None))));
         let rename = self.rename.as_ref().filter(|(k, _)| *k == key).map(|(_, n)| {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
@@ -357,7 +349,7 @@ impl Panel {
             let open = action(if s.actions.contains(&Action::Drive) { "Open and drive" } else { "Open" }, B::Ghost, up.then(|| M::OpenRemote { peer: peer.clone(), session: session.clone() }));
             let fork = s.actions.contains(&Action::Fork).then(|| action("Fork to this node", B::Ghost, up.then(|| M::ForkRemote { peer, session })));
             let access = if s.actions.is_empty() { "some prompts".into() } else { s.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ") };
-            let title = if s.title.is_empty() { format!("Session {}", s.id) } else { s.title.clone() };
+            let title = crate::sessions::remote::title(s);
             item(up, title, column![caption(format!("{} · {} · {access}", self.data.peer_name(s.peer), s.harness)), row![open, fork].spacing(sp(S::Xs))])
         });
         section(None, "Shared with you", Column::with_children(rows).push(self.data.remote.is_empty().then(|| caption("No peer has shared a session with this node"))).spacing(sp(S::S)))
@@ -390,7 +382,7 @@ impl Panel {
             let revoke = (given && !g.ended).then(|| action("Revoke", B::Danger, Some(M::Edit(Edit::Ask(Some(ask.clone()))))));
             let renew = given.then(|| action("Renew", B::Ghost, Some(M::RenewGrant(g.id.0.clone()))));
             let line = row![caption(format!("{direction}: {} · {reshare}", self.data.summary(g))).width(Fill), renew, revoke].spacing(sp(S::S)).align_y(Alignment::Center);
-            column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke"))].into()
+            column![line, (self.confirm.as_ref() == Some(&ask)).then(|| confirm("Revoke this grant?", "Confirm revoke", Some(M::Confirm), M::Edit(Edit::Ask(None))))].into()
         });
         column![section(None, format!("Grants with {}", self.data.peer_name(peer)), Column::with_children(lines).spacing(sp(S::Xs))), section(None, "Create grant", self.form())].spacing(sp(S::M)).into()
     }
@@ -412,7 +404,7 @@ impl Panel {
             col = col.push(caption("Permission")).extend(Permission::ALL.iter().filter(|p| p.actions(resource).is_some()).map(|&p| menu_row(None, p.as_str(), f.permission == p, M::Edit(Edit::Permission(p)))));
             if f.ssh() && !f.ssh_confirmed {
                 col = col.push(caption("SSH access is off until explicitly confirmed.")).push(action("Enable SSH grant", B::Ghost, Some(M::Edit(Edit::Ask(Some(Confirm::Ssh))))));
-                col = col.push((self.confirm == Some(Confirm::Ssh)).then(|| confirm("Allow this peer to request SSH access through this node?", "Confirm SSH access")));
+                col = col.push((self.confirm == Some(Confirm::Ssh)).then(|| confirm("Allow this peer to request SSH access through this node?", "Confirm SSH access", Some(M::Confirm), M::Edit(Edit::Ask(None)))));
             }
         }
         let ttl = row![caption("Lasts (hours)"), field("hours", &f.ttl_hours, |s| M::Edit(Edit::Ttl(s))).width(width(LayoutRole::LabelColumn) / 2.0)].spacing(sp(S::S)).align_y(Alignment::Center);
@@ -425,10 +417,7 @@ enum Contact<'a> { Saved(&'a PeerInfo), Nearby(&'a NearbyPeer) }
 
 impl<'a> Contact<'a> {
     fn key(self) -> NodeId { match self { Self::Saved(p) => p.key, Self::Nearby(p) => p.key } }
-    fn name(self) -> String {
-        let name = match self { Self::Saved(p) => p.name.as_deref().filter(|n| !n.is_empty()), Self::Nearby(p) => p.name.as_deref() };
-        name.map_or_else(|| self.key().fmt_short().to_string(), str::to_owned)
-    }
+    fn name(self, data: &Snapshot) -> String { data.peer_name(self.key()) }
     fn status(self) -> (bool, Option<i64>, &'a str) {
         match self {
             Self::Saved(p) => (p.online, p.last_seen_ms, p.app_version.as_deref().unwrap_or_default()),
@@ -444,9 +433,6 @@ impl<'a> Contact<'a> {
     }
 }
 
-fn version(v: &str) -> Option<semver::Version> { semver::Version::parse(v.trim_start_matches('v')).ok() }
-
-/// `ms` rounded up in its largest unit: "45s", "3m", "5h", "2d".
 fn remaining(ms: i64) -> String {
     let n = u64::try_from(ms / 1000).unwrap_or(0);
     let (unit, name) = match n { 0..60 => (1, "s"), 60..3600 => (60, "m"), 3600..86400 => (3600, "h"), _ => (86400, "d") };
@@ -458,10 +444,6 @@ fn caption<'a>(s: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Te
 fn item<'a>(up: bool, title: impl iced::widget::text::IntoFragment<'a>, lines: Column<'a, M>) -> Element<'a, M> {
     let head = row![dot(if up { Tone::Ok } else { Tone::Faint }), label(title, T::Body, Tone::Normal)].spacing(sp(S::S)).align_y(Alignment::Center);
     column![head, lines.spacing(sp(S::Xs))].spacing(sp(S::Xs)).into()
-}
-
-fn confirm<'a>(question: &'a str, yes: &'a str) -> Element<'a, M> {
-    row![caption(question), action(yes, B::Danger, Some(M::Confirm)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center).into()
 }
 
 #[cfg(test)]

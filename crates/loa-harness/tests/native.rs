@@ -1,5 +1,3 @@
-//! Native sessions: discovery and recognition across the harness codecs, and lossless round trips.
-
 use loa_harness::native;
 use loa_harness::testing::round_trip;
 use std::path::Path;
@@ -9,7 +7,7 @@ fn native_sessions_are_found_and_recognized() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let cases: &[(&str, &str, Option<&str>)] = &[
-        (".omp/agent/sessions/-Projects-a/2026_x.jsonl", "{\"type\":\"title\",\"title\":\"Sorter\"}\n", Some(native::OMP)),
+        (".omp/agent/sessions/-Projects-a/2026_x.jsonl", "{\"type\":\"title\",\"title\":\"Sorter\"}\n{\"type\":\"session\",\"version\":3}\n", Some(native::OMP)),
         (".claude/projects/-home-a/u.jsonl", "{\"type\":\"user\",\"sessionId\":\"u\"}\n", Some(native::CLAUDE)),
         (".codex/sessions/2026/11/19/rollout-1.jsonl", "{\"type\":\"session_meta\"}\n", Some(native::CODEX)),
         (".codex/sessions/2026/11/19/other.txt", "x", None),

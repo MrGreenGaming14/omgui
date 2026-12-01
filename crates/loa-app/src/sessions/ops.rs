@@ -1,11 +1,8 @@
-//! Session lifecycle: start, resume, open, send, interrupt, close, delete, spawn, restart, and the feed applied.
-
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::Task;
-use loa_bus::{Listing, SessionId};
+use loa_bus::{Listing, SessionId, SessionWriter};
 use loa_contracts::harness::{HarnessSession, Prompt, SessionConfig};
 use loa_contracts::session::SessionSummary;
 use loa_core::{Dom, NodeId, PatchSink};
@@ -13,53 +10,42 @@ use loa_session::library::Library;
 use loa_util::error::{Errc, Error};
 
 use super::{Change, Feed, How, Msg, Session, Source, Started, Stored, Target, Turns, apply, derive, hooks, react, turns};
-use crate::app::{App, Message};
+use crate::app::{App, Message, fallible};
 use crate::{chat, panels, shell};
 
-/// Starts a session the closure created in the library, with its full config.
 pub type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
 
-/// A session a feature creates itself (fork, rewind, compaction); it becomes the active session.
 #[derive(Clone)]
 pub struct Spawn { pub id: SessionId, pub harness: String, pub start: SpawnStart, pub prompt: Option<Prompt> }
 
 fn own(msg: Msg) -> Message { Message::Sessions(msg) }
 
-/// A unique session id: creation time, process and a counter.
-pub fn new_session_id() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    format!("loa-{}-{}-{}", loa_core::now_ms(), std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
-}
+pub fn new_session_id() -> String { loa_util::text::unique("loa") }
 
-/// The [`super::config`] of `session` on `harness`, with the turn hooks of a harness that lacks them; features fill it from
-/// `config.toml`, so a file that doesn't read is reported.
 fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: bool, dom: Option<&Dom>) -> SessionConfig {
     app.read_config("settings, starting the session on the defaults");
     let capabilities = app.services.harnesses.adapter(harness).map(|a| a.capabilities()).unwrap_or_default();
-    let advisor = capabilities.has(loa_contracts::harness::Feature::AdvisorRules);
     let mut config = super::config(app, &Target { session, harness, capabilities, resume }, dom);
-    app.sessions.starting_hooks = hooks::start(app, &mut config, advisor);
+    app.sessions.starting_hooks = hooks::start(app, &mut config, harness);
     config
 }
 
-/// Says why a start can't happen and gives its prompt back to the composer.
-fn refuse(app: &mut App, notice: String, prompt: Option<Prompt>) -> Task<Message> {
+fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
     app.notify(notice);
-    prompt.map_or_else(Task::none, |prompt| chat::composer::give_back(app, &prompt.text))
+    prompt.map_or_else(Task::none, |prompt| chat::unsent(app, key, &prompt.text))
 }
 
-/// Starts a session on the harness new sessions use; `prompt` is sent once it runs.
 pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
-    if app.sessions.starting.is_some() { return refuse(app, "A session is already starting".to_owned(), prompt) }
-    let Some(harness) = app.harness.default.clone() else { return refuse(app, "No harness is available on this machine".to_owned(), prompt) };
+    if app.sessions.starting.is_some() { return refuse(app, None, "A session is already starting".to_owned(), prompt) }
+    let Some(harness) = app.harness.default.clone() else { return refuse(app, None, "No harness is available on this machine".to_owned(), prompt) };
     let Some(adapter) = app.services.harnesses.runnable(&harness) else {
         let label = app.services.harnesses.label(&harness).to_owned();
-        return refuse(app, format!("{label} is unavailable"), prompt);
+        return refuse(app, None, format!("{label} is unavailable"), prompt);
     };
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
-        Err(error) => return refuse(app, format!("Can't create session {id}: {error}"), prompt),
+        Err(error) => return refuse(app, None, format!("Can't create session {id}: {error}"), prompt),
     };
     let id = SessionId::from(id);
     let mut session = Session::new(Source::Local, Some(Arc::clone(&writer)), Dom::new());
@@ -73,7 +59,6 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     })
 }
 
-/// Starts a session a feature created in the library.
 pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     if app.sessions.starting.is_some() {
         app.notify("A session is already starting");
@@ -87,7 +72,6 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     })
 }
 
-/// Shows session `id`, loading it from its journal when needed.
 pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
     match load(app, &id) {
         _ if app.sessions.is_active(id.as_str()) => Task::none(),
@@ -104,33 +88,29 @@ fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates journals for sessions a service starts off the UI thread: the sandbox's workers.
-pub fn journal(app: &App) -> impl Fn(&str) -> loa_util::error::Result<Arc<dyn PatchSink>> + Send + Sync + 'static {
+pub fn journal(app: &App) -> impl Fn(&str) -> loa_util::error::Result<Arc<SessionWriter>> + Send + Sync + 'static {
     use loa_util::error::Context;
     let library = Arc::clone(&app.services.library);
     move |id: &str| {
         let live = library.create(id).with_context(|| format!("can't create the worker session {id}"))?;
-        Ok(live.writer as Arc<dyn PatchSink>)
+        Ok(live.writer)
     }
 }
 
-/// A worker session finished: its journal is released unless it is open here.
 pub fn release_worker(app: &mut App, id: &str) {
     let closed = if app.sessions.get(id).is_none() { app.services.library.close(id).map(drop) } else { Ok(()) };
     app.report(&format!("Can't close the worker session {id}"), closed);
 }
 
-/// Opens a read-only copy of session `id` (the library's, else a native file `id` names read by the active
-/// session's harness) as a session of its own, named `title` or by its summary; its id, or why it can't.
-pub fn open_copy(app: &mut App, id: &str, title: Option<String>) -> Result<SessionId, String> {
+pub fn open_copy(app: &mut App, id: &str, title: Option<String>) -> Result<(SessionId, Task<Message>), String> {
     let key = SessionId::from(id);
-    if app.sessions.get(id).is_some() { return Ok(key) }
+    if app.sessions.get(id).is_some() { return Ok((key, Task::none())) }
     let library = &app.services.library;
     let known = library.store().list().is_ok_and(|list| list.iter().any(|l| matches!(l, Listing::Session(info) if info.id == id)));
     let path = std::path::PathBuf::from(id);
     let unreadable = |error: loa_util::error::Error| format!("Can't open the subagent's transcript: {error}");
     let dom = if known {
-        library.load(id).map_err(unreadable)?
+        library.load(id).map(Arc::unwrap_or_clone).map_err(unreadable)?
     } else if !path.is_file() {
         return Err(format!("The subagent's session {id} isn't on this machine"));
     } else {
@@ -140,17 +120,14 @@ pub fn open_copy(app: &mut App, id: &str, title: Option<String>) -> Result<Sessi
         sink.dom()
     };
     app.sessions.open.insert(key.clone(), Session::new(Source::Copy { title }, None, dom));
-    Ok(key)
+    let loaded = react(app, &Change::Loaded(key.clone()));
+    Ok((key, loaded))
 }
 
-/// Opens (or replaces) the read-only DOM of a subagent of session `parent` under `key`, with its transcript view.
-pub fn load_child(app: &mut App, key: &SessionId, parent: &SessionId, dom: Dom) {
+pub fn load_child(app: &mut App, key: &SessionId, parent: &SessionId, dom: Dom) -> Task<Message> {
     let session = app.sessions.open.entry(key.clone()).or_insert_with(|| Session::new(Source::Child { parent: parent.clone() }, None, Dom::new()));
     session.dom = dom;
-    match &mut session.view {
-        Some(view) => view.load(&session.dom),
-        None => session.view = Some(chat::transcript::State::of(&session.dom, &app.shell.theme, true)),
-    }
+    react(app, &Change::Loaded(key.clone()))
 }
 
 pub(super) fn activate(app: &mut App, id: Option<SessionId>) -> Task<Message> {
@@ -158,19 +135,19 @@ pub(super) fn activate(app: &mut App, id: Option<SessionId>) -> Task<Message> {
     react(app, &Change::Activated(id))
 }
 
-/// Sends `prompt` to session `id`, resuming it first when no harness runs it; every feature may rewrite it first.
-pub fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
+pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
     session.sent = true;
     let Some(harness) = session.harness.clone() else { return resume(app, id, prompt) };
     super::before_send(app, &id, &mut prompt);
-    Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), r)))
+    let text = prompt.text.clone();
+    Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), text.clone(), r)))
 }
 
 fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     if app.sessions.starting.is_some() {
         unsend(app, &id);
-        return refuse(app, "A session is already starting".to_owned(), Some(prompt));
+        return refuse(app, Some(&id), "A session is already starting".to_owned(), Some(prompt));
     }
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     let harness = session.harness_id().map(str::to_owned);
@@ -191,22 +168,19 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 
 fn unsend(app: &mut App, id: &SessionId) { if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false } }
 
-/// Stops the active session's running turn, even before its turn-start patch arrived.
-pub fn interrupt(app: &mut App) -> Task<Message> {
-    let Some((id, harness)) = app.sessions.active.clone().zip(app.sessions.active().and_then(|s| s.harness.clone())) else { return Task::none() };
+pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
+    let Some(harness) = app.sessions.get(id.as_str()).and_then(|s| s.harness.clone()) else { return Task::none() };
+    let id = id.clone();
     Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), r)))
 }
 
-/// Closes session `id`, deleting its journal when `delete`; its harness stops and its subagent transcripts close.
 pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for(app, id, delete, None) }
 
-/// Closes `id` because `successor` takes its place (`None`: the next session that starts); its unsent composer text moves on.
 pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bool) -> Task<Message> { close_for(app, id, delete, Some(successor)) }
 
 fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<SessionId>>) -> Task<Message> {
     let id = SessionId::from(id);
     app.sessions.starting.take_if(|starting| *starting == id);
-    // The chat leaves the session first, so its unsent text is the session's draft.
     let mut tasks = if app.sessions.is_active(id.as_str()) { vec![activate(app, None)] } else { Vec::new() };
     let session = app.sessions.open.remove(id.as_str());
     let local = session.as_ref().is_none_or(Session::is_local);
@@ -224,19 +198,18 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if let Some(summary) = session.summary.take().filter(|_| local && !delete) {
         app.sessions.stored.insert(id.clone(), Stored::of(&session.dom, summary));
     }
-    app.sessions.open.retain(|_, s| !matches!(&s.source, Source::Child { parent } if *parent == id));
-    match (successor, session.draft.take()) {
-        (Some(Some(successor)), Some(draft)) => chat::composer::hand_over(app, Some(successor), draft),
-        (Some(None), Some(draft)) => chat::composer::carry(app, draft),
-        _ => {}
+    let children: Vec<SessionId> = app.sessions.open.iter().filter(|(_, s)| matches!(&s.source, Source::Child { parent } if *parent == id)).map(|(key, _)| key.clone()).collect();
+    for child in children {
+        app.sessions.open.remove(child.as_str());
+        tasks.push(react(app, &Change::Closed(child)));
     }
+    if let Some(successor) = successor { chat::succeeded(app, &id, successor.as_ref()) }
     tasks.push(react(app, &Change::Closed(id)));
     tasks.extend(session.harness.map(release));
     shell::sidebar::reorder(app);
     Task::batch(tasks)
 }
 
-/// Deletes session `id` and its journal, its draft and its pin.
 pub fn delete(app: &mut App, id: &str) -> Task<Message> {
     let task = close(app, id, true);
     if app.shell.sidebar.pins.contains(id) {
@@ -247,17 +220,15 @@ pub fn delete(app: &mut App, id: &str) -> Task<Message> {
 }
 
 fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
-    Task::perform(async move { harness.shutdown().await.map_err(|e| e.msg) }, |r| own(Msg::ShutDown(r)))
+    fallible(async move { harness.shutdown().await })
 }
 
-/// The approval mode changed: the active session restarts on it now, or once its running turn ends; `false` when it waits.
 pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
     let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(Session::turn_busy);
     app.sessions.restart_for_access = busy == Some(true);
     if busy == Some(false) { (true, restart(app)) } else { (busy.is_none(), Task::none()) }
 }
 
-/// Stops the active session's harness; the next send resumes it on a new one.
 fn restart(app: &mut App) -> Task<Message> {
     app.sessions.restart_for_access = false;
     app.sessions.active_mut().and_then(|s| s.harness.take()).map_or_else(Task::none, release)
@@ -267,13 +238,12 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
         Msg::Started { id, how, prompt, result } => started(app, id, how, prompt, result),
-        // A failed send or interrupt ends the busy turn, so the queue releases.
-        Msg::Sent(id, Err(error)) | Msg::Interrupted(id, Err(error)) => {
+        Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::Interrupted(id, Err(error)) => {
             app.notify(error);
             unsend(app, &id);
-            super::turn_ended(app)
+            super::turn_ended(app, &id)
         }
-        Msg::ShutDown(Err(error)) => Task::done(Message::Notice(error)),
         Msg::Stored { rows, problems, empty } => {
             stored(app, rows, problems, empty);
             panels::tree::refresh(app)
@@ -286,10 +256,8 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
 }
 
-/// Applies one frame of a session's feed, reacting to each change as it lands.
 fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
-    // A prompt that went out counts as a running turn, even before its turn shows.
     let mut was_busy = session.busy();
     let mut tasks = Vec::new();
     match feed {
@@ -311,7 +279,6 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
                     }
                 };
                 let derived = derive(&id, &session.dom, &patch);
-                // A whole turn may arrive in one frame.
                 was_busy |= matches!(derived, Some(Change::TurnEnded { .. }));
                 tasks.push(react(app, &Change::Patch(id.clone(), patch)));
                 tasks.extend(derived.map(|change| react(app, &change)));
@@ -328,15 +295,14 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
         if app.sessions.is_active(id.as_str()) {
             if app.sessions.restart_for_access { tasks.push(restart(app)) }
             tasks.push(panels::diff::refresh(app));
-            tasks.push(super::turn_ended(app));
         }
+        tasks.push(super::turn_ended(app, &id));
     }
     Task::batch(tasks)
 }
 
 fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, result: Started) -> Task<Message> {
     if app.sessions.starting.as_ref() != Some(&id) {
-        // Closed meanwhile: stop what started for it.
         return result.map_or_else(|_| Task::none(), release);
     }
     app.sessions.starting = None;
@@ -357,7 +323,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
     session.dom = session.with_journal(Dom::clone);
     let mut tasks = vec![if app.sessions.is_active(id.as_str()) { react(app, &Change::Loaded(id.clone())) } else { activate(app, Some(id.clone())) }];
     if how != How::Resumed {
-        chat::composer::started(app, &id);
+        chat::started(app, &id);
         tasks.extend([panels::files::refresh(app), panels::diff::refresh(app)]);
     }
     tasks.extend(prompt.map(|prompt| send(app, id, prompt)));
@@ -370,9 +336,8 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
             app.sessions.open.remove(id.as_str());
             let closed = app.services.library.delete(id.as_str()).err().map(|closed| format!("; Can't close session {id}: {closed}"));
             app.notify(format!("{}{}", error.msg, closed.unwrap_or_default()));
-            // The harness picker follows the active session again.
             app.harness.default = app.sessions.active().and_then(Session::harness_id).map(str::to_owned).or(app.harness.default.take());
-            chat::composer::start_failed(app);
+            chat::start_failed(app);
             Task::none()
         }
         How::Spawned => {
@@ -388,7 +353,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
                 _ if error.msg.contains("not found") => "This session's harness history is gone; continuing in a new session".to_owned(),
                 _ => {
                     app.notify(error.msg);
-                    return super::turn_ended(app);
+                    return super::turn_ended(app, &id);
                 }
             };
             app.notify(continued);
@@ -400,14 +365,12 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
     }
 }
 
-/// Reads the sessions on disk off the UI thread.
 pub(super) fn read_stored(app: &App) -> Task<Message> {
     let library = Arc::clone(&app.services.library);
     let read = async move { tokio::task::spawn_blocking(move || scan(&library)).await.unwrap_or_else(|error| (Vec::new(), vec![format!("Can't read sessions: {error}")], Vec::new())) };
     Task::perform(read, |(rows, problems, empty)| own(Msg::Stored { rows, problems, empty }))
 }
 
-/// The library's sessions with history, read problems, and empty session ids.
 pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<String>) {
     let (mut rows, mut problems, mut empty) = (Vec::new(), Vec::new(), Vec::new());
     let keeps_history = |dom: &Dom| turns(dom).next().is_some() || dom.root().is_some_and(|root| root.attr(loa_core::attr::PARENT_SESSION).is_some());
@@ -421,7 +384,7 @@ pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<St
             Listing::Unreadable { id, error } => { problems.push(format!("Session {id} can't be read: {error}")); continue }
         };
         match library.load(&info.id) {
-            Ok(dom) => match SessionSummary::from_dom(&dom, false).filter(|_| keeps_history(&dom)) {
+            Ok(dom) => match SessionSummary::from_dom(&dom).filter(|_| keeps_history(&dom)) {
                 Some(summary) => rows.push((SessionId::from(info.id), Stored::of(&dom, summary))),
                 None => empty.push(info.id),
             },
@@ -431,7 +394,6 @@ pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<St
     (rows, problems, empty)
 }
 
-/// Takes in the sessions read from disk; empty ones not open are deleted.
 pub fn stored(app: &mut App, rows: Vec<(SessionId, Stored)>, mut problems: Vec<String>, empty: Vec<String>) {
     let closed = empty.into_iter().filter(|id| app.sessions.get(id).is_none());
     problems.extend(closed.filter_map(|id| app.services.library.delete(&id).err().map(|error| format!("Can't delete empty session {id}: {error}"))));
@@ -442,10 +404,8 @@ pub fn stored(app: &mut App, rows: Vec<(SessionId, Stored)>, mut problems: Vec<S
     shell::sidebar::reorder(app);
 }
 
-/// Reads the turn rows of `ids` from their journals, with first prompt lines for sessions not open.
 pub fn read_turns(app: &mut App, ids: Vec<SessionId>) -> Task<Message> {
     let wanted: Vec<(SessionId, bool)> = ids.into_iter().map(|id| match app.sessions.get_mut(id.as_str()) {
-        // Turns started from now on are noted while the read runs.
         Some(session) => {
             session.turns.get_or_insert_with(Vec::new);
             (id, false)
@@ -458,7 +418,7 @@ pub fn read_turns(app: &mut App, ids: Vec<SessionId>) -> Task<Message> {
             let seqs = library.turn_seqs(id.as_str()).unwrap_or_default();
             let lines = closed.then(|| {
                 let dom = library.load(id.as_str()).ok();
-                seqs.iter().map(|&(node, seq)| (node, seq, dom.as_ref().map(|dom| first_line(dom, node)).unwrap_or_default())).collect()
+                seqs.iter().map(|&(node, seq)| (node, seq, dom.as_ref().and_then(|dom| loa_contracts::session::turn_prompt(dom, node)).unwrap_or_default())).collect()
             });
             (id, seqs, lines)
         }).collect()
@@ -478,12 +438,5 @@ fn turns_read(app: &mut App, read: Vec<(SessionId, Vec<(NodeId, u64)>, Option<Tu
             stored.turns = Some(lines.unwrap_or_default());
         }
     }
-}
-
-/// First line of the user's prompt in `turn`.
-pub fn first_line(dom: &Dom, turn: NodeId) -> String {
-    use loa_core::{ElementKind, Role, attr};
-    dom.children_of_kind(turn, ElementKind::Message).find(|m| m.str_attr(attr::ROLE) == Some(Role::User.as_str()))
-        .and_then(|m| m.text.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or_default().to_owned()
 }
 

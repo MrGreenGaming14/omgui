@@ -1,11 +1,7 @@
-//! Harness CLI processes.
-
 use loa_contracts::harness::CommandSpec;
 use loa_util::error::{Context, Result};
-use std::process::Stdio;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
-/// What a finished process printed (lossy UTF-8) and its exit code (`None` when ended by a signal).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessOutput {
     pub code: Option<i32>,
@@ -13,22 +9,14 @@ pub struct ProcessOutput {
     pub stderr: String,
 }
 
-fn command(spec: &CommandSpec) -> Command {
-    loa_util::exec::command(&spec.program, &spec.args, &spec.env, spec.current_dir.as_deref())
-}
-
-/// Runs `spec` to completion with stdin closed.
 pub async fn output(spec: &CommandSpec) -> Result<ProcessOutput> {
-    let out = loa_util::exec::output(&mut command(spec)).await.with_context(|| format!("running {}", spec.program_name()))?;
+    let out = loa_util::exec::output(&mut spec.command()).await.with_context(|| format!("running {}", spec.program_name()))?;
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     Ok(ProcessOutput { code: out.status.code(), stdout: text(out.stdout), stderr: text(out.stderr) })
 }
 
-/// Starts `spec` with stdin, stdout and stderr piped; killed when the child is dropped.
 pub fn spawn(spec: &CommandSpec) -> Result<Child> {
-    let mut cmd = command(spec);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    loa_util::exec::retry_busy(|| cmd.spawn()).with_context(|| format!("starting {}", spec.program_name()))
+    crate::kit::proc::spawn(&mut spec.command()).with_context(|| format!("starting {}", spec.program_name()))
 }
 
 #[cfg(test)]

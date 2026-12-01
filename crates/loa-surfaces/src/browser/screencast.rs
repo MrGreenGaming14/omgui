@@ -1,5 +1,3 @@
-//! Frames from Chrome's `Page.startScreencast`, the headless capture.
-
 use crate::browser::cdp;
 use crate::feed::{FrameFeed, InputLog};
 use base64::Engine;
@@ -17,7 +15,6 @@ use loa_util::error::Result;
 use loa_util::time::now_us;
 use std::sync::{Arc, Mutex};
 
-/// Starts the screencast at `width` x `height`; Chrome sends a frame per repaint and waits for its acknowledgement.
 pub(crate) async fn start(page: &Page, width: u32, height: u32, quality: u8) -> Result<()> {
     let params = StartScreencastParams {
         format: Some(StartScreencastFormat::Jpeg),
@@ -35,15 +32,12 @@ pub(crate) async fn stop(page: &Page) -> Result<()> {
     Ok(())
 }
 
-/// Publishes screencast frames until the page goes away; `events` is subscribed before [`start`].
 pub(crate) async fn pump(page: Page, mut events: EventStream<EventScreencastFrame>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>) {
     while let Some(event) = events.next().await {
         let captured_us = event.metadata.timestamp.as_ref().map_or_else(now_us, |t| (*t.inner() * 1e6) as u64);
         match STANDARD.decode(event.data.as_ref() as &str) {
             Ok(jpeg) => {
                 let input_seq = log.locked().seq_before(captured_us);
-                // During a resize the metadata may describe the new viewport for a frame still at the old size: the
-                // JPEG header is authoritative.
                 let mut header = jpeg_decoder::Decoder::new(jpeg.as_slice());
                 match header.read_info().ok().and_then(|()| header.info()) {
                     Some(info) => {

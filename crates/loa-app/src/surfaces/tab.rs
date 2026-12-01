@@ -1,9 +1,6 @@
-//! One surface open in the panel. Pixel surfaces stream frames through the decoder chain onto a retained
-//! framebuffer and take pointer, wheel and keys back in surface coordinates; document surfaces arrive once and are
-//! rendered here, so scrolling and zoom never touch the surface.
-
-use super::pixel::{ACCEPTED, Decoder, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit, is_video};
-use super::{body, chip, document_palette, hint, warning};
+use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
+use super::{body, document_palette, hint, warning};
+use crate::kit::widgets::badge;
 use crate::kit::Tone;
 use crate::kit::style::{self, ButtonKind, Surface as Look};
 use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size};
@@ -12,17 +9,15 @@ use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
 use loa_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
-use loa_surfaces::{docs::{Fonts, Format, Paged, RenderOpts, open_pages}, pixels::{STILL_ENCODINGS, image_size}};
+use loa_surfaces::{docs::{Fonts, Format, Paged, RenderOpts, open_pages}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 
-/// Pages past the visible ones rendered ahead; rendered pages further than `KEEP` from view are dropped.
 const LOOKAHEAD: usize = 1;
 const KEEP: usize = 3;
 const ZOOM: (f32, f32, f32) = (0.25, 4.0, 1.25);
-/// The notice of a surface that closed; frames don't clear it.
 const CLOSED: &str = "The surface closed";
 
 #[derive(Clone, Debug)]
@@ -31,20 +26,17 @@ pub enum Message {
     Lagged,
     StreamEnded,
     Panel(Size),
-    /// Pointer input in panel coordinates, with the panel size it was seen at.
     Pointer { panel: Size, input: PointerInput },
     Modifiers(Modifiers),
     Key(KeyInput),
     Blur,
     Document(Result<Arc<Document>, String>),
-    /// `top` of the document viewport in content pixels.
     DocumentScrolled { top: f32, viewport: Size },
     Zoom(Option<bool>),
     Failed(String),
     Done,
 }
 
-/// Pointer input in panel coordinates; positive scroll `dy` scrolls the content down.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PointerInput {
     Moved(Point),
@@ -53,7 +45,6 @@ pub enum PointerInput {
     Scroll { at: Point, dx: f32, dy: f32 },
 }
 
-/// The locally drawn pointer: panel point, the surface point under it (`None` over the bars), a button held.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct LocalCursor { pub at: Point, pub on_surface: Option<Point>, pub pressed: bool }
 
@@ -69,7 +60,6 @@ pub struct PixelMode {
     pub(crate) panel: Size,
     meter: LatencyMeter,
     decoder: Decoder,
-    /// The size the info gives, until the first frame sets the framebuffer's.
     size: (u32, u32),
     fb: Option<Framebuffer>,
     picture: Option<Handle>,
@@ -88,7 +78,6 @@ enum Doc {
 
 pub struct DocumentMode { doc: Doc, fonts: Fonts, zoom: f32, top: f32, viewport: Size }
 enum Mode { Pixel(PixelMode), Document(DocumentMode) }
-/// One surface open in the right panel; dropping it stops its streams.
 pub struct State { pub info: SurfaceInfo, surface: Arc<dyn Surface>, notice: Option<String>, mode: Mode, _tasks: iced::task::Handle }
 
 impl State {
@@ -100,7 +89,6 @@ impl State {
                 let (input, inputs) = mpsc::unbounded_channel();
                 let mut work = vec![Task::stream(deliver_input(surface.clone(), inputs))];
                 match surface.frames() {
-                    // A late viewer gets the current picture now instead of waiting for the next change.
                     Ok(frames) => work.extend([Task::stream(frame_stream(frames)), keyframe(&surface), negotiate(&surface, ACCEPTED)]),
                     Err(e) => notice = Some(e.msg),
                 }
@@ -125,14 +113,13 @@ impl State {
     pub fn uri(&self) -> &SurfaceUri { &self.info.uri }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Encoding>) {
-        // Input to a surface whose channel closed means the surface is gone.
         let mut sent = false;
         match (message, &mut self.mode) {
             (Message::StreamEnded, _) => self.notice = Some(CLOSED.to_owned()),
             (Message::Failed(message), _) => self.notice = Some(message),
             (Message::Frame(frame), Mode::Pixel(pixel)) => return pixel.on_frame(&frame, &self.surface, &mut self.notice),
             (Message::Lagged, Mode::Pixel(pixel)) => {
-                if pixel.last_encoding.is_some_and(is_video) {
+                if pixel.last_encoding.is_some_and(Encoding::is_video) {
                     pixel.awaiting_keyframe = true;
                     pixel.decoder.reset();
                 }
@@ -176,7 +163,6 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        // Long names are clipped to one line so the chips keep their width.
         let name = container(body(&self.info.name).wrapping(text::Wrapping::None)).width(Fill).clip(true);
         let header = row![name].push(self.notice.as_deref().map(|notice| Element::from(warning(notice))));
         let (chips, body): (Vec<Element<'_, Message>>, Element<'_, Message>) = match &self.mode {
@@ -184,9 +170,8 @@ impl State {
                 let reading = pixel.meter.reading();
                 let tone = if reading.is_some_and(|r| r.warning) { Tone::Warn } else { Tone::Faint };
                 let latency = reading.map_or_else(|| "Latency -- ms".to_owned(), |r| format!("Latency {} ms, p95 {} ms", r.median_us.div_ceil(1000), r.p95_us.div_ceil(1000)));
-                // What the surface says it streams, or else the encoding of the last frame shown.
                 let stream = self.surface.stream().or_else(|| Some(StreamInfo { encoding: pixel.last_encoding?, encoder: String::new(), hardware: false }));
-                (stream.map(|s| chip(stream_label(&s), Tone::Faint)).into_iter().chain([chip(latency, tone)]).collect(), pixel.view())
+                (stream.map(|s| badge(stream_label(&s), Tone::Faint)).into_iter().chain([badge(latency, tone)]).collect(), pixel.view())
             }
             Mode::Document(doc) => {
                 let zoom = |label: String, message| button(text(label).size(text_size(TextRole::Label))).on_press(message).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected: false }));
@@ -231,7 +216,6 @@ impl PixelMode {
             PointerInput::Left => {}
             PointerInput::Button { at, button, pressed } => {
                 self.focused |= pressed;
-                // A press must land on the picture; a release pins to its edge.
                 let Some(target) = placement.and_then(|p| if pressed { p.to_surface(at) } else { Some(p.to_surface_clamped(at)) }) else { return };
                 if pressed { self.buttons_held += 1; } else {
                     let Some(held) = self.buttons_held.checked_sub(1) else { return };
@@ -251,11 +235,10 @@ impl PixelMode {
     fn on_frame(&mut self, frame: &Frame, surface: &Arc<dyn Surface>, notice: &mut Option<String>) -> (Task<Message>, Option<Encoding>) {
         let none = || (Task::none(), None);
         if self.last_seq.is_some_and(|last| frame.seq <= last) { return none() }
-        let video = is_video(frame.encoding);
+        let video = frame.encoding.is_video();
         if !ACCEPTED.contains(&frame.encoding) {
             *notice = Some(format!("{} video can't be shown here, asked for PNG, JPEG or RGBA", encoding_name(frame.encoding)));
             if self.asked_for_still.replace(frame.encoding) == Some(frame.encoding) { return none() }
-            // Ask the surface for stills itself; the app hears about it too.
             return (negotiate(surface, &STILL_ENCODINGS), Some(frame.encoding));
         }
         if video && self.awaiting_keyframe && !frame.keyframe { return none() }
@@ -269,9 +252,9 @@ impl PixelMode {
             if frame.region != (Rect { x: 0, y: 0, width: frame.width, height: frame.height }) && !frame.keyframe { task = keyframe(surface) }
         }
         let Some(fb) = self.fb.as_mut() else { return (task, None) };
-        // Hand the pixels back from the renderer before writing.
         self.picture = None;
-        match self.decoder.apply(frame, fb) {
+        let (width, height) = (fb.width, fb.height);
+        match self.decoder.apply(frame, fb.pixels_mut(), width, height) {
             Ok(shown) => {
                 (self.last_seq, self.last_encoding, self.awaiting_keyframe) = (Some(frame.seq), Some(frame.encoding), false);
                 if shown {
@@ -297,19 +280,17 @@ impl PixelMode {
             Some(handle) => image::Image::new(handle.clone()).width(Fill).height(Fill).content_fit(ContentFit::Contain).expand(true).into(),
             None => space().width(Fill).height(Fill).into(),
         };
-        // Iced draws images after canvas paths in the same layer, obscuring the cursor.
         stack![picture, canvas(Viewer(self)).width(Fill).height(Fill)].clip(true).into()
     }
 }
 
 fn stream_label(stream: &StreamInfo) -> String {
     let encoding = encoding_name(stream.encoding);
-    if !is_video(stream.encoding) || stream.encoder.is_empty() { return encoding.to_owned() }
+    if !stream.encoding.is_video() || stream.encoder.is_empty() { return encoding.to_owned() }
     format!("{encoding} · {} · {}", stream.encoder, if stream.hardware { "hardware" } else { "software" })
 }
 
 impl DocumentMode {
-    /// Renders the pages in view at the zoom (plus a page ahead each way) and drops pages far from view.
     fn refresh(&mut self) -> Result<(), String> {
         let Doc::Pages { paged, sizes, rendered } = &mut self.doc else { return Ok(()) };
         let visible = visible_pages(sizes.iter().map(|s| s.height * self.zoom), sp(Sp::S), self.top, self.top + self.viewport.height);

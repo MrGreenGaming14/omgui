@@ -1,6 +1,3 @@
-//! The model settings screen's view of `config.yml` and `models.yml`. Saving is a diff: only the keys that
-//! changed are edited, so what the screen does not show (path scoped entries, secret commands, headers) stays.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 
@@ -13,7 +10,6 @@ use super::rpc;
 use super::selector::{ModelRef, Selector};
 use super::yaml::{Yaml, ymap, ystr};
 
-/// Everything the screen edits.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ModelSettings {
     pub roles: Vec<RoleChain>,
@@ -21,11 +17,9 @@ pub struct ModelSettings {
     pub providers: Vec<ProviderToggle>,
     pub overrides: Vec<ModelOverride>,
     pub custom_providers: Vec<CustomProvider>,
-    /// The other harnesses' own default model settings.
     pub harnesses: Vec<HarnessModel>,
 }
 
-/// The default model and effort another harness keeps in its own config; empty leaves it to the harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessModel {
     pub harness: String,
@@ -36,19 +30,15 @@ pub struct HarnessModel {
     pub efforts: Vec<String>,
 }
 
-/// A role's chain: `chain[0]` is `modelRoles.<role>`, the rest `retry.fallbackChains.<role>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleChain { pub role: String, pub chain: Vec<String> }
 
-/// Whether a model is enabled by `enabledModels`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelToggle { pub selector: String, pub enabled: bool }
 
-/// A provider and whether it is enabled, in provider order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderToggle { pub id: String, pub name: String, pub enabled: bool }
 
-/// The [`OVERRIDE_FIELDS`] set in `modelOverrides` for one model selector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelOverride { pub selector: String, pub fields: Vec<OverrideField> }
 
@@ -58,11 +48,9 @@ pub struct OverrideField { pub key: String, pub value: FieldValue }
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldValue { Text(String), Int(i64), Float(f64), Bool(bool) }
 
-/// How an override field is edited: one line of text, a whole number above zero, or yes/no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind { Text, Count, Flag }
 
-/// The override fields the screen edits.
 pub const OVERRIDE_FIELDS: [(&str, FieldKind); 8] = [
     ("name", FieldKind::Text),
     ("contextWindow", FieldKind::Count),
@@ -74,15 +62,12 @@ pub const OVERRIDE_FIELDS: [(&str, FieldKind); 8] = [
     ("preferWebsockets", FieldKind::Flag),
 ];
 
-/// A provider of `models.yml`; its key is only ever an environment variable name.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct CustomProvider { pub id: String, pub base_url: String, pub api: String, pub auth: AuthMode, pub api_key_env: String, pub models: Vec<String> }
 
-/// A refused value and where the screen shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError { pub location: String, pub message: String }
 
-/// Which files [`apply_settings`] edited.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Edited { pub config: bool, pub models: bool }
 
@@ -90,7 +75,6 @@ fn error(location: &str, message: impl Display) -> ValidationError {
     ValidationError { location: location.into(), message: message.to_string() }
 }
 
-/// An edit's outcome: whether it changed the file; a failure is recorded under `location`.
 fn tried(errors: &mut Vec<ValidationError>, location: &str, edit: Result<bool>) -> bool {
     edit.unwrap_or_else(|e| {
         errors.push(error(location, e));
@@ -98,24 +82,12 @@ fn tried(errors: &mut Vec<ValidationError>, location: &str, edit: Result<bool>) 
     })
 }
 
-/// Whether `pattern` (an `enabledModels` entry: selector, bare id or glob) selects `provider/id`.
 fn pattern_matches(pattern: &str, provider: &str, id: &str) -> bool {
     let selector = format!("{provider}/{id}");
-    let glob = |text: &str| glob_match(pattern.as_bytes(), text.as_bytes());
+    let glob = |text: &str| loa_util::text::wildcard_match(pattern, text);
     pattern == selector || pattern == id || glob(&selector) || (!pattern.contains('/') && glob(id))
 }
 
-fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
-    match (pattern.split_first(), text.split_first()) {
-        (None, None) => true,
-        (Some((b'*', rest)), _) => glob_match(rest, text) || (!text.is_empty() && glob_match(pattern, &text[1..])),
-        (Some((b'?', rest)), Some((_, text_rest))) => glob_match(rest, text_rest),
-        (Some((p, rest)), Some((t, text_rest))) => p == t && glob_match(rest, text_rest),
-        _ => false,
-    }
-}
-
-/// Reads the settings the screen shows; `harnesses` is left for the caller.
 pub fn settings(config: &OmpConfig, models: &ModelsYml, available: &[rpc::ModelInfo], provider_names: &HashMap<String, String>) -> Result<ModelSettings> {
     let roles = config.model_roles()?.into_iter().map(|a| -> Result<RoleChain> {
         let mut chain = vec![a.candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")];
@@ -141,7 +113,6 @@ fn model_toggles(config: &OmpConfig, available: &[rpc::ModelInfo]) -> Vec<ModelT
     let patterns = everywhere(&entries);
     let enabled = |m: &rpc::ModelInfo| patterns.is_empty() || patterns.iter().any(|p| pattern_matches(p, &m.provider, &m.id));
     let mut toggles: Vec<ModelToggle> = available.iter().map(|m| ModelToggle { selector: m.selector(), enabled: enabled(m) }).collect();
-    // Exact selectors of models omp does not list now stay visible so they can be turned off.
     for pattern in &patterns {
         if pattern.contains('/') && !pattern.contains(['*', '?']) && !toggles.iter().any(|t| t.selector == *pattern) {
             toggles.push(ModelToggle { selector: (*pattern).to_owned(), enabled: true });
@@ -198,7 +169,6 @@ fn custom_providers(models: &ModelsYml) -> Vec<CustomProvider> {
     models.providers().into_iter().filter(custom).map(provider).collect()
 }
 
-/// Applies the difference between `before` (as loaded) and `after` (as saved) to the loaded files; writes nothing.
 pub fn apply_settings(config: &mut OmpConfig, models: &mut ModelsYml, before: &ModelSettings, after: &ModelSettings) -> Result<Edited, Vec<ValidationError>> {
     let mut errors = Vec::new();
     let e = &mut errors;
@@ -255,7 +225,6 @@ fn apply_enabled_models(config: &mut OmpConfig, toggles: &[ModelToggle]) -> Resu
     let mut list: Vec<ScopedEntry> = entries.iter().filter(|e| matches!(e, ScopedEntry::Paths { .. })).cloned().collect();
     if toggles.iter().any(|t| !t.enabled) {
         let matched = |pattern: &str, t: &ModelToggle| ModelRef::split(&t.selector).is_some_and(|(provider, id)| pattern_matches(pattern, provider, id));
-        // Patterns other than listed selectors stay while every listed model they select stays enabled.
         let kept: Vec<&str> = everywhere(&entries)
             .into_iter()
             .filter(|p| !toggles.iter().any(|t| t.selector == *p) && toggles.iter().filter(|t| matched(p, t)).all(|t| t.enabled))
@@ -349,7 +318,6 @@ fn apply_custom_providers(models: &mut ModelsYml, before: &[CustomProvider], aft
     changed
 }
 
-/// Writes the fields of `new` that differ from `old`; other keys of the entry (headers, model details) stay.
 fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, new: &CustomProvider) -> Result<()> {
     let refuse = |what: &str| fail(Errc::InvalidArgument, what.to_owned());
     let changed = |f: fn(&CustomProvider) -> &str| old.is_none_or(|old| f(old) != f(new));
@@ -359,7 +327,7 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
     }
     let mut edits: Vec<(&str, Option<Yaml>)> = Vec::new();
     if changed(|p| &p.base_url) {
-        if !new.base_url.is_empty() && (!new.base_url.starts_with("http://") && !new.base_url.starts_with("https://") || new.base_url.contains(char::is_whitespace)) {
+        if !new.base_url.is_empty() && !loa_util::text::is_http_url(&new.base_url) {
             return refuse("the base URL must be an http or https URL");
         }
         edits.push(("baseUrl", text(&new.base_url)));
@@ -377,7 +345,6 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
         edits.push(("apiKey", text(&new.api_key_env)));
     }
     if old.is_none_or(|old| old.auth != new.auth) {
-        // A new provider on the default (API key) auth leaves `auth` out, as omp does.
         edits.push(("auth", (old.is_some() || new.auth != AuthMode::ApiKey).then(|| ystr(new.auth.as_str()))));
     }
     if old.is_none_or(|old| old.models != new.models) {

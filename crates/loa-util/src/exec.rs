@@ -1,5 +1,3 @@
-//! Finding, writing and running executables, avoiding or retrying `ETXTBSY` on fresh files.
-
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io;
@@ -14,7 +12,6 @@ use tokio::process::Command;
 use crate::LockExt;
 use crate::error::{Error, Errc, Result};
 
-/// Calls `spawn` again after a short doubling backoff (about 0.4 s in total) while it fails with `ETXTBSY`.
 pub fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delay = Duration::from_millis(2);
     for _ in 1..12 {
@@ -29,7 +26,6 @@ pub fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> 
     spawn()
 }
 
-/// Writes `contents` to `path` (created or truncated) with mode 0755, never holding it open for writing.
 #[cfg(unix)]
 pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     use std::io::Write;
@@ -46,7 +42,6 @@ pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<(
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("writing {} failed: {status}", path.display()))) }
 }
 
-/// Writes the script as `path.sh` (CRLF stripped) plus a `path.cmd` Git-Bash launcher; callers spawn [`resolve`]`(path)`.
 #[cfg(windows)]
 pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let sidecar = |suffix: &str| {
@@ -65,21 +60,17 @@ pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<(
     std::fs::write(sidecar(".cmd"), b"@bash.exe --noprofile --norc \"%~dpn0.sh\" %*\r\n")
 }
 
-/// Resolves `program` like a shell: bare names through `PATH`, paths as given; see [`which_in`].
 pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
 }
 
-/// The path to spawn for `program`: what [`which`] finds (so `.cmd` shims run on Windows), else `program` unchanged.
 pub fn resolve(program: &Path) -> PathBuf { resolve_in(program, None) }
 
-/// [`resolve`] searching `path_var` (a child's own `PATH`) instead of the process `PATH` when given.
 pub fn resolve_in(program: &Path, path_var: Option<&OsStr>) -> PathBuf {
     let process_path = std::env::var_os("PATH");
     which_in(program, path_var.or(process_path.as_deref()), std::env::var_os("PATHEXT").as_deref()).unwrap_or_else(|| program.to_path_buf())
 }
 
-/// A windowless command running the [`resolve`]d `program` with `args`, extra `env` and `current_dir`.
 pub fn command(program: &Path, args: &[String], env: &[(String, String)], current_dir: Option<&Path>) -> Command {
     let mut command = Command::new(resolve(program));
     command.no_window().args(args).envs(env.iter().map(|(k, v)| (k, v)));
@@ -89,10 +80,15 @@ pub fn command(program: &Path, args: &[String], env: &[(String, String)], curren
     command
 }
 
-/// Whether the environment variable `name` is `PATH`: case-insensitive on Windows, exact elsewhere.
+pub fn command_with_env<K: AsRef<str> + AsRef<OsStr>, V: AsRef<OsStr>>(program: &Path, env: impl IntoIterator<Item = (K, V)> + Clone) -> Command {
+    let path_var = env.clone().into_iter().filter(|(key, _)| is_path_var(AsRef::<str>::as_ref(key))).last().map(|(_, value)| value.as_ref().to_owned());
+    let mut command = Command::new(resolve_in(program, path_var.as_deref()));
+    command.envs(env);
+    command
+}
+
 pub fn is_path_var(name: &str) -> bool { if cfg!(windows) { name.eq_ignore_ascii_case("PATH") } else { name == "PATH" } }
 
-/// [`which`] with `PATH` and `PATHEXT` given; Windows appends (never substitutes) `PATHEXT` extensions, so `omp-1.2` stays intact.
 pub fn which_in(program: &Path, path_var: Option<&OsStr>, pathext: Option<&OsStr>) -> Option<PathBuf> {
     if program.as_os_str().is_empty() {
         return None;
@@ -105,7 +101,6 @@ pub fn which_in(program: &Path, path_var: Option<&OsStr>, pathext: Option<&OsStr
         .find_map(|dir| first_executable(&dir.join(program), pathext, true))
 }
 
-/// `base` if executable with an extension, then (Windows) `base` + each `PATHEXT` extension: always when searched, else only if extensionless.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn first_executable(base: &Path, pathext: Option<&OsStr>, searched: bool) -> Option<PathBuf> {
     #[cfg(windows)]
@@ -124,7 +119,6 @@ fn first_executable(base: &Path, pathext: Option<&OsStr>, searched: bool) -> Opt
                 if !ext.starts_with('.') {
                     name.push(".");
                 }
-                // Report the usual lower-case spelling; Windows matches names case-insensitively.
                 name.push(ext.to_ascii_lowercase());
                 let candidate = PathBuf::from(name);
                 if is_executable(&candidate) {
@@ -140,7 +134,6 @@ fn first_executable(base: &Path, pathext: Option<&OsStr>, searched: bool) -> Opt
     }
 }
 
-/// Unix: a regular file with an execute bit. Windows: any regular file (the extension decides).
 pub fn is_executable(file: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -151,10 +144,15 @@ pub fn is_executable(file: &Path) -> bool {
     file.is_file()
 }
 
-/// Windows `CREATE_NO_WINDOW`, for wrapped commands whose `CreationFlags` replace [`NoWindow`]'s.
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Starts a command without a console window of its own on Windows (the app has no console); no-op elsewhere.
+#[cfg(windows)]
+pub fn job_tree(cmd: &mut process_wrap::tokio::CommandWrap) {
+    use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop};
+    cmd.wrap(KillOnDrop).wrap(JobObject).wrap(CreationFlags(windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(CREATE_NO_WINDOW)));
+}
+
 pub trait NoWindow {
     fn no_window(&mut self) -> &mut Self;
 }
@@ -175,7 +173,6 @@ impl NoWindow for std::process::Command {
     }
 }
 
-/// The first dotted version in `text`, optionally after `v`, with any `-pre`/`+build` suffix.
 pub fn parse_version(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let word_start = |i: usize| i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
@@ -197,7 +194,6 @@ pub fn parse_version(text: &str) -> Option<String> {
         })
 }
 
-/// Runs `exe args` and returns its stdout; errors name the command and its first stderr line.
 pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Result<String> {
     let shown = exe.display();
     match tokio::time::timeout(timeout, output(Command::new(exe).args(args))).await {
@@ -210,14 +206,12 @@ pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Resu
     }
 }
 
-/// Runs `cmd` to completion: stdout on success, else an `Errc::Io` error with the exit status and first stderr line.
 pub async fn run_checked(mut cmd: Command) -> Result<String> {
     let out = output(&mut cmd).await?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(stdout).ok_or_else(|| Error::new(Errc::Io, format!("{}: {}", out.status, first_stderr(&out.stderr))))
 }
 
-/// Runs a command with stdin closed, capturing both output streams.
 pub async fn output(cmd: &mut Command) -> io::Result<std::process::Output> {
     cmd.no_window().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     retry_busy(|| cmd.spawn())?.wait_with_output().await
@@ -228,12 +222,10 @@ fn first_stderr(stderr: &[u8]) -> String {
     text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no output").to_owned()
 }
 
-/// The last lines a child wrote to a stream, kept in a bounded ring by a reader task.
 #[derive(Clone, Debug)]
 pub struct StderrTail(Arc<Mutex<VecDeque<String>>>, tokio::sync::watch::Receiver<bool>);
 
 impl StderrTail {
-    /// Drains `r` on a tokio task, keeping its last `lines` lines.
     pub fn spawn(r: impl AsyncRead + Unpin + Send + 'static, lines: usize) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
@@ -255,11 +247,9 @@ impl StderrTail {
 
     pub fn joined(&self) -> String { self.0.locked().iter().map(String::as_str).collect::<Vec<_>>().join("\n") }
 
-    /// Resolves once the stream reached its end.
     pub async fn closed(&self) { let _ = self.1.clone().wait_for(|done| *done).await; }
 }
 
-/// `s` single-quoted for a POSIX shell.
 pub fn shell_quote(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
 
 #[cfg(test)]

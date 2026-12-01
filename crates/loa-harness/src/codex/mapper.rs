@@ -1,5 +1,3 @@
-//! Codex app-server notifications and server requests to DOM writes, dispatched by method name.
-
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
 use crate::kit::{EndEvent, TurnLedger, insert_root};
@@ -7,19 +5,18 @@ use loa_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use loa_core::schema::TEXT;
 use loa_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
-    TodoState, TurnStatus, Value, answer, attr, now_ms,
+    TodoState, TurnStatus, Value, answer, attr,
 };
+use loa_util::time::now_ms;
 use loa_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value as Json, json};
 use std::collections::HashMap;
 
 type Attrs = Vec<(&'static str, Value)>;
 
-/// What the session sends back to Codex.
 pub enum Reply {
     Result { id: Json, result: Json },
     Error { id: Json, code: i64, message: String },
-    /// `item/tool/call`, answered by the session through its host tools.
     HostTool { id: Json, tool: String, arguments: Json },
 }
 
@@ -34,12 +31,9 @@ enum Kind {
 struct Item {
     node: NodeId,
     kind: Kind,
-    /// Bytes appended through deltas.
     streamed: usize,
-    /// `<result>` opened by streamed command output, and its streamed bytes.
     result: Option<NodeId>,
     result_streamed: usize,
-    /// Unified diff of a file change, the body of its approval decision.
     diff: String,
 }
 
@@ -103,34 +97,26 @@ const REQUESTS: &[(&str, Request)] = &[
     }),
 ];
 
-/// Session DOM writer for one Codex thread.
 pub struct Mapper {
     ledger: TurnLedger<String>,
     model: Option<String>,
     turns: Vec<NodeId>,
-    /// Turns already covered by a `<compaction>`.
     covered: usize,
-    /// Codex's id for the open turn.
     turn_id: Option<String>,
-    /// The open turn holds its user message.
     prompted: bool,
     items: HashMap<String, Item>,
-    /// Input, output, cache read and cache write tokens of the open turn.
     usage: Option<[i64; 4]>,
     todos: Vec<NodeId>,
-    /// Subagent `<job>` nodes by agent thread id.
     jobs: HashMap<String, NodeId>,
     decisions: HashMap<NodeId, (Json, Pending)>,
     groups: HashMap<String, InputGroup>,
 }
 
-/// Summary sections then raw reasoning blocks, separated as `summaryPartAdded` separates them.
 fn reasoning_text(item: &Json) -> String {
     let parts = ["summary", "content"].iter().filter_map(|k| item.get(*k)?.as_array()).flatten();
     parts.filter_map(Json::as_str).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `<kind> <path>` of one file change.
 fn change_line(change: &Json) -> String {
     let kind = change.get("kind").and_then(|k| str_at(k, "type")).unwrap_or("update");
     format!("{kind} {}", str_at(change, "path").unwrap_or_default())
@@ -140,7 +126,6 @@ fn changes(item: &Json) -> impl Iterator<Item = &Json> {
     item.get("changes").and_then(Json::as_array).into_iter().flatten()
 }
 
-/// Text of MCP or dynamic tool content items; JSON when there is no text.
 fn content_text(items: Option<&Json>) -> String {
     let Some(items) = items.and_then(Json::as_array) else { return String::new() };
     let texts: Vec<&str> = items.iter().filter_map(|i| str_at(i, "text")).collect();
@@ -152,7 +137,6 @@ fn first_line(text: &str) -> String {
 }
 
 impl Mapper {
-    /// Writes the `<session>` of a new Codex thread; `model` is the one Codex picked.
     pub fn start(config: &SessionConfig, thread_id: &str, model: Option<&str>, w: &DomWriter) -> Result<Self> {
         let session = insert_root(w, HARNESS, config)?;
         w.set(session, attr::NATIVE_ID, thread_id)?;
@@ -167,7 +151,6 @@ impl Mapper {
         Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, items, usage: None, todos, jobs, decisions, groups }
     }
 
-    /// Continues a journaled session; what its dead process left running is cancelled.
     pub fn attach(dom: &Dom, w: &DomWriter) -> Result<Self> {
         let Some(root) = dom.root().filter(|r| r.kind == E::Session) else { return fail(Errc::Parse, "the DOM has no <session> root") };
         let mut mapper = Self::new(root.id, root.str_attr(attr::MODEL).map(str::to_owned));
@@ -184,17 +167,7 @@ impl Mapper {
                 _ => {}
             }
         }
-        for node in dom.descendants(root.id) {
-            let status = node.str_attr(attr::STATUS).unwrap_or_default();
-            match node.kind {
-                E::Message if status == "streaming" => w.set(node.id, attr::STATUS, "cancelled")?,
-                E::Turn if matches!(status, "running" | "waiting") => w.close(node.id, "cancelled")?,
-                E::Call if matches!(status, "running" | "pending") => w.close(node.id, "cancelled")?,
-                E::Decision if status == "waiting" => w.close(node.id, "cancelled")?,
-                E::Job if status == "running" => w.close(node.id, "cancelled")?,
-                _ => {}
-            }
-        }
+        crate::kit::ledger::cancel_stale(dom, w)?;
         Ok(mapper)
     }
 
@@ -206,7 +179,6 @@ impl Mapper {
         self.ledger.session
     }
 
-    /// Codex's id for the running turn, once known.
     pub fn turn_id(&self) -> Option<&str> {
         self.turn_id.as_deref()
     }
@@ -215,7 +187,6 @@ impl Mapper {
         self.model.as_deref()
     }
 
-    /// Opens a `<turn>` with the user message of the prompt the app is about to send.
     pub fn begin_turn(&mut self, prompt: &Prompt, w: &DomWriter) -> Result<()> {
         if self.ledger.turn().is_some() {
             return fail(Errc::Busy, "a turn is already running");
@@ -232,7 +203,6 @@ impl Mapper {
         id.map_or(Ok(()), |id| self.turn_accepted(id, w))
     }
 
-    /// Records Codex's id for the open turn.
     pub fn turn_accepted(&mut self, id: &str, w: &DomWriter) -> Result<()> {
         let Some(turn) = self.ledger.turn() else { return Ok(()) };
         if self.turn_id.is_none() {
@@ -242,7 +212,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// `turn/start` failed: the turn ends with the error.
     pub fn turn_rejected(&mut self, message: &str, w: &DomWriter) -> Result<()> {
         if let Some(turn) = self.ledger.turn() {
             w.ext(turn.node, HARNESS, "error", message)?;
@@ -250,7 +219,6 @@ impl Mapper {
         self.end_turn(TurnStatus::Error, w)
     }
 
-    /// The process exited; a running turn ends with an error.
     pub fn process_exited(&mut self, detail: &str, w: &DomWriter) -> Result<()> {
         if let Some(turn) = self.ledger.turn() {
             w.ext(turn.node, HARNESS, "exit", detail)?;
@@ -265,18 +233,16 @@ impl Mapper {
         w.set(self.ledger.session, attr::MODEL, model)
     }
 
-    /// Handles one notification (`id` is `None`) or server request; returns the reply to write now.
     pub fn handle(&mut self, id: Option<Json>, method: &str, params: &Json, w: &DomWriter) -> Result<Option<Reply>> {
         match id {
             Some(id) => match REQUESTS.iter().find(|(name, _)| *name == method) {
                 Some((_, handler)) => handler(self, id, params, w),
-                None => Ok(Some(Reply::Error { id, code: -32601, message: format!("{method} isn't supported") })),
+                None => Ok(Some(Reply::Error { id, code: crate::kit::jsonrpc::METHOD_NOT_FOUND, message: format!("{method} isn't supported") })),
             },
             None if self.state() == SessionState::Closed => Ok(None),
             None => match NOTIFICATIONS.iter().find(|(name, _)| *name == method) {
                 Some((_, handler)) => handler(self, params, w).map(|()| None),
                 None => {
-                    // Unknown notifications of the open turn are kept; thread housekeeping isn't.
                     if let (Some(turn), Some(id)) = (self.ledger.turn(), str_at(params, "turnId"))
                         && self.turn_id.as_deref() == Some(id)
                     {
@@ -288,7 +254,6 @@ impl Mapper {
         }
     }
 
-    /// The open turn, opening one Codex started on its own when `turn_id` isn't it.
     fn ensure_turn(&mut self, turn_id: Option<&str>, w: &DomWriter) -> Result<NodeId> {
         let open = match (self.ledger.turn(), turn_id) {
             (None, _) => true,
@@ -314,7 +279,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The message node of item `id`, inserted when its start was missed.
     fn message_item(&mut self, turn_id: Option<&str>, id: &str, kind: Kind, item_type: &str, w: &DomWriter) -> Result<NodeId> {
         if let Some(item) = self.items.get(id) {
             return Ok(item.node);
@@ -366,7 +330,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Inserts the `<call>` of a tool item; false for item types that aren't calls.
     fn start_call(&mut self, turn_id: Option<&str>, item: &Json, w: &DomWriter) -> Result<bool> {
         let s = |key| str_at(item, key).unwrap_or_default();
         let (tool, title, input) = match s("type") {
@@ -415,7 +378,6 @@ impl Mapper {
         Ok(true)
     }
 
-    /// `item/started` (`started`) or `item/completed`.
     fn item(&mut self, params: &Json, started: bool, w: &DomWriter) -> Result<()> {
         let (turn_id, Some(item)) = (str_at(params, "turnId"), params.get("item")) else { return Ok(()) };
         let Some(id) = str_at(item, "id") else { return Ok(()) };
@@ -442,7 +404,6 @@ impl Mapper {
         let node = self.message_item(turn_id, id, kind, ty, w)?;
         let streamed = self.items.get(id).map_or(0, |i| i.streamed);
         if started {
-            // Text an item carries when it starts counts as streamed.
             if !text.is_empty() && streamed == 0 {
                 w.append(node, text.as_str())?;
                 self.items.get_mut(id).into_iter().for_each(|item| item.streamed = text.len());
@@ -464,7 +425,6 @@ impl Mapper {
             return Ok(());
         }
         if self.prompted {
-            // The prompt the app sent; its message is in the DOM already.
             self.track(id, turn, Kind::User);
             return Ok(());
         }
@@ -525,7 +485,6 @@ impl Mapper {
         w.set(entry.node, attr::ENDED, item.get("completedAtMs").and_then(Json::as_i64).unwrap_or_else(now_ms))
     }
 
-    /// A `<job kind="subagent">` per agent thread a spawn reaches; later collab calls update its status.
     fn agent_jobs(&mut self, call: NodeId, item: &Json, w: &DomWriter) -> Result<()> {
         let Some(parent) = self.ledger.turn().map(|t| t.node) else { return Ok(()) };
         let spawn = str_at(item, "tool") == Some("spawnAgent");
@@ -591,7 +550,6 @@ impl Mapper {
             && self.ledger.turn().is_some()
             && current != id
         {
-            // A turn Codex never announced to this session.
             return Ok(());
         }
         if let (Some(open), Some(message)) = (self.ledger.turn(), turn.get("error").and_then(|e| str_at(e, "message"))) {
@@ -600,7 +558,6 @@ impl Mapper {
         self.end_turn(status, w)
     }
 
-    /// Ends the open turn: open messages, calls and decisions end with it, usage is recorded.
     fn end_turn(&mut self, status: TurnStatus, w: &DomWriter) -> Result<()> {
         let Some(turn) = self.ledger.turn().map(|t| t.node) else { return Ok(()) };
         if let Some([input, output, read, write]) = self.usage.take() {
@@ -633,7 +590,6 @@ impl Mapper {
         }
     }
 
-    /// Codex withdrew a request (turn ended, interrupted).
     fn request_cleared(&mut self, rpc_id: &Json, w: &DomWriter) -> Result<()> {
         let cleared: Vec<NodeId> = self.decisions.iter().filter(|(_, (id, _))| id == rpc_id).map(|(node, _)| *node).collect();
         for decision in cleared {
@@ -644,7 +600,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Takes `decision` off the waiting list; the turn runs again when none are left.
     fn unwait(&mut self, decision: NodeId, w: &DomWriter) -> Result<()> {
         let Some(before) = self.ledger.turn().map(|t| t.waiting.len()) else { return Ok(()) };
         self.ledger.answered(decision);
@@ -654,7 +609,6 @@ impl Mapper {
         }
     }
 
-    /// Inserts a waiting decision under `parent` (about `call`) answering request `rpc_id`.
     #[allow(clippy::too_many_arguments)]
     fn decide(&mut self, (parent, call): (NodeId, Option<NodeId>), rpc_id: &Json, kind: DecisionKind, mut attrs: Attrs, text: String, pending: Pending, w: &DomWriter) -> Result<()> {
         attrs.extend([(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, id_key(rpc_id).into()), (attr::CREATED, now_ms().into())]);
@@ -670,7 +624,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// The `<call>` of item `itemId` and the node a decision about it sits under.
     fn decision_target(&mut self, params: &Json, w: &DomWriter) -> Result<(NodeId, Option<NodeId>)> {
         if let Some(call) = str_at(params, "itemId").and_then(|id| self.items.get(id)) {
             return Ok((call.node, Some(call.node)));
@@ -688,7 +641,6 @@ impl Mapper {
         Value::List(options.into_iter().flatten().map(Value::from).collect())
     }
 
-    /// An approval decision about `params`; `body` gets the request's `reason` appended.
     fn approval(&mut self, id: Json, params: &Json, (title, mut body): (String, String), pending: Pending, w: &DomWriter) -> Result<Option<Reply>> {
         let target = self.decision_target(params, w)?;
         let session = !matches!(pending, Pending::Command { session_option: false });
@@ -746,7 +698,6 @@ impl Mapper {
         self.decide(target, &id, DecisionKind::Approval, attrs, body, Pending::Url, w).map(|()| None)
     }
 
-    /// Records `answer` on `decision` and returns the reply Codex expects.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Option<Reply>> {
         let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
         let (_, pending) = self.decisions.get(&decision).ok_or_else(unknown_decision)?;
@@ -789,12 +740,7 @@ impl Mapper {
             Some((_, Pending::Question { .. })) | None => None,
             Some((id, _)) => Some(Reply::Result { id, result }),
         };
-        w.set(decision, attr::ANSWER, answer.values.clone())?;
-        w.set(decision, attr::BY, answer.by.as_str())?;
-        if let Some(reason) = &answer.reason {
-            w.set(decision, attr::REASON, reason.as_str())?;
-        }
-        w.close(decision, DecisionStatus::Answered)?;
+        w.answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.unwait(decision, w)?;
         Ok(reply)
     }

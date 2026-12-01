@@ -1,7 +1,3 @@
-//! `omp/folder/1`: folders shared through folder grants; a read grant lists and reads, a write grant
-//! also writes, and every path stays inside the folder. One request per stream: the request, the
-//! grant challenge, the owner's go-ahead, then a write's bytes or a read's chunks.
-
 use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Envelope, FolderReply, FolderRequest, WireEntry};
@@ -11,12 +7,9 @@ use loa_util::error::{Errc, Error, Result};
 use loa_util::time::now_ms;
 use std::path::{Path, PathBuf};
 
-/// Largest file read or written over the protocol.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
-/// File bytes per frame, well under the frame limit.
 const CHUNK: usize = 512 * 1024;
 
-/// One entry of a shared folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderEntry {
     pub name: String,
@@ -24,23 +17,14 @@ pub struct FolderEntry {
     pub size: u64,
 }
 
-/// A folder of a peer this node's grants reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedFolder {
     pub peer: NodeId,
-    /// Absolute on the peer.
     pub path: String,
     pub can_write: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Op {
-    List,
-    Read,
-    Write,
-}
-
-const OPS: [(Op, &str); 3] = [(Op::List, "list"), (Op::Read, "read"), (Op::Write, "write")];
+loa_util::str_enum! { Op { List => "list", Read => "read", Write => "write" } }
 
 fn too_big(verb: &str) -> String { format!("files over {} MiB can't be {verb} over the peer link", MAX_FILE >> 20) }
 
@@ -54,7 +38,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     let request: FolderRequest = wire::recv(&mut stream.recv).await?.ok_or_else(|| protocol("no request"))?;
     node.0.grants.challenge(conn.remote(), &mut stream).await?;
     let peer = PublicKey::from(conn.remote()).into();
-    let op = OPS.iter().find(|(_, name)| *name == request.op).map(|(op, _)| *op);
+    let op = Op::parse(&request.op);
     let checked = match op {
         None => Err("unknown folder request".to_owned()),
         Some(Op::Write) if request.size > MAX_FILE => Err(too_big("written")),
@@ -101,7 +85,6 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     }
 }
 
-/// The real path an op acts on: the folder must be covered as asked and once links are resolved, and the path must stay inside it.
 fn resolve(covered: &dyn Fn(&str) -> bool, write: bool, folder: &str, path: &str) -> Result<PathBuf, String> {
     let verb = if write { "write to" } else { "read" };
     if !covered(folder) {
@@ -133,7 +116,6 @@ fn resolve(covered: &dyn Fn(&str) -> bool, write: bool, folder: &str, path: &str
 fn list(dir: &Path) -> Result<Vec<WireEntry>, String> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        // Names that aren't UTF-8 couldn't be asked for again.
         let Ok(name) = entry.file_name().into_string() else { continue };
         let meta = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()).map_err(|e| e.to_string())?;
         entries.push(WireEntry { name, dir: meta.is_dir(), size: if meta.is_dir() { 0 } else { meta.len() } });
@@ -151,9 +133,8 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The requester side: one op on a fresh stream; `on_reply` takes each reply until it says done.
-async fn request(node: &Node, peer: NodeId, op: &str, folder: &str, path: &str, upload: &[u8], mut on_reply: impl FnMut(FolderReply) -> Result<bool>) -> Result<()> {
-    let opening = FolderRequest { op: op.into(), folder: folder.into(), path: path.into(), size: upload.len() as u64, data: Vec::new() };
+async fn request(node: &Node, peer: NodeId, op: Op, folder: &str, path: &str, upload: &[u8], mut on_reply: impl FnMut(FolderReply) -> Result<bool>) -> Result<()> {
+    let opening = FolderRequest { op: op.as_str().into(), folder: folder.into(), path: path.into(), size: upload.len() as u64, data: Vec::new() };
     let (conn, mut stream) = super::open(node, peer, wire::FOLDER, &opening).await?;
     let result = async {
         if !wire::expect::<FolderReply>(&mut stream.recv).await?.ready {
@@ -172,7 +153,7 @@ async fn request(node: &Node, peer: NodeId, op: &str, folder: &str, path: &str, 
 
 pub(crate) async fn list_remote(node: &Node, peer: NodeId, folder: &str, path: &str) -> Result<Vec<FolderEntry>> {
     let mut out = Vec::new();
-    request(node, peer, "list", folder, path, &[], |reply| {
+    request(node, peer, Op::List, folder, path, &[], |reply| {
         out.extend(reply.entries.into_iter().map(|e| FolderEntry { name: e.name, dir: e.dir, size: e.size }));
         Ok(true)
     })
@@ -182,7 +163,7 @@ pub(crate) async fn list_remote(node: &Node, peer: NodeId, folder: &str, path: &
 
 pub(crate) async fn read_remote(node: &Node, peer: NodeId, folder: &str, path: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    request(node, peer, "read", folder, path, &[], |reply| {
+    request(node, peer, Op::Read, folder, path, &[], |reply| {
         bytes.extend_from_slice(&reply.data);
         if bytes.len() as u64 > MAX_FILE {
             return Err(protocol("the file is larger than the owner said"));
@@ -197,5 +178,5 @@ pub(crate) async fn write_remote(node: &Node, peer: NodeId, folder: &str, path: 
     if bytes.len() as u64 > MAX_FILE {
         return Err(Error::new(Errc::InvalidArgument, too_big("written")));
     }
-    request(node, peer, "write", folder, path, bytes, |_| Ok(true)).await
+    request(node, peer, Op::Write, folder, path, bytes, |_| Ok(true)).await
 }

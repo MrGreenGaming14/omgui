@@ -1,8 +1,7 @@
-//! String-setting edits of harness config documents (JSON keeps key order, TOML keeps comments).
-
-use loa_util::error::{Context, Errc, Error, Result, fail};
+use loa_util::error::{Context, Errc, Error, Result};
 use loa_util::fs::Snapshot;
 use serde_json::{Map, Value};
+use std::path::Path;
 use std::str::FromStr;
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -13,8 +12,6 @@ pub trait ConfigDoc: Sized {
     fn render(&self) -> String;
 }
 
-/// Applies `edit` to the file of `snapshot` holding `text`; `Ok(false)` when nothing changed, `Errc::Conflict`
-/// when the file changed on disk since the snapshot.
 pub(crate) fn edit_file<D: ConfigDoc>(snapshot: &mut Snapshot, text: &str, edit: impl FnOnce(&mut D) -> Result<()>) -> Result<bool> {
     let what = snapshot.path().display().to_string();
     let mut doc = D::parse(text, &what)?;
@@ -24,13 +21,15 @@ pub(crate) fn edit_file<D: ConfigDoc>(snapshot: &mut Snapshot, text: &str, edit:
     if before == after {
         return Ok(false);
     }
-    // Check the rendered document before committing it.
     D::parse(&after, &what)?;
-    match snapshot.save(after.as_bytes()) {
-        Ok(true) => Ok(true),
-        Ok(false) => fail(Errc::Conflict, format!("{what} changed on disk")),
-        Err(e) => Err(e).context(format!("saving {what}")),
-    }
+    snapshot.save_checked(after.as_bytes())?;
+    Ok(true)
+}
+
+pub(crate) fn load(path: &Path) -> Result<(Snapshot, String)> {
+    let snapshot = Snapshot::load(path).with_context(|| path.display())?;
+    let text = snapshot.text()?.to_owned();
+    Ok((snapshot, text))
 }
 
 fn not_a(what: &str, parent: &str, kind: &str) -> Error {

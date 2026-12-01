@@ -1,5 +1,3 @@
-//! Wall-clock stamps, relative ages and RFC 3339 timestamps in Unix milliseconds.
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use time::OffsetDateTime;
@@ -8,16 +6,14 @@ use time::macros::format_description;
 
 fn since_epoch() -> std::time::Duration { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default() }
 
-/// Now in Unix milliseconds.
-pub fn now_ms() -> i64 { i64::try_from(since_epoch().as_millis()).unwrap_or(i64::MAX) }
+pub fn ms_of(t: SystemTime) -> i64 { t.duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)) }
 
-/// Now in Unix seconds.
+pub fn now_ms() -> i64 { ms_of(SystemTime::now()) }
+
 pub fn now_secs() -> u64 { since_epoch().as_secs() }
 
-/// Now in Unix microseconds.
 pub fn now_us() -> u64 { u64::try_from(since_epoch().as_micros()).unwrap_or(u64::MAX) }
 
-/// "just now", "5m ago", "3h ago", "2d ago" for `then_ms` seen at `now_ms`.
 pub fn ago(now_ms: i64, then_ms: i64) -> String {
     let minutes = (now_ms - then_ms).max(0) / 60_000;
     match minutes {
@@ -28,13 +24,11 @@ pub fn ago(now_ms: i64, then_ms: i64) -> String {
     }
 }
 
-/// An RFC 3339 timestamp (offsets allowed) as Unix milliseconds.
 pub fn parse_iso_ms(s: &str) -> Option<i64> {
     let at = OffsetDateTime::parse(s, &Rfc3339).ok()?;
     i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
-/// Unix milliseconds as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 pub fn format_iso_ms(ms: i64) -> String {
     let format = format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)

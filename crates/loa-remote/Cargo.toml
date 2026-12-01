@@ -7,9 +7,7 @@ publish.workspace = true
 
 [dependencies]
 loa-util.workspace = true
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 bytes.workspace = true
-http = "1"
 loa-contracts.workspace = true
 loa-settings = { path = "../loa-settings" }
 loa-core.workspace = true
@@ -21,7 +19,6 @@ tokio.workspace = true
 tracing.workspace = true
 base64 = "0.22"
 hmac = "0.12"
-rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "3.0"
 schemars = "1"

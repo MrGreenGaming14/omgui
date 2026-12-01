@@ -1,5 +1,3 @@
-//! The claude driver against a fake `claude` speaking the stream JSON and control protocol of the real CLI.
-
 use futures::FutureExt;
 use loa_contracts::harness::{Adapter, Answer, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionState};
 use loa_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
@@ -11,7 +9,6 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// The fake, written once by a separate process so no fork of this one holds it open for writing.
 static FAKE_CLAUDE: LazyLock<(tempfile::TempDir, PathBuf)> = LazyLock::new(|| {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("claude");
@@ -20,7 +17,6 @@ static FAKE_CLAUDE: LazyLock<(tempfile::TempDir, PathBuf)> = LazyLock::new(|| {
     (dir, path)
 });
 
-/// Host tool calls as (session, tool, args).
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
 struct Files {
@@ -196,7 +192,6 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     let session = claude().start(files.config(Some(Calls::default())), sink.clone()).await.unwrap();
     session.send(prompt("use the tool")).await.unwrap();
     sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
-    // The process goes away while the decision waits.
     session.shutdown().await.unwrap();
     let dom = sink.inner.dom();
     let sink_from = |dom: &Dom| Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() });
@@ -205,7 +200,6 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     let resumed = claude().resume(files.config(None), &dom, resumed_sink.clone()).await.unwrap();
     assert!(files.args().contains(&"--resume=cc-fake".to_owned()));
     assert!(!files.args().contains(&"--fork-session".to_owned()));
-    // The turn the old process left open can't finish any more.
     for kind in [ElementKind::Turn, ElementKind::Decision] {
         assert_eq!(resumed_sink.inner.with_dom(|dom| status_of(dom, kind)).as_deref(), Some("cancelled"));
     }

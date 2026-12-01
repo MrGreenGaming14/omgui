@@ -1,13 +1,10 @@
-//! The Tools page: section tabs, the filter and project picker over the Built in, MCP servers, Remote hosts and
-//! Peers sections, and its add-server, add-host and host limits forms. Long lists preview their first rows.
-
 use std::collections::BTreeMap;
 
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
 use loa_contracts::harness::McpTransport;
 use loa_mcp::import::Outcome;
-use loa_mcp::{HttpSpec, ServerSpec, Status, StdioSpec, Transport};
+use loa_mcp::{ServerSpec, Status};
 use loa_remote::{AuditRecord, PromptView};
 use loa_sandbox::Availability;
 use loa_settings::app::RemoteHost;
@@ -16,10 +13,9 @@ use super::{Limits, Msg, OMP, Section, Server, ServerAction, State, ToolId, Tool
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Field, Form, form_view, label, list_editor};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, width};
+use crate::kit::widgets::{Field, Form, dot, form_view, label, list_editor};
 
-/// Lists longer than this show only their first `PREVIEW` rows until opened.
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
 const BOLD: Font = Font { weight: font::Weight::Bold, ..Font::DEFAULT };
@@ -37,7 +33,6 @@ const EMPTY: &str = "required";
 const WHITESPACE: &str = "must not contain spaces";
 const BAD_PORT: &str = "port must be a number from 1 to 65535";
 fn m(msg: Msg) -> Message { Message::Tools(msg) }
-/// The add-server (stdio or HTTP) or add-host form: its values and the errors of its last submit.
 #[derive(Clone, Debug)]
 pub struct Draft { server: bool, pub http: bool, pub values: BTreeMap<&'static str, String>, pub errors: Errors }
 
@@ -63,12 +58,11 @@ impl Form for Draft {
     }
 }
 
-/// Validates the add-server fields using the same parser as the registry.
 pub fn server_spec<'a>(form: &Draft, mut existing: impl Iterator<Item = &'a str>) -> Result<ServerSpec, Errors> {
     let name = form.value("name");
     let name_error = if existing.any(|other| other == name) { Some("a server with this name already exists".to_owned()) } else { loa_mcp::validate_name(name).err().map(|e| e.msg) };
-    let transport = if form.http { HttpSpec::new(form.value("url"), []).map(Transport::Http).map_err(|e| ("url", e.msg)) } else {
-        StdioSpec::parse(form.value("command")).map(Transport::Stdio).map_err(|e| ("command", e.msg))
+    let transport = if form.http { loa_mcp::http(form.value("url"), []).map_err(|e| ("url", e.msg)) } else {
+        loa_mcp::parse_command(form.value("command")).map_err(|e| ("command", e.msg))
     };
     match (name_error, transport) {
         (None, Ok(transport)) => Ok(ServerSpec { name: name.into(), enabled: true, transport }),
@@ -76,7 +70,6 @@ pub fn server_spec<'a>(form: &Draft, mut existing: impl Iterator<Item = &'a str>
     }
 }
 
-/// The add-host form's alias and host, with the safe default limits: no paths, read only, no commands.
 pub fn host(form: &Draft, existing: &BTreeMap<String, RemoteHost>) -> Result<(String, RemoteHost), Errors> {
     let [alias, hostname, user, port] = ["alias", "hostname", "user", "port"].map(|k| form.value(k));
     let word = |v: &str| if v.is_empty() { Some(EMPTY) } else { v.contains(char::is_whitespace).then_some(WHITESPACE) };
@@ -116,7 +109,6 @@ impl State {
     fn block_open(&self, key: &str) -> bool { self.filtering() || self.open_blocks.get(key).copied().unwrap_or(true) }
 }
 
-/// The harness's and the app's built in tools: group key, title and the shown tools (or a note).
 fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>)> {
     let (t, harnesses) = (&app.tools, &app.services.harnesses);
     let harness = crate::settings::harness::current(app);
@@ -136,7 +128,6 @@ fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>
     groups.into_iter().filter(|(_, _, tools)| !t.filtering() || tools.as_ref().is_ok_and(|tools| !tools.is_empty())).collect()
 }
 
-/// Servers whose name matches keep all their tools, else only matching tools; servers left empty drop out.
 fn shown_servers(t: &State) -> Vec<(&Server, Vec<&ToolInfo>)> {
     let servers = t.servers.iter().map(|s| {
         let all = t.hit(&s.name);
@@ -181,7 +172,6 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
     column![container(header).padding(Padding::ZERO.right(sp(Sp::S))), body.style(style::scrollbar(false)).height(Fill)].spacing(sp(Sp::M)).padding(Padding::ZERO.top(sp(Sp::S)).right(thin).left(sp(Sp::M))).into()
 }
 
-/// A header that opens and closes its card (not while filtering), with `trailing` actions.
 fn block_header<'a>(t: &State, key: &str, title: String, count: usize, trailing: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let (open, filtering) = (t.block_open(key), t.filtering());
     let chevron = (!filtering).then(|| tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, T::Caption, Tone::Muted));
@@ -201,7 +191,6 @@ fn group_view(t: &State, (key, title, tools): (&'static str, String, Result<Vec<
     column![header, card(rows)].spacing(sp(Sp::Xs)).into()
 }
 
-/// The rows of list `key` (tools of `server`, empty for built in ones), cut to a preview while long.
 fn tool_rows(t: &State, key: &str, server: &str, tools: Vec<&ToolInfo>) -> Vec<Element<'static, Message>> {
     let (total, all_key) = (tools.len(), format!("{key}:all"));
     let all = t.filtering() || total <= COLLAPSE_AT || t.open_blocks.get(&all_key).copied().unwrap_or(false);
@@ -213,11 +202,10 @@ fn tool_rows(t: &State, key: &str, server: &str, tools: Vec<&ToolInfo>) -> Vec<E
     rows
 }
 
-/// Checkbox, name, clipped description and detail dots; a click opens the whole description and details.
 fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message> {
     let expanded = t.expanded.as_ref() == Some(&id);
     let toggle = { let id = id.clone(); move |on| m(Msg::Toggle(vec![id.clone()], on)) };
-    let dots = (!info.details.is_empty()).then(|| row(info.details.iter().map(|d| status_dot(detail_tone(d.availability)))).spacing(sp(Sp::Xs)).align_y(Alignment::Center));
+    let dots = (!info.details.is_empty()).then(|| row(info.details.iter().map(|d| dot(detail_tone(d.availability)))).spacing(sp(Sp::Xs)).align_y(Alignment::Center));
     let line = row![
         checkbox(t.enabled(&id)).size(ts(T::Body)).style(style::check).on_toggle(toggle),
         label(info.name.clone(), T::Label, Tone::Normal).wrapping(text::Wrapping::None),
@@ -228,7 +216,7 @@ fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message>
     let details = expanded.then(|| {
         let details = info.details.iter().map(|d| {
             let name = label(crate::sandbox::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
-            row![status_dot(detail_tone(d.availability)), name, label(d.detail.clone(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
+            row![dot(detail_tone(d.availability)), name, label(d.detail.clone(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
         });
         let content = Column::new().push(label(info.description.clone(), T::Caption, Tone::Muted)).extend(details).spacing(sp(Sp::Xs));
         container(content).padding(Padding::ZERO.right(sp(Sp::M)).bottom(sp(Sp::M)).left(sp(Sp::Xl) + sp(Sp::S))).width(Fill)
@@ -249,7 +237,6 @@ fn servers_view<'a>(t: &'a State, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>,
     column![header, add, import_view(t), empty, cards].spacing(sp(Sp::S)).into()
 }
 
-/// Name and status (which open and close the tools), transport and controls, then tools.
 fn server_view<'a>(t: &'a State, s: &'a Server, tools: Vec<&'a ToolInfo>) -> Element<'a, Message> {
     let (name, key) = (s.name.as_str(), format!("server:{}", s.name));
     let (open, filtering) = (t.block_open(&key), t.filtering());
@@ -262,13 +249,12 @@ fn server_view<'a>(t: &'a State, s: &'a Server, tools: Vec<&'a ToolInfo>) -> Ele
     let kind = if s.hosted { "app" } else if s.surface { "surface" } else { "" };
     let chevron = (!filtering).then(|| tinted(if open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Caption, Tone::Muted));
     let status = clipped(label(status, T::Caption, tone).wrapping(text::Wrapping::None).width(Fill).align_x(Alignment::End));
-    let title = row![status_dot(tone), text(name).size(ts(T::Label)).font(BOLD).wrapping(text::Wrapping::None), label(kind, T::Caption, Tone::Faint), status, label(s.tools.len().to_string(), T::Caption, Tone::Faint), chevron];
+    let title = row![dot(tone), text(name).size(ts(T::Label)).font(BOLD).wrapping(text::Wrapping::None), label(kind, T::Caption, Tone::Faint), status, label(s.tools.len().to_string(), T::Caption, Tone::Faint), chevron];
     let title = row_button(title.spacing(sp(Sp::S)).align_y(Alignment::Center).into(), (!filtering).then(|| m(Msg::Block(key.clone(), !open))));
     let running = matches!(s.status, Status::Running | Status::Starting);
     let act = |l: &'a str, a: ServerAction, on: bool| ghost(l, None).on_press_maybe(on.then(|| m(Msg::Server(name.to_owned(), a))));
     let state = match s.tools.iter().filter(|x| t.settings.mcp_tool_enabled(name, &x.name)).count() { n if n == s.tools.len() => "on", 0 => "off", _ => "mixed" };
     let toggle = ghost(format!("Tools: {state}"), None).on_press(m(Msg::ServerToggled(name.to_owned())));
-    // App hosted servers run with the app; only their tools toggle.
     let controls = (!s.hosted).then(|| row![act("Start", ServerAction::Start, !running), act("Stop", ServerAction::Stop, running), act("Restart", ServerAction::Restart, running), act("Remove", ServerAction::Remove, true).style(style::button(ButtonKind::Danger))]);
     let transport = match &s.transport {
         McpTransport::Stdio { command, args, .. } => std::iter::once(command).chain(args).cloned().collect::<Vec<_>>().join(" "),
@@ -323,7 +309,6 @@ fn hosts_view<'a>(t: &'a State, hosts: Vec<(&'a String, &'a RemoteHost)>, wide: 
     column![prompts, add, header, list].spacing(sp(Sp::S)).into()
 }
 
-/// Alias and address, the limits in a line and the actions; the limits editor and audit log open under it.
 fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool) -> Element<'a, Message> {
     let user = host.user.as_ref().map_or(String::new(), |u| format!("{u}@"));
     let target = format!("{user}{}{}{}", host.host, host.port.map_or(String::new(), |p| format!(":{p}")), host.proxy_jump.as_ref().map_or(String::new(), |j| format!(" via {j}")));
@@ -347,11 +332,9 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
     column![container(head).padding(pad_y(Sp::Xs).right(sp(Sp::Xs)).left(sp(Sp::M))), editor, audit].into()
 }
 
-/// The peers picker's entry: a peer key (`None` for all) and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PeerChoice(Option<String>, String);
 impl std::fmt::Display for PeerChoice { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.1) } }
-/// Which tools each peer's grant allows, over every listed tool (filtered).
 fn peers_view<'a>(t: &'a State, builtin: Vec<String>, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>) -> Element<'a, Message> {
     let choices: Vec<PeerChoice> = std::iter::once(PeerChoice(None, "All peers".to_owned())).chain(t.peers.iter().map(|p| PeerChoice(Some(p.key.clone()), p.name.clone()))).collect();
     let selected = choices.iter().find(|c| c.0 == t.peer_filter).cloned();
@@ -380,7 +363,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
     let entries = rows.iter().enumerate().map(|(i, e)| {
         let outcome = if e.detail.is_empty() { e.outcome.as_str().to_owned() } else { format!("{}: {}", e.outcome.as_str(), e.detail) };
         let ok = e.outcome == loa_remote::Outcome::Ok;
-        let what = row![label(e.action.as_str(), T::Caption, Tone::Normal), clipped(text(e.target.as_str()).size(ts(T::Caption)).font(Font::MONOSPACE).wrapping(text::Wrapping::None)), label(remote::utc(e.at), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
+        let what = row![label(e.action.as_str(), T::Caption, Tone::Normal), clipped(text(e.target.as_str()).size(ts(T::Caption)).font(Font::MONOSPACE).wrapping(text::Wrapping::None)), label(remote::utc(e.at_ms), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         let how = row![clipped(label(outcome, T::Caption, if ok { Tone::Ok } else { Tone::Danger }).wrapping(text::Wrapping::None)), label(e.session_id.as_str(), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         column![(i > 0).then(|| rule::horizontal(1).style(style::rule)), what, how].spacing(sp(Sp::Xs) / 2.0).into()
     });
@@ -391,12 +374,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
 fn prompt_card(p: &PromptView) -> Element<'_, Message> {
     let answers = remote::decision_options(&p.prompt).1.iter().map(|value| {
         let danger = matches!(*value, remote::REJECT | loa_core::answer::DENY);
-        let shown = match *value {
-            loa_core::answer::ALLOW_ONCE => "Allow once",
-            loa_core::answer::ALLOW_SESSION => "Allow for session",
-            loa_core::answer::DENY => "Deny",
-            other => other,
-        };
+        let shown = crate::decisions::answer_label(value).unwrap_or(*value);
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });
@@ -439,11 +417,6 @@ fn grid(items: Vec<Element<'_, Message>>, wide: bool) -> Element<'_, Message> {
 
 fn note_row<'a>(s: impl text::IntoFragment<'a>) -> Element<'a, Message> { container(label(s, T::Label, Tone::Muted)).padding(row_pad()).width(Fill).into() }
 fn clipped<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> { container(content).width(Fill).clip(true).into() }
-
-fn status_dot<'a>(tone: Tone) -> Element<'a, Message> {
-    let d = sp(Sp::Xs) * 1.5;
-    container(space().width(d).height(d)).style(style::fill(tone.role(), tokens().radius(RadiusRole::Dot))).into()
-}
 
 fn primary(s: &str, on: Option<Msg>) -> button::Button<'_, Message> {
     button(text(s).size(ts(T::Caption))).padding([sp(Sp::Xs), sp(Sp::M)]).style(style::button(ButtonKind::Primary)).on_press_maybe(on.map(m))

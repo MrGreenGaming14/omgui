@@ -1,10 +1,8 @@
-//! Live video: [`VideoSurface`] codes a surface's pictures as H.264/HEVC with a probed hardware encoder
-//! (software H.264 bridging), or passes them on.
-
 pub mod decode;
 pub mod encode;
 pub mod ffmpeg;
 
+use crate::feed::FrameFeed;
 use crate::pixels::RgbaImage;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -22,7 +20,6 @@ pub(crate) fn video_error(message: impl Into<String>) -> Error {
     Error::new(Errc::Io, message)
 }
 
-/// The encoders this machine has, each tried once for real.
 #[derive(Clone, Debug)]
 pub struct LiveVideo {
     ffmpeg: Option<FfmpegConfig>,
@@ -30,7 +27,6 @@ pub struct LiveVideo {
 }
 
 impl LiveVideo {
-    /// Tries every known ffmpeg hardware encoder (blocking); `None` offers software H.264 only.
     pub fn probe(ffmpeg: Option<FfmpegConfig>) -> Self {
         Self { probed: encode::probe(ffmpeg.as_ref()), ffmpeg }
     }
@@ -39,8 +35,6 @@ impl LiveVideo {
         &self.probed
     }
 
-    /// The first `accepted` codec with working hardware, else software H.264 if accepted, else `None` (source
-    /// frames pass on).
     pub fn choose(&self, accepted: &[Encoding]) -> Option<EncoderInfo> {
         let hardware = |codec| {
             let found = self.probed.iter().find(|p| p.works() && p.info.accel.is_hardware() && p.info.codec == codec);
@@ -68,7 +62,6 @@ pub fn stream_info(info: &EncoderInfo) -> StreamInfo {
     }
 }
 
-/// Encoder name of frames passed on as the source made them.
 pub const SOURCE: &str = "source";
 
 fn source_stream(encoding: Encoding) -> StreamInfo {
@@ -77,21 +70,17 @@ fn source_stream(encoding: Encoding) -> StreamInfo {
 
 struct Shared {
     live: Arc<LiveVideo>,
-    /// Keyframe requests to it run on `runtime`.
     source: Weak<dyn Surface>,
     runtime: tokio::runtime::Handle,
-    /// The negotiated encoder; `None` passes source frames on.
     wanted: Mutex<Option<EncoderInfo>>,
     stream: Mutex<Option<StreamInfo>>,
     keyframe: AtomicBool,
     enabled: AtomicBool,
-    /// What the last viewer to negotiate decodes.
     accepted: Mutex<Vec<Encoding>>,
     stop: AtomicBool,
 }
 
 impl Shared {
-    /// Asks the source for its current picture.
     fn source_keyframe(&self) {
         if let Some(source) = self.source.upgrade() {
             self.runtime.spawn(async move {
@@ -103,16 +92,13 @@ impl Shared {
     }
 }
 
-/// Frames are rebuilt and coded by a worker thread; the rest goes to `inner`.
 pub struct VideoSurface {
     inner: Arc<dyn Surface>,
     shared: Arc<Shared>,
-    frames: broadcast::Sender<Arc<Frame>>,
+    feed: Arc<FrameFeed>,
 }
 
 impl VideoSurface {
-    /// Passes source frames on until a viewer negotiates video while
-    /// `enabled`. Needs a Tokio runtime.
     pub fn new(inner: Arc<dyn Surface>, live: Arc<LiveVideo>, enabled: bool) -> Result<Arc<Self>> {
         let source = inner.frames()?;
         let shared = Arc::new(Shared {
@@ -126,20 +112,18 @@ impl VideoSurface {
             accepted: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
         });
-        let (frames, _) = broadcast::channel(8);
+        let feed = Arc::new(FrameFeed::new(8));
         let worker = Worker {
             shared: shared.clone(),
-            out: frames.clone(),
+            feed: feed.clone(),
             decoder: FrameDecoder::new(),
             canvas: RgbaImage::default(),
             encoder: None,
-            seq: 0,
         };
         std::thread::Builder::new().name("surface-video".into()).spawn(move || worker.run(source)).context("starting the video encoder thread")?;
-        Ok(Arc::new(Self { inner, shared, frames }))
+        Ok(Arc::new(Self { inner, shared, feed }))
     }
 
-    /// Turns video on or off, redoing the last negotiation.
     pub async fn set_video(&self, enabled: bool) -> Result<Option<StreamInfo>> {
         self.shared.enabled.store(enabled, Ordering::Release);
         let accepted = self.shared.accepted.locked().clone();
@@ -162,9 +146,8 @@ impl Surface for VideoSurface {
         self.inner.info()
     }
 
-    /// A new subscriber gets the current picture without asking: the source is asked for a keyframe.
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
-        let frames = self.frames.subscribe();
+        let frames = self.feed.subscribe();
         self.shared.keyframe.store(true, Ordering::Release);
         self.shared.source_keyframe();
         Ok(frames)
@@ -172,7 +155,6 @@ impl Surface for VideoSurface {
 
     async fn request_keyframe(&self) -> Result<()> {
         self.shared.keyframe.store(true, Ordering::Release);
-        // The worker codes on source frames: the source must resend its picture.
         self.inner.request_keyframe().await
     }
 
@@ -211,12 +193,10 @@ impl Surface for VideoSurface {
 
 struct Worker {
     shared: Arc<Shared>,
-    out: broadcast::Sender<Arc<Frame>>,
+    feed: Arc<FrameFeed>,
     decoder: FrameDecoder,
-    /// The source picture, rebuilt from its frames.
     canvas: RgbaImage,
     encoder: Option<(EncoderInfo, LiveEncoder)>,
-    seq: u64,
 }
 
 impl Worker {
@@ -233,7 +213,6 @@ impl Worker {
             if self.shared.stop.load(Ordering::Acquire) {
                 return;
             }
-            // Everything already queued goes into this one picture.
             let mut batch = vec![first];
             loop {
                 match source.try_recv() {
@@ -248,12 +227,10 @@ impl Worker {
 
     fn handle(&mut self, batch: &[Arc<Frame>]) {
         let Some(last) = batch.last() else { return };
-        // Nobody watches: no encoder runs. A new subscriber asks for a keyframe.
-        if self.out.receiver_count() == 0 {
+        if self.feed.viewers() == 0 {
             self.encoder = None;
             return;
         }
-        // 4:2:0 video needs an even size; odd surfaces go as they come.
         let even = last.width.is_multiple_of(2) && last.height.is_multiple_of(2) && last.width > 0;
         let Some(wanted) = self.shared.wanted.locked().clone().filter(|_| even) else {
             self.encoder = None;
@@ -262,7 +239,6 @@ impl Worker {
             }
             return;
         };
-        // Video codes the whole picture: rebuild it from the source frames.
         for frame in batch {
             if let Err(error) = self.decoder.apply(frame, &mut self.canvas) {
                 tracing::debug!(%error, "source frame");
@@ -272,14 +248,9 @@ impl Worker {
         self.encode(wanted, last);
     }
 
-    fn send(&mut self, frame: Frame) {
-        self.seq += 1;
-        let _ = self.out.send(Arc::new(Frame { seq: self.seq, ..frame }));
-    }
-
     fn pass_on(&mut self, frame: &Frame) {
         *self.shared.stream.locked() = Some(source_stream(frame.encoding));
-        self.send(frame.clone());
+        self.feed.publish(frame.clone());
     }
 
     fn encode(&mut self, wanted: EncoderInfo, last: &Frame) {
@@ -298,7 +269,7 @@ impl Worker {
             encoder.request_keyframe();
         }
         match encoder.encode(&self.canvas.data, last.input_seq, last.captured_us) {
-            Ok(Some(frame)) => self.send(frame),
+            Ok(Some(frame)) => self.feed.publish(frame),
             Ok(None) => {}
             Err(error) => {
                 let info = info.clone();
@@ -308,7 +279,6 @@ impl Worker {
         }
     }
 
-    /// `failed` can't code: hardware falls back to software H.264, software to the source frames.
     fn fall_back(&mut self, failed: &EncoderInfo, error: &str, last: &Frame) {
         tracing::warn!(encoder = %failed.name, %error, "live video encoder failed");
         let next = (failed.accel.is_hardware() && failed.codec == Codec::H264).then(software_info);
@@ -317,7 +287,6 @@ impl Worker {
         match next {
             Some(next) => self.encode(next, last),
             None => {
-                // The viewer needs a whole picture in the new encoding.
                 self.shared.source_keyframe();
                 self.pass_on(last);
             }

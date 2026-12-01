@@ -1,9 +1,3 @@
-//! The Ctrl/Cmd+K command palette over registered [`Command`]s, plus the keymap.
-
-mod keymap;
-
-pub use keymap::{Chord, ChordKey, Key, Keymap, PRIMARY, Platform};
-
 use iced::keyboard::{self, key::Named};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, scrollable, space, span, text, text_input};
 use iced::{Element, Fill, Font, Padding, Subscription, Task, font};
@@ -36,23 +30,18 @@ pub struct Command {
     pub id: CommandId,
     pub title: String,
     pub section: String,
-    pub shortcut: Option<Chord>,
-    /// A hint for keys that aren't one chord (e.g. `1–9`); wins over `shortcut`.
     pub keys: Option<String>,
     pub enabled: bool,
 }
 
 impl Command {
     pub fn new(id: CommandId, title: impl Into<String>, section: impl Into<String>) -> Self {
-        Self { id, title: title.into(), section: section.into(), shortcut: None, keys: None, enabled: true }
+        Self { id, title: title.into(), section: section.into(), keys: None, enabled: true }
     }
-    pub fn shortcut(self, shortcut: Option<Chord>) -> Self { Self { shortcut, ..self } }
     pub fn keys(self, keys: impl Into<String>) -> Self { Self { keys: Some(keys.into()), ..self } }
     pub fn enabled(self, enabled: bool) -> Self { Self { enabled, ..self } }
 }
 
-/// A listed command, maybe under a section header, with its title runs (matched or not) and hint computed when the
-/// rows are built, so drawing does no per-row work.
 #[derive(Debug, Clone)]
 struct Row { command: usize, starts_section: bool, runs: Vec<(Range<usize>, bool)>, hint: Option<String> }
 impl Row {
@@ -61,9 +50,7 @@ impl Row {
 
 #[derive(Debug)]
 pub struct State {
-    platform: Platform,
     commands: Vec<Command>,
-    /// Recently run ids, most recent first; they win ranking ties.
     recent: Vec<CommandId>,
     open: bool,
     query: String,
@@ -80,25 +67,22 @@ pub enum Message { Open, OpenShortcuts, Close, Toggle, QueryChanged(String), Sel
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Run(CommandId),
-    /// Closed without running anything; give focus back.
     Closed,
 }
 
 impl State {
-    pub fn new(platform: Platform) -> Self {
+    pub fn new() -> Self {
         let (commands, recent, rows, query) = Default::default();
-        Self { platform, commands, recent, open: false, query, shortcuts_only: false, rows, selected: None, scroll_offset: 0.0, matcher: Matcher::new() }
+        Self { commands, recent, open: false, query, shortcuts_only: false, rows, selected: None, scroll_offset: 0.0, matcher: Matcher::new() }
     }
     pub fn set_commands(&mut self, commands: Vec<Command>) {
         self.commands = commands;
         self.refilter();
     }
     pub fn commands(&self) -> &[Command] { &self.commands }
-    /// While open, only the palette's own toggle key runs.
     pub fn is_open(&self) -> bool { self.open }
     pub fn shortcuts_only(&self) -> bool { self.shortcuts_only }
     pub fn entries(&self) -> impl Iterator<Item = &Command> { self.rows.iter().map(|r| &self.commands[r.command]) }
-    pub fn hint(&self, c: &Command) -> Option<String> { c.keys.clone().or_else(|| c.shortcut.map(|s| s.label(self.platform))) }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Event>) {
         let open = self.open;
@@ -126,7 +110,6 @@ impl State {
             Message::Activate(i) => (Task::none(), self.run(i)),
         }
     }
-    /// Up, Down, Enter and Esc while open, captured or not (the search field captures Esc).
     pub fn subscription(&self) -> Subscription<Message> {
         const KEYS: [(Named, Message); 4] = [(Named::ArrowUp, Message::SelectPrevious), (Named::ArrowDown, Message::SelectNext), (Named::Enter, Message::Submit), (Named::Escape, Message::Close)];
         if !self.open { return Subscription::none() }
@@ -156,7 +139,6 @@ impl State {
             let list = scrollable(list).id(LIST_ID).height(self.list_height()).on_scroll(|v| Message::Scrolled(v.absolute_offset().y));
             container(list).width(Fill).padding(Padding::ZERO.bottom(sp(Sp::Xs))).into()
         };
-        // Inset past the 1px border so children never paint over it.
         let card = container(column![search, rule::horizontal(1).style(style::rule), results]).padding(Padding::new(1.0)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
         let backdrop = container(opaque(card)).width(Fill).height(Fill).center_x(Fill).padding(Padding::ZERO.top(sp(Sp::Xl) * 5.0));
         opaque(mouse_area(backdrop).on_press(Message::Close))
@@ -166,7 +148,6 @@ impl State {
         let spans: Vec<text::Span<'a, (), Font>> = r.runs.iter().map(|(range, hit)| if *hit { span(&command.title[range.clone()]).font(bold) } else { span(&command.title[range.clone()]) }).collect();
         let content = row![rich_text(spans).size(ts(T::Body)), space::horizontal()].height(Fill).align_y(iced::Center).spacing(sp(Sp::M));
         let content = content.push(r.hint.as_deref().map(|h| label(h, T::Caption, Tone::Muted)));
-        // A row that can't run is static text, so it never reads as a broken control.
         if !command.enabled {
             return container(content).style(|t| container::Style { text_color: Some(Tone::Muted.color(t)), ..Default::default() }).width(Fill).height(ROW_HEIGHT).padding(pad_x(Sp::S)).into();
         }
@@ -191,23 +172,20 @@ impl State {
         self.recent.truncate(MAX_RECENT);
         Some(Event::Run(id))
     }
-    /// Moves to the next (or previous) enabled row, wrapping, and scrolls it into view.
     fn step(&mut self, forward: bool) -> Task<Message> {
         let n = self.rows.len();
         let start = self.selected.map_or(if forward { 0 } else { n.saturating_sub(1) }, |i| if forward { i + 1 } else { i + n - 1 });
         let mut order = (0..n).map(|k| if forward { (start + k) % n } else { (start + n - k) % n });
         let Some(next) = order.find(|&i| self.commands[self.rows[i].command].enabled) else { return Task::none() };
         self.selected = Some(next);
-        // A section's header counts as part of its first row, so scrolling up shows it.
         let top: f32 = self.rows[..next].iter().map(Row::height).sum();
         scroll_target(self.scroll_offset, self.list_height(), top, top + self.rows[next].height()).map_or_else(Task::none, |y| self.scroll_to(y))
     }
     fn list_height(&self) -> f32 { self.rows.iter().map(Row::height).sum::<f32>().min(MAX_LIST_HEIGHT) }
-    /// Ranks by match class, score, recency and registration, then groups sections by their best result.
     fn refilter(&mut self) {
         self.matcher.set_query(&self.query);
         let mut ranked: Vec<_> = (self.commands.iter().enumerate())
-            .filter(|(_, c)| !self.shortcuts_only || c.keys.is_some() || c.shortcut.is_some())
+            .filter(|(_, c)| !self.shortcuts_only || c.keys.is_some())
             .filter_map(|(i, c)| {
                 let found = self.matcher.matches(&c.title)?;
                 let recency = self.recent.iter().position(|r| *r == c.id).unwrap_or(usize::MAX);
@@ -227,7 +205,7 @@ impl State {
             .into_iter()
             .map(|(rank, command, indices)| {
                 let entry = &self.commands[command];
-                Row { runs: highlight_runs(&entry.title, &indices), hint: self.hint(entry), command, starts_section: previous.replace(rank) != Some(rank) }
+                Row { runs: highlight_runs(&entry.title, &indices), hint: entry.keys.clone(), command, starts_section: previous.replace(rank) != Some(rank) }
             })
             .collect();
         self.selected = self.rows.iter().position(|r| self.commands[r.command].enabled);
@@ -239,13 +217,12 @@ mod tests {
     use super::*;
 
     fn palette(commands: Vec<Command>) -> State {
-        let mut state = State::new(Platform::Other);
+        let mut state = State::new();
         state.set_commands(commands);
         state.open = true;
         state
     }
 
-    /// Sends the messages and lists the rows, as `# title` at a section start.
     fn listed(state: &mut State, messages: Vec<Message>) -> Vec<String> {
         messages.into_iter().for_each(|m| drop(state.update(m)));
         state.rows.iter().map(|r| format!("{}{}", if r.starts_section { "# " } else { "" }, state.commands[r.command].title)).collect()
@@ -285,11 +262,11 @@ mod tests {
     #[test]
     fn shortcuts_mode_lists_keyed_commands_and_clicks_run_rows() {
         let toggle = CommandId::from_static("panel.toggle");
-        let panel = Command::new(toggle.clone(), "Toggle panel", "View").shortcut(Some(Chord::char('b', iced::keyboard::Modifiers::CTRL)));
+        let panel = Command::new(toggle.clone(), "Toggle panel", "View").keys("Ctrl+B");
         let keys = Command::new(CommandId::from_static("keys"), "Sessions", "Keys").keys("1–9").enabled(false);
         let mut state = palette(vec![Command::new(CommandId::from_static("a"), "Alpha", "S"), panel, keys]);
         listed(&mut state, vec![Message::OpenShortcuts]);
-        assert_eq!(state.entries().map(|c| state.hint(c)).collect::<Vec<_>>(), [Some("Ctrl+B".into()), Some("1–9".into())]);
+        assert_eq!(state.entries().map(|c| c.keys.clone()).collect::<Vec<_>>(), [Some("Ctrl+B".into()), Some("1–9".into())]);
         let mut ui = iced_test::simulator(state.view());
         ui.click("Ctrl+B").unwrap();
         ui.click("1–9").unwrap();

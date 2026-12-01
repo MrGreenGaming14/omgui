@@ -1,19 +1,14 @@
-//! Deterministic XML export of a session DOM for debugging: `nid`, then attributes by name with a
-//! `.int`/`.float`/`.bool`/`.bytes`/`.list` suffix on non-strings; odd name characters become `_x<hex>_`.
-
 use crate::{Dom, ElementKind, NodeId, SCHEMA_VERSION, Value};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use std::fmt::{self, Write};
 
-/// The XML export of `dom` as a string.
 pub fn to_string(dom: &Dom) -> String {
     let mut out = String::with_capacity(64 * dom.len() + 128);
     let _ = write(dom, &mut out);
     out
 }
 
-/// Pending work of the walk; iterative so deep `<ext>` chains can't overflow.
 enum Step {
     Open(NodeId, usize),
     Close(ElementKind, usize),
@@ -78,12 +73,10 @@ fn suffix(value: &Value) -> &'static str {
     }
 }
 
-/// Formats a non-string attribute value, or a list item, into `buf`.
 fn format_value(buf: &mut String, value: &Value) {
     match value {
         Value::Bool(v) => buf.push_str(if *v { "true" } else { "false" }),
         Value::Int(v) => drop(write!(buf, "{v}")),
-        // `Debug` always prints a `.` or an exponent for finite floats.
         Value::Float(v) => drop(write!(buf, "{v:?}")),
         Value::Bytes(v) => BASE64.encode_string(v, buf),
         Value::Str(v) => {
@@ -110,8 +103,6 @@ fn format_value(buf: &mut String, value: &Value) {
     }
 }
 
-/// Writes `name`, escaping what a plain XML name can't hold. Leaves out `:`
-/// (namespaces) and `.` (the type separator); `_x_` stands for the empty name.
 fn write_name(out: &mut impl Write, name: &str) -> fmt::Result {
     if name.is_empty() {
         return out.write_str("_x_");
@@ -128,7 +119,6 @@ fn write_name(out: &mut impl Write, name: &str) -> fmt::Result {
     Ok(())
 }
 
-/// Writes `text` with XML escapes, in runs so plain text is one write.
 fn escape(out: &mut impl Write, text: &str, in_attr: bool) -> fmt::Result {
     let mut start = 0;
     for (i, b) in text.bytes().enumerate() {
@@ -141,7 +131,6 @@ fn escape(out: &mut impl Write, text: &str, in_attr: bool) -> fmt::Result {
             0..=0x1F | 0x7F => "",
             _ => continue,
         };
-        // Every escaped byte is ASCII, so both slice ends are char boundaries.
         out.write_str(&text[start..i])?;
         match named {
             "" => write!(out, "&#x{b:02X};")?,
