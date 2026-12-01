@@ -143,6 +143,30 @@ pub struct SubagentTranscript {
     pub addressable: bool,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheWarming { Off, Streaming, Idle }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueMode { All, OneAtATime }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InterruptMode { Immediate, Wait }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SessionOption {
+    Fast(bool),
+    Slow(bool),
+    AutoCompaction(bool),
+    AutoRetry(bool),
+    CacheWarming(CacheWarming),
+    Steering(QueueMode),
+    FollowUp(QueueMode),
+    Interrupt(InterruptMode),
+}
+
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
@@ -160,6 +184,16 @@ pub trait HarnessSession: Send + Sync {
     async fn set_effort(&self, _effort: String) -> Result<()> { Err(unsupported(self.harness(), "set_effort")) }
 
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
+
+    async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
+
+    async fn clear_context(&self) -> Result<()> { Err(unsupported(self.harness(), "clear_context")) }
+
+    async fn cancel_subagent(&self, _id: &str) -> Result<bool> { Err(unsupported(self.harness(), "cancel_subagent")) }
+
+    async fn set_option(&self, _option: SessionOption) -> Result<()> { Err(unsupported(self.harness(), "set_option")) }
+
+    async fn shell(&self, _command: String, _exclude_from_context: bool) -> Result<()> { Err(unsupported(self.harness(), "shell")) }
 
     async fn subagent_transcript(&self, _id: &str) -> Result<SubagentTranscript> {
         Err(unsupported(self.harness(), "reading subagent conversations"))

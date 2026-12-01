@@ -1,4 +1,5 @@
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
+use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -51,9 +52,31 @@ pub enum Command {
     SetHostTools { tools: Vec<Value> },
     SetSubagentSubscription { level: &'static str },
     SetEventFilter { events: Option<Vec<String>>, message_updates: &'static str },
-    SetModel { provider: String, model_id: String },
+    SetModel {
+        provider: String,
+        model_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
     GetAvailableModels,
     SetThinkingLevel { level: String },
+    SetSessionName { name: String },
+    ClearContext,
+    CancelSubagent { subagent_id: String },
+    SetFastMode { enabled: bool },
+    SetSlowMode { enabled: bool },
+    SetAutoCompaction { enabled: bool },
+    SetAutoRetry { enabled: bool },
+    SetCacheWarming { mode: CacheWarming },
+    SetSteeringMode { mode: QueueMode },
+    SetFollowUpMode { mode: QueueMode },
+    SetInterruptMode { mode: InterruptMode },
+    Bash {
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exclude_from_context: Option<bool>,
+    },
+    AbortBash,
     Compact {
         #[serde(skip_serializing_if = "Option::is_none")]
         custom_instructions: Option<String>,
@@ -73,6 +96,7 @@ pub enum Command {
 pub struct Ready {
     pub protocol_version: Option<u32>,
     pub supported_protocol_versions: Option<Vec<u32>>,
+    pub supports_bash_exclude_from_context: Option<bool>,
 }
 
 impl Ready {
@@ -120,6 +144,20 @@ pub struct SessionState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct CancellationResult {
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClearContextResult {
+    pub dropped_count: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BashResult {
+    pub output: String,
+    pub exit_code: Option<i32>,
     pub cancelled: bool,
 }
 

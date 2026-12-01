@@ -390,8 +390,12 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         match child.kind {
             K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child),
             K::Compaction if !child.attrs.contains_key(X_LINE) => {
-                writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "compaction", "summary": child.text, "tokensBefore": child.int_attr(attr::TOKENS_BEFORE).unwrap_or(0)}));
-                writer.first_kept.push(writer.entries.len() - 1);
+                if child.text == super::session::CONTEXT_CLEARED {
+                    writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "reset_boundary"}));
+                } else {
+                    writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "compaction", "summary": child.text, "tokensBefore": child.int_attr(attr::TOKENS_BEFORE).unwrap_or(0)}));
+                    writer.first_kept.push(writer.entries.len() - 1);
+                }
             }
             _ => {}
         }
