@@ -79,5 +79,7 @@ async fn a_turn_streams_waits_on_an_approval_and_ends() {
     assert_eq!(of("set_thinking_level")["level"], "high");
     // Only `once` was offered, so a session-wide answer narrows to it.
     assert_eq!((&of("approve")["promptId"], &of("approve")["approved"], &of("approve")["scope"]), (&json!("p1"), &json!(true), &json!("once")));
+    let recorded: Vec<_> = dom.iter().find(|n| n.id == decision).unwrap().attr(attr::ANSWER).unwrap().str_items().collect();
+    assert_eq!(recorded, [answer::ALLOW_ONCE]);
     assert_eq!(of("quit")["id"], "loa-quit");
 }

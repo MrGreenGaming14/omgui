@@ -5,7 +5,7 @@ use axum::response::sse::{Event as SseEvent, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use loa_contracts::harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
-use loa_core::{ElementKind as K, MemorySink, attr};
+use loa_core::{ElementKind as K, MemorySink, answer, attr};
 use loa_harness::opencode::OpenCodeAdapter;
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -84,8 +84,20 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
         }
         tokio::task::yield_now().await;
     };
-    session.answer(decision, Answer { values: vec!["allow_once".into()], by: "me".into(), ..Answer::default() }).await.unwrap();
+    let opts = |id| sink.with_dom(|dom| dom.iter().find(|n| n.id == id).unwrap().attr(attr::OPTIONS).unwrap().str_items().map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(opts(decision), [answer::ALLOW_ONCE, answer::DENY]);
+    session.answer(decision, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "me".into(), ..Answer::default() }).await.unwrap();
     assert_eq!(requests.recv().await.unwrap(), ("permission/perm_1/reply".into(), json!({"reply":"once"})));
+    events_tx.send(json!({"type":"permission.asked","properties":{"id":"perm_2","sessionID":"ses_1","permission":"bash","patterns":["*"],"always":["*"]}}).to_string()).await.unwrap();
+    let decision2 = loop {
+        if let Some(id) = sink.with_dom(|dom| dom.iter().find(|n| n.kind == K::Decision && n.id != decision).map(|n| n.id)) {
+            break id;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(opts(decision2), [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY]);
+    session.answer(decision2, Answer { values: vec![answer::ALLOW_SESSION.into()], by: "me".into(), ..Answer::default() }).await.unwrap();
+    assert_eq!(requests.recv().await.unwrap(), ("permission/perm_2/reply".into(), json!({"reply":"always"})));
     events_tx.send(json!({"type":"session.idle","properties":{"sessionID":"ses_1"}}).to_string()).await.unwrap();
     session.wait_idle().await.unwrap();
     let dom = sink.dom();

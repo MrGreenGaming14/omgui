@@ -725,9 +725,9 @@ fn permission_response(pending: &Pending) -> Value {
     let mut input = pending.input.clone();
     match (pending.kind, value) {
         (DecisionKind::Approval, answer::ALLOW_SESSION) => {
-            let rules = pending.suggestions.clone().unwrap_or_else(|| {
-                json!([{"type": "addRules", "rules": [{"toolName": pending.tool}], "behavior": "allow", "destination": "session"}])
-            });
+            let mut rules = pending.suggestions.clone().unwrap_or_else(|| json!([{"type": "addRules", "rules": [{"toolName": pending.tool}], "behavior": "allow"}]));
+            // "For this session" never writes a settings file, whatever Claude suggested.
+            rules.as_array_mut().into_iter().flatten().filter_map(serde_json::Value::as_object_mut).for_each(|rule| drop(rule.insert("destination".into(), "session".into())));
             return json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules});
         }
         (DecisionKind::Approval, answer::ALLOW_ONCE) | (DecisionKind::Plan, answer::APPROVE) => {}
@@ -752,4 +752,31 @@ fn permission_response(pending: &Pending) -> Value {
         }
     }
     json!({"behavior": "allow", "updatedInput": input})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allow_session_rewrites_suggestion_destinations_to_session() {
+        let pending = Pending {
+            request_id: "req-1".into(),
+            kind: DecisionKind::Approval,
+            tool: "Bash".into(),
+            input: json!({"command": "ls"}),
+            suggestions: Some(json!([
+                {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "localSettings"},
+                {"type": "addRules", "rules": [{"toolName": "Read"}], "behavior": "allow", "destination": "userSettings"},
+                {"type": "setMode", "mode": "acceptEdits", "destination": "projectSettings"}
+            ])),
+            decisions: vec![(NodeId(1), Some(Answer { values: vec![answer::ALLOW_SESSION.into()], reason: None, by: "u".into() }))],
+        };
+        let resp = permission_response(&pending);
+        let perms = resp["updatedPermissions"].as_array().unwrap();
+        assert_eq!(perms.len(), 3);
+        assert!(perms.iter().all(|p| p["destination"] == "session"));
+        assert_eq!(perms[0]["rules"][0]["toolName"], "Bash");
+        assert_eq!(perms[2]["mode"], "acceptEdits");
+    }
 }

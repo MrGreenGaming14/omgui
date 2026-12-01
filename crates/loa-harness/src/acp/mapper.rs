@@ -561,14 +561,13 @@ fn canonical(kind: OptionKind) -> &'static str {
     }
 }
 
-/// The offered option `value` names: its id, its label, or a [`loa_core::answer`] constant matched by option kind.
+/// The offered option `value` names: a [`loa_core::answer`] constant matched by option kind, or an option's id or label.
 fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a PermissionOption> {
     let kinds: &[OptionKind] = match value {
         answer::ALLOW_ONCE => &[OptionKind::AllowOnce],
         answer::ALLOW_SESSION => &[OptionKind::AllowAlways],
         answer::DENY => &[OptionKind::RejectOnce, OptionKind::RejectAlways],
-        _ => &[],
+        _ => return options.iter().find(|o| o.option_id == value).or_else(|| options.iter().find(|o| o.name == value)),
     };
-    let named = options.iter().find(|o| o.option_id == value).or_else(|| options.iter().find(|o| o.name == value));
-    named.or_else(|| kinds.iter().find_map(|kind| options.iter().find(|o| o.kind == *kind)))
+    kinds.iter().find_map(|kind| options.iter().find(|o| o.kind == *kind))
 }

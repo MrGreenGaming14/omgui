@@ -49,3 +49,33 @@ async fn a_turn_reads_a_file_waits_on_a_permission_and_ends() {
     assert_eq!(reply("r1")["result"]["content"], "from disk");
     assert_eq!(reply("p1")["result"]["outcome"]["optionId"], "yes");
 }
+
+#[tokio::test]
+async fn canonical_answer_matches_kind_before_option_id() {
+    let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1"}}
+< session/prompt prompt
+> {"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"c1","title":"Run ls"},"options":[{"optionId":"allow_once","name":"Always","kind":"allow_always"},{"optionId":"once","name":"Once","kind":"allow_once"}]}}
+< p1
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-2".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Run".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    let waiting = |dom: &loa_core::Dom| dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("waiting")).map(|n| n.id);
+    sink.until("the permission", |dom| waiting(dom).is_some()).await;
+    let decision = sink.inner.with_dom(waiting).unwrap();
+    session.answer(decision, Answer { values: vec![answer::ALLOW_ONCE.into()], reason: None, by: "owner".into() }).await.unwrap();
+    sink.until("the turn's end", |dom| dom.iter().any(|n| n.kind == K::Turn && n.str_attr(attr::STATUS) == Some("done"))).await;
+    session.shutdown().await.unwrap();
+
+    let sent = fake.received();
+    let reply = sent.iter().find(|frame| frame["id"] == "p1").unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+}

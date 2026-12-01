@@ -740,22 +740,22 @@ impl Omp2Mapper {
     /// Records the answer to `decision` and returns the reply omp2 waits for.
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Reply> {
         let pending = self.decisions.remove(&decision).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
-        let reply = match pending {
+        let (reply, recorded) = match pending {
             Pending::Approval { prompt_id, allow_session } => {
-                let (approved, scope) = match answer.values.first().map(String::as_str) {
-                    Some(answer::ALLOW_ONCE) => (true, "once"),
-                    Some(answer::ALLOW_SESSION) if allow_session => (true, "session"),
-                    Some(answer::ALLOW_SESSION) => (true, "once"),
-                    _ => (false, "once"),
+                let (approved, scope, recorded) = match answer.values.first().map(String::as_str) {
+                    Some(answer::ALLOW_ONCE) => (true, "once", answer.values.clone()),
+                    Some(answer::ALLOW_SESSION) if allow_session => (true, "session", answer.values.clone()),
+                    Some(answer::ALLOW_SESSION) => (true, "once", vec![answer::ALLOW_ONCE.into()]),
+                    _ => (false, "once", answer.values.clone()),
                 };
-                Reply::Approve { prompt_id, approved, scope, reason: answer.reason.clone() }
+                (Reply::Approve { prompt_id, approved, scope, reason: answer.reason.clone() }, recorded)
             }
             Pending::Select { id, options } => {
                 let (values, typed): (Vec<String>, Vec<String>) = answer.values.iter().cloned().partition(|v| options.contains(v));
-                Reply::ExtensionUiResponse { id, values, custom_input: (!typed.is_empty()).then(|| typed.join("\n")) }
+                (Reply::ExtensionUiResponse { id, values, custom_input: (!typed.is_empty()).then(|| typed.join("\n")) }, answer.values.clone())
             }
         };
-        w.set(decision, attr::ANSWER, answer.values.clone())?;
+        w.set(decision, attr::ANSWER, recorded)?;
         w.set(decision, attr::BY, answer.by.as_str())?;
         if let Some(reason) = &answer.reason {
             w.set(decision, attr::REASON, reason.as_str())?;
