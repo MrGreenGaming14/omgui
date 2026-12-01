@@ -226,9 +226,8 @@ fn release(app: &mut App) -> Task<Message> {
             tiles.focus_pane(new);
         }
         Zone::Center | Zone::Tab(_) => {
-            let mut insert = match zone { Zone::Tab(i) => i, _ => tiles.grid.get(target).unwrap().tabs.len() };
+            let insert = match zone { Zone::Tab(i) => i, _ => tiles.grid.get(target).unwrap().tabs.len() };
             let id = if from == target {
-                if insert > index { insert -= 1; }
                 tiles.grid.get_mut(from).unwrap().tabs.remove(index)
             } else {
                 tiles.close(from, index).expect("validated source tab")
@@ -338,22 +337,25 @@ pub(super) fn tab_strip<'a>(
     tabs: impl IntoIterator<Item = Tab<'a, Message>>,
 ) -> Element<'a, Message> {
     let drag = &app.shell.tiles.drag;
-    let hovered = drag
-        .tab
-        .as_ref()
-        .filter(|tab| tab.moved)
+    let tab = drag.tab.as_ref().filter(|tab| tab.moved);
+    let hovered = tab
         .and_then(|_| drag.hover.as_ref())
         .and_then(|(hovered, zone)| (*hovered == pane).then_some(zone))
         .and_then(|zone| match zone {
             Zone::Tab(index) => Some(*index),
             _ => None,
         });
+    let trailing = match (tab, hovered) {
+        (Some(tab), Some(index)) => tab.from == pane && index > tab.index,
+        _ => false,
+    };
     crate::kit::widgets::tab_strip_tracked(
         tabs,
         move |index| own(Msg::TabPress(pane, index)),
         move |index| own(Msg::HoverTab(pane, index)),
         move |index| own(Msg::LeaveTab(pane, index)),
         hovered,
+        trailing,
     )
 }
 
@@ -414,8 +416,22 @@ mod tests {
         let (pane, _) = test.app.shell.tiles.find("files").unwrap();
         send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Release]);
         assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["files", "diff", "chat"], 0));
-        send(&mut test, [Msg::TabPress(pane, 0), Msg::HoverTab(pane, 2), Msg::Release]);
+        // Adjacent forward move: files onto diff (the next tab) lands after it.
+        send(&mut test, [Msg::TabPress(pane, 0), Msg::HoverTab(pane, 1), Msg::Release]);
         assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["diff", "files", "chat"], 1));
+        // Drop onto the last tab: files onto chat lands at the last index.
+        send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 2), Msg::Release]);
+        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["diff", "chat", "files"], 2));
+        // Same-stack center drop appends: drag diff into the body center.
+        send(&mut test, [
+            Msg::Move(Point::new(0.0, 0.0)),
+            Msg::TabPress(pane, 0),
+            Msg::Move(Point::new(10.0, 10.0)),
+            Msg::Resized(pane, Size::new(700.0, 400.0)),
+            Msg::Pointer(pane, Point::new(350.0, 200.0)),
+            Msg::Release,
+        ]);
+        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files", "diff"], 2));
     }
 
     #[test]

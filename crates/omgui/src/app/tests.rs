@@ -311,6 +311,9 @@ fn split_row(ratio: f32, a: Tile, b: Tile) -> Tile {
 }
 
 fn tile_message(msg: tiles::Msg) -> Message { Message::Shell(shell::Msg::Tiles(msg)) }
+fn detached_window_id(app: &App, tab: &str) -> iced::window::Id {
+    app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(t) if t == tab).then_some(*id)).expect("the detached window")
+}
 
 #[test]
 fn tab_terminal_opens_in_the_dock_or_splits_right_of_chat() {
@@ -436,4 +439,94 @@ fn close_screen_guards_the_last_remaining_tile() {
     test.run(task);
     assert!(test.app.shell.tiles.contains("screen.projects"), "the last remaining tile cannot be closed");
     assert!(test.app.shell.screen.is_none(), "but the fallback is cleared");
+}
+
+#[test]
+fn detached_unknown_tile_placeholder_removal_dismisses_without_reattach() {
+    // A detached unknown tile renders the removable placeholder; Remove removes
+    // the inline placeholder and dismisses the window without reattaching.
+    let mut test = App::test("fake");
+    let with_mystery = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery"])), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&with_mystery);
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
+
+    let id = detached_window_id(&test.app, "mystery");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
+    assert!(ui.find("Unknown tile `mystery`").is_ok(), "the detached window shows the placeholder");
+    ui.click("Remove").expect("the placeholder's Remove button");
+    for message in ui.into_messages() {
+        test.send(message);
+    }
+
+    let layout = test.app.shell.tiles.to_layout();
+    assert!(!test.app.shell.tiles.contains("mystery"), "the inline placeholder is removed");
+    assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
+    assert!(layout.windows.is_empty(), "no window entry remains");
+    assert_eq!(layout.main, stack(&["chat"]), "only chat remains in the grid");
+
+    // With no inline placeholder left, Remove just dismisses without reattach.
+    test.app.shell.tiles = tiles::Tiles::from_layout(&with_mystery);
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    let id = detached_window_id(&test.app, "mystery");
+    let (pane, index) = test.app.shell.tiles.find("mystery").expect("inline placeholder");
+    test.send(tile_message(tiles::Msg::Close(pane, index)));
+    assert!(!test.app.shell.tiles.contains("mystery"), "inline placeholder closed first");
+    assert!(test.app.shell.windows.is_detached("mystery"), "the window stays open");
+
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
+    assert!(ui.find("Unknown tile `mystery`").is_ok(), "the placeholder still renders");
+    ui.click("Remove").expect("Remove still dismisses without an inline placeholder");
+    for message in ui.into_messages() {
+        test.send(message);
+    }
+    assert!(!test.app.shell.windows.is_detached("mystery"), "window dismissed");
+    assert!(!test.app.shell.tiles.contains("mystery"), "nothing reattached");
+    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+
+    // Last remaining pane holding only the inline placeholder: Remove is disabled.
+    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: stack(&["mystery"]), ..Layout::default() });
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    let id = detached_window_id(&test.app, "mystery");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
+    ui.click("Remove").expect("the placeholder still renders");
+    let mut messages = ui.into_messages();
+    assert!(messages.next().is_none(), "removal is disabled for the last remaining tile");
+    assert!(test.app.shell.tiles.contains("mystery"), "the grid is not emptied");
+    assert!(test.app.shell.windows.is_detached("mystery"), "the window is kept");
+    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["mystery"]));
+    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
+
+    // The unknown tab persists in a hidden dock: detach while inline, hide
+    // the dock, then Remove drops it from the hidden stack without touching
+    // the sibling tabs.
+    let mut test = App::test("fake");
+    let with_sibling = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery", "other"])), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&with_sibling);
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
+    test.send(tile_message(tiles::Msg::ToggleDock));
+    assert!(!test.app.shell.tiles.contains("mystery"), "the dock is hidden");
+    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"]), "the dock is hidden");
+    assert_eq!(test.app.shell.tiles.to_layout().hidden.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1, "the detached tab has a serialized window before removal");
+
+    let id = detached_window_id(&test.app, "mystery");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
+    ui.click("Remove").expect("Remove dismisses the hidden unknown tile");
+    for message in ui.into_messages() {
+        test.send(message);
+    }
+
+    let layout = test.app.shell.tiles.to_layout();
+    assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
+    assert!(layout.windows.is_empty(), "no window entry remains");
+    assert_eq!(layout.hidden.len(), 1, "the sibling stack stays hidden");
+    assert_eq!(layout.hidden[0].tabs, ["other"], "only the unknown tab is dropped from the hidden stack");
+
+    test.send(tile_message(tiles::Msg::ToggleDock));
+    let restored = test.app.shell.tiles.to_layout();
+    assert!(restored.hidden.is_empty(), "the restored dock is no longer hidden");
+    assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
+    assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
 }

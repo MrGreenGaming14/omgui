@@ -152,7 +152,7 @@ pub(crate) fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     )
 }
 
-fn unknown_kind<'a>(id: &str, on_remove: Option<Message>) -> Element<'a, Message> {
+pub(crate) fn unknown_kind<'a>(id: &str, on_remove: Option<Message>) -> Element<'a, Message> {
     let remove = text_button("Remove", ButtonKind::Secondary, on_remove);
     container(column![label(format!("Unknown tile `{id}`"), T::Body, Tone::Muted), remove].spacing(sp(Sp::S)).align_x(Alignment::Center)).center(Fill).into()
 }
