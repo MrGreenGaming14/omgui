@@ -1,6 +1,8 @@
+mod profile;
 mod schema;
 mod validate;
 
+pub use profile::{Axis, HiddenStack, Layout, Tile, WindowTab};
 pub use schema::{
     ActiveProject, Appearance, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
