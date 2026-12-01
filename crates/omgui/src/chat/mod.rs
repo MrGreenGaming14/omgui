@@ -1,0 +1,221 @@
+pub mod composer;
+pub mod transcript;
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use iced::advanced::input_method;
+use iced::keyboard::key::Named;
+use iced::widget::{column, container, operation, space, stack};
+use iced::{Element, Fill, Padding, Subscription, Task};
+use omgui_bus::SessionId;
+
+use crate::app::{App, Message};
+use crate::commands::Command;
+use crate::kit::style::{self, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::label;
+use crate::sessions::{self, Change, Source};
+use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+
+pub type Key = Option<SessionId>;
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Transcript(Key, transcript::Message),
+    Composer(Key, composer::Message),
+    Shimmer(i64),
+    Composing(bool),
+}
+
+#[derive(Default)]
+struct Conv {
+    transcript: transcript::State,
+    composer: composer::State,
+}
+
+#[derive(Default)]
+pub struct State {
+    convs: HashMap<Key, Conv>,
+    carried: Option<composer::Draft>,
+    pending: bool,
+    shown: Key,
+    composing: bool,
+    shimmer: u8,
+    now: i64,
+    bar_width: Cell<f32>,
+}
+
+pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
+
+pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    match msg {
+        Msg::Composer(key, msg) => composer::update(app, key, msg),
+        Msg::Transcript(key, msg) => match msg {
+            transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
+            transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
+            transcript::Message::Link(link) => {
+                app.open_link(&link);
+                Task::none()
+            }
+            msg => match app.chat.convs.get_mut(&key) {
+                Some(conv) => conv.transcript.update(msg).map(move |m| Message::Chat(Msg::Transcript(key.clone(), m))),
+                None => Task::none(),
+            },
+        },
+        Msg::Shimmer(now) => {
+            app.chat.now = now;
+            if !crate::shell::windows::main_blurred(app) {
+                app.chat.shimmer = composer::phase_at(now);
+            }
+            Task::none()
+        }
+        Msg::Composing(composing) => {
+            app.chat.composing = composing;
+            Task::none()
+        }
+    }
+}
+
+pub fn subscription(app: &App) -> Subscription<Message> {
+    let ime = iced::event::listen_with(|event, _, _| match event {
+        iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(Message::Chat(Msg::Composing(!content.is_empty()))),
+        iced::Event::InputMethod(input_method::Event::Closed) => Some(Message::Chat(Msg::Composing(false))),
+        _ => None,
+    });
+    Subscription::batch([ime, composer::subscription(app)])
+}
+
+pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
+    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
+    let input = sessions::can_send(app, key);
+    let composer = match &input {
+        Ok(()) => Some(composer::view(app, key, &conv.composer)),
+        Err(reason) if reason.is_empty() => None,
+        Err(reason) => Some(container(label(reason.clone(), TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
+    };
+    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions.get(id.as_str()))) else { return composer.unwrap_or_else(|| space().into()) };
+    let cards = matches!(session.source, Source::Local | Source::Remote(_));
+    let owned = id.clone();
+    let inset = if input.is_ok() { width(LayoutRole::ComposerInset) } else { 0.0 };
+    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+        if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
+    });
+    match (composer, input.is_ok()) {
+        (None, _) => transcript,
+        (Some(line), false) => column![container(transcript).height(Fill), line].into(),
+        (Some(composer), true) => {
+            let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
+            let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
+            stack![container(transcript).height(Fill), container(composer).align_bottom(Fill)].into()
+        }
+    }
+}
+
+fn ensure(app: &mut App, key: &Key) {
+    if app.chat.convs.contains_key(key) {
+        return;
+    }
+    let mut conv = Conv::default();
+    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
+    app.chat.convs.insert(key.clone(), conv);
+}
+
+fn shown(app: &mut App, key: &Key) {
+    ensure(app, key);
+    let left = std::mem::replace(&mut app.chat.shown, key.clone());
+    if left != *key && (left.is_some() || !app.chat.pending) && let Some(conv) = app.chat.convs.get_mut(&left) { conv.composer.unqueue() }
+    if left != *key && let Some(conv) = app.chat.convs.get_mut(key) { conv.transcript.reshown() }
+    if !sessions::busy(app, key.as_ref()) && let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.unqueue() }
+}
+
+pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    match change {
+        Change::Activated(key) => shown(app, key),
+        Change::Loaded(id) => {
+            let key = Some(id.clone());
+            ensure(app, &key);
+            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&key), app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
+            if app.sessions.is_active(id.as_str()) { shown(app, &key) }
+        }
+        Change::Patch(id, patch) => {
+            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&Some(id.clone())), app.sessions.get(id.as_str())) { conv.transcript.apply(patch, &session.dom) }
+        }
+        Change::Closed(id) => drop(app.chat.convs.remove(&Some(id.clone()))),
+        _ => {}
+    }
+    Task::none()
+}
+
+fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
+    ensure(app, key);
+    if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
+}
+
+pub fn started(app: &mut App, id: &SessionId) {
+    let key = Some(id.clone());
+    if std::mem::take(&mut app.chat.pending) {
+        ensure(app, &key);
+        let center = app.chat.convs.get_mut(&None).map(|c| std::mem::take(&mut c.composer)).unwrap_or_default();
+        if let Some(conv) = app.chat.convs.get_mut(&key) {
+            let mut earlier = std::mem::replace(&mut conv.composer, center);
+            if !earlier.is_idle() { conv.composer.prepend(earlier.take_draft()) }
+        }
+    }
+    if let Some(draft) = app.chat.carried.take() { hand_over(app, &key, draft) }
+}
+
+pub fn start_failed(app: &mut App) {
+    app.chat.pending = false;
+    if let Some(draft) = app.chat.carried.take() { hand_over(app, &None, draft) }
+}
+
+pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
+    let Some(mut draft) = app.chat.convs.get_mut(&Some(old.clone())).map(|c| c.composer.take_draft()).filter(|d| !d.is_empty()) else { return };
+    match new {
+        Some(new) => hand_over(app, &Some(new.clone()), draft),
+        None => {
+            if let Some(earlier) = app.chat.carried.take() { draft.prepend(earlier) }
+            app.chat.carried = Some(draft);
+        }
+    }
+}
+
+pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {
+    let key = key.cloned().filter(|k| app.chat.convs.contains_key(&Some(k.clone())));
+    ensure(app, &key);
+    app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
+        c.composer.unqueue();
+        c.composer.give_back(text)
+    })
+}
+
+pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }
+
+pub fn interrupt(app: &mut App) -> Task<Message> {
+    let key = app.sessions.active.clone();
+    composer::stop(app, &key)
+}
+
+pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<Message> {
+    let key = app.sessions.active.clone();
+    composer::file_dropped(app, &key, path)
+}
+
+pub fn text(app: &App, key: Option<&SessionId>) -> String { app.chat.convs.get(&key.cloned()).map(|c| c.composer.text()).unwrap_or_default() }
+
+pub fn bar_width(app: &App) -> f32 { app.chat.bar_width.get() }
+
+pub const COMMANDS: &[Command] = &[
+    Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
+    Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
+        app.shell.screen = None;
+        let Some(conv) = app.sessions.active.clone().and_then(|id| app.chat.convs.get(&Some(id))) else {
+            app.notify("Start or open a session to type a prompt");
+            return Task::none();
+        };
+        operation::focus(conv.composer.editor.clone())
+    })
+    .keys(&[(C('l'), PRIMARY)]),
+];

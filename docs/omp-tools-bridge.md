@@ -1,6 +1,6 @@
 # omp tools bridge
 
-How the app offers omp's own tools (hashline `read`/`edit`, `lsp`, `debug`, `ast_grep`, `ast_edit`) to harnesses that are not omp, as an MCP server. Code: `crates/loa-mcp/src/bridge/`. Checked against omp 19.0.0.
+How the app offers omp's own tools (hashline `read`/`edit`, `lsp`, `debug`, `ast_grep`, `ast_edit`) to harnesses that are not omp, as an MCP server. Code: `crates/omgui-mcp/src/bridge/`. Checked against omp 19.0.0.
 
 ## Can omp's tools run outside an omp agent loop? (#104)
 
@@ -19,7 +19,7 @@ How the app offers omp's own tools (hashline `read`/`edit`, `lsp`, `debug`, `ast
 ### What works
 
 - Real omp tool code, the same hashline tags, LSP servers, debugger sessions and AST engine an omp agent gets. Tags survive across calls (one omp process) and across `new_session`.
-- No model call. omp's model is `loa-omp-bridge/scripted` at `http://127.0.0.1:<random port>/v1`, guarded by a random bearer token. omp's startup probes (seven small completions) and any compaction reach only that endpoint. `--offline` keeps auxiliary services on the active provider.
+- No model call. omp's model is `omgui-omp-bridge/scripted` at `http://127.0.0.1:<random port>/v1`, guarded by a random bearer token. omp's startup probes (seven small completions) and any compaction reach only that endpoint. `--offline` keeps auxiliary services on the active provider.
 - The user's `~/.omp/agent` is untouched: the bridge points `PI_CODING_AGENT_DIR` at its own state directory and runs with `--no-session`.
 - Cancellation: an MCP `notifications/cancelled` aborts the turn (RPC `abort`) and the next call gets its own result.
 
@@ -34,18 +34,18 @@ How the app offers omp's own tools (hashline `read`/`edit`, `lsp`, `debug`, `ast
 ## The bridge (#105)
 
 ```text
-harness ──MCP stdio──▶ loa omp-bridge ──RPC JSONL──▶ omp --mode rpc ──HTTP──▶ loopback "model" (in the bridge)
+harness ──MCP stdio──▶ omgui omp-bridge ──RPC JSONL──▶ omp --mode rpc ──HTTP──▶ loopback "model" (in the bridge)
 ```
 
-1. Start: write `models.yml` registering the loopback provider and a settings overlay, spawn `omp --mode rpc --no-session --no-ui --no-extensions --no-skills --no-rules --no-context-files --no-title --offline --auto-approve --model loa-omp-bridge/scripted --tools <list>`, wait for `ready`, negotiate protocol v2 (chunked frames are reassembled), read `get_state.dumpTools`.
+1. Start: write `models.yml` registering the loopback provider and a settings overlay, spawn `omp --mode rpc --no-session --no-ui --no-extensions --no-skills --no-rules --no-context-files --no-title --offline --auto-approve --model omgui-omp-bridge/scripted --tools <list>`, wait for `ready`, negotiate protocol v2 (chunked frames are reassembled), read `get_state.dumpTools`.
 2. `tools/list`: the configured tools with omp's schemas.
 3. `tools/call`: send `prompt` with a marker carrying the call id, tool name and arguments. The loopback endpoint sees the marker in the newest user message and streams back that one tool call. omp executes it and emits `tool_execution_end`. The endpoint answers the follow-up request with a short text, the turn ends with `prompt_result`, and the bridge returns the tool's content blocks and `isError`.
 
-Entry points: `OmpExecutor::start(&OmpBridgeConfig)`, `OmpExecutor::tool_set()`, `ToolSetMcp::serve_stdio()` and `bridge::run_cli(args)` (the app's `loa omp-bridge` subcommand). `OmpBridgeConfig::session_spec(program, prefix)` builds the stdio MCP server spec (`omp`) for another harness. `list_omp_tools(&config)` starts omp without a tool filter to populate the Tools panel. Command line: `--state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b] [--config FILE]`.
+Entry points: `OmpExecutor::start(&OmpBridgeConfig)`, `OmpExecutor::tool_set()`, `ToolSetMcp::serve_stdio()` and `bridge::run_cli(args)` (the app's `omgui omp-bridge` subcommand). `OmpBridgeConfig::session_spec(program, prefix)` builds the stdio MCP server spec (`omp`) for another harness. `list_omp_tools(&config)` starts omp without a tool filter to populate the Tools panel. Command line: `--state-dir DIR [--cwd DIR] [--omp PATH] [--tools a,b] [--config FILE]`.
 
 Default tools: `read`, `edit`, `ast_grep`, `ast_edit`, `lsp`, `debug`. `read` is included because `edit` needs the tags it returns.
 
-Tests (`cargo test -p loa-mcp --test mcp`) drive the bridge's MCP server with a fake omp RPC process, checking tool schemas, successful and failed calls, and unknown-tool rejection. The bridge still needs a live installed-omp end-to-end smoke run for tool execution and cancellation.
+Tests (`cargo test -p omgui-mcp --test mcp`) drive the bridge's MCP server with a fake omp RPC process, checking tool schemas, successful and failed calls, and unknown-tool rejection. The bridge still needs a live installed-omp end-to-end smoke run for tool execution and cancellation.
 
 ## If omp grows a direct path
 

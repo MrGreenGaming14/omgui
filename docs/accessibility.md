@@ -53,7 +53,7 @@ Verdict for now: stay on upstream 0.14 and keep the code ready. Switch only if t
    ```
 
 3. Icon-only buttons keep their label next to the code that builds them (a `const` or the tooltip text), never only an image.
-4. Every action has a keyboard path: a shortcut in `loa_ui_palette::Keymap`, an entry in the command palette, or focus traversal. No hover-only or drag-only actions.
+4. Every action has a keyboard path: a shortcut in `omgui_ui_palette::Keymap`, an entry in the command palette, or focus traversal. No hover-only or drag-only actions.
 5. State is never shown by color alone. Pair it with text or an icon that has a label (e.g. the waiting badge says "Waiting").
 6. Colors come from the theme's extended palette (already an ARCHITECTURE.md rule), so a high contrast theme is one theme away.
 7. Widgets that are focus or scroll targets get a stable `widget::Id`. Both AccessKit node ids and our focus operations key off these.
@@ -65,18 +65,18 @@ From the design ([gui.md](design/gui.md), "Notes from the iced mockup") and [ARC
 
 | Widget | Crate | Built from | Accessibility notes |
 | --- | --- | --- | --- |
-| Command palette | `loa-ui-palette` | Standard widgets only: `text_input`, `scrollable`, `button`, `rich_text`, `mouse_area`, `opaque` | Role: dialog with a search field (stable id `loa-palette-search`) and a list (`loa-palette-list`) of buttons labelled by command title; reference rows of the keymap are plain text, not disabled buttons. Fully keyboard driven (Ctrl/Cmd+K, Up, Down, Enter, Esc). Highlighting uses weight, not color |
-| Diff view | `loa-ui-panel` | Standard widgets (`column` of `container`s with `text`) | Needs per-line role and an added/removed label, not color alone |
-| Tab bar (right panel) | `loa-ui-shell` | Standard `button`s labelled by tab title | Role `tablist`; the selected state is drawn only (underline); every tab has Ctrl/Cmd+Alt+n and an "Open X tab" palette command |
-| `/` and `@` popups | `loa-ui-composer` | Hand built | Role: listbox attached to the composer field |
-| Working indicator | `loa-ui-session` (composer) | Standard widgets: a rotated `svg`, `rich_text`, `text` | Role `status`, label "<label>, <elapsed>" (e.g. "Reading the config…, 12s"); the spinner is decorative. The shimmering label is `rich_text`, which exposes nothing yet. State is in the words, not the color |
-| Virtualized transcript list | `loa-ui-chat` | Hand built | Role `list`; off-screen items must still be reachable by keyboard |
-| Terminal pane | `loa-ui-terminal` | `iced_term` (third party, canvas) | Exposes nothing; depends on `iced_term` upstream |
-| Surface view | `loa-ui-surface` | Pixel frames (image/shader) | Pixel surfaces expose nothing; document mode surfaces should render text with iced text widgets |
+| Command palette | `omgui-ui-palette` | Standard widgets only: `text_input`, `scrollable`, `button`, `rich_text`, `mouse_area`, `opaque` | Role: dialog with a search field (stable id `omgui-palette-search`) and a list (`omgui-palette-list`) of buttons labelled by command title; reference rows of the keymap are plain text, not disabled buttons. Fully keyboard driven (Ctrl/Cmd+K, Up, Down, Enter, Esc). Highlighting uses weight, not color |
+| Diff view | `omgui-ui-panel` | Standard widgets (`column` of `container`s with `text`) | Needs per-line role and an added/removed label, not color alone |
+| Tab bar (right panel) | `omgui-ui-shell` | Standard `button`s labelled by tab title | Role `tablist`; the selected state is drawn only (underline); every tab has Ctrl/Cmd+Alt+n and an "Open X tab" palette command |
+| `/` and `@` popups | `omgui-ui-composer` | Hand built | Role: listbox attached to the composer field |
+| Working indicator | `omgui-ui-session` (composer) | Standard widgets: a rotated `svg`, `rich_text`, `text` | Role `status`, label "<label>, <elapsed>" (e.g. "Reading the config…, 12s"); the spinner is decorative. The shimmering label is `rich_text`, which exposes nothing yet. State is in the words, not the color |
+| Virtualized transcript list | `omgui-ui-chat` | Hand built | Role `list`; off-screen items must still be reachable by keyboard |
+| Terminal pane | `omgui-ui-terminal` | `iced_term` (third party, canvas) | Exposes nothing; depends on `iced_term` upstream |
+| Surface view | `omgui-ui-surface` | Pixel frames (image/shader) | Pixel surfaces expose nothing; document mode surfaces should render text with iced text widgets |
 
 ## Keyboard map and reachability
 
-Issues #78, #82, #83. The keymap lives in `loa_ui_palette::Keymap::defaults`; the app (`crates/loa-app/src/app/keys.rs`) runs it and lists it in the palette. Ctrl/Cmd+/ opens the palette on the keymap only; the normal palette shows each command's chord and a "Keyboard shortcuts" section for keys that aren't commands.
+Issues #78, #82, #83. The keymap lives in `omgui_ui_palette::Keymap::defaults`; the app (`crates/omgui/src/app/keys.rs`) runs it and lists it in the palette. Ctrl/Cmd+/ opens the palette on the keymap only; the normal palette shows each command's chord and a "Keyboard shortcuts" section for keys that aren't commands.
 
 | Keys | Does |
 | --- | --- |
@@ -104,7 +104,7 @@ Icon-only buttons carry their label as a tooltip next to the code: the panel tog
 ### What iced 0.14 can't do
 
 - Only `text_input` and `text_editor` are focusable. Buttons, pickers, list rows and cards can't take the keyboard focus, so Tab cycles text fields only and there is no focus ring on buttons. Every button action has a palette command or shortcut instead.
-- No accessibility tree: labels, roles, the selected tab and the waiting state can't reach a screen reader. Widget ids are stable (`loa-composer-editor`, `loa-sidebar-search`, `loa-palette-search`, `loa-palette-list`) so AccessKit nodes can key off them later.
+- No accessibility tree: labels, roles, the selected tab and the waiting state can't reach a screen reader. Widget ids are stable (`omgui-composer-editor`, `omgui-sidebar-search`, `omgui-palette-search`, `omgui-palette-list`) so AccessKit nodes can key off them later.
 - Tooltips show on hover only; they are not announced and don't show on keyboard focus.
 - The terminal (`iced_term` canvas) and pixel surfaces (canvas) take keys only when clicked and expose nothing.
 

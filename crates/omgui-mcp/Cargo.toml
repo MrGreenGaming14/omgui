@@ -1,0 +1,53 @@
+[package]
+name = "omgui-mcp"
+description = "MCP client, server registry, config import, tool serving and the omp tools bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util = { workspace = true, features = ["tls"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+base64 = "0.22"
+bytes.workspace = true
+futures.workspace = true
+http = "1"
+omgui-contracts.workspace = true
+omgui-settings = { path = "../omgui-settings" }
+omgui-harness = { workspace = true, features = ["omp"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rmcp = { version = "3.11", default-features = false, features = [
+    "client",
+    "server",
+    "transport-io",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "reqwest-tls-no-provider",
+    "transport-streamable-http-server",
+] }
+serde.workspace = true
+serde_json.workspace = true
+shlex = "2"
+tokio.workspace = true
+toml = "1"
+tokio-util = "0.7"
+tracing.workspace = true
+url = "2"
+
+
+[dev-dependencies]
+libtest-mimic = "0.8"
+omgui-harness = { workspace = true, features = ["omp", "testing"] }
+rmcp = { version = "3.11", features = ["server", "transport-io"] }
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[[test]]
+name = "mcp"
+harness = false

@@ -7,7 +7,7 @@ if [[ $# -gt 0 ]]; then
   dirs=("$@")
 else
   dirs=()
-  for d in crates/loa-ui-*/ crates/loa-app/; do [[ -d $d ]] && dirs+=("${d%/}"); done
+  for d in crates/omgui-ui-*/ crates/omgui/; do [[ -d $d ]] && dirs+=("${d%/}"); done
 fi
 
 rules=(
@@ -21,7 +21,7 @@ rules=(
 )
 pattern=$(IFS='|'; echo "${rules[*]}")
 
-hits=$(grep -rnE --include='*.rs' "$pattern" "${dirs[@]}" | grep -Ev '^crates/(loa-ui-kit/src|loa-app/src/kit)/theme' || true)
+hits=$(grep -rnE --include='*.rs' "$pattern" "${dirs[@]}" | grep -Ev '^crates/(omgui-ui-kit/src|omgui/src/kit)/theme' || true)
 count=$(printf '%s' "$hits" | grep -c . || true)
 
 if [[ $count -gt 0 ]]; then

@@ -68,15 +68,15 @@ A('<text x="635" y="30" text-anchor="middle" font-size="19" font-weight="bold" f
 box(535, 46, 200, 40, ["User"], "ext", bold=True, fs=14)
 A('<rect x="30" y="104" width="1210" height="1030" rx="6" fill="#fff" stroke="#3b6fb6" stroke-width="1.4"/>')
 A('<rect x="30" y="104" width="1210" height="30" rx="6" fill="#dfeafb" stroke="#3b6fb6" stroke-width="1.4"/>')
-A('<text x="45" y="124" font-size="14" font-weight="bold">omgui desktop app — loa-app crate (composition root)</text>')
+A('<text x="45" y="124" font-size="14" font-weight="bold">omgui desktop app — omgui crate (composition root)</text>')
 
-container(55, 148, 1160, 140, "Presentation — display only  ·  loa-ui-*", "pres")
-for i, (t, sub) in enumerate([("Settings &amp; Configs screens", "loa-ui-settings"),
-                              ("Session view &amp; composer", "loa-ui-session · loa-ui-panel"),
-                              ("Shell · terminal · surfaces", "loa-ui-shell · ui-terminal · ui-surface")]):
+container(55, 148, 1160, 140, "Presentation — display only  ·  omgui-ui-*", "pres")
+for i, (t, sub) in enumerate([("Settings &amp; Configs screens", "omgui-ui-settings"),
+                              ("Session view &amp; composer", "omgui-ui-session · omgui-ui-panel"),
+                              ("Shell · terminal · surfaces", "omgui-ui-shell · ui-terminal · ui-surface")]):
     box(75 + i * 382, 186, 362, 46, [t, sub], "pres")
-box(75, 244, 1126, 32, ["UI kit — widgets · style · theme  (loa-ui-kit)"], "pres", fs=12)
-box(55, 306, 1160, 46, ["View API — loa-view  ·  stable, versioned contract",
+box(75, 244, 1126, 32, ["UI kit — widgets · style · theme  (omgui-ui-kit)"], "pres", fs=12)
+box(55, 306, 1160, 46, ["View API — omgui-view  ·  stable, versioned contract",
                         "view models · Intent enums · transcript reads the session DOM · media via decoder ports"], "view", bold=True, sw=1.8)
 
 ROWS = ["surfaces", "tools", "sandbox", "peers", "models", "projects", "updater", "agents", "harness", "sessions", "decisions"]
@@ -88,7 +88,7 @@ def ry(n):
     return R(i) if i <= 1 else R(i) + 40
 
 
-container(590, 376, 300, 612, "Feature controllers · loa-app/areas", "ctl")
+container(590, 376, 300, 612, "Feature controllers · omgui/areas", "ctl")
 box(605, 414, 270, 54, ["Ctx — shared context", "runtime · services · requests · Area trait"], "ctl", fs=12)
 ALSO = {"surfaces": "+ mcp", "tools": "+ trust", "peers": "+ mcp", "updater": "+ peer network",
         "agents": "+ omp agent files, mcp", "sessions": "+ projects, plan", "decisions": "+ plan check"}
@@ -99,7 +99,7 @@ for n in ROWS:
         A(f'<text x="868" y="{ry(n) + h / 2 + 4}" text-anchor="end" font-size="9.5" fill="#6b7c93">{ALSO[n]}</text>')
 A('<text x="740" y="982" text-anchor="middle" font-size="10" fill="#6b7c93">each area: own folder + one AREAS entry — expected to change</text>')
 
-container(55, 376, 505, 200, "Central settings  ·  loa-settings", "set")
+container(55, 376, 505, 200, "Central settings  ·  omgui-settings", "set")
 box(75, 414, 225, 74, ["Harness config ports", "OmpRpc · account", "files · validator"], "set", bold=True)
 box(315, 414, 225, 74, ["App config", "Config · ConfigStore"], "set")
 box(75, 496, 225, 66, ["Model &amp; provider settings", "models.yml · omp config · agents · sign-in"], "set")
@@ -117,13 +117,13 @@ arrow([(300, 594), (300, 578)], "data")
 lab(350, 590, "persist · calls ports", "data", anchor="start", size=9.5)
 
 container(920, 446, 295, 530, "Integration adapters", "adp")
-for t, y in [("Remote surfaces · loa-surfaces", ry("surfaces")), ("Remote hosts · loa-remote", R(1)),
-             ("MCP client + tool server · loa-mcp", R(1) + 40), ("Sandbox · loa-sandbox", ry("sandbox")),
-             ("Peer network · loa-p2p", ry("peers"))]:
+for t, y in [("Remote surfaces · omgui-surfaces", ry("surfaces")), ("Remote hosts · omgui-remote", R(1)),
+             ("MCP client + tool server · omgui-mcp", R(1) + 40), ("Sandbox · omgui-sandbox", ry("sandbox")),
+             ("Peer network · omgui-p2p", ry("peers"))]:
     box(935, y, 265, 32, [t], "adp", fs=11.5)
 hy0, hy1 = ry("models"), ry("decisions") + 32
 A(f'<rect x="935" y="{hy0}" width="265" height="{hy1 - hy0}" rx="6" fill="#fff3c4" stroke="#c9a227"/>')
-A(f'<text x="1067" y="{hy0 + 18}" text-anchor="middle" font-size="12.5" font-weight="bold">Harness adapters · loa-harness</text>')
+A(f'<text x="1067" y="{hy0 + 18}" text-anchor="middle" font-size="12.5" font-weight="bold">Harness adapters · omgui-harness</text>')
 for i, hn in enumerate(["omp", "omp2", "claude code", "codex", "opencode", "acp"]):
     box(948 + (i % 2) * 124, hy0 + 30 + (i // 2) * 28, 116, 22, [hn], "adp", fs=11)
 A(f'<text x="1067" y="{hy0 + 130}" text-anchor="middle" font-size="10.5" fill="#6b5b16">accounts · native session codecs</text>')
@@ -150,9 +150,9 @@ arrow([(1200, hc), (1260, hc)], "ext")
 lab(1232, hc - 5, "stdio / RPC", "ext", size=9)
 
 container(55, 818, 505, 200, "Headless runtime  ·  no Iced", "run")
-box(75, 856, 200, 46, ["Session library", "+ live writer (loa-session · loa-bus)"], "run", fs=12)
+box(75, 856, 200, 46, ["Session library", "+ live writer (omgui-session · omgui-bus)"], "run", fs=12)
 box(75, 916, 200, 32, ["Live feeds"], "run", fs=11.5)
-ellipse(420, 900, 125, 40, ["Session lifecycle", "loa-runtime state machine"])
+ellipse(420, 900, 125, 40, ["Session lifecycle", "omgui-runtime state machine"])
 arrow([(295, 890), (277, 890)], "data")
 arrow([(175, 902), (175, 914)], "data")
 arrow([(275, 932), (320, 932), (335, 920)], "data", dashed=True)
@@ -168,7 +168,7 @@ lab(760, 995, "start · send · interrupt", size=10)
 arrow([(1100, hy1 + 2), (1100, 1024), (470, 1024), (470, 941)], "ctl", dashed=True)
 lab(760, 1036, "session events", size=10)
 
-box(935, 1050, 265, 32, ["DOM journal store · loa-bus"], "adp", fs=11.5)
+box(935, 1050, 265, 32, ["DOM journal store · omgui-bus"], "adp", fs=11.5)
 box(1262, 1050, 200, 32, ["Local disk"], "ext", bold=True, fs=12)
 arrow([(1200, 1066), (1260, 1066)], "ext")
 lab(1232, 1061, "append", "ext", size=9)
@@ -201,7 +201,7 @@ for i, (k, t) in enumerate([("ui", "UI flow"), ("ctl", "control / calls"), ("dat
     A(f'<line x1="1272" y1="{yy}" x2="1302" y2="{yy}" stroke="{FLOW[k]}" stroke-width="2"/>'
       f'<text x="1310" y="{yy + 4}" font-size="10.5" fill="#333">{t}</text>')
 A('<text x="1262" y="270" font-size="10" fill="#777">Foundation used by every crate (omitted):</text>'
-  '<text x="1262" y="284" font-size="10" fill="#777">loa-contracts · loa-core · loa-util</text>')
+  '<text x="1262" y="284" font-size="10" fill="#777">omgui-contracts · omgui-core · omgui-util</text>')
 A("</svg>")
 
 out = pathlib.Path(__file__).with_suffix(".svg")

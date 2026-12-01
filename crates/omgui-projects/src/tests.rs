@@ -1,0 +1,275 @@
+use crate::context::{Candidate, rank_and_pack};
+use crate::digest::{Digest, build_prompt, digest_of, digest_state, parse_answer};
+use crate::*;
+use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, Store};
+use omgui_session::library::Library;
+use omgui_contracts::tools::{CallCtx, call};
+use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
+use crate::model::{DigestContent, DigestState, ProjectSettings};
+use omgui_util::error::{Errc, Result};
+use serde_json::{Value as Json, json};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct AllowAll;
+impl Authorize for AllowAll {
+    fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { Ok(()) }
+}
+
+struct Env {
+    _dir: tempfile::TempDir,
+    library: Arc<Library>,
+    service: ProjectService,
+    outcomes: tokio::sync::mpsc::UnboundedReceiver<RebuildOutcome>,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join("sessions"), JournalOptions::default()).unwrap();
+    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(AllowAll)));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let summarizers: Summarizers = Arc::new(move |model: Option<&str>| {
+        let (calls, fail) = (calls.clone(), model == Some("broken"));
+        let summarize: omgui_contracts::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let answer = format!(r#"{{"summary":"digest {n}","decisions":[],"files":[],"open_items":[],"pointers":["T1"]}}"#);
+            Box::pin(async move { if fail { omgui_util::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })
+        });
+        (summarize, model.map(str::to_owned))
+    });
+    let sessions = LiveSessions::new(library.clone());
+    let (service, outcomes) = ProjectService::start(sessions, FileSettingsStore::new(dir.path().join("projects")), summarizers);
+    Env { _dir: dir, library, service, outcomes }
+}
+
+fn open(env: &Env, id: &str, project: Option<&str>, cwd: &str, at: i64) -> Arc<SessionWriter> {
+    let writer = env.library.create(id).unwrap().writer;
+    let mut attrs = vec![(attr::ID, Value::from(id)), (attr::HARNESS, "omp".into()), (attr::NODE, "node".into()), (attr::CREATED, at.into()), (attr::CWD, cwd.into())];
+    attrs.extend(project.map(|project| (attr::PROJECT, Value::from(project))));
+    writer.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), at).unwrap();
+    writer
+}
+
+fn add(w: &SessionWriter, parent: Option<NodeId>, kind: K, attrs: Vec<(&str, Value)>, text: &str) -> NodeId {
+    let parent = parent.unwrap_or_else(|| w.with_dom(|d| d.root().unwrap().id));
+    w.commit_at(Draft::insert(parent, kind, attrs, text), 0).unwrap().node
+}
+
+fn turn(w: &SessionWriter, user: &str, assistant: &str, ended: i64) -> NodeId {
+    let turn = add(w, None, K::Turn, vec![(attr::STATUS, "done".into()), (attr::ENDED, ended.into())], "");
+    add(w, Some(turn), K::Message, vec![(attr::ROLE, "user".into())], user);
+    add(w, Some(turn), K::Message, vec![(attr::ROLE, "assistant".into())], assistant);
+    turn
+}
+
+fn digest(w: &SessionWriter, summary: &str) {
+    let dom = w.with_dom(Dom::clone);
+    let content = DigestContent { summary: summary.into(), ..Default::default() };
+    crate::digest::write_drafts(&dom, &content, dom.seq(), None, 0).into_iter().for_each(|d| {
+        w.commit_at(d, 0).unwrap();
+    });
+}
+
+async fn tool(env: &Env, caller: &str, name: &str, args: Json) -> Result<String> {
+    Ok(call(&env.service.tools(), CallCtx { session_id: caller.into() }, name, args).await?.joined_text())
+}
+
+#[tokio::test]
+async fn tools_search_and_read_the_callers_project() {
+    let env = env();
+    let a = open(&env, "a", Some("omgui"), "/w", 100);
+    let t = turn(&a, "Set up the Iroh endpoint", "Bound it to port 31415.", 110);
+    let call_id = add(&a, Some(t), K::Call, vec![(attr::TOOL, "bash".into())], "");
+    add(&a, Some(call_id), K::Input, vec![], "cargo test -p net");
+    add(&a, Some(call_id), K::Result, vec![], "ok: 12 passed");
+    add(&a, None, K::Todo, vec![(attr::STATE, "pending".into())], "write docs");
+    let b = open(&env, "b", Some("omgui"), "/w", 200);
+    turn(&b, "Theme the sidebar", "Dark tokens done.", 210);
+    digest(&b, "Themed the sidebar with dark tokens.");
+    let c = open(&env, "c", Some("web"), "/w", 300);
+    turn(&c, "iroh elsewhere", "no", 310);
+    let _z = open(&env, "z", Some("omgui"), "/w", 400);
+
+    let cases: &[(&str, Json, &[(&str, &str)])] = &[
+        ("z", json!({"query": "IROH endpoint"}), &[("a", "message")]),
+        ("z", json!({"query": "port endpoint"}), &[]),
+        ("z", json!({"query": "31415 bound", "mode": "all_words"}), &[("a", "message")]),
+        ("z", json!({"query": "12 passed", "element": "call"}), &[("a", "call")]),
+        ("z", json!({"element": "todo"}), &[("a", "todo")]),
+        ("z", json!({"attributes": {"tool": "BA"}}), &[("a", "call")]),
+        ("z", json!({"query": "dark tokens", "element": "digest"}), &[("b", "digest")]),
+        ("b", json!({"query": "dark tokens"}), &[]),
+        ("b", json!({"query": "dark tokens", "sessions": ["b"]}), &[("b", "message"), ("b", "digest")]),
+    ];
+    for (caller, args, want) in cases {
+        let page: Json = serde_json::from_str(&tool(&env, caller, PROJECT_SEARCH, args.clone()).await.unwrap()).unwrap();
+        let got: Vec<(&str, &str)> = page["hits"].as_array().unwrap().iter().map(|h| (h["session"].as_str().unwrap(), h["element"].as_str().unwrap())).collect();
+        assert_eq!(&got, want, "{args}");
+    }
+    let read = tool(&env, "z", PROJECT_READ, json!({"session": "a", "node": t.0})).await.unwrap();
+    assert!(read.contains("Iroh endpoint"), "{read}");
+    for (name, args) in [
+        (PROJECT_SEARCH, json!({"query": "  "})),
+        (PROJECT_SEARCH, json!({"element": "not-an-element"})),
+        (PROJECT_SEARCH, json!({"unexpected": true})),
+        (PROJECT_READ, json!({"node": 1})),
+        (PROJECT_READ, json!({"session": "a", "node": "wrong"})),
+        (PROJECT_READ, json!({"session": "c"})),
+        (PROJECT_READ, json!({"session": "a", "node": 9_999})),
+    ] {
+        assert!(tool(&env, "z", name, args.clone()).await.is_err(), "{name}: {args}");
+    }
+
+    let (mut seen, mut cursor) = (Vec::new(), Some(Json::Null));
+    while let Some(at) = cursor.take() {
+        let page: Json = serde_json::from_str(&tool(&env, "z", PROJECT_SEARCH, json!({"element": "message", "limit": 3, "cursor": at})).await.unwrap()).unwrap();
+        assert_eq!((page["total"].as_u64(), page["hits"].as_array().unwrap().len() <= 3), (Some(4), true));
+        seen.extend(page["hits"].as_array().unwrap().iter().map(|h| (h["session"].clone(), h["node"].clone())));
+        cursor = Some(page["next_cursor"].clone()).filter(|c| !c.is_null());
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 4);
+
+    let t = turn(&a, "héllo wörld ✓ ".repeat(40).as_str(), "ok", 120);
+    let whole = crate::tools::render_subtree(&a.with_dom(Dom::clone), t);
+    for max_bytes in [1, 7, 64, 0, 100_000] {
+        let (mut text, mut offset) = (String::new(), Some(0));
+        while let Some(at) = offset {
+            let out = tool(&env, "z", PROJECT_READ, json!({"session": "a", "node": t.0, "offset": at, "max_bytes": max_bytes})).await.unwrap();
+            let (head, rest) = out.split_once('\n').unwrap();
+            assert!(head.ends_with(&format!(" of {})", whole.len())), "{head}");
+            let (page, next) = match rest.split_once("\n[more: call project_read with offset=") {
+                Some((page, more)) => (page, Some(more.trim_end_matches("]\n").parse::<usize>().unwrap())),
+                None => (rest, None),
+            };
+            assert!(!page.is_empty() && page.len() <= crate::tools::page_size(max_bytes).max(4));
+            text += page;
+            offset = next;
+        }
+        assert_eq!(text, whole, "max_bytes {max_bytes}");
+    }
+}
+
+fn candidate(session: &str, summary: &str, last_active: i64) -> Candidate {
+    let content = DigestContent { summary: summary.to_owned(), ..Default::default() };
+    Candidate { session: session.into(), title: None, digest: Digest { content, stale: false, model: None }, last_active }
+}
+
+#[test]
+fn ranking_mixes_relevance_and_recency_within_the_budget() {
+    let day = 24 * 3600 * 1000;
+    let order = |pool: Vec<Candidate>, query: &str, now: i64, budget: usize| rank_and_pack(pool, query, now, budget).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
+    let pool = || vec![candidate("old", "Configured the iroh relay and iroh endpoint", 0), candidate("new", "Styled buttons", 10 * day)];
+    assert_eq!(order(pool(), "iroh", 10 * day, 10_000), ["old", "new"]);
+    assert_eq!(order(pool(), "", 10 * day, 10_000), ["new", "old"]);
+    assert!(order(pool(), "iroh", 10 * day, 1).is_empty());
+    let terms = vec![candidate("unrelated", "unrelated", 0), candidate("once", "common", 0), candidate("twice", "common common", 0), candidate("both", "common rare", 0)];
+    assert_eq!(order(terms, "common rare", 0, usize::MAX), ["both", "twice", "once", "unrelated"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn digests_rebuild_once_per_burst_and_failures_flag_them_stale() {
+    let mut env = env();
+    let s = open(&env, "s", Some("omgui"), "/w", 1);
+    let dom = || s.with_dom(Dom::clone);
+    assert_eq!(digest_state(&dom()), DigestState::Missing);
+    env.service.notify("s");
+    assert_eq!(env.outcomes.recv().await, Some(RebuildOutcome::Skipped { session: "s".into() }));
+
+    let t1 = turn(&s, "Fix the build", "Done.", 2);
+    let model = |name: &str| ProjectSettings { digest_model: Some(name.into()), ..ProjectSettings::default() };
+    env.service.save_settings("omgui", &model("fast"), None).unwrap();
+    (0..3).for_each(|_| assert!(env.service.notify("s")));
+    assert!(matches!(env.outcomes.recv().await, Some(RebuildOutcome::Rebuilt { .. })));
+    let digest = digest_of(&dom()).unwrap();
+    assert_eq!((digest.content.summary.as_str(), digest.content.pointers, digest.model.as_deref()), ("digest 1", vec![t1], Some("fast")));
+    assert_eq!(digest_state(&dom()), DigestState::Fresh);
+
+    turn(&s, "More", "Sure.", 3);
+    assert_eq!(digest_state(&dom()), DigestState::Stale);
+    env.service.save_settings("omgui", &model("broken"), None).unwrap();
+    env.service.notify("s");
+    assert!(matches!(env.outcomes.recv().await, Some(RebuildOutcome::Failed { .. })));
+    assert_eq!((digest_of(&dom()).unwrap().content.summary.as_str(), digest_state(&dom())), ("digest 1", DigestState::Stale));
+
+    assert!(env.service.set_excluded("s", true).unwrap());
+    env.service.notify("s");
+    assert_eq!(env.outcomes.recv().await, Some(RebuildOutcome::Skipped { session: "s".into() }));
+
+    let prompt = build_prompt(&dom()).unwrap();
+    assert!(prompt.text.contains("### T2"));
+    let answer = |summary: &str, pointers: &str| format!(r#"x {{"summary":"{summary}","decisions":[" d "],"files":[],"open_items":[],"pointers":[{pointers}]}} y"#);
+    let ok = parse_answer(&answer("did it", r#""T1","t1""#), &prompt).unwrap();
+    assert_eq!((ok.pointers, ok.decisions), (vec![t1], vec!["d".to_owned()]));
+    for bad in [answer("", ""), answer("s", r#""T3""#), answer("s", r#""X1""#), "no json".into()] {
+        assert_eq!(parse_answer(&bad, &prompt).unwrap_err().code, Errc::Parse, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_and_notes() {
+    let env = env();
+    let svc = &env.service;
+    let root = tempfile::tempdir().unwrap();
+    let dir = |name: &str| (root.path().join(name), std::fs::create_dir_all(root.path().join(name)).unwrap()).0;
+    let (home, api, web, moved) = (dir("home"), dir("api"), dir("web"), dir("moved"));
+    let in_folder = |folder: &std::path::Path| ProjectSettings { folder: Some(folder.to_path_buf()), ..ProjectSettings::default() };
+    let rows = || svc.projects().unwrap().into_iter().map(|p| format!("{} {} {}", p.name, p.sessions, p.cwd.unwrap_or_default())).collect::<Vec<_>>();
+    let linked = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
+        let mut links: Vec<_> = std::fs::read_dir(folder.join(LINKS_DIR)).into_iter().flatten().filter_map(|e| std::fs::read_link(e.unwrap().path()).ok()).collect();
+        links.sort();
+        links
+    };
+    assert_eq!(svc.create("  ", &ProjectSettings::default()).unwrap_err().code, Errc::InvalidArgument);
+    svc.create(" launch ", &in_folder(&home)).unwrap();
+    assert_eq!(svc.create("launch", &ProjectSettings::default()).unwrap_err().code, Errc::AlreadyExists);
+    svc.create("my/proj", &ProjectSettings::default()).unwrap();
+    for (name, size) in [("notes.txt", 1), ("bad%zz.json", 2), ("my%2fproj.json", 2)] {
+        std::fs::write(env._dir.path().join("projects").join(name), &"{}"[..size]).unwrap();
+    }
+    let _a = open(&env, "a", Some("launch"), api.to_str().unwrap(), 10);
+    let _b = open(&env, "b", Some("launch"), web.to_str().unwrap(), 20);
+    let _c = open(&env, "c", Some("launch"), home.to_str().unwrap(), 30);
+    let _d = open(&env, "d", Some("docs"), "/u/docs", 40);
+    let _e = open(&env, "e", None, "/u/stray", 50);
+    assert_eq!(rows(), ["docs 1 /u/docs".to_owned(), format!("launch 3 {}", home.display()), "my/proj 0 ".to_owned()]);
+    #[cfg(unix)]
+    assert_eq!(linked(&home), [api.clone(), web.clone()]);
+    svc.move_session("b", Some("  ")).unwrap();
+    assert_eq!(svc.move_session("nope", Some("x")).unwrap_err().code, Errc::NotFound);
+    svc.projects().unwrap();
+    #[cfg(unix)]
+    assert_eq!(linked(&home), [api.clone()], "a session leaving takes its link");
+
+    svc.set_folder("launch", moved.clone()).unwrap();
+    svc.projects().unwrap();
+    assert!(!home.join(LINKS_DIR).exists(), "the old folder's links are removed");
+    #[cfg(unix)]
+    assert_eq!(linked(&moved), [api, home], "the old folder is now a session directory like any");
+    let temp = std::env::temp_dir();
+    let isolated = svc.set_folder("my/proj", temp.clone()).unwrap();
+    assert!(isolated.parent() == Some(temp.as_path()) && isolated.is_dir());
+    std::fs::remove_dir(isolated).unwrap();
+
+    assert_eq!(svc.delete("launch").unwrap(), 2);
+    assert!(!moved.join(LINKS_DIR).exists());
+    let rows = rows();
+    assert!(rows.len() == 2 && rows[0] == "docs 1 /u/docs" && rows[1].starts_with("my/proj 0 "), "{rows:?}");
+    assert!(LiveSessions::new(env.library.clone()).load("a").unwrap().is_some(), "sessions are kept");
+
+    let seen = svc.overview("docs").unwrap().ideas.unwrap().file;
+    let shared = ProjectSettings { instructions: "Use rustls.".into(), ideas_in_context: true, ..ProjectSettings::default() };
+    let saved = svc.save_settings("docs", &ProjectSettings::default(), Some((seen.clone(), "- try iroh relays\r\n"))).unwrap().unwrap();
+    assert!(!svc.context("docs", None, "").unwrap().unwrap_or_default().contains("iroh"));
+    svc.save_settings("docs", &shared, None).unwrap();
+    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("## Ideas and notes\n\nThe user's own development ideas and notes for this project.\n\n- try iroh relays\n"));
+    assert_eq!(svc.save_settings("docs", &shared, Some((seen, "stale"))).unwrap_err().code, Errc::Conflict);
+    let notes = env._dir.path().join("projects/docs.ideas.md");
+    assert_eq!(std::fs::read(&notes).unwrap(), b"- try iroh relays\r\n");
+    std::fs::write(&notes, [0xff, 0xfe]).unwrap();
+    assert_eq!(svc.save_settings("docs", &shared, Some((saved, "x"))).unwrap_err().code, Errc::Conflict);
+    let overview = svc.overview("docs").unwrap();
+    assert!(overview.ideas.is_err_and(|e| e.contains("docs.ideas.md")) && overview.sessions.len() == 1);
+    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("Use rustls."), "unreadable notes are left out");
+}
