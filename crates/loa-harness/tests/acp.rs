@@ -1,6 +1,3 @@
-//! ACP on the engine against a scripted agent: handshake, a streamed turn, a file read the agent asks for, and
-//! a permission answered as a decision.
-
 use loa_contracts::harness::{Adapter, Answer, Prompt, SessionConfig};
 use loa_core::{ElementKind as K, answer, attr};
 use loa_harness::acp::DIALECT;

@@ -1,6 +1,3 @@
-//! A harness without a process for app tests: a prompt is answered `ok` at once, except `ask`, which waits on an
-//! approval until it is answered; models and effort are switched on with builder flags.
-
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -8,11 +5,11 @@ use loa_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, unsupported,
 };
 use loa_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
-use loa_core::{DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr, now_ms};
+use loa_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
+use loa_util::time::now_ms;
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result, fail};
 
-/// What every session of a [`ScriptedAdapter`] was asked to do.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
     pub configs: Vec<SessionConfig>,
@@ -20,7 +17,6 @@ pub struct Seen {
     pub interrupts: usize,
 }
 
-/// The scripted harness.
 #[derive(Clone)]
 pub struct ScriptedAdapter {
     id: &'static str,
@@ -39,7 +35,6 @@ impl ScriptedAdapter {
         Self { capabilities, ..self }
     }
 
-    /// Sessions list these models (`id`, efforts) and switch to any of them.
     pub fn models(self, models: &[(&str, &[&str])]) -> Self {
         let model = |(id, efforts): &(&str, &[&str])| HarnessModel {
             id: (*id).to_owned(),
@@ -50,7 +45,6 @@ impl ScriptedAdapter {
         Self { models: models.iter().map(model).collect(), ..self }
     }
 
-    /// Sessions change their effort mid-session.
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
     }
@@ -60,7 +54,6 @@ impl ScriptedAdapter {
     }
 
     fn session(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, root: NodeId) -> Box<dyn HarnessSession> {
-        // The record keeps each host tool but not its runner, which holds the app's services alive.
         let inert: ToolRun = Arc::new(|_, _| -> std::pin::Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send>> { Box::pin(async { fail(Errc::Closed, "a recorded tool doesn't run") }) });
         let host_tools = config.host_tools.iter().map(|tool| ToolSpec { run: Arc::clone(&inert), ..tool.clone() }).collect();
         self.seen.locked().configs.push(SessionConfig { host_tools, ..config });
@@ -83,17 +76,9 @@ impl Adapter for ScriptedAdapter {
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let mut attrs: Vec<(&str, Value)> = vec![
-            (attr::ID, config.session_id.as_str().into()),
-            (attr::NODE, config.node.as_str().into()),
-            (attr::HARNESS, self.id.into()),
-            (attr::CREATED, now_ms().into()),
-            (attr::CWD, config.cwd.display().to_string().into()),
-            (attr::NATIVE_ID, format!("native-{}", config.session_id).into()),
-        ];
-        // As the real adapters do through `kit::ledger::insert_root`.
-        attrs.extend(config.project.as_deref().map(|project| (attr::PROJECT, Value::from(project))));
-        let root = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""))?.node;
+        let w = DomWriter::new(&*sink);
+        let root = crate::kit::ledger::insert_root(&w, self.id, &config)?;
+        w.set(root, attr::NATIVE_ID, format!("native-{}", config.session_id))?;
         Ok(self.session(config, sink, root))
     }
 
@@ -107,7 +92,6 @@ struct ScriptedSession {
     adapter: ScriptedAdapter,
     sink: Arc<dyn PatchSink>,
     root: NodeId,
-    /// The turn waiting on a decision.
     waiting: Mutex<Option<NodeId>>,
 }
 
@@ -151,13 +135,7 @@ impl HarnessSession for ScriptedSession {
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
         let turn = self.waiting.locked().take().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
-        let values = Value::List(answer.values.into_iter().map(Value::from).collect());
-        self.sink.commit(Draft::set(decision, attr::ANSWER, values))?;
-        self.sink.commit(Draft::set(decision, attr::BY, answer.by))?;
-        if let Some(reason) = answer.reason {
-            self.sink.commit(Draft::set(decision, attr::REASON, reason))?;
-        }
-        self.sink.commit(Draft::set(decision, attr::STATUS, DecisionStatus::Answered))?;
+        DomWriter::new(self.sink.as_ref()).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Running))?;
         self.end(turn)
     }

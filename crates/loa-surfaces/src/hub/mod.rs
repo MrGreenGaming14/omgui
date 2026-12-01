@@ -1,6 +1,3 @@
-//! [`SurfaceHub`]: browser tabs, documents, VNC endpoints and MCP declared surfaces, their events, the
-//! `surface_*` tools and the loopback [`McpEndpoint`].
-
 pub mod dom;
 mod endpoint;
 mod mcp_surface;
@@ -28,33 +25,24 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
-/// What the hub starts with.
 #[derive(Clone, Debug)]
 pub struct HubConfig {
-    /// `None` when no Chrome or Chromium is installed.
     pub browser: Option<BrowserConfig>,
-    /// Fonts for document pages and agent screenshots.
     pub fonts: Fonts,
-    /// Where `surface_screenshot` host tool results are saved.
     pub screenshot_dir: PathBuf,
     #[cfg(feature = "remote-video")]
     pub video: VideoConfig,
     pub capture: CaptureMode,
-    /// What the virtual display capture runs with, or why it can't run.
     pub virtual_display: Result<VirtualDisplaySetup, String>,
 }
 
-/// How browser tabs are captured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaptureMode {
-    /// Headless Chrome's JPEG screencast.
     #[default]
     Screencast,
-    /// Headed Chrome on an Xvfb virtual display per tab, captured raw.
     VirtualDisplay,
 }
 
-/// Xvfb and a Chrome that can run headed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualDisplaySetup {
     pub xvfb: PathBuf,
@@ -62,7 +50,6 @@ pub struct VirtualDisplaySetup {
 }
 
 impl VirtualDisplaySetup {
-    /// Xvfb on `path_var` and a headed Chrome, or what is missing.
     pub fn find(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Result<Self, String> {
         if !cfg!(target_os = "linux") {
             return Err(crate::browser::VIRTUAL_DISPLAY_UNAVAILABLE.to_owned());
@@ -75,7 +62,6 @@ impl VirtualDisplaySetup {
 }
 
 impl HubConfig {
-    /// Finds Chrome, Xvfb, ffmpeg and the system fonts; profiles and screenshots go under `state_dir`.
     pub fn discover(state_dir: &Path) -> Self {
         let browser = BrowserConfig::discover().map(|mut config| {
             config.profile_root = Some(state_dir.join("browser"));
@@ -95,7 +81,6 @@ impl HubConfig {
     }
 }
 
-/// Whether unprivileged user namespaces (Chrome's Linux sandbox) are allowed.
 fn user_namespaces() -> bool {
     let flag = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim() == "1");
     let restricted = flag("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(true);
@@ -103,18 +88,15 @@ fn user_namespaces() -> bool {
     !(restricted || disabled)
 }
 
-/// Where a surface comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     Browser,
     Document,
     Vm,
-    /// Declared by the named third party MCP server.
     Mcp(String),
 }
 
 impl Origin {
-    /// The server name shown and recorded with the surface.
     pub fn server(&self) -> &str {
         match self {
             Origin::Browser => crate::browser::SERVER_NAME,
@@ -125,10 +107,8 @@ impl Origin {
     }
 }
 
-/// An open surface; `surface` serves viewers and tools in this process.
 #[derive(Clone)]
 pub struct Opened {
-    /// The surface as it was when opened.
     pub info: SurfaceInfo,
     pub origin: Origin,
     pub surface: Arc<dyn Surface>,
@@ -146,7 +126,6 @@ impl std::fmt::Debug for Opened {
     }
 }
 
-/// A surface the Surfaces tab lists: open, or ready to be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub info: SurfaceInfo,
@@ -154,26 +133,20 @@ pub struct Listed {
     pub open: bool,
 }
 
-/// What changed in the hub, for the UI and the session record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubEvent {
     Opened { info: SurfaceInfo, origin: Origin },
     Closed { uri: SurfaceUri },
-    /// The surfaces MCP servers declare changed.
     Declared,
 }
 
-/// The surface service: the servers, the open surfaces and their events.
 pub struct SurfaceHub {
     config: HubConfig,
-    /// Input numbering shared by every tool on this hub.
     tool_input_seq: AtomicU64,
     capture: Mutex<CaptureMode>,
-    /// The running browser, launched on first use and relaunched to switch capture.
     browser: tokio::sync::Mutex<Option<Arc<BrowserServer>>>,
     docs: DocsServer,
     vnc: RfbServer,
-    /// Surfaces of third party MCP servers, by server.
     declared: Mutex<BTreeMap<String, Vec<SurfaceInfo>>>,
     manager: Mutex<Option<Manager>>,
     open: Mutex<Vec<Opened>>,
@@ -209,34 +182,28 @@ impl SurfaceHub {
     }
 
     fn emit(&self, event: HubEvent) {
-        // No receiver is fine: nobody is watching yet.
         let _ = self.events.send(event);
     }
 
-    /// The `surface_*` tools for sessions; screenshots are also saved under the screenshot directory.
     pub fn tools(self: &Arc<Self>) -> Vec<ToolSpec> {
         tools::scoped(self, None)
     }
 
-    /// Opens a browser tab at `url` (see [`normalize_url`]), launching the browser on first use.
     pub async fn open_browser(&self, url: &str) -> Result<Opened> {
         let tab = self.browser_server().await?.open_tab(&normalize_url(url)).await?;
         Ok(self.register(Opened::new(tab, Origin::Browser)))
     }
 
-    /// Opens a PDF, XLSX, DOCX, PPTX or image file as a document surface.
     pub async fn open_document(&self, path: &Path) -> Result<Opened> {
         let document = self.docs.open_file(path).await?;
         Ok(self.register(Opened::new(Arc::new(document), Origin::Document)))
     }
 
-    /// Connects to the RFB server at `host:port` as `surface://vm/<host:port>`.
     pub async fn open_vm(&self, address: &str, password: Option<String>) -> Result<Opened> {
         let uri = self.vnc.add(address, password)?;
         self.open(&uri).await
     }
 
-    /// Opens a listed surface; an open one is returned as is.
     pub async fn open(&self, uri: &SurfaceUri) -> Result<Opened> {
         if let Some(opened) = self.opened(uri) {
             return Ok(opened);
@@ -258,7 +225,6 @@ impl SurfaceHub {
         &self.video
     }
 
-    /// The open surface `uri` for a viewer across the network.
     #[cfg(feature = "remote-video")]
     pub async fn network_surface(&self, uri: &SurfaceUri) -> Result<Arc<dyn Surface>> {
         let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
@@ -269,7 +235,6 @@ impl SurfaceHub {
         *self.capture.locked()
     }
 
-    /// Picks how new tabs are captured; the virtual display needs Xvfb and a headed Chrome.
     pub fn set_capture(&self, mode: CaptureMode) -> Result<()> {
         if mode == CaptureMode::VirtualDisplay {
             self.display()?;
@@ -283,13 +248,11 @@ impl SurfaceHub {
         self.config.virtual_display.clone().map_err(unavailable)
     }
 
-    /// Whether the running browser still captures the other way (until its tabs are closed).
     pub async fn capture_pending(&self) -> bool {
         let server = self.browser.lock().await.clone();
         server.is_some_and(|s| mode_of(&s) != self.capture() && !s.tabs().is_empty())
     }
 
-    /// The running browser, launched (or relaunched for another capture once its tabs are closed) as needed.
     async fn browser_server(&self) -> Result<Arc<BrowserServer>> {
         let mut slot = self.browser.lock().await;
         let mode = self.capture();
@@ -316,7 +279,6 @@ impl SurfaceHub {
         Ok(server)
     }
 
-    /// The browser tab behind `uri`, for the structured tools.
     pub async fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
         let server = self.browser.lock().await.clone().ok_or_else(|| not_found(uri))?;
         server.tab(uri)
@@ -342,12 +304,10 @@ impl SurfaceHub {
         self.open.locked().iter().find(|o| &o.info.uri == uri).cloned()
     }
 
-    /// Open surfaces in the order they were opened.
     pub fn open_surfaces(&self) -> Vec<Opened> {
         self.open.locked().clone()
     }
 
-    /// Closes `uri`; VM endpoints and declared surfaces stay listed.
     pub async fn close(&self, uri: &SurfaceUri) -> Result<()> {
         let opened = {
             let mut open = self.open.locked();
@@ -370,7 +330,6 @@ impl SurfaceHub {
         Ok(())
     }
 
-    /// VM endpoints and declared surfaces, whether open or not.
     fn closed(&self) -> Vec<Listed> {
         let vms = self.vnc.list().into_iter().map(|info| Listed { info, origin: Origin::Vm, open: false });
         let declared = self.declared.locked();
@@ -379,7 +338,6 @@ impl SurfaceHub {
         vms.chain(mcp).collect()
     }
 
-    /// Open surfaces first, then the closed ones that can be opened by uri.
     pub async fn list(&self) -> Vec<Listed> {
         let open = self.open_surfaces();
         let mut listed: Vec<Listed> =
@@ -388,7 +346,6 @@ impl SurfaceHub {
         listed
     }
 
-    /// Reads the `surface://` resources of every running server of `manager`; returns the failed listings.
     pub async fn refresh_declared(&self, manager: &Manager) -> Vec<(String, String)> {
         *self.manager.locked() = Some(manager.clone());
         let (mut declared, mut failed) = (BTreeMap::new(), Vec::new());
@@ -414,7 +371,6 @@ fn mode_of(server: &BrowserServer) -> CaptureMode {
     if server.config().xvfb.is_some() { CaptureMode::VirtualDisplay } else { CaptureMode::Screencast }
 }
 
-/// Adds `https://` (or `http://` for localhost) to an address typed without a scheme.
 pub fn normalize_url(url: &str) -> String {
     let url = url.trim();
     let has_scheme = url.contains("://") || ["about:", "data:", "file:", "chrome:"].iter().any(|s| url.starts_with(s));

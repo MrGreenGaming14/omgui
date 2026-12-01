@@ -1,8 +1,3 @@
-//! Loopback OpenAI compatible endpoint standing in for the model of omp's
-//! turns: a user message carrying a call marker is answered with exactly that
-//! tool call, anything else (the tool result, startup probes) with a short
-//! text. Nothing is ever forwarded to a real provider.
-
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -20,7 +15,6 @@ use tokio::task::JoinHandle;
 const CALL_PREFIX: &str = "loa-omp-bridge-call ";
 const DONE_TEXT: &str = "Done.";
 
-/// One requested tool call, carried in the prompt text after [`CALL_PREFIX`].
 #[derive(Serialize, Deserialize)]
 struct CallMarker {
     id: String,
@@ -28,20 +22,17 @@ struct CallMarker {
     arguments: Map<String, Value>,
 }
 
-/// Prompt text that makes the provider emit the call `id` of `tool` with `arguments`.
 pub(crate) fn call_prompt(id: &str, tool: &str, arguments: Map<String, Value>) -> String {
     let marker = CallMarker { id: id.into(), tool: tool.into(), arguments };
     format!("{CALL_PREFIX}{}", serde_json::to_string(&marker).unwrap_or_default())
 }
 
-/// The running endpoint; stops when dropped.
 pub(crate) struct ScriptedProvider {
     addr: SocketAddr,
     task: JoinHandle<()>,
 }
 
 impl ScriptedProvider {
-    /// Binds `127.0.0.1` on a free port. Requests must carry `Bearer <token>`.
     pub(crate) async fn start(token: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
@@ -92,7 +83,6 @@ async fn handle(request: Request<Incoming>, expected: Arc<str>) -> Result<Respon
     Ok(response)
 }
 
-/// The server sent event stream answering one chat completions request body.
 fn completion(body: &[u8]) -> Option<Bytes> {
     let request: Value = serde_json::from_slice(body).ok()?;
     let model = request["model"].as_str().unwrap_or("scripted");
@@ -113,7 +103,6 @@ fn completion(body: &[u8]) -> Option<Bytes> {
     Some(Bytes::from(out))
 }
 
-/// The call marker in a user message, if it carries one.
 fn requested_call(message: &Value) -> Option<CallMarker> {
     if message["role"] != "user" {
         return None;

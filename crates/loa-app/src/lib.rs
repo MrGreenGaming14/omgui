@@ -1,5 +1,3 @@
-//! The desktop app: one state tree ([`app::App`]), one message enum, features as free functions over it.
-
 pub mod app;
 pub mod chat;
 pub mod commands;

@@ -1,12 +1,10 @@
-//! The updater service the Updates screen drives: detect, check, stage, gate, choose, swap between turns, roll back.
-//! `<root>/versions/<product>/active.json` names the active and previous version and is replaced atomically.
-
 use crate::feeds::{self, CachedFeed};
 use crate::gates::{self, Adapters};
 use crate::stage::{self, MANIFEST_FILE, Staged};
-use crate::{Feed, Gates, Installed, Product, SwapOutcome, UpdaterState, read_json, write_json};
+use crate::{Feed, Gates, Installed, Product, SwapOutcome, UpdaterState};
+use loa_util::fs::{read_json, write_json_atomic};
 use ed25519_dalek::VerifyingKey;
-use loa_settings::updates::{
+use crate::model::{
     Active, CheckResult, GateCheck, GateReport, HoldChoice, InstalledStatus, Overview, ProductKind, ProductStatus, RateLimit, Release,
     SignatureStatus,
 };
@@ -20,28 +18,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Settings of the updater service.
 #[derive(Clone)]
 pub struct UpdaterConfig {
-    /// Directory holding versions, state and feed cache.
     pub root: PathBuf,
     pub products: Vec<Product>,
     pub github_api: String,
     pub npm_registry: String,
-    /// Raises GitHub's rate limit when set.
     pub github_token: Option<String>,
-    /// Keys app updates must be signed with; when set, every product's.
     pub trusted_keys: Vec<VerifyingKey>,
-    /// The omp probes and changelog reviewer; without them only signature-free checks run.
     pub adapters: Option<Adapters>,
-    /// Product whose executable reviews changelogs.
     pub reviewer: String,
-    /// Limit of one `--version` probe.
     pub probe_timeout: Duration,
 }
 
 impl UpdaterConfig {
-    /// Production feeds, `omp` as reviewer, no trusted keys, no adapters.
     pub fn new(root: impl Into<PathBuf>, products: Vec<Product>) -> Self {
         Self {
             root: root.into(),
@@ -57,9 +47,6 @@ impl UpdaterConfig {
     }
 }
 
-/// `(id, label, feed, asset, executable)`; `gh:` feeds are `owner/repo`, `npm:` a package. Asset patterns take
-/// `{platform}` (omp's `linux-x64`, `darwin-arm64`) and `{exe}` (`.exe` on Windows, else empty).
-/// `app` is the running app, `omp` gets every gate, the rest are harnesses with a changelog gate.
 type CatalogRow = (&'static str, &'static str, &'static str, Option<&'static str>, Option<&'static str>);
 
 const CATALOG: &[CatalogRow] = &[
@@ -70,7 +57,6 @@ const CATALOG: &[CatalogRow] = &[
     ("opencode", "OpenCode", "npm:opencode-ai", None, None),
 ];
 
-/// The products the app watches: itself, omp and the harnesses its adapters drive.
 pub fn default_products(app_version: Version) -> Vec<Product> {
     let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };
     let arch = match std::env::consts::ARCH {
@@ -98,28 +84,24 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
     CATALOG.iter().map(product).collect()
 }
 
-/// Counts running turns; swaps wait until none runs.
 #[derive(Debug, Default)]
 pub struct TurnGate(AtomicUsize);
 
 impl TurnGate {
-    /// Sets the number of running turns, e.g. recounted from the sessions.
-    pub fn set(&self, running: usize) {
-        self.0.store(running, Ordering::Relaxed);
+    pub fn set(&self, running: usize) -> usize {
+        self.0.swap(running, Ordering::Relaxed)
     }
 
-    fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.0.load(Ordering::Relaxed) > 0
     }
 }
 
-/// The version a product uses now and its executable.
 struct Current {
     version: Version,
     executable: Option<PathBuf>,
 }
 
-/// What looking for a product's executable found.
 type Detected = std::result::Result<(Version, PathBuf), String>;
 
 struct Inner {
@@ -133,7 +115,6 @@ struct Inner {
     rate_limit: Mutex<Option<RateLimit>>,
 }
 
-/// The updater service. Cheap to clone; clones share state.
 #[derive(Clone)]
 pub struct Updater(Arc<Inner>);
 
@@ -152,9 +133,7 @@ fn not_installed(id: &str, reason: &str) -> Error {
 }
 
 impl Updater {
-    /// Opens the updater under `config.root`, loading state and feed cache. Nothing is fetched.
     pub fn open(config: UpdaterConfig) -> Result<Self> {
-        // The cache only saves requests; a damaged one is dropped.
         let cache = match read_json(&config.root.join("feeds.json")) {
             Err(e) if e.code == Errc::Parse => None,
             other => other?,
@@ -179,7 +158,6 @@ impl Updater {
         self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
     }
 
-    /// Keeps a step's error for the screen; a success clears it.
     fn note<T>(&self, id: &str, result: Result<T>) -> Result<T> {
         let mut errors = self.0.errors.locked();
         match &result {
@@ -189,7 +167,6 @@ impl Updater {
         result
     }
 
-    /// Changes the persisted state and saves it.
     fn edit<T>(&self, change: impl FnOnce(&mut UpdaterState) -> T) -> Result<T> {
         let mut state = self.0.state.locked();
         let out = change(&mut state);
@@ -197,7 +174,6 @@ impl Updater {
         Ok(out)
     }
 
-    /// Finds every product's executable and asks it for its version.
     pub async fn detect(&self) {
         let timeout = self.0.config.probe_timeout;
         let probes = self.0.config.products.iter().filter_map(|p| {
@@ -234,7 +210,6 @@ impl Updater {
         Ok(installed.get(&p.id).and_then(|found| found.as_ref().ok()).map(|(v, path)| Current { version: v.clone(), executable: Some(path.clone()) }))
     }
 
-    /// The executable new sessions of `id` start: the active staged version, else the system one.
     pub fn executable(&self, id: &str) -> Option<PathBuf> {
         self.current(self.product(id).ok()?).ok().flatten()?.executable
     }
@@ -243,7 +218,6 @@ impl Updater {
         stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| Error::new(Errc::NotFound, format!("{id} {version} is not staged")))
     }
 
-    /// The current version, detecting executables first when needed.
     async fn current_or_detect(&self, p: &Product) -> Result<Option<Current>> {
         if !self.0.installed.locked().contains_key(&p.id) && matches!(p.installed, Installed::Executable(_)) {
             if let Some(current) = self.current(p)? {
@@ -254,7 +228,6 @@ impl Updater {
         self.current(p)
     }
 
-    /// The release to offer over `current`, from the cache, after pins and waits.
     fn offer(&self, p: &Product, current: &Version) -> Option<Release> {
         let cache = self.0.cache.locked();
         let state = self.0.state.locked();
@@ -262,13 +235,11 @@ impl Updater {
         feeds::newest(&allowed, current, p.prereleases, state.pins.get(&p.id)).cloned()
     }
 
-    /// The offer over the version in use (0.0.0 when nothing is installed).
     async fn offered(&self, p: &Product) -> Result<Option<Release>> {
         let current = self.current_or_detect(p).await?.map_or_else(|| Version::new(0, 0, 0), |c| c.version);
         Ok(self.offer(p, &current))
     }
 
-    /// Reads `id`'s feed conditionally and returns the release to offer, if any.
     pub async fn check(&self, id: &str) -> Result<Option<Release>> {
         let result = async {
             let p = self.product(id)?;
@@ -283,7 +254,7 @@ impl Updater {
                     }
                     let mut cache = self.0.cache.locked();
                     cache.insert(key, feed);
-                    write_json(&self.0.config.root.join("feeds.json"), &*cache)?;
+                    write_json_atomic(&self.0.config.root.join("feeds.json"), &*cache)?;
                 }
             }
             self.edit(|state| state.last_check_unix.insert(id.to_owned(), now_secs()))?;
@@ -293,13 +264,11 @@ impl Updater {
         self.note(id, result)
     }
 
-    /// Checks every product's feed.
     pub async fn check_all(&self) -> Vec<(String, Result<Option<Release>>)> {
         let checks = self.0.config.products.iter().map(|p| async move { (p.id.clone(), self.check(&p.id).await) });
         futures::future::join_all(checks).await
     }
 
-    /// Downloads, verifies and unpacks the offer; app releases have their signature checked now.
     pub async fn stage(&self, id: &str) -> Result<Version> {
         let result = async {
             let p = self.product(id)?;
@@ -314,7 +283,6 @@ impl Updater {
         self.note(id, result)
     }
 
-    /// Checks the signature of the staged offer of `id`.
     pub async fn verify(&self, id: &str) -> Result<SignatureStatus> {
         let release = self.offered(self.product(id)?).await?.ok_or_else(|| nothing_offered(id))?;
         Ok(self.verify_staged(id, self.staged(id, &release.version)?).await)
@@ -326,7 +294,6 @@ impl Updater {
         let status = if keys.is_empty() {
             SignatureStatus::NoTrustedKeys
         } else {
-            // Hashing a large artifact blocks.
             match tokio::task::spawn_blocking(move || stage::verify_signature(&staged, &keys)).await.unwrap_or_else(|e| Err(e.into())) {
                 Ok(()) => SignatureStatus::Verified,
                 Err(e) if e.code == Errc::NotFound => SignatureStatus::Unsigned,
@@ -337,7 +304,6 @@ impl Updater {
         status
     }
 
-    /// Gates the staged offer against the version in use and records swap or hold.
     pub async fn gate(&self, id: &str) -> Result<GateReport> {
         let result = async {
             let p = self.product(id)?;
@@ -369,7 +335,6 @@ impl Updater {
     async fn run_checks(&self, p: &Product, current: &Current, new: &Path, to: &Version) -> Vec<CheckResult> {
         let config = &self.0.config;
         let notes = self.changelog(p, &current.version, to);
-        // Reviews run on the omp in use, never on an unchecked staged one.
         let reviewer_exe = if p.id == config.reviewer { current.executable.clone() } else { self.executable(&config.reviewer) };
         let adapters = config.adapters.as_ref();
         let reviewer = adapters.zip(reviewer_exe).map(|(a, exe)| (a.reviewer)(&exe));
@@ -390,7 +355,6 @@ impl Updater {
         checks
     }
 
-    /// Release notes in `(from, to]`, oldest first.
     fn changelog(&self, p: &Product, from: &Version, to: &Version) -> String {
         let cache = self.0.cache.locked();
         let Some(feed) = cache.get(&feeds::cache_key(p)) else { return String::new() };
@@ -399,7 +363,6 @@ impl Updater {
         if notes.is_empty() { String::new() } else { gates::changelog_text(&notes) }
     }
 
-    /// Applies the user's answer to `id`'s hold; returns the version now pending swap.
     pub fn choose(&self, id: &str, choice: HoldChoice) -> Result<Option<Version>> {
         let result = self.product(id).and_then(|p| self.current(p)).and_then(|current| {
             let current = current.ok_or_else(|| not_installed(id, "no version in use"))?;
@@ -408,7 +371,6 @@ impl Updater {
         self.note(id, result)
     }
 
-    /// Removes `id`'s pin and wait.
     pub fn unpin(&self, id: &str) -> Result<()> {
         self.product(id)?;
         self.edit(|state| {
@@ -417,22 +379,11 @@ impl Updater {
         })
     }
 
-    /// Replaces every pin, e.g. with the config file's. Unknown products are refused.
-    pub fn set_pins(&self, pins: BTreeMap<String, Version>) -> Result<()> {
-        pins.keys().try_for_each(|id| self.product(id).map(drop))?;
-        if self.0.state.locked().pins == pins {
-            return Ok(());
-        }
-        self.edit(|state| state.pins = pins)
-    }
-
-    /// Swaps in every cleared version unless a turn runs.
     pub fn apply_pending(&self, turns: &TurnGate) -> Vec<(String, Result<SwapOutcome>)> {
         let pending: Vec<String> = self.0.state.locked().pending_swap.keys().cloned().collect();
         pending.into_iter().map(|id| (id.clone(), self.swap(&id, turns))).collect()
     }
 
-    /// Swaps in `id`'s pending version unless a turn runs; a failed swap is dropped from pending.
     pub fn swap(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
         let result = (|| {
             let p = self.product(id)?;
@@ -446,7 +397,6 @@ impl Updater {
         self.note(id, result)
     }
 
-    /// Makes `to` active and prunes versions older than the previous one.
     fn switch(&self, p: &Product, to: &Version, turns: &TurnGate) -> Result<SwapOutcome> {
         if turns.busy() {
             return Ok(SwapOutcome::Deferred);
@@ -458,12 +408,11 @@ impl Updater {
         self.verified(p, to)?;
         let from = old.map(|a| a.current);
         let active = Active { current: to.clone(), previous: from.clone() };
-        write_json(&self.active_path(&p.id), &active)?;
+        write_json_atomic(&self.active_path(&p.id), &active)?;
         self.prune(&p.id, &active);
         Ok(SwapOutcome::Swapped { from, to: to.clone() })
     }
 
-    /// Makes the previous version of `id` current again, unless a turn runs.
     pub fn rollback(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
         let result = (|| {
             let p = self.product(id)?;
@@ -474,14 +423,13 @@ impl Updater {
             let active = self.active(id)?.ok_or_else(no_previous)?;
             let previous = active.previous.ok_or_else(no_previous)?;
             self.verified(p, &previous)?;
-            write_json(&self.active_path(id), &Active { current: previous.clone(), previous: Some(active.current.clone()) })?;
+            write_json_atomic(&self.active_path(id), &Active { current: previous.clone(), previous: Some(active.current.clone()) })?;
             self.edit(|state| state.pending_swap.remove(id))?;
             Ok(SwapOutcome::Swapped { from: Some(active.current), to: previous })
         })();
         self.note(id, result)
     }
 
-    /// Fails unless `version` is staged and, for the app or when keys are configured, signed by a trusted key.
     fn verified(&self, p: &Product, version: &Version) -> Result<()> {
         let staged = self.staged(&p.id, version)?;
         let keys = &self.0.config.trusted_keys;
@@ -491,7 +439,6 @@ impl Updater {
         Ok(())
     }
 
-    /// Deletes version directories below both the current and the previous version.
     fn prune(&self, id: &str, active: &Active) {
         let Some(previous) = &active.previous else { return };
         let Ok(entries) = std::fs::read_dir(stage::product_dir(&self.0.config.root, id)) else { return };
@@ -506,7 +453,6 @@ impl Updater {
         }
     }
 
-    /// A snapshot of every product; runs nothing.
     pub fn overview(&self) -> Overview {
         let products = self.0.config.products.iter().map(|p| self.status(p)).collect();
         Overview { products, github_rate_limit: *self.0.rate_limit.locked() }
@@ -570,13 +516,11 @@ impl Updater {
     }
 }
 
-/// Runs `<executable> --version` and reads the first semantic version it prints.
 async fn executable_version(executable: &Path, timeout: Duration) -> std::result::Result<Version, String> {
     let text = loa_util::exec::probe_cli(&loa_util::exec::resolve(executable), &["--version"], timeout).await.map_err(|e| e.to_string())?;
     loa_util::exec::parse_version(&text).and_then(|v| Version::parse(&v).ok()).ok_or_else(|| format!("no version in {:?}", text.trim()))
 }
 
-/// Fully staged versions of `product`, ascending.
 fn staged_versions(root: &Path, product: &str) -> Vec<Version> {
     let Ok(entries) = std::fs::read_dir(stage::product_dir(root, product)) else { return Vec::new() };
     let mut versions: Vec<Version> = entries
@@ -588,7 +532,6 @@ fn staged_versions(root: &Path, product: &str) -> Vec<Version> {
     versions
 }
 
-/// The executable inside a staged payload: the configured pattern, the single file, or npm's `bin`.
 fn staged_executable(p: &Product, staged: &Staged) -> Result<PathBuf> {
     let version = &staged.manifest.version;
     let payload = staged.payload();
@@ -605,7 +548,6 @@ fn staged_executable(p: &Product, staged: &Staged) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The `bin` of an npm `package.json`: the string form, the entry named like the product, or the only one.
 fn npm_bin(package: &Path, product: &str) -> std::result::Result<String, String> {
     let text = std::fs::read_to_string(package).map_err(|e| format!("reading {}: {e}", package.display()))?;
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", package.display()))?;

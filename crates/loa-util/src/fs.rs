@@ -1,10 +1,8 @@
-//! Durable file writes, change-detecting snapshots, path confinement and well-known dirs.
-
+use crate::error::{Context, Errc, Error, Result, fail};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-/// Replaces `path` via temp file, fsync, rename and dir sync, keeping a symlink and `mode` (unix) or the old permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     let target = if linked { fs::canonicalize(path)? } else { path.to_path_buf() };
@@ -24,15 +22,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<
     sync_dir(dir)
 }
 
-/// [`write_atomic`] of `v` as pretty JSON.
-pub fn write_json_atomic<T: serde::Serialize>(path: &Path, v: &T) -> io::Result<()> { write_atomic(path, &serde_json::to_vec_pretty(v)?, None) }
+pub fn write_json_atomic<T: serde::Serialize>(path: &Path, v: &T) -> Result<()> {
+    write_atomic(path, &serde_json::to_vec_pretty(v).context(path.display())?, None).context(path.display())
+}
 
-/// The file's bytes, or `None` when it does not exist.
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let Some(b) = read_optional(path).context(path.display())? else { return Ok(None) };
+    serde_json::from_slice(&b).map(Some).context(path.display())
+}
+
 pub fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     fs::read(path).map(Some).or_else(|err| if err.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(err) })
 }
 
-/// Makes a rename in `dir` durable (no-op where directories can't be synced).
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
@@ -41,7 +43,6 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// What a file held when loaded, so a save can refuse to clobber someone else's change.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     path: PathBuf,
@@ -51,21 +52,34 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn load(path: &Path) -> io::Result<Self> { Ok(Self { path: path.to_path_buf(), original: read_optional(path)? }) }
     pub fn path(&self) -> &Path { &self.path }
-    /// The bytes seen at load or last save; `None` when the file was missing.
     pub fn contents(&self) -> Option<&[u8]> { self.original.as_deref() }
 
-    /// Writes `bytes` and returns true when the file still holds what was seen; false (no write) otherwise.
+    pub fn text(&self) -> Result<&str> {
+        std::str::from_utf8(self.original.as_deref().unwrap_or_default()).map_err(|e| Error::new(Errc::Parse, format!("{}: {e}", self.path.display())))
+    }
+
+    pub fn is_current(&self) -> io::Result<bool> { Ok(read_optional(&self.path)? == self.original) }
+
+    pub fn ensure_current(&self) -> Result<()> {
+        if self.is_current().with_context(|| self.path.display())? { Ok(()) } else { self.conflict() }
+    }
+
+    fn conflict<T>(&self) -> Result<T> { fail(Errc::Conflict, format!("{} changed on disk since it was loaded", self.path.display())) }
+
     pub fn save(&mut self, bytes: &[u8]) -> io::Result<bool> {
-        if read_optional(&self.path)? != self.original {
+        if !self.is_current()? {
             return Ok(false);
         }
         write_atomic(&self.path, bytes, None)?;
         self.original = Some(bytes.to_vec());
         Ok(true)
     }
+
+    pub fn save_checked(&mut self, bytes: &[u8]) -> Result<()> {
+        if self.save(bytes).with_context(|| self.path.display())? { Ok(()) } else { self.conflict() }
+    }
 }
 
-/// `rel` under `root`, refusing `..`, absolute parts and symlinks that lead outside `root`.
 pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let escape = || io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is outside {}", rel.display(), root.display()));
     let root = canonicalize(root)?;
@@ -91,10 +105,8 @@ pub fn confine(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     Ok(missing.into_iter().rev().fold(real, |path, name| path.join(name)))
 }
 
-/// `$HOME` when set and non-empty (tests and sandboxes redirect it), else the platform home (the profile dir on Windows).
 pub fn home() -> Option<PathBuf> { std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(std::env::home_dir) }
 
-/// `canonicalize` without a Windows verbatim prefix when an equivalent DOS path exists.
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     #[cfg(windows)]
     return dunce::canonicalize(path);
@@ -102,11 +114,9 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     path.as_ref().canonicalize()
 }
 
-/// Uses the ordinary Windows spelling only when it refers to the same path.
 #[cfg(windows)]
 pub use dunce::simplified as simplify;
 
-/// `$XDG_DATA_HOME/<app>`, else `~/.local/share/<app>`, else `%APPDATA%\<app>`. Not created.
 pub fn data_dir(app: &str) -> Option<PathBuf> {
     let local = || home().map(|home| home.join(".local").join("share"));
     Some(env_dir("XDG_DATA_HOME").or_else(local).or_else(|| env_dir("APPDATA"))?.join(app))

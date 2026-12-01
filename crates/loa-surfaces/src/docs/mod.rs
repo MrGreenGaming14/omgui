@@ -1,6 +1,3 @@
-//! Document surfaces: PDF, XLSX, DOCX, PPTX and images, parsed into [`Paged`] documents the viewer renders
-//! locally and the [`DocsServer`] (`surface://docs/<id>`) serves and queries.
-
 pub mod docx;
 mod images;
 mod ooxml;
@@ -22,12 +19,10 @@ pub(crate) fn invalid(format: Format, message: impl std::fmt::Display) -> Error 
     Error::new(Errc::Parse, format!("invalid {format} file: {message}"))
 }
 
-/// A query or render request that doesn't fit the document (unknown sheet, bad range or scale).
 pub(crate) fn request(message: impl Into<String>) -> Error {
     Error::new(Errc::InvalidArgument, message)
 }
 
-/// The file formats the `docs` server opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -42,13 +37,10 @@ pub enum Format {
     Bmp,
 }
 
-/// How a file of a format is recognised by its content.
 #[derive(Clone, Copy, Debug)]
 pub enum Sniff {
     Magic(&'static [u8]),
-    /// A zip archive holding this part.
     ZipPart(&'static [u8]),
-    /// An image the `image` crate recognises.
     Image(ImageFormat),
 }
 
@@ -63,14 +55,12 @@ pub struct DocFormat {
 
 macro_rules! formats {
     ($($format:ident $name:literal $mime:expr, [$($ext:literal),*], $sniff:expr, $open:expr;)*) => {
-        /// Every format, in sniffing order.
         pub static FORMATS: &[DocFormat] = &[$(DocFormat {
             format: Format::$format, name: $name, mime: $mime, exts: &[$($ext),*], sniff: $sniff, open: $open,
         }),*];
     };
 }
 
-/// The opener of a document type with `parse(&[u8])`.
 macro_rules! parse {
     ($doc:ty) => {
         |_, bytes| Ok(Box::new(<$doc>::parse(bytes)?))
@@ -102,14 +92,15 @@ impl Format {
         FORMATS.iter().find(|f| f.mime.eq_ignore_ascii_case(mime)).map(|f| f.format)
     }
 
-    /// From the extension of `path` (case insensitive), falling back to the file's magic bytes.
-    pub fn detect(path: &Path, bytes: &[u8]) -> Option<Self> {
-        let ext = path.extension().and_then(|e| e.to_str());
-        let by_ext = ext.and_then(|ext| FORMATS.iter().find(|f| f.exts.iter().any(|e| e.eq_ignore_ascii_case(ext))));
-        by_ext.map(|f| f.format).or_else(|| Self::sniff(bytes))
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        FORMATS.iter().find(|f| f.exts.iter().any(|e| e.eq_ignore_ascii_case(ext))).map(|f| f.format)
     }
 
-    /// From magic bytes; Office files are zip archives told apart by their main part.
+    pub fn detect(path: &Path, bytes: &[u8]) -> Option<Self> {
+        Self::from_path(path).or_else(|| Self::sniff(bytes))
+    }
+
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
         let image = ::image::guess_format(bytes).ok();
         let zip = bytes.starts_with(b"PK\x03\x04");
@@ -134,7 +125,6 @@ impl std::fmt::Display for Format {
 
 pub use crate::pixels::RgbaImage as Rgba;
 
-/// Size of a page at scale 1, in points (1/72 inch), which are also surface pixels at scale 1.
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PageSize {
     pub width: f32,
@@ -142,28 +132,23 @@ pub struct PageSize {
 }
 
 impl PageSize {
-    /// Pixel size of the page rendered at `scale`, at least 1 x 1.
     pub fn pixels(self, scale: f32) -> (u32, u32) {
         let px = |v: f32| ((v * scale).round() as u32).max(1);
         (px(self.width), px(self.height))
     }
 }
 
-/// A parsed document: pages (a PDF page, a sheet, a DOCX page, a slide or the image) and structured data.
 pub trait Paged: Send + Sync {
     fn page_count(&self) -> usize;
 
-    /// Size of page `index` (from 0) at scale 1.
     fn page_size(&self, index: usize) -> Result<PageSize>;
 
-    /// Renders page `index` at `scale` (1.0 = one pixel per point) with `opts`.
     fn render(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts) -> Result<Rgba>;
 
     fn render_page(&self, index: usize, scale: f32, fonts: &Fonts) -> Result<Rgba> {
         self.render(index, scale, fonts, &RenderOpts::default())
     }
 
-    /// Answers `query`, or `None` when the format has no such data.
     fn query(&self, _query: &DataQuery) -> Option<Result<Value>> {
         None
     }
@@ -173,13 +158,11 @@ pub(crate) fn json<T: serde::Serialize + ?Sized>(value: &T) -> Result<Value> {
     Ok(serde_json::to_value(value)?)
 }
 
-/// Page `index` of `pages`, or an out of range error.
 pub(crate) fn page_at<T>(pages: &[T], index: usize) -> Result<&T> {
     let count = pages.len();
     pages.get(index).ok_or_else(|| request(format!("page {index} is out of range, the document has {count}")))
 }
 
-/// Parses a document for local rendering on the viewing side.
 pub fn open_pages(format: Format, bytes: &[u8]) -> Result<Box<dyn Paged>> {
     (format.spec().open)(format, bytes)
 }

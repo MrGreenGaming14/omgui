@@ -1,7 +1,5 @@
-//! Finding nodes on the LAN (mDNS) and the tailnet. A discovery is a hint; the transport proves the key.
-
-use crate::{NodeId, net};
-use loa_util::error::{Errc, Error, Result, fail};
+use crate::NodeId;
+use loa_util::error::{Context, Errc, Error, OrCode, Result, fail};
 use loa_util::exec::NoWindow;
 use mdns_sd::{Receiver, ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde_json::Value;
@@ -9,16 +7,13 @@ use std::net::SocketAddr;
 use std::path::Path;
 use tokio::process::Command;
 
-/// Whether an optional discovery source works here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Availability {
-    /// Turned off, or its tool isn't installed.
     Off(String),
     Active(String),
     Failed(String),
 }
 
-/// How an unsaved node became known; `Incoming` means it connected to this node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NearbySource {
     Mdns,
@@ -26,7 +21,6 @@ pub enum NearbySource {
     Incoming,
 }
 
-/// A node seen but not saved as a peer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NearbyPeer {
     pub key: NodeId,
@@ -35,7 +29,6 @@ pub struct NearbyPeer {
     pub source: NearbySource,
     pub seen_ms: i64,
     pub app_version: Option<String>,
-    /// The protocol labels it announced, when it connected or answered a probe.
     pub protocols: Vec<String>,
 }
 
@@ -44,7 +37,6 @@ impl NearbyPeer {
         Self { key, name, addresses, source, seen_ms: loa_util::time::now_ms(), app_version: None, protocols: Vec::new() }
     }
 
-    /// Folds a later sighting in: mDNS replaces addresses, the others add to them.
     pub fn merge(&mut self, seen: NearbyPeer) {
         if seen.source != NearbySource::Incoming {
             self.source = seen.source;
@@ -59,7 +51,6 @@ impl NearbyPeer {
     }
 }
 
-/// `found` first, then the `old` ones it lacks unless `replace`; `old` when `found` is empty.
 pub(crate) fn merge_addresses(old: &[SocketAddr], mut found: Vec<SocketAddr>, replace: bool) -> Vec<SocketAddr> {
     if found.is_empty() {
         return old.to_vec();
@@ -74,10 +65,8 @@ const SERVICE_TYPE: &str = "_loa._udp.local.";
 const KEY: &str = "node";
 const TCP: &str = "tcp";
 const NAME: &str = "name";
-/// DNS labels hold 63 bytes: labels carry a key prefix, TXT the whole key.
 const LABEL_KEY_CHARS: usize = 16;
 
-/// The mDNS record of a node: its key, UDP and TCP ports and name.
 fn announcement(node: NodeId, udp_port: u16, tcp_port: u16, name: &str) -> Result<ServiceInfo> {
     if udp_port == 0 || tcp_port == 0 {
         return fail(Errc::InvalidArgument, "mDNS ports must not be zero");
@@ -89,10 +78,9 @@ fn announcement(node: NodeId, udp_port: u16, tcp_port: u16, name: &str) -> Resul
     if !name.is_empty() {
         properties.push((NAME, name));
     }
-    ServiceInfo::new(SERVICE_TYPE, &label, &format!("{label}.local."), "", udp_port, properties.as_slice()).map(ServiceInfo::enable_addr_auto).map_err(net)
+    ServiceInfo::new(SERVICE_TYPE, &label, &format!("{label}.local."), "", udp_port, properties.as_slice()).map(ServiceInfo::enable_addr_auto).or_code(Errc::Io)
 }
 
-/// A resolved announcement as a nearby node; `None` when incomplete.
 fn parse(service: &ResolvedService) -> Option<NearbyPeer> {
     let port = service.get_port();
     if service.ty_domain != SERVICE_TYPE || port == 0 {
@@ -113,7 +101,6 @@ fn parse(service: &ResolvedService) -> Option<NearbyPeer> {
     Some(NearbyPeer::new(node, NearbySource::Mdns, name, addresses))
 }
 
-/// This node's mDNS registration and browse subscription; dropping it unregisters.
 pub(crate) struct Mdns {
     daemon: ServiceDaemon,
     events: Receiver<ServiceEvent>,
@@ -124,17 +111,16 @@ pub(crate) struct Mdns {
 impl Mdns {
     pub fn start(node: NodeId, udp_port: u16, tcp_port: u16, name: &str) -> Result<Self> {
         let info = announcement(node, udp_port, tcp_port, name)?;
-        let daemon = ServiceDaemon::new().map_err(net)?;
+        let daemon = ServiceDaemon::new().or_code(Errc::Io)?;
         match daemon.browse(SERVICE_TYPE).and_then(|events| daemon.register(info.clone()).map(|()| events)) {
             Ok(events) => Ok(Self { daemon, events, fullname: info.get_fullname().to_owned(), own: node }),
             Err(error) => {
                 let _ = daemon.shutdown();
-                Err(net(error))
+                Err(error).or_code(Errc::Io)
             }
         }
     }
 
-    /// The next other node announced on the LAN; `None` once the daemon stops.
     pub async fn next(&mut self) -> Option<NearbyPeer> {
         while let Ok(event) = self.events.recv_async().await {
             if let ServiceEvent::ServiceResolved(service) = event
@@ -155,21 +141,18 @@ impl Drop for Mdns {
     }
 }
 
-/// One tailnet scan: machines `tailscale status --json` names that answer `probe` on `port`.
 pub(crate) async fn scan_tailnet<F: Future<Output = Option<NodeId>>>(executable: &Path, port: u16, probe: impl Fn(SocketAddr) -> F) -> Result<Vec<NearbyPeer>> {
-    let output = Command::new(loa_util::exec::resolve(executable)).no_window().args(["status", "--json"]).output().await?;
-    if !output.status.success() {
-        return fail(Errc::Io, format!("tailscale status exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
-    }
+    let mut command = Command::new(loa_util::exec::resolve(executable));
+    command.no_window().args(["status", "--json"]);
+    let stdout = loa_util::exec::run_checked(command).await.context("tailscale status")?;
     let mut candidates = Vec::new();
-    for name in parse_status(&output.stdout)? {
+    for name in parse_status(stdout.as_bytes())? {
         let addresses = tokio::net::lookup_host((name.as_str(), port)).await.map(Iterator::collect).unwrap_or_default();
         candidates.push((name, addresses));
     }
     Ok(admit(candidates, probe).await)
 }
 
-/// The first address of each candidate that the probe proves, as a nearby node.
 async fn admit<F: Future<Output = Option<NodeId>>>(candidates: Vec<(String, Vec<SocketAddr>)>, probe: impl Fn(SocketAddr) -> F) -> Vec<NearbyPeer> {
     let mut found = Vec::new();
     for (name, addresses) in candidates {
@@ -184,7 +167,6 @@ async fn admit<F: Future<Output = Option<NodeId>>>(candidates: Vec<(String, Vec<
     found
 }
 
-/// The DNS names of the peers not known to be offline; malformed names are skipped.
 fn parse_status(json: &[u8]) -> Result<Vec<String>> {
     let root: Value = serde_json::from_slice(json).map_err(|e| Error::new(Errc::Parse, format!("invalid tailscale status: {e}")))?;
     let peers = root.get("Peer").and_then(Value::as_object).ok_or_else(|| Error::new(Errc::Parse, "tailscale status has no Peer object"))?;

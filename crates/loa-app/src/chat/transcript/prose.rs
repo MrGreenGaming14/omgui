@@ -5,9 +5,9 @@ use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
 use iced::widget::{checkbox, column, container, row, scrollable, space, span, text};
-use iced::{Background, Element, Fill, Font, Padding, border};
+use iced::{Element, Fill, Padding};
 use crate::kit::style::{self as kit, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
+use crate::kit::theme::{SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
 use crate::kit::widgets::label;
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -77,19 +77,7 @@ pub struct Look {
 
 impl Look {
     pub(crate) fn new(t: &TokenSet) -> Self {
-        let style = markdown::Style {
-            font: Font::DEFAULT,
-            inline_code_highlight: markdown::Highlight { background: Background::Color(t.color(C::Raised)), border: border::rounded(t.radius(RadiusRole::Pill)) },
-            inline_code_padding: Padding::ZERO.left(t.space(Sp::Xs) / 2.0).right(t.space(Sp::Xs) / 2.0),
-            inline_code_color: t.color(C::Text),
-            inline_code_font: t.font(T::Mono),
-            code_block_font: t.font(T::Mono),
-            link_color: t.color(C::Accent),
-        };
-        let mut markdown = Settings::with_text_size(t.text(T::Body), style);
-        markdown.code_size = t.text(T::Mono).into();
-        markdown.spacing = t.space(Sp::M).into();
-        Self { markdown, generation: generation() }
+        Self { markdown: kit::markdown(t), generation: generation() }
     }
 }
 

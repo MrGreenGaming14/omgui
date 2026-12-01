@@ -1,8 +1,3 @@
-//! omp's JSONL session files. Import maps the active path (leaf = last entry, walked up by `parentId`) onto the DOM
-//! and keeps every entry's exact line (`x-omp-entry`, position in `x-omp-line`), other lines as `<ext harness="omp">`
-//! text and entries off the path as `<ext type="branch">`, so export reproduces the file. Old files are migrated to
-//! version 3 like omp does; malformed lines are skipped. DOM content added after an import is appended as new entries.
-
 use super::HARNESS;
 use super::mapper::{message_model, usage};
 use crate::kit::{NativeCodec, NativeSession, native};
@@ -13,21 +8,15 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// The exact JSON line of the entry an element stands for.
 const X_ENTRY: &str = "x-omp-entry";
-/// The position of that line among the file's non-blank, valid lines.
 const X_LINE: &str = "x-omp-line";
-/// Root attribute naming the native file a session resumes from.
 pub const X_SESSION_FILE: &str = "x-omp-session-file";
-/// Session file version this module reads and writes.
 const VERSION: u64 = 3;
 
-/// Reads an omp session file into the empty `sink`; `node` owns the session.
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
     import_str(&std::fs::read_to_string(path)?, sink, node)
 }
 
-/// The omp [`NativeCodec`]; imports are owned by the local node (`""`).
 pub struct OmpNative;
 
 impl NativeCodec for OmpNative {
@@ -39,30 +28,27 @@ impl NativeCodec for OmpNative {
         Ok(std::fs::write(out, export_string(dom)?)?)
     }
 
-    /// `~/.omp/agent/sessions/<project>/<name>.jsonl`, titled by their `title` line.
     fn discover(home: &Path) -> Vec<NativeSession> {
         let files = native::walk(&home.join(".omp/agent/sessions"), 1, &|name| name.ends_with(".jsonl"));
         files
             .into_iter()
             .filter_map(|path| {
-                let first = std::fs::File::open(&path).ok().and_then(|f| std::io::BufRead::lines(std::io::BufReader::new(f)).next()?.ok());
-                let first = first.and_then(|line| serde_json::from_str::<Json>(&line).ok()).filter(|line| line["type"] == "title");
-                let title = first.and_then(|line| line["title"].as_str().map(str::to_owned));
+                let head = std::fs::File::open(&path).ok().and_then(|f| super::history::read_header(&f).ok().flatten());
+                let title = head.and_then(|(slot, header)| {
+                    let text = |map: &Map<String, Json>| map.get("title").and_then(Json::as_str).map(str::to_owned);
+                    slot.as_ref().and_then(text).or_else(|| text(&header))
+                });
                 NativeSession::at(HARNESS, path.clone(), native::parent_name(&path), title)
             })
             .collect()
     }
 }
 
-/// One non-blank, valid JSON object line of the file.
 struct Line {
-    /// Position among the file's valid lines.
     line: i64,
-    /// The line as it goes back out: verbatim, or re-serialized after a migration.
     raw: String,
     json: Map<String, Json>,
     changed: bool,
-    /// Unix milliseconds of the entry.
     ts: i64,
 }
 
@@ -126,9 +112,6 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     Ok(())
 }
 
-/// Brings a file to version 3 like omp's migrations: v1 entries get ids from their position (first entry
-/// `00000001`), a linear parent chain and `firstKeptEntryId` for compaction's `firstKeptEntryIndex` (which counts
-/// the header); v2 `hookMessage` roles become `custom`.
 fn migrate(header: &mut Line, entries: &mut [Line]) {
     let version = header.json.get("version").and_then(Json::as_f64);
     if version.is_some_and(|v| v >= VERSION as f64) {
@@ -161,7 +144,6 @@ fn migrate(header: &mut Line, entries: &mut [Line]) {
     header.changed = true;
 }
 
-/// Indices of the entries from the root to the leaf (the last entry), following `parentId`, stopping on a repeated id.
 fn active_path(entries: &[Line]) -> Vec<usize> {
     let by_id: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.str("id")?, index))).collect();
     let mut path = Vec::new();
@@ -179,14 +161,10 @@ fn active_path(entries: &[Line]) -> Vec<usize> {
     path
 }
 
-/// The turn entries are currently added to.
 struct OpenTurn {
     node: NodeId,
-    /// Timestamp of the last entry placed in the turn: its `ended`.
     last_ts: i64,
-    /// Status set at close, from the last assistant `stopReason`.
     status: TurnStatus,
-    /// `<call>` nodes by tool call id.
     calls: HashMap<String, NodeId>,
 }
 
@@ -206,7 +184,6 @@ impl Importer<'_> {
         self.sink.commit_at(Draft::set(node, name, value), ts).map(drop)
     }
 
-    /// Maps one entry of the active path.
     fn entry(&mut self, entry: &Line) -> Result<()> {
         let (session, ts) = (self.session, entry.ts);
         let kind = entry.str("type").unwrap_or_default();
@@ -330,7 +307,6 @@ impl Importer<'_> {
         Ok(())
     }
 
-    /// Keeps an entry as `<ext type>` under the open turn, or the session.
     fn ext(&mut self, entry: &Line, kind: &str) -> Result<()> {
         let parent = match self.turn.as_mut() {
             Some(open) => {
@@ -358,17 +334,14 @@ impl Importer<'_> {
     }
 }
 
-/// Attributes of an `<ext>` that keeps `line` as its text.
 fn ext_attrs(kind: &str, line: &Line) -> Vec<(&'static str, Value)> {
     vec![(attr::HARNESS, HARNESS.into()), (attr::TYPE, kind.into()), (X_LINE, line.line.into())]
 }
 
-/// Adds the entry's raw line and position to an element's attributes.
 fn mark(attrs: &mut Vec<(&str, Value)>, entry: &Line) {
     attrs.extend([(X_ENTRY, entry.raw.as_str().into()), (X_LINE, entry.line.into())]);
 }
 
-/// Text of a message `content`: the string, or the text blocks joined by newlines.
 pub(crate) fn content_text(content: Option<&Json>) -> String {
     match content {
         Some(Json::String(text)) => text.clone(),
@@ -411,7 +384,6 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         out.push_str(&header.to_string());
         out.push('\n');
     } else if let Some(leaf) = last.filter(|leaf| leaf["type"].as_str().is_some_and(|kind| kind != "title" && kind != "session") && leaf["id"].is_string()) {
-        // The last entry in the file is the leaf of the imported active path.
         writer.parent = leaf["id"].clone();
     }
     for child in dom.children(session.id) {
@@ -431,19 +403,14 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     Ok(out)
 }
 
-/// Builds entries for DOM content that has no raw line.
 struct Writer {
-    /// Id of the last entry written, the parent of the next one.
     parent: Json,
-    /// Entry ids already in the file.
     used: HashSet<String>,
-    /// Indices of synthesized compactions waiting for the next entry's id.
     first_kept: Vec<usize>,
     entries: Vec<Map<String, Json>>,
 }
 
 impl Writer {
-    /// Appends `fields` (with its `type`) as an entry linked to the previous one.
     fn emit(&mut self, node: NodeId, ts: i64, fields: Json) {
         let base = format!("{:08x}", node.0);
         let mut id = base.clone();
@@ -466,8 +433,6 @@ impl Writer {
         self.entries.push(entry);
     }
 
-    /// Writes a live turn: user messages, then each run of assistant messages and calls as one assistant message
-    /// followed by the calls' results.
     fn turn(&mut self, dom: &Dom, turn: &Node) {
         let ts = turn.int_attr(attr::STARTED).unwrap_or(0);
         let mut group: Vec<&Node> = Vec::new();

@@ -1,9 +1,6 @@
-//! Protobuf wire format of patches and DOMs, shared by the journal and peers. Field numbers are frozen.
-
 use loa_core::{Attrs, ElementKind, NodeId};
 use loa_util::error::{Errc, Error, Result};
 
-/// An attribute value. Exactly one variant is set.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Value { #[prost(oneof = "value::Kind", tags = "1, 2, 3, 4, 5, 6")] pub kind: Option<value::Kind> }
 
@@ -22,14 +19,12 @@ pub mod value {
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ValueList { #[prost(message, repeated, tag = "1")] pub items: Vec<Value> }
 
-/// One named attribute; attribute maps travel sorted by name.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Attr {
     #[prost(string, tag = "1")] pub name: String,
     #[prost(message, optional, tag = "2")] pub value: Option<Value>,
 }
 
-/// A committed patch.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Patch {
     #[prost(uint64, tag = "1")] pub seq: u64,
@@ -60,7 +55,6 @@ pub struct Insert {
     #[prost(string, tag = "5")] pub text: String,
 }
 
-/// An absent value clears the attribute.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Set {
     #[prost(string, tag = "1")] pub name: String,
@@ -83,7 +77,6 @@ pub struct Node {
     #[prost(string, tag = "6")] pub text: String,
 }
 
-/// A whole DOM: every node, the next free id and the last applied sequence.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Dom {
     #[prost(uint64, tag = "1")] pub seq: u64,
@@ -211,7 +204,6 @@ impl TryFrom<Dom> for loa_core::Dom {
     }
 }
 
-/// Decodes message `M` and converts it to `T`, e.g. a [`Patch`] to a `loa_core::Patch`.
 pub(crate) fn decode<M: prost::Message + Default + TryInto<T, Error = Error>, T>(bytes: &[u8]) -> Result<T> {
     M::decode(bytes).map_err(|e| parse_error(e.to_string()))?.try_into()
 }

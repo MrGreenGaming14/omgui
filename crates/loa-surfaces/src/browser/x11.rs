@@ -1,6 +1,3 @@
-//! Raw frame capture from an X server (the virtual display): core `GetImage` on the root window, converted to RGBA
-//! and diffed against the previous frame so a mostly static page sends only the band of changed rows.
-
 use crate::feed::{FrameFeed, InputLog};
 use crate::pixels::changed_rows;
 use bytes::Bytes;
@@ -21,7 +18,6 @@ fn x11(msg: impl std::fmt::Display) -> Error {
     Error::new(Errc::Io, format!("x11: {msg}"))
 }
 
-/// Byte offsets of red, green and blue inside one 32 bit server pixel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct PixelLayout {
     red: usize,
@@ -29,19 +25,16 @@ struct PixelLayout {
     blue: usize,
 }
 
-/// A connection to an X server that captures its first screen.
 pub(crate) struct X11Capture {
     conn: RustConnection,
     root: u32,
     screen_width: u32,
     screen_height: u32,
     layout: PixelLayout,
-    /// Last full frame as `(width, height, rgba)`.
     previous: Option<(u32, u32, Bytes)>,
 }
 
 impl X11Capture {
-    /// Connects over the server's Unix socket (e.g. `/tmp/.X11-unix/X99`).
     pub fn connect(socket: &Path) -> Result<Self> {
         let (stream, _peer) = DefaultStream::from_unix_stream(UnixStream::connect(socket)?)?;
         let conn = RustConnection::connect_to_stream(stream, 0).map_err(x11)?;
@@ -69,14 +62,11 @@ impl X11Capture {
         (self.screen_width, self.screen_height)
     }
 
-    /// Captures the top left `width` x `height` (clipped to the screen) as an RGBA frame without numbering or
-    /// timing: `None` when nothing changed, a band of changed rows, or the whole picture on `keyframe` or a new size.
     pub fn grab(&mut self, width: u32, height: u32, keyframe: bool) -> Result<Option<Frame>> {
         let (width, height) = (width.min(self.screen_width), height.min(self.screen_height));
         if width == 0 || height == 0 {
             return Ok(None);
         }
-        // Both fit in u16: they are clipped to the screen size, which X sends as u16.
         let cookie = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, width as u16, height as u16, !0).map_err(x11)?;
         let mut data = cookie.reply().map_err(x11)?.data;
         let row = width as usize * 4;
@@ -106,7 +96,6 @@ impl X11Capture {
     }
 }
 
-/// Byte index of the 8 bit channel selected by `mask` within a 32 bit pixel.
 fn channel_byte(mask: u32, msb_first: bool) -> Result<usize> {
     let shift = mask.trailing_zeros();
     if mask >> shift != 0xff || !shift.is_multiple_of(8) {
@@ -116,25 +105,21 @@ fn channel_byte(mask: u32, msb_first: bool) -> Result<usize> {
     Ok(if msb_first { 3 - index } else { index })
 }
 
-/// Rewrites server pixels as RGBA, in place.
 fn to_rgba(data: &mut [u8], layout: PixelLayout) {
     for pixel in data.as_chunks_mut::<4>().0 {
         *pixel = [pixel[layout.red], pixel[layout.green], pixel[layout.blue], 255];
     }
 }
 
-/// What the capture thread needs from its tab.
 pub(crate) struct CaptureTarget {
     pub feed: Arc<FrameFeed>,
     pub log: Arc<Mutex<InputLog>>,
-    /// Surface size; the capture is clipped to it.
     pub size: Arc<Mutex<(u32, u32)>>,
     pub stop: AtomicBool,
     pub keyframe: AtomicBool,
     pub interval: Duration,
 }
 
-/// Captures on a thread of its own (x11rb blocks) until `stop` or the server goes away; the first grab is a keyframe.
 pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         target.keyframe.store(true, Ordering::Relaxed);
@@ -151,7 +136,6 @@ pub(crate) fn spawn_capture(mut capture: X11Capture, target: Arc<CaptureTarget>)
                     return;
                 }
             }
-            // Pacing, not synchronization: caps the capture rate.
             if let Some(rest) = target.interval.checked_sub(started.elapsed()) {
                 std::thread::sleep(rest);
             }

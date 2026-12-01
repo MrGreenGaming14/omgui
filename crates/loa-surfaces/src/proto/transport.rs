@@ -1,8 +1,5 @@
-//! One `omp/surface/1` connection: a reliable stream plus size-limited unreliable datagrams (as QUIC gives),
-//! and an in-memory pair.
-
-use crate::OrErr;
-use crate::proto::protocol;
+use loa_util::error::OrCode;
+use crate::protocol;
 use crate::proto::wire::StreamMessage;
 use bytes::{Buf, Bytes, BytesMut};
 use loa_util::error::{Errc, Result, fail};
@@ -11,7 +8,6 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc};
 
-/// The datagrams of a connection; `max: None` carries none (the TCP fallback).
 pub struct Datagrams {
     max: Option<usize>,
     tx: mpsc::Sender<Bytes>,
@@ -19,12 +15,10 @@ pub struct Datagrams {
 }
 
 impl Datagrams {
-    /// Largest datagram `send` accepts right now; `None` without datagrams.
     pub fn max_size(&self) -> Option<usize> {
         self.max
     }
 
-    /// Queues one datagram; a full send buffer drops it silently. Too large is `Errc::InvalidArgument`.
     pub fn send(&self, datagram: Bytes) -> Result<()> {
         let Some(max) = self.max else { return fail(Errc::Unsupported, "the connection does not carry datagrams") };
         if datagram.len() > max {
@@ -36,7 +30,6 @@ impl Datagrams {
         }
     }
 
-    /// The next datagram. Cancel safe: dropping the future loses no datagram.
     pub async fn recv(&self) -> Result<Bytes> {
         if self.max.is_none() {
             return fail(Errc::Unsupported, "the connection does not carry datagrams");
@@ -62,7 +55,6 @@ impl Transport {
     }
 }
 
-/// Two connected in-memory transports; `max_datagram: None` is the TCP fallback.
 pub fn memory_pair(max_datagram: Option<usize>) -> (Transport, Transport) {
     let end = |stream: tokio::io::DuplexStream, tx, rx| {
         let (read, write) = tokio::io::split(stream);
@@ -74,29 +66,26 @@ pub fn memory_pair(max_datagram: Option<usize>) -> (Transport, Transport) {
     (end(a, a_tx, a_rx), end(b, b_tx, b_rx))
 }
 
-/// Largest stream message accepted: a whole frame on the TCP fallback.
 const MAX_STREAM_MESSAGE: usize = 64 * 1024 * 1024;
 
-/// Reads length delimited [`StreamMessage`]s. `next` is cancel safe.
 pub(crate) struct MessageReader {
     inner: BoxReader,
     buf: BytesMut,
 }
 
 impl MessageReader {
-    /// `None` at a clean end of stream.
     pub async fn next(&mut self) -> Result<Option<StreamMessage>> {
         loop {
             let mut wanted = 8 * 1024;
             if let Some(last) = self.buf.iter().take(10).position(|byte| byte & 0x80 == 0) {
-                let len = prost::decode_length_delimiter(&self.buf[..]).or_err(Errc::Parse)?;
+                let len = prost::decode_length_delimiter(&self.buf[..]).or_code(Errc::Parse)?;
                 if len > MAX_STREAM_MESSAGE {
                     return Err(protocol(format!("{len} bytes exceed the {MAX_STREAM_MESSAGE} byte limit")));
                 }
                 let prefix = last + 1;
                 if self.buf.len() >= prefix + len {
                     self.buf.advance(prefix);
-                    return Ok(Some(StreamMessage::decode(self.buf.split_to(len).freeze()).or_err(Errc::Parse)?));
+                    return Ok(Some(StreamMessage::decode(self.buf.split_to(len).freeze()).or_code(Errc::Parse)?));
                 }
                 wanted = wanted.max(prefix + len - self.buf.len());
             } else if self.buf.len() >= 10 {
@@ -113,7 +102,6 @@ impl MessageReader {
     }
 }
 
-/// Writes length delimited [`StreamMessage`]s, reusing one buffer.
 pub(crate) struct MessageWriter {
     inner: BoxWriter,
     buf: Vec<u8>,
@@ -122,7 +110,7 @@ pub(crate) struct MessageWriter {
 impl MessageWriter {
     pub async fn send(&mut self, msg: impl Into<StreamMessage>) -> Result<()> {
         self.buf.clear();
-        msg.into().encode_length_delimited(&mut self.buf).or_err(Errc::Internal)?;
+        msg.into().encode_length_delimited(&mut self.buf).or_code(Errc::Internal)?;
         self.inner.write_all(&self.buf).await?;
         Ok(self.inner.flush().await?)
     }

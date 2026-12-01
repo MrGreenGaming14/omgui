@@ -1,13 +1,9 @@
-//! Images: PNG, JPEG, GIF (first frame), WebP and BMP, one page at their pixel size.
-
 use crate::docs::{Fonts, Format, PageSize, Paged, RenderOpts, Result, Rgba, Sniff, invalid, page_at};
 
-/// A decoded image.
 struct ImageDoc {
     pixels: ::image::RgbaImage,
 }
 
-/// Decodes `bytes` as `format`. An animated GIF yields its first frame.
 pub(crate) fn open(format: Format, bytes: &[u8]) -> Result<Box<dyn Paged>> {
     let Sniff::Image(image_format) = format.spec().sniff else { return Err(invalid(format, "not an image format")) };
     let image = ::image::load_from_memory_with_format(bytes, image_format).map_err(|e| invalid(format, e))?;
@@ -42,7 +38,6 @@ mod tests {
 
     #[test]
     fn every_image_format_decodes_scales_and_reports_corruption() {
-        // 4 x 2, left half red, right half blue.
         let fixture = RgbaImage::from_fn(4, 2, |x, _| Px(if x < 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
         for format in [Format::Png, Format::Gif, Format::Webp, Format::Bmp, Format::Jpeg] {
             let Sniff::Image(image_format) = format.spec().sniff else { unreachable!() };

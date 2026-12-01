@@ -1,12 +1,9 @@
-//! The shipped themes: warm neutrals with one sage accent, dark and light, defined once.
-
 use super::tokens::{Paint, StyleKey, StyleSpec, StyleStates, TokenSet};
 use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, Variant};
 use iced::{Color, Font, color};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-/// Colours in [`C`] order; the terminal colours are the ANSI 16.
 const DARK: [Color; C::COUNT] = [
     color!(0x262624), color!(0x1f1e1d), color!(0x2b2a28), color!(0x30302e), color!(0x2b2a28), color!(0x34332f),
     color!(0x33322f), color!(0x4a4945), color!(0xecebe6), color!(0xb7b5ac), color!(0x9a988f), color!(0x7fb7a4),
@@ -54,7 +51,6 @@ fn spec(bg: Option<Paint>, fg: Option<C>, border: Option<Paint>, radius: Option<
     Some(StyleSpec { bg, fg: fg.map(Paint::Role), border: border.map(|p| (p, 1.0)), radius })
 }
 
-/// The default recipes; overrides and scripts edit these by `component.part.state.field`.
 fn styles() -> HashMap<StyleKey, StyleStates> {
     use Paint::{Alpha, Role};
     use RadiusRole::{Card, Chip, Row};
@@ -97,5 +93,4 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
 
 static SETS: LazyLock<[Arc<TokenSet>; 2]> = LazyLock::new(|| [Arc::new(set(Variant::Light)), Arc::new(set(Variant::Dark))]);
 
-/// The builtin token set of `v`.
 pub(super) fn tokens(v: Variant) -> Arc<TokenSet> { SETS[v as usize].clone() }

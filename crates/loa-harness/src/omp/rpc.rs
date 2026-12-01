@@ -1,5 +1,3 @@
-//! Client for `omp --mode rpc`: typed commands correlated by id; events, UI requests and the exit arrive in order on [`Events`].
-
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -19,12 +17,9 @@ use tokio::sync::{mpsc, oneshot};
 
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
-/// Frames buffered for the [`Events`] reader before omp is backpressured.
 const EVENT_CAPACITY: usize = 1024;
-/// Reassembly limit used until omp advertises its own.
 const DEFAULT_REASSEMBLY_LIMIT: u64 = 64 * 1024 * 1024;
 
-/// An image attached to a prompt; `data` is base64.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename = "image", rename_all = "camelCase")]
 pub struct ImageContent {
@@ -32,7 +27,6 @@ pub struct ImageContent {
     pub mime_type: String,
 }
 
-/// The `rpc.md` commands the app sends; the client adds the `id`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Command {
@@ -40,7 +34,6 @@ pub enum Command {
         message: String,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageContent>,
-        /// `steer` or `followUp`.
         #[serde(skip_serializing_if = "Option::is_none")]
         streaming_behavior: Option<&'static str>,
     },
@@ -55,7 +48,6 @@ pub enum Command {
     GetSubagentMessages { subagent_id: String, from_byte: u64 },
     SteerSubagent { subagent_id: String, message: String },
     SetAskDialog { enabled: bool },
-    /// Tool definitions: `name`, `description`, `parameters` (JSON Schema), `loadMode`.
     SetHostTools { tools: Vec<Value> },
     SetSubagentSubscription { level: &'static str },
     SetEventFilter { events: Option<Vec<String>>, message_updates: &'static str },
@@ -76,7 +68,6 @@ pub enum Command {
     Logout { provider_id: String, credential_id: i64 },
 }
 
-/// The `ready` frame omp writes before anything else.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Ready {
@@ -85,7 +76,6 @@ pub struct Ready {
 }
 
 impl Ready {
-    /// Protocol versions omp accepts; servers that predate negotiation speak v1 only.
     pub fn offered_versions(&self) -> Vec<u32> {
         match &self.supported_protocol_versions {
             Some(versions) if !versions.is_empty() => versions.clone(),
@@ -94,31 +84,18 @@ impl Ready {
     }
 }
 
-/// `data` of a `prompt` response; `agent_invoked: Some(false)` means no `prompt_result` follows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAck {
     pub agent_invoked: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelInfo {
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    pub provider: String,
-    #[serde(default)]
-    pub reasoning: bool,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
+use loa_settings::models::rpc::ModelInfo;
 
-impl ModelInfo {
-    /// `provider/id`.
-    pub fn selector(&self) -> String {
-        format!("{}/{}", self.provider, self.id)
-    }
+#[derive(Deserialize)]
+pub(crate) struct Models {
+    #[serde(default)]
+    pub models: Vec<ModelInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -128,7 +105,6 @@ pub struct CompactionResult {
     pub tokens_before: Option<i64>,
 }
 
-/// `data` of `get_state`; unnamed fields stay in `extra`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
@@ -147,7 +123,6 @@ pub struct CancellationResult {
     pub cancelled: bool,
 }
 
-/// A streaming step of an assistant message (`assistantMessageEvent`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum AssistantEvent {
@@ -157,7 +132,6 @@ pub enum AssistantEvent {
     ThinkingStart { content_index: u32 },
     ThinkingDelta { content_index: u32, delta: String },
     ThinkingEnd { content_index: u32, content: String },
-    /// `block` holds the call shell in `delta` mode, `partial` the whole message in `full` mode.
     ToolcallStart { content_index: u32, block: Option<Value>, partial: Option<Value> },
     ToolcallDelta { content_index: u32, delta: String },
     ToolcallEnd { content_index: u32, tool_call: Value },
@@ -229,7 +203,6 @@ pub struct SubagentProgress {
     pub progress: Value,
 }
 
-/// A session event tagged by its `type`; frames that don't match a modelled shape stay [`Event::Unknown`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Event {
@@ -237,7 +210,6 @@ pub enum Event {
     TurnStart,
     MessageStart { #[serde(default)] message: Value, message_id: Option<String> },
     MessageUpdate {
-        /// The `role` of the accumulated `message`.
         #[serde(rename = "message", default, deserialize_with = "role")]
         role: String,
         #[serde(rename = "assistantMessageEvent")]
@@ -283,7 +255,6 @@ fn payload<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D:
     Payload::deserialize(d).map(|p| p.payload)
 }
 
-/// One question of an `ask` UI request.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AskQuestion {
     pub id: String,
@@ -301,7 +272,6 @@ pub struct AskOption {
     pub label: String,
 }
 
-/// An `extension_ui_request`; dialogs wait for a [`UiResponse`], the rest are fire and forget.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "method", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UiRequest {
@@ -310,7 +280,6 @@ pub enum UiRequest {
     Input { id: String, title: String, placeholder: Option<String>, timeout: Option<u64>, #[serde(default)] secret: bool },
     Editor { id: String, title: String, prefill: Option<String> },
     Ask { id: String, questions: Vec<AskQuestion>, timeout: Option<u64> },
-    /// omp closed the dialog `target_id` itself.
     Cancel { id: String, target_id: String },
     Notify { id: String, message: String, notify_type: Option<String> },
     SetTitle { id: String, title: String },
@@ -326,13 +295,11 @@ impl UiRequest {
         }
     }
 
-    /// Whether omp waits for an answer.
     pub fn is_dialog(&self) -> bool {
         matches!(self, UiRequest::Select { .. } | UiRequest::Confirm { .. } | UiRequest::Input { .. } | UiRequest::Editor { .. } | UiRequest::Ask { .. })
     }
 }
 
-/// One answer to an `ask` question.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskAnswer {
@@ -342,8 +309,6 @@ pub struct AskAnswer {
     pub custom_input: Option<String>,
 }
 
-/// An `extension_ui_response`: `Value` answers `select`, `input` or `editor`; `Cancelled` dismisses any dialog;
-/// `Answers` answers `ask`, one entry per question in request order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiResponse {
     Value { id: String, value: String },
@@ -352,18 +317,14 @@ pub enum UiResponse {
     Answers { id: String, answers: Vec<AskAnswer> },
 }
 
-/// Everything omp sends that isn't the response to a command of this client.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Event(Event),
-    /// Dialogs need [`RpcClient::respond_ui`].
     Ui(UiRequest),
-    /// omp is gone. Always the last item.
     Exited { status: Option<ExitStatus>, stderr: String },
 }
 
 impl Incoming {
-    /// Decodes an event or UI request frame; unmodelled ones stay [`Event::Unknown`].
     pub fn from_json(frame: Value) -> Self {
         if frame["type"] == "extension_ui_request" {
             return UiRequest::deserialize(&frame).map_or_else(|_| Incoming::Event(Event::Unknown(frame)), Incoming::Ui);
@@ -372,28 +333,19 @@ impl Incoming {
     }
 }
 
-/// The [`Incoming`] frames in the order omp wrote them; ends after [`Incoming::Exited`].
 pub type Events = mpsc::Receiver<Incoming>;
 
-/// How to start omp.
 #[derive(Clone)]
 pub struct SpawnOptions {
-    /// A bare name is looked up on `PATH`.
     pub executable: PathBuf,
-    /// `--mode rpc-ui` instead of `rpc`: also enables the tool UI context, so the `ask` tool works.
     pub rpc_ui: bool,
-    /// Pass `--no-ui`: extensions run headless.
     pub no_ui: bool,
-    /// Further CLI arguments, after `--mode`.
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(OsString, OsString)>,
-    /// Variables of this process the child must not inherit.
     pub env_remove: Vec<OsString>,
     pub ready_timeout: Duration,
-    /// Negotiate protocol v2 when omp offers it.
     pub negotiate: bool,
-    /// Tools omp may call back with `host_tool_call`, run with `ctx`.
     pub host_tools: Vec<ToolSpec>,
     pub ctx: CallCtx,
 }
@@ -422,7 +374,6 @@ impl SpawnOptions {
     }
 }
 
-/// omp's side of the kit: the ready handshake, host tool calls and in-order delivery.
 struct OmpInbound {
     events: mpsc::Sender<Incoming>,
     ready: Mutex<Option<oneshot::Sender<Ready>>>,
@@ -432,7 +383,6 @@ struct OmpInbound {
 
 #[async_trait]
 impl Inbound for OmpInbound {
-    /// Runs a host tool and answers with its `host_tool_result`; URI requests fail: this host registers no schemes.
     async fn on_request(&self, method: &str, params: Value) -> Result<Value> {
         if method != "host_tool_call" {
             return Err(RpcError::Protocol("this host serves no URI schemes".to_owned()));
@@ -458,11 +408,9 @@ impl Inbound for OmpInbound {
                 }
                 return;
             }
-            // A response no command waits for, such as a `parse` failure.
             "response" => Incoming::Event(Event::Unknown(params)),
             _ => Incoming::from_json(params),
         };
-        // A dropped `Events` only means nobody listens.
         let _ = self.events.send(incoming).await;
     }
 
@@ -476,7 +424,6 @@ struct Inner {
     ready: Ready,
 }
 
-/// An [`RpcClient`] that doesn't keep omp running.
 #[derive(Clone)]
 pub struct WeakRpcClient(Weak<Inner>);
 
@@ -486,14 +433,12 @@ impl WeakRpcClient {
     }
 }
 
-/// A running `omp --mode rpc`; clones share the process, which is killed when the last drops.
 #[derive(Clone)]
 pub struct RpcClient {
     inner: Arc<Inner>,
 }
 
 impl RpcClient {
-    /// Starts omp, waits for `ready` and negotiates the protocol ([`RpcError::Version`] when none fits).
     pub async fn spawn(opts: SpawnOptions) -> Result<(RpcClient, Events)> {
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -519,7 +464,6 @@ impl RpcClient {
         Ok((client, rx))
     }
 
-    /// The `ready` frame omp sent at startup.
     pub fn ready(&self) -> &Ready {
         &self.inner.ready
     }
@@ -528,12 +472,10 @@ impl RpcClient {
         self.inner.rpc.has_exited()
     }
 
-    /// A fresh command id, for frames that refer to a command before it is sent ([`RpcClient::request_as`]).
     pub fn reserve_id(&self) -> String {
         format!("c{}", self.inner.rpc.next_id())
     }
 
-    /// Sends `command` under `id` and decodes the response `data`; a missing `data` decodes like `{}`.
     pub async fn request_as<T: DeserializeOwned>(&self, id: String, command: Command) -> Result<T> {
         let frame = serde_json::to_value(&command)?;
         let method = frame["type"].as_str().unwrap_or_default().to_owned();
@@ -544,7 +486,6 @@ impl RpcClient {
         self.request_as(self.reserve_id(), command).await
     }
 
-    /// Answers a dialog UI request.
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {
         let (id, key, value) = match response {
             UiResponse::Value { id, value } => (id, "value", json!(value)),
@@ -559,28 +500,22 @@ impl RpcClient {
         WeakRpcClient(Arc::downgrade(&self.inner))
     }
 
-    /// Kills omp without waiting.
     pub fn kill(&self) {
         self.inner.rpc.kill();
     }
 
-    /// Closes stdin, waits up to `grace` for omp to exit, then kills it.
     pub async fn shutdown(&self, grace: Duration) -> Option<ExitStatus> {
         self.inner.rpc.shutdown(grace).await
     }
 }
 
-/// omp's envelope: commands carry `type` and a string `id`, host callbacks are requests, oversized frames arrive as
-/// `rpc_chunk` sequences (protocol v2), reassembled one at a time: no interleaving, no gaps, the declared length, a cap.
 pub struct OmpFrames(Mutex<Chunks>);
 
 struct Chunks {
     max_bytes: u64,
-    /// The last chunk of the open sequence (its `data` taken) and the bytes so far.
     open: Option<(Chunk, Vec<u8>)>,
 }
 
-/// One piece of an oversized frame.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Chunk {
@@ -598,7 +533,6 @@ impl Default for OmpFrames {
 }
 
 impl Chunks {
-    /// Adds one `rpc_chunk` frame; the whole frame once the last arrived. Any error drops the sequence.
     fn push(&mut self, msg: &Value) -> Result<Option<Vec<u8>>, String> {
         let open = self.open.take();
         let mut chunk = Chunk::deserialize(msg).map_err(|e| e.to_string())?;
@@ -628,22 +562,13 @@ impl Chunks {
 
 impl Framing for OmpFrames {
     fn request(&self, id: &Value, method: &str, params: Value) -> Value {
-        let mut frame = match params {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        };
-        frame.entry("type").or_insert_with(|| method.into());
-        frame.insert("id".to_owned(), id.clone());
-        Value::Object(frame)
+        rpc::v1_command(Some(id), method, params)
     }
 
     fn notification(&self, method: &str, params: Value) -> Value {
-        let mut frame = self.request(&Value::Null, method, params);
-        frame.as_object_mut().map(|frame| frame.remove("id"));
-        frame
+        rpc::v1_command(None, method, params)
     }
 
-    /// A failed host callback answers with an error result of its own kind.
     fn response(&self, id: Value, method: &str, result: Result<Value>) -> Value {
         result.unwrap_or_else(|err| match method {
             "host_uri_request" => json!({"type": "host_uri_result", "id": id, "isError": true, "error": err.to_string()}),
@@ -680,15 +605,7 @@ impl Framing for OmpFrames {
             }
             "response" if msg["id"].is_string() => {
                 let id = msg["id"].as_str().unwrap_or_default().to_owned();
-                let result = match msg["success"].as_bool() {
-                    Some(true) => Ok(msg.get("data").cloned().unwrap_or(Value::Null)),
-                    _ => Err(RpcError::Command {
-                        command: msg["command"].as_str().unwrap_or_default().to_owned(),
-                        message: msg["error"].as_str().unwrap_or_default().to_owned(),
-                        code: msg["code"].as_str().map(str::to_owned),
-                    }),
-                };
-                rpc::Incoming::Response { id, result }
+                rpc::Incoming::Response { id, result: rpc::v1_result(&msg) }
             }
             "host_tool_call" | "host_uri_request" => rpc::Incoming::Request { id: msg["id"].clone(), method: kind, params: msg },
             "host_tool_cancel" | "host_uri_cancel" => rpc::Incoming::Cancel { id: msg["targetId"].clone() },

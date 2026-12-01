@@ -1,26 +1,21 @@
-//! A project's native omp sessions: `<agent_dir>/sessions/<project>/*.jsonl` whose header `cwd` is the project folder.
-
+use crate::kit::native;
 use loa_util::error::{Context, Errc, Result, fail};
 use serde_json::{Map, Value as Json};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-/// Bytes read per file looking for the header, so large transcripts stay cheap.
 const MAX_PREFIX_BYTES: u64 = 64 * 1024;
 
-/// One native omp session of a project folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectSession {
     pub id: String,
     pub path: PathBuf,
     pub title: String,
-    /// File modification time in Unix milliseconds.
     pub modified: i64,
 }
 
-/// The sessions of `folder`, newest first (ties by path, then id), one per native session `id`.
 pub fn project_history(agent_dir: &Path, folder: &Path) -> Result<Vec<ProjectSession>> {
     let mut sessions = matching_sessions(agent_dir, folder)?;
     sessions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)).then_with(|| a.id.cmp(&b.id)));
@@ -29,14 +24,10 @@ pub fn project_history(agent_dir: &Path, folder: &Path) -> Result<Vec<ProjectSes
     Ok(sessions)
 }
 
-/// The session file at `path` (anywhere, e.g. a copy) when its header is valid and its `cwd` is `folder`.
 pub fn project_session(path: &Path, folder: &Path) -> Result<Option<ProjectSession>> {
     inspect_session(path, &canonicalize(folder)?)
 }
 
-/// Deletes every file of session `id` listed for `folder`, each after its same-stem sidecar directory (a symlink there
-/// is left alone). A sidecar that can't be removed stops the delete before its file goes, so it can be retried; an
-/// unlisted `id` is `Errc::NotFound`.
 pub fn delete_project_session(agent_dir: &Path, folder: &Path, id: &str) -> Result<()> {
     let sessions: Vec<ProjectSession> = matching_sessions(agent_dir, folder)?.into_iter().filter(|session| session.id == id).collect();
     if sessions.is_empty() {
@@ -53,23 +44,12 @@ pub fn delete_project_session(agent_dir: &Path, folder: &Path, id: &str) -> Resu
 }
 
 fn matching_sessions(agent_dir: &Path, folder: &Path) -> Result<Vec<ProjectSession>> {
-    let subdirs = match std::fs::read_dir(agent_dir.join("sessions")) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err.into()),
-    };
     let folder = canonicalize(folder)?;
     let mut sessions = Vec::new();
-    for subdir in subdirs.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
-        let files = std::fs::read_dir(subdir.path()).into_iter().flatten().flatten();
-        for path in files.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).map(|entry| entry.path()) {
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-            match inspect_session(&path, &folder) {
-                Ok(found) => sessions.extend(found),
-                Err(error) => tracing::debug!(path = %path.display(), %error, "skipping an unreadable OMP session"),
-            }
+    for path in native::walk(&agent_dir.join("sessions"), 1, &|name| name.ends_with(".jsonl")) {
+        match inspect_session(&path, &folder) {
+            Ok(found) => sessions.extend(found),
+            Err(error) => tracing::debug!(path = %path.display(), %error, "skipping an unreadable OMP session"),
         }
     }
     Ok(sessions)
@@ -93,13 +73,10 @@ fn inspect_session(path: &Path, folder: &Path) -> Result<Option<ProjectSession>>
     }
     let title = title_slot.as_ref().and_then(|slot| text(slot, "title")).or_else(|| text(&header, "title"));
     let title = title.unwrap_or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default());
-    let modified = file.metadata()?.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    let modified = modified.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    Ok(Some(ProjectSession { id, path: path.to_path_buf(), title, modified }))
+    Ok(Some(ProjectSession { id, path: path.to_path_buf(), title, modified: native::modified_ms(&file.metadata()?) }))
 }
 
-/// The optional leading `title` line and the `session` header, skipping blank and non-object lines.
-fn read_header(file: &File) -> Result<Option<(Option<Map<String, Json>>, Map<String, Json>)>> {
+pub(super) fn read_header(file: &File) -> Result<Option<(Option<Map<String, Json>>, Map<String, Json>)>> {
     let mut reader = BufReader::new(file.take(MAX_PREFIX_BYTES));
     let (mut buf, mut title) = (Vec::new(), None);
     loop {

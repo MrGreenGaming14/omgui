@@ -1,27 +1,30 @@
-//! Where omp would read a provider's API key from, by name only: no key value passes through here.
-
 use super::models_yml::{ApiKeySetting, ModelsYml};
 
-/// A source omp consults for a provider key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySource {
-    /// `models.yml` names an environment variable.
     ConfigEnvironment(String),
-    /// `models.yml` runs a secret command.
     SecretCommand,
-    /// `models.yml` holds an inline key, never returned.
     ConfigEntry,
-    /// omp's built-in variable for the provider is set.
     Environment(String),
     NotConfigured,
 }
 
-/// Whether environment variable `name` is set and non-empty; its value never leaves here.
+impl KeySource {
+    pub fn configured_via(&self) -> Option<String> {
+        match self {
+            KeySource::ConfigEnvironment(name) => Some(format!("{name} (models.yml)")),
+            KeySource::SecretCommand => Some("a secret command (models.yml)".to_owned()),
+            KeySource::ConfigEntry => Some("models.yml".to_owned()),
+            KeySource::Environment(name) => Some(name.clone()),
+            KeySource::NotConfigured => None,
+        }
+    }
+}
+
 pub fn env_present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
-/// The source omp would use for `provider`: `models.yml` first, then the first of `environment_names` `has_env` reports.
 pub fn credential_source(models: &ModelsYml, provider: &str, environment_names: &[&str], has_env: &dyn Fn(&str) -> bool) -> KeySource {
     match models.provider(provider).and_then(|p| p.api_key) {
         Some(ApiKeySetting::EnvVar(name)) => KeySource::ConfigEnvironment(name),
@@ -31,7 +34,6 @@ pub fn credential_source(models: &ModelsYml, provider: &str, environment_names: 
     }
 }
 
-/// Setup directions for `source`, without a key.
 pub fn key_instructions(provider: &str, source: &KeySource, environment_names: &[&str]) -> String {
     match source {
         KeySource::SecretCommand => "Configured through an omp models.yml secret command. Manage the credential with the command's own secret manager; omp runs it when making a request.".into(),
@@ -44,20 +46,23 @@ pub fn key_instructions(provider: &str, source: &KeySource, environment_names: &
 }
 
 #[rustfmt::skip]
-static BUILTIN_KEYS: &[(&str, &[&str])] = &[
-    ("anthropic", &["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]), ("openai", &["OPENAI_API_KEY"]), ("openai-codex", &["OPENAI_CODEX_OAUTH_TOKEN"]),
-    ("google", &["GEMINI_API_KEY"]), ("groq", &["GROQ_API_KEY"]), ("openrouter", &["OPENROUTER_API_KEY"]), ("mistral", &["MISTRAL_API_KEY"]),
-    ("xai", &["XAI_API_KEY"]), ("deepseek", &["DEEPSEEK_API_KEY"]), ("together", &["TOGETHER_API_KEY"]), ("fireworks", &["FIREWORKS_API_KEY"]),
-    ("cerebras", &["CEREBRAS_API_KEY"]), ("ollama", &["OLLAMA_API_KEY"]), ("lm-studio", &["LM_STUDIO_API_KEY"]), ("llama.cpp", &["LLAMA_CPP_API_KEY"]),
-    ("litellm", &["LITELLM_API_KEY"]), ("bifrost", &["BIFROST_API_KEY"]), ("typesafe", &["TYPESAFE_API_KEY"]), ("azure", &["AZURE_OPENAI_API_KEY"]),
-    ("github-copilot", &["COPILOT_GITHUB_TOKEN"]), ("cursor", &["CURSOR_ACCESS_TOKEN"]), ("zai", &["ZAI_API_KEY"]),
-    ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]), ("minimax", &["MINIMAX_API_KEY"]), ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
-    ("amazon-bedrock", &["AWS_BEARER_TOKEN_BEDROCK"]), ("google-vertex", &["GOOGLE_CLOUD_API_KEY"]),
+static BUILTIN_KEYS: &[(&str, bool, &[&str])] = &[
+    ("anthropic", true, &["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]), ("openai", true, &["OPENAI_API_KEY"]), ("openai-codex", false, &["OPENAI_CODEX_OAUTH_TOKEN"]),
+    ("google", true, &["GEMINI_API_KEY"]), ("groq", true, &["GROQ_API_KEY"]), ("openrouter", true, &["OPENROUTER_API_KEY"]), ("mistral", true, &["MISTRAL_API_KEY"]),
+    ("xai", true, &["XAI_API_KEY"]), ("deepseek", true, &["DEEPSEEK_API_KEY"]), ("together", true, &["TOGETHER_API_KEY"]), ("fireworks", true, &["FIREWORKS_API_KEY"]),
+    ("cerebras", true, &["CEREBRAS_API_KEY"]), ("ollama", false, &["OLLAMA_API_KEY"]), ("lm-studio", false, &["LM_STUDIO_API_KEY"]), ("llama.cpp", false, &["LLAMA_CPP_API_KEY"]),
+    ("litellm", false, &["LITELLM_API_KEY"]), ("bifrost", false, &["BIFROST_API_KEY"]), ("typesafe", false, &["TYPESAFE_API_KEY"]), ("azure", true, &["AZURE_OPENAI_API_KEY"]),
+    ("github-copilot", false, &["COPILOT_GITHUB_TOKEN"]), ("cursor", false, &["CURSOR_ACCESS_TOKEN"]), ("zai", false, &["ZAI_API_KEY"]),
+    ("moonshot", false, &["MOONSHOT_API_KEY", "KIMI_API_KEY"]), ("minimax", false, &["MINIMAX_API_KEY"]), ("huggingface", false, &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
+    ("amazon-bedrock", true, &["AWS_BEARER_TOKEN_BEDROCK"]), ("google-vertex", true, &["GOOGLE_CLOUD_API_KEY"]),
 ];
 
-/// omp's built-in key variables for `provider`, in its fallback order; empty when it has none.
 pub fn builtin_environment_names(provider: &str) -> &'static [&'static str] {
-    BUILTIN_KEYS.iter().find(|(id, _)| *id == provider).map(|&(_, names)| names).unwrap_or_default()
+    BUILTIN_KEYS.iter().find(|(id, ..)| *id == provider).map(|&(_, _, names)| names).unwrap_or_default()
+}
+
+pub fn listed_builtins() -> impl Iterator<Item = &'static str> {
+    BUILTIN_KEYS.iter().filter(|(_, listed, _)| *listed).map(|&(id, ..)| id)
 }
 
 #[cfg(test)]

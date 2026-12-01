@@ -4,7 +4,7 @@ use crate::sessions::{LiveSessions, SessionInfo, blocking, exclude_draft, is_exc
 use crate::settings::FileSettingsStore;
 use loa_contracts::tools::ToolSpec;
 use loa_core::{Dom, Draft, ElementKind, attr};
-use loa_settings::projects::{ProjectOverview, ProjectSettings, SessionRow};
+use crate::model::{ProjectOverview, ProjectSettings, SessionRow};
 use loa_util::error::{Errc, Result, fail};
 use loa_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,13 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// Quiet time after a turn end before a digest rebuild.
 const DEBOUNCE: Duration = Duration::from_secs(10);
-/// Project context budget in estimated tokens.
 const CONTEXT_BUDGET: usize = 4_000;
 
-/// A project as the sidebar lists it: `cwd` is its folder when set, else that of its latest session;
-/// `last_active` in Unix ms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectSummary {
     pub name: String,
@@ -38,12 +34,9 @@ fn session_row(info: &SessionInfo, dom: &Dom) -> SessionRow {
     SessionRow { id, title, harness, created, last_active, turns, excluded, digest_state, digest_model, digest: digest.map(|d| d.content) }
 }
 
-/// Name of the links folder inside a project's folder: one symlink per directory its sessions run in, so the work is
-/// one folder away, and a `.gitignore` of `*`.
 pub const LINKS_DIR: &str = ".omgui";
 const GITIGNORE: &str = ".gitignore";
 
-/// Syncs the `.omgui` links of `folder` when it exists, logging a failure: the listing matters more.
 fn links(project: &str, folder: &Path, dirs: &BTreeSet<PathBuf>) {
     if folder.is_dir()
         && let Err(error) = sync_links(folder, dirs)
@@ -52,9 +45,6 @@ fn links(project: &str, folder: &Path, dirs: &BTreeSet<PathBuf>) {
     }
 }
 
-/// Makes `<folder>/.omgui` hold one link to each existing dir of `dirs` but `folder` itself, named after the
-/// directory (`-2`, `-3`, … on a clash). Other links go, other files stay; with no links left the `.gitignore` goes,
-/// and the folder when nothing of the user's is in it.
 fn sync_links(folder: &Path, dirs: &BTreeSet<PathBuf>) -> std::io::Result<()> {
     let links = folder.join(LINKS_DIR);
     let mut wanted: BTreeSet<&Path> = dirs.iter().map(PathBuf::as_path).filter(|dir| *dir != folder && dir.is_dir()).collect();
@@ -67,7 +57,6 @@ fn sync_links(folder: &Path, dirs: &BTreeSet<PathBuf>) -> std::io::Result<()> {
                 linked |= link;
                 taken.insert(entry.file_name());
             } else {
-                // Windows directory links are removed as directories.
                 fs::remove_file(entry.path()).or_else(|_| fs::remove_dir(entry.path()))?;
             }
         }
@@ -104,8 +93,6 @@ fn sync_links(folder: &Path, dirs: &BTreeSet<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `folder`, unless it is the system temp folder itself (`/tmp`): then a new directory inside it, named like
-/// `/tmp/.tmpAbC123`, so the project's files and `.omgui` links don't mix with everything else there.
 fn isolated(folder: PathBuf) -> Result<PathBuf> {
     let temp = std::env::temp_dir();
     let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().is_ok_and(|b| a == b));
@@ -115,9 +102,6 @@ fn isolated(folder: PathBuf) -> Result<PathBuf> {
     Ok(tempfile::Builder::new().tempdir_in(&folder)?.keep())
 }
 
-/// Projects: listing, creating, moving and deleting them, the project screen, digest rebuilds, chat context and
-/// tools. Methods block on disk; call them through [`ProjectService::run`] from async code. Cheap to clone; every
-/// clone feeds the same rebuild driver.
 #[derive(Clone)]
 pub struct ProjectService {
     sessions: LiveSessions,
@@ -126,26 +110,20 @@ pub struct ProjectService {
 }
 
 impl ProjectService {
-    /// Starts the rebuild driver on the current runtime; it stops with the last clone.
     pub fn start(sessions: LiveSessions, settings: FileSettingsStore, summarizers: Summarizers) -> (Self, mpsc::UnboundedReceiver<RebuildOutcome>) {
         let (rebuild, outcomes) = spawn_rebuilds(sessions.clone(), settings.clone(), summarizers, DEBOUNCE);
         (Self { sessions, settings, rebuild }, outcomes)
     }
 
-    /// Runs `work` on a clone of `self` off the async runtime.
     pub async fn run<T: Send + 'static>(&self, work: impl FnOnce(&Self) -> Result<T> + Send + 'static) -> Result<T> {
         let this = self.clone();
         blocking(move || work(&this)).await
     }
 
-    /// Queues a digest rebuild once `session` goes quiet (after a turn end or compaction).
     pub fn notify(&self, session: &str) -> bool {
         self.rebuild.send(session.to_owned()).is_ok()
     }
 
-    /// Every project: each stored one and each a session names, most recently active first. A project's folder is
-    /// its stored one when set, else the cwd of its most recent session. Also syncs each stored folder's `.omgui`
-    /// links with its sessions' directories.
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
         let mut folders = BTreeMap::new();
         let mut projects: BTreeMap<String, (ProjectSummary, i64)> = BTreeMap::new();
@@ -183,8 +161,6 @@ impl ProjectService {
         Ok(projects)
     }
 
-    /// Creates a project with `settings` and returns the folder it stored, which `isolated` may have replaced.
-    /// A blank name is `InvalidArgument`, one a stored project has `AlreadyExists`.
     pub fn create(&self, name: &str, settings: &ProjectSettings) -> Result<Option<PathBuf>> {
         let name = name.trim();
         if name.is_empty() {
@@ -198,8 +174,6 @@ impl ProjectService {
         Ok(settings.folder)
     }
 
-    /// Makes `folder` the project's folder, or a new one inside it per `isolated`, and returns it. Its `.omgui`
-    /// links move with it on the next listing; the old folder's are removed now.
     pub fn set_folder(&self, project: &str, folder: PathBuf) -> Result<PathBuf> {
         let mut settings = self.settings.load(project)?;
         if settings.folder.as_ref() == Some(&folder) {
@@ -214,8 +188,6 @@ impl ProjectService {
         Ok(folder)
     }
 
-    /// Deletes `project`: its settings, its ideas notes and its folder's `.omgui` links go, and its sessions are
-    /// kept, in no project. Returns how many sessions it had.
     pub fn delete(&self, project: &str) -> Result<usize> {
         let settings = self.settings.load(project)?;
         let mut moved = 0;
@@ -232,7 +204,6 @@ impl ProjectService {
         Ok(moved)
     }
 
-    /// Puts `session` into `project`, or out of every project when `None`; a blank name counts as `None`.
     pub fn move_session(&self, session: &str, project: Option<&str>) -> Result<()> {
         let project = project.map(str::trim).filter(|name| !name.is_empty());
         let dom = self.sessions.get(session)?;
@@ -247,8 +218,6 @@ impl ProjectService {
         self.sessions.commit(session, draft).map(drop)
     }
 
-    /// The project screen's data; `cwd` is the project's folder when set, else its latest session's. Ideas notes
-    /// that can't be read are reported with the rest.
     pub fn overview(&self, project: &str) -> Result<ProjectOverview> {
         let settings = self.settings.load(project)?;
         let ideas = self.settings.load_ideas(project).map_err(|error| error.to_string());
@@ -266,14 +235,11 @@ impl ProjectService {
         Ok(ProjectOverview { name: project.to_owned(), cwd, settings, ideas, sessions })
     }
 
-    /// Stores the project's settings, then its ideas notes when given, with the file as seen when they were loaded
-    /// (`Errc::Conflict` when it changed since); `None` leaves the stored notes. Returns the notes file as written.
     pub fn save_settings(&self, project: &str, settings: &ProjectSettings, ideas: Option<(Snapshot, &str)>) -> Result<Option<Snapshot>> {
         self.settings.save(project, settings)?;
         ideas.map(|(seen, text)| self.settings.save_ideas(project, seen, text)).transpose()
     }
 
-    /// Sets the exclude toggle (including again queues a rebuild); whether anything changed.
     pub fn set_excluded(&self, session: &str, excluded: bool) -> Result<bool> {
         let Some(draft) = exclude_draft(&*self.sessions.get(session)?, excluded) else { return Ok(false) };
         self.sessions.commit(session, draft)?;
@@ -283,12 +249,10 @@ impl ProjectService {
         Ok(true)
     }
 
-    /// Markdown context for a new chat; `query` is its first prompt or title. `None` when empty.
     pub fn context(&self, project: &str, session: Option<&str>, query: &str) -> Result<Option<String>> {
         crate::context::render(&self.sessions, &self.settings, project, session, query, CONTEXT_BUDGET)
     }
 
-    /// `project_search` and `project_read` for every new session.
     pub fn tools(&self) -> Vec<ToolSpec> {
         crate::tools::tools(self.sessions.clone())
     }

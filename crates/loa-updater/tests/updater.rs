@@ -1,13 +1,10 @@
-//! The updater end to end on a local GitHub feed: check, stage, gate, hold, swap between turns, rollback,
-//! signatures and persistence.
-
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use ed25519_dalek::{Signer, SigningKey};
 use futures::FutureExt;
 use loa_contracts::Summarize;
-use loa_settings::updates::{GateCheck, HoldChoice, InstalledStatus, ProductKind, SignatureStatus, Verdict};
+use loa_updater::model::{GateCheck, HoldChoice, InstalledStatus, ProductKind, SignatureStatus, Verdict};
 use loa_updater::gates::{Adapters, Ask};
 use loa_updater::{Feed, Gates, Installed, Product, SwapOutcome, TurnGate, Updater, UpdaterConfig};
 use loa_util::error::{Errc, Error};
@@ -18,7 +15,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Windows only launches batch files and `.exe`s.
 const EXT: &str = if cfg!(windows) { ".cmd" } else { "" };
 
 fn v(s: &str) -> Version {
@@ -31,7 +27,6 @@ fn tool(version: &str) -> Vec<u8> {
 
 type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 
-/// Serves `files` by path with an ETag, answering 304 to a matching `If-None-Match`.
 async fn serve(State(files): State<Files>, uri: Uri, headers: HeaderMap) -> Response {
     let Some(body) = files.lock().unwrap().get(uri.path()).cloned() else { return StatusCode::NOT_FOUND.into_response() };
     let etag = format!("\"{}\"", hex::encode(Sha256::digest(&body)));
@@ -56,7 +51,6 @@ impl Site {
         Self { base, files }
     }
 
-    /// Publishes release `version` of `acme/<repo>` with asset `<repo>-<version>` and its `.sig` by `key`.
     fn release(&self, repo: &str, version: &str, notes: &str, bytes: Vec<u8>, key: &SigningKey) {
         let name = format!("{repo}-{version}{EXT}");
         let digest = Sha256::digest(&bytes);
@@ -82,7 +76,6 @@ fn no_probe<T: Send + 'static>() -> Ask<T> {
     Arc::new(|_: PathBuf| futures::future::ready(Err::<T, _>(Error::new(Errc::Unsupported, "no omp here"))).boxed())
 }
 
-/// Adapters whose reviewer answers with `reply`; there is no omp probe.
 fn adapters(reply: Arc<Mutex<String>>) -> Adapters {
     let reviewer = move |_: &Path| -> Summarize {
         let reply = reply.clone();
@@ -119,7 +112,6 @@ async fn check_stage_gate_swap_rollback() {
     assert_eq!(updater.stage("tool").await.unwrap(), v("1.1.0"));
     assert_eq!(status(0).error, None, "a success clears the error");
 
-    // The reviewer flags the removal: held until the user updates anyway, then swapped once no turn runs.
     let report = updater.gate("tool").await.unwrap();
     assert_eq!(report.harmful().map(|c| c.check).collect::<Vec<_>>(), [GateCheck::Changelog]);
     assert_eq!(status(0).held.map(|h| h.version), Some(v("1.1.0")));
@@ -132,7 +124,6 @@ async fn check_stage_gate_swap_rollback() {
     assert!(managed.starts_with(&config.root));
     assert_eq!((status(0).current, status(0).installed), (Some(v("1.1.0")), InstalledStatus::Managed(managed)));
 
-    // A clean 1.2.0 is pending at once; rollback goes back to 1.1.0.
     *reply.lock().unwrap() = r#"{"breaking": [], "removed": []}"#.to_owned();
     site.release("tool", "1.2.0", "- faster", tool("1.2.0"), &key);
     updater.check("tool").await.unwrap();
@@ -141,7 +132,6 @@ async fn check_stage_gate_swap_rollback() {
     assert_eq!(updater.swap("tool", &turns).unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
     assert_eq!(updater.rollback("tool", &turns).unwrap(), SwapOutcome::Swapped { from: Some(v("1.2.0")), to: v("1.1.0") });
 
-    // An app release signed by an untrusted key stages but never swaps.
     site.release("app", "0.2.0", "- faster", tool("0.2.0"), &stranger);
     updater.check("app").await.unwrap();
     updater.stage("app").await.unwrap();
@@ -149,7 +139,6 @@ async fn check_stage_gate_swap_rollback() {
     assert!(updater.gate("app").await.unwrap().checks.is_empty(), "app updates rely on signatures");
     assert_eq!(updater.swap("app", &turns).unwrap_err().code, Errc::PermissionDenied);
 
-    // Decisions, reports and offers survive a restart.
     let status = Updater::open(config).unwrap().overview().products.swap_remove(0);
     assert_eq!((status.current, status.offer.map(|r| r.version)), (Some(v("1.1.0")), Some(v("1.2.0"))));
     assert!(status.report.is_some_and(|r| r.is_clean()) && status.last_check_unix.is_some());

@@ -1,13 +1,9 @@
-//! [`TokenSet`]: every visual value of one theme variant, indexed by role, plus the
-//! data-driven widget recipes, and the override parser that edits both by dotted key.
-
 use super::{AlphaRole, ColorRole, LayoutRole, RadiusRole, SpaceRole, StyleState, TextRole, Variant};
 use loa_util::error::{Errc, Error};
 use iced::theme::Palette;
 use iced::{Border, Color, Font, Theme};
 use std::collections::HashMap;
 
-/// A colour reference resolved against the tokens at draw time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
     Role(ColorRole),
@@ -16,14 +12,12 @@ pub enum Paint {
     Literal(Color),
 }
 
-/// One widget recipe: `component.part`, as in `button.ghost` or `container.card`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StyleKey {
     pub component: &'static str,
     pub part: &'static str,
 }
 
-/// The visual fields a recipe sets; `None` inherits from the base state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleSpec {
     pub bg: Option<Paint>,
@@ -32,11 +26,9 @@ pub struct StyleSpec {
     pub radius: Option<RadiusRole>,
 }
 
-/// A recipe per [`StyleState`]; `Pressed` falls back to `Hover`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleStates(pub [Option<StyleSpec>; StyleState::COUNT]);
 
-/// A recipe resolved to colours.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     pub bg: Option<Color>,
@@ -44,7 +36,6 @@ pub struct Look {
     pub border: Border,
 }
 
-/// An override value: `#rrggbb[aa]`, a number, another role's name, or `role @ alpha`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenValue {
     Color(Color),
@@ -53,7 +44,6 @@ pub enum TokenValue {
     Alpha { base: String, alpha: String },
 }
 
-/// Every visual value of one theme variant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenSet {
     pub name: String,
@@ -86,7 +76,6 @@ impl TokenSet {
         }
     }
 
-    /// The iced palette, derived from the colour roles.
     pub fn palette(&self) -> Palette {
         let c = |r| self.color(r);
         Palette {
@@ -99,10 +88,8 @@ impl TokenSet {
         }
     }
 
-    /// An iced theme carrying [`TokenSet::palette`].
     pub fn theme(&self) -> Theme { Theme::custom(self.name.clone(), self.palette()) }
 
-    /// The recipe `key` in `state`, layered over its base state.
     pub fn look(&self, key: StyleKey, state: StyleState) -> Look {
         let states = self.styles.get(&key).copied().unwrap_or_default().0;
         let base = states[0].unwrap_or_default();
@@ -118,7 +105,6 @@ impl TokenSet {
         Look { bg: s.bg.map(|p| self.paint(p)), fg: s.fg.map(|p| self.paint(p)), border: Border { color: bc, width: bw, radius: radius.into() } }
     }
 
-    /// Applies one override such as `color.accent` or `style.button.ghost.hover.bg`.
     pub fn apply(&mut self, key: &str, v: TokenValue) -> Result<(), Error> {
         let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
@@ -172,8 +158,6 @@ impl TokenSet {
         })
     }
 
-    /// Applies a config `[theme]` table; nested tables join into dotted keys. Literal values go
-    /// first so references see them. Returns what failed.
     pub fn apply_table(&mut self, t: &toml::Table) -> Vec<Error> {
         let mut flat = Vec::new();
         flatten("", t, &mut flat);

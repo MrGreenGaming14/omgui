@@ -1,15 +1,11 @@
-//! Form cards: fields declared as a JSON Schema object, filled in, validated and answered as one JSON object.
-
 use serde_json::{Map, Number, Value as Json};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldType { String, Number, Integer, Boolean, Enum { labels: Vec<String>, values: Vec<Json> }, Multi { labels: Vec<String>, values: Vec<Json> } }
 
-/// One property of the schema; `label` is its `title`, else its name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field { pub name: String, pub label: String, pub description: Option<String>, pub ty: FieldType, pub required: bool }
 
-/// What the user entered: raw text of string and number fields, an enum index, multi ticks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldValue { Text(String), Bool(bool), Choice(Option<usize>), Picks(Vec<bool>) }
 
@@ -20,7 +16,6 @@ impl std::fmt::Display for FieldError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(["Required", "Enter a number", "Enter a whole number"][*self as usize]) }
 }
 
-/// A parsed schema with the values entered so far and the errors of the last submit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form { pub fields: Vec<Field>, pub values: Vec<FieldValue>, pub errors: Vec<Option<FieldError>> }
 
@@ -55,7 +50,6 @@ impl Form {
         }
     }
 
-    /// The answer when every field is valid: one JSON object of typed values, leaving out empty optional fields.
     pub fn submit(&mut self) -> Option<String> {
         let mut object = Map::new();
         for ((field, value), error) in self.fields.iter().zip(&self.values).zip(&mut self.errors) {
@@ -83,7 +77,6 @@ fn field_type(name: &str, prop: &Json) -> Result<FieldType, String> {
     {
         return Ok(FieldType::Multi { labels, values });
     }
-    // `["string", "null"]` is a nullable string.
     let ty = match prop.get("type") {
         None => "string",
         Some(Json::String(t)) => t.as_str(),

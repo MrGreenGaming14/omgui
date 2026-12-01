@@ -1,4 +1,3 @@
-/// A fieldless enum with stable wire strings: `ALL`, `COUNT`, `VALUES`, `as_str`, `parse`, `FromStr`, `Display` and string serde.
 #[macro_export]
 macro_rules! str_enum {
     ($(#[$meta:meta])* $vis:vis $name:ident { $($(#[$vmeta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {

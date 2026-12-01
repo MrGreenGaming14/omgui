@@ -1,15 +1,13 @@
-//! Harness processes: piped spawn that survives `ETXTBSY`, a stderr tail, and an output tail buffer.
-
 use super::rpc::RpcError;
-use loa_util::exec::{StderrTail, retry_busy};
+use loa_contracts::harness::SessionConfig;
+use loa_util::exec::{NoWindow, StderrTail, retry_busy};
+use std::path::Path;
 use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 
-/// Lines of stderr kept for error reports.
 const STDERR_LINES: usize = 64;
 
-/// A spawned child with its pipes taken.
 pub struct Piped {
     pub child: Child,
     pub stdin: ChildStdin,
@@ -17,20 +15,26 @@ pub struct Piped {
     pub stderr: StderrTail,
 }
 
-/// Spawns `cmd` with piped stdio, killed on drop. A freshly written
-/// executable (a staged update, a test fake) can still be open for writing
-/// in a child another thread forked; that clears once it execs, so a busy
-/// executable is retried briefly.
-pub fn spawn_piped(cmd: &mut Command) -> Result<Piped, RpcError> {
+pub fn session_command(config: &SessionConfig, default: &Path) -> Command {
+    let mut cmd = Command::new(loa_util::exec::resolve(config.executable.as_deref().unwrap_or(default)));
+    cmd.no_window();
+    cmd.current_dir(&config.cwd).envs(&config.env);
+    cmd
+}
+
+pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = retry_busy(|| cmd.spawn()).map_err(|err| spawn_error(err, cmd))?;
+    retry_busy(|| cmd.spawn())
+}
+
+pub fn spawn_piped(cmd: &mut Command) -> Result<Piped, RpcError> {
+    let mut child = spawn(cmd).map_err(|err| spawn_error(err, cmd))?;
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         return Err(RpcError::Protocol("child pipes were not created".to_owned()));
     };
     Ok(Piped { child, stdin, stdout, stderr: StderrTail::spawn(stderr, STDERR_LINES) })
 }
 
-/// A missing executable is [`RpcError::NotFound`]; anything else is i/o.
 fn spawn_error(err: std::io::Error, cmd: &Command) -> RpcError {
     match err.kind() {
         std::io::ErrorKind::NotFound => RpcError::NotFound(cmd.as_std().get_program().to_string_lossy().into_owned()),
@@ -38,7 +42,6 @@ fn spawn_error(err: std::io::Error, cmd: &Command) -> RpcError {
     }
 }
 
-/// Waits for `child` to exit; kills it once `kill` fires (at once when `None`).
 pub async fn reap(mut child: Child, kill: Option<oneshot::Receiver<()>>) -> Option<std::process::ExitStatus> {
     if let Some(kill) = kill {
         tokio::select! {
@@ -50,8 +53,6 @@ pub async fn reap(mut child: Child, kill: Option<oneshot::Receiver<()>>) -> Opti
     child.wait().await.ok()
 }
 
-/// Bytes a process wrote, cut from the front to stay under `limit`, never
-/// inside a UTF-8 sequence.
 #[derive(Debug, Default)]
 pub struct TailBuffer {
     bytes: Vec<u8>,
@@ -76,7 +77,6 @@ impl TailBuffer {
         String::from_utf8_lossy(&self.bytes)
     }
 
-    /// Whether bytes were cut.
     pub fn truncated(&self) -> bool {
         self.truncated
     }

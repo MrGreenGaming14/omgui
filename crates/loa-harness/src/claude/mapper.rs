@@ -1,39 +1,31 @@
-//! Claude Code's stream JSON lines as DOM writes; what goes back to the CLI comes out as an [`Output`]. A field of
-//! unexpected type counts as absent.
-
 use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use loa_contracts::harness::{Answer, SessionConfig, SessionState};
 use loa_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
-    PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr, now_ms,
+    PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr,
 };
+use loa_util::time::now_ms;
 use loa_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What the driver must do after a line was mapped.
 #[derive(Debug, PartialEq)]
 pub enum Output {
-    /// A line for the CLI's stdin.
     Write(Value),
-    /// A JSON-RPC message for an SDK MCP server the host serves.
     Mcp { request_id: String, server: String, message: Value },
 }
 
-/// The uuid of the transcript line a `<call>` or `<result>` came from.
 pub const UUID_ATTR: &str = "x-claude-uuid";
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
-/// Ledger keys: streaming messages by node, running calls by tool use id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Message(NodeId),
     Call(String),
 }
 
-/// A streamed `text`, `thinking` or `tool_use` block: its `<message>` or `<call>`, and the node its deltas append to.
 #[derive(Clone, Copy)]
 struct StreamBlock {
     kind: &'static str,
@@ -42,8 +34,6 @@ struct StreamBlock {
     streamed: bool,
 }
 
-/// The API message whose stream events are arriving; `blocks` are `None` where the stream made no element, and the
-/// first `finalized` were matched to a complete `assistant` message.
 struct Streaming {
     message_id: String,
     model: Option<String>,
@@ -51,14 +41,12 @@ struct Streaming {
     finalized: usize,
 }
 
-/// A running call, and the subagent job that ends with its result.
 #[derive(Clone, Copy)]
 struct Call {
     node: NodeId,
     job: Option<NodeId>,
 }
 
-/// A `can_use_tool` request waiting for the user; a question request has one decision per question.
 struct Pending {
     request_id: String,
     kind: DecisionKind,
@@ -68,7 +56,6 @@ struct Pending {
     decisions: Vec<(NodeId, Option<Answer>)>,
 }
 
-/// Maps one Claude Code session's stream onto its DOM.
 pub struct Mapper {
     sink: Arc<dyn PatchSink>,
     ledger: TurnLedger<Key>,
@@ -77,17 +64,13 @@ pub struct Mapper {
     mode: Option<SessionMode>,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
-    /// Jobs by tool use id and by task id.
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
-    /// Turns since the last compaction.
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
-    /// Interrupted turns whose `result` hasn't arrived; their late events are dropped.
     draining: u32,
 }
 
-/// A content block's kind: `text`, `thinking`, `tool_use` (server and MCP tool uses too), or "" for any other.
 fn block_kind(block: &Value) -> &'static str {
     match block["type"].as_str() {
         Some("text") => "text",
@@ -97,7 +80,6 @@ fn block_kind(block: &Value) -> &'static str {
     }
 }
 
-/// The text of a string, or of blocks that are all text, joined by lines.
 fn content_text(content: &Value) -> Option<String> {
     match content {
         Value::String(text) => Some(text.clone()),
@@ -106,7 +88,6 @@ fn content_text(content: &Value) -> Option<String> {
     }
 }
 
-/// A `control_response` line answering `request_id`.
 pub(crate) fn control_response(request_id: &str, outcome: std::result::Result<Value, String>) -> Value {
     let mut response = match outcome {
         Ok(response) => json!({"subtype": "success", "response": response}),
@@ -128,13 +109,11 @@ fn job_status(status: Option<&str>) -> Option<JobStatus> {
 }
 
 impl Mapper {
-    /// Inserts the `<session>` root for a new session.
     pub fn create(sink: Arc<dyn PatchSink>, config: &SessionConfig) -> Result<Self> {
         let session = insert_root(&DomWriter::new(&*sink), HARNESS, config)?;
         Ok(Self::new(sink, session, None, config.model.clone(), config.mode))
     }
 
-    /// Continues a session from its journal; turns left open by a process that is gone are cancelled.
     pub fn attach(sink: Arc<dyn PatchSink>, dom: &Dom) -> Result<Self> {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
@@ -146,19 +125,7 @@ impl Mapper {
                 _ => {}
             }
         }
-        // Journals can contain more than one stale turn, including before a closed last turn.
-        let w = mapper.w();
-        for turn in dom.children_of_kind(root.id, E::Turn).filter(|t| matches!(t.str_attr(attr::STATUS), Some("running" | "waiting"))) {
-            for node in dom.descendants(turn.id) {
-                match (node.kind, node.str_attr(attr::STATUS)) {
-                    (E::Message, Some("streaming")) => w.set(node.id, attr::STATUS, MessageStatus::Cancelled)?,
-                    (E::Call, Some("running" | "pending")) => w.close(node.id, CallStatus::Cancelled)?,
-                    (E::Decision, Some("waiting")) => w.close(node.id, DecisionStatus::Cancelled)?,
-                    _ => {}
-                }
-            }
-            w.close(turn.id, TurnStatus::Cancelled)?;
-        }
+        crate::kit::ledger::cancel_stale(dom, &mapper.w())?;
         Ok(mapper)
     }
 
@@ -171,7 +138,6 @@ impl Mapper {
         DomWriter::new(&*self.sink)
     }
 
-    /// Claude Code's own session id, from `system/init`.
     pub fn native_id(&self) -> Option<&str> {
         self.native_id.as_deref()
     }
@@ -188,7 +154,6 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    /// Records a prompt sent to the CLI with id `uuid`: the `<turn>` and the user `<message>`.
     pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
         if self.turn_open() {
             return fail(Errc::Busy, "a turn is already running");
@@ -209,8 +174,6 @@ impl Mapper {
         Ok(node)
     }
 
-    /// The turn new events belong to; Claude Code may start one on its own. Until an interrupted turn's `result`
-    /// arrives, events are that turn's and have none.
     fn current_turn(&mut self) -> Result<Option<NodeId>> {
         match self.turn() {
             _ if self.draining > 0 => Ok(None),
@@ -219,7 +182,6 @@ impl Mapper {
         }
     }
 
-    /// Ends the open turn, cancelling (or failing) what is still open in it.
     fn end_turn(&mut self, status: TurnStatus) -> Result<()> {
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
@@ -235,7 +197,6 @@ impl Mapper {
             }
         })?;
         for (id, node) in calls {
-            // A result that still arrives belongs to a dead turn.
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
         }
@@ -244,7 +205,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Sets `model` on the session after a successful switch.
     pub fn record_model(&mut self, model: &str) -> Result<()> {
         if self.model.as_deref() == Some(model) {
             return Ok(());
@@ -253,7 +213,6 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
-    /// Sets `mode` on the session after a successful switch.
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
         if self.mode == Some(mode) {
             return Ok(());
@@ -262,7 +221,6 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODE, mode)
     }
 
-    /// Records an interrupt the CLI accepted; the turn's events up to its `result` are dropped.
     pub fn interrupt(&mut self) -> Result<()> {
         if !self.turn_open() {
             return Ok(());
@@ -271,7 +229,6 @@ impl Mapper {
         self.end_turn(TurnStatus::Cancelled)
     }
 
-    /// Records that the CLI exited: an open turn fails and the session closes.
     pub fn exited(&mut self) -> Result<()> {
         self.draining = 0;
         self.end_turn(TurnStatus::Error)?;
@@ -279,13 +236,11 @@ impl Mapper {
         Ok(())
     }
 
-    /// Maps one stdout line; lines of unknown `type` are kept as `<ext>`.
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
             "system" => self.on_system(&raw),
-            // A subagent's stream is summarized from its complete messages.
             "stream_event" if raw["parent_tool_use_id"].is_null() => self.on_stream(&raw["event"]),
             "assistant" => self.on_assistant(&raw),
             "user" => self.on_user(&raw),
@@ -335,7 +290,6 @@ impl Mapper {
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
         let tool_use_id = raw["tool_use_id"].as_str();
-        // A subagent call already made its job; the task id now names it too.
         if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
             self.jobs.insert(task.to_owned(), job);
             return Ok(());
@@ -364,7 +318,6 @@ impl Mapper {
         self.w().close(job, status)
     }
 
-    /// A Messages API stream event.
     fn on_stream(&mut self, event: &Value) -> Result<()> {
         let index = event["index"].as_u64().and_then(|i| usize::try_from(i).ok());
         match (event["type"].as_str().unwrap_or_default(), index) {
@@ -412,7 +365,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Inserts a streaming assistant `<message>` for a `text` or `thinking` block.
     fn open_message(&mut self, turn: NodeId, kind: &'static str, model: Option<String>, text: &str) -> Result<StreamBlock> {
         let mut attrs = vec![(attr::ROLE, V::from(Role::Assistant)), (attr::STATUS, MessageStatus::Streaming.into())];
         attrs.extend((kind == "thinking").then(|| (attr::KIND, MessageKind::Thinking.into())));
@@ -429,7 +381,6 @@ impl Mapper {
         }
     }
 
-    /// Inserts a running `<call>` with its `<input>`.
     fn open_call(&mut self, turn: NodeId, id: &str, tool: &str, input: &str) -> Result<StreamBlock> {
         let attrs = [(attr::TOOL, V::from(tool)), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, V::Int(now_ms()))];
         let call = self.w().insert(turn, E::Call, attrs, "")?;
@@ -439,7 +390,6 @@ impl Mapper {
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
-    /// A call's arguments are complete: title it and start the job a subagent call runs.
     fn complete_call(&mut self, call: NodeId, block: &Value, uuid: Option<&str>) -> Result<()> {
         let (id, tool, input) = (block["id"].as_str().unwrap_or_default(), block["name"].as_str().unwrap_or_default(), &block["input"]);
         if let Some(uuid) = uuid {
@@ -464,12 +414,10 @@ impl Mapper {
         Ok(())
     }
 
-    /// A complete API message: settles what its stream made, or writes what it didn't stream.
     fn on_assistant(&mut self, raw: &Value) -> Result<()> {
         let body = &raw["message"];
         let blocks = body["content"].as_array().map_or(&[][..], Vec::as_slice);
         if let Some(parent) = raw["parent_tool_use_id"].as_str() {
-            // Subagent messages are summarized on their job.
             let Some(job) = self.jobs.get(parent).copied() else { return Ok(()) };
             for text in blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).filter(|t| !t.is_empty()) {
                 self.w().append(job, format!("{text}\n"))?;
@@ -510,7 +458,6 @@ impl Mapper {
         Ok(())
     }
 
-    /// Takes the next streamed block of `message_id` when it has `kind`.
     fn next_streamed(&mut self, message_id: &str, kind: &str) -> Option<StreamBlock> {
         let stream = self.stream.as_mut().filter(|s| s.message_id == message_id)?;
         while stream.blocks.get(stream.finalized).is_some_and(Option::is_none) {
@@ -522,7 +469,6 @@ impl Mapper {
     }
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
-        // Tool results of an interrupted turn arrive after it was cancelled.
         let content = &raw["message"]["content"];
         if !raw["parent_tool_use_id"].is_null() || self.draining > 0 || raw["isReplay"] == true || content.is_null() {
             return Ok(());
@@ -572,7 +518,6 @@ impl Mapper {
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
         if self.draining > 0 {
-            // The result of an interrupted turn, already closed as cancelled.
             self.draining -= 1;
             return Ok(());
         }
@@ -610,7 +555,6 @@ impl Mapper {
 
     fn on_can_use_tool(&mut self, request_id: &str, request: &Value) -> Result<Option<Output>> {
         let Some(turn) = self.current_turn()? else {
-            // The turn it belongs to was interrupted.
             let deny = json!({"behavior": "deny", "message": "The turn was interrupted."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         };
@@ -655,7 +599,6 @@ impl Mapper {
         let suggestions = request.get("permission_suggestions").filter(|s| !s.is_null()).cloned();
         let pending = Pending { request_id: request_id.to_owned(), kind, tool: tool.to_owned(), input: input.clone(), suggestions, decisions };
         if pending.decisions.is_empty() {
-            // A question call with no questions has nothing to ask.
             return Ok(Some(Output::Write(control_response(request_id, Ok(permission_response(&pending))))));
         }
         self.pending.push(pending);
@@ -679,7 +622,6 @@ impl Mapper {
         }
     }
 
-    /// Records the answer to a waiting decision; returns the control response once every decision of its request is answered.
     pub fn answer(&mut self, decision: NodeId, answer: Answer) -> Result<Option<Value>> {
         let slot = |(at, p): (usize, &Pending)| p.decisions.iter().position(|(d, a)| *d == decision && a.is_none()).map(|slot| (at, slot));
         let (at, slot) = self.pending.iter().enumerate().find_map(slot).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
@@ -692,12 +634,7 @@ impl Mapper {
             return fail(Errc::Protocol, format!("the answer must be one of {allowed:?}, got {:?}", answer.values));
         }
         let w = self.w();
-        w.set(decision, attr::ANSWER, V::from(answer.values.clone()))?;
-        w.set(decision, attr::BY, answer.by.as_str())?;
-        if let Some(reason) = &answer.reason {
-            w.set(decision, attr::REASON, reason.as_str())?;
-        }
-        w.close(decision, DecisionStatus::Answered)?;
+        w.answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.ledger.answered(decision);
         self.pending[at].decisions[slot].1 = Some(answer);
         if self.pending[at].decisions.iter().any(|(_, a)| a.is_none()) {
@@ -717,7 +654,6 @@ impl Mapper {
     }
 }
 
-/// The `can_use_tool` response for a fully answered request.
 fn permission_response(pending: &Pending) -> Value {
     let first = pending.decisions.first().and_then(|(_, a)| a.as_ref());
     let value = first.and_then(|a| a.values.first()).map_or("", String::as_str);

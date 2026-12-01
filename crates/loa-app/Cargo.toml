@@ -30,10 +30,8 @@ loa-sandbox = { path = "../loa-sandbox" }
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml = "1.2"
 notify-rust = "4.19"
-# Images pasted into the composer: read from the clipboard and saved as PNG.
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Already in the tree through iced's text stack.
 unicode-segmentation = "1"
 similar = { version = "3.2", features = ["inline"] }
 ignore = "0.4.34"
@@ -41,9 +39,7 @@ alacritty_terminal = "0.26"
 portable-pty = "0.9"
 
 [features]
-# Live video for peers: the "Live video" launcher toggle and in-process H.264.
 remote-video = ["loa-surfaces/remote-video"]
-# The Firecracker and qemu sandbox providers and their settings.
 sandbox-vm = ["loa-sandbox/vm"]
 
 [dev-dependencies]
@@ -51,9 +47,7 @@ async-trait.workspace = true
 loa-harness = { workspace = true, features = ["testing"] }
 iced_runtime = "0.14"
 iced_test = "0.14"
-# The iced runtime's subscription tracker, to run the app's subscriptions in tests.
 iced_futures = "0.14"
-# JPEG on top of the app's PNG, for the surface fixtures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [lib]

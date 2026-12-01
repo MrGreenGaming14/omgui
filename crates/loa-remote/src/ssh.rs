@@ -1,5 +1,3 @@
-//! SSH over `russh`: ProxyJump chains, host key checks, ssh-agent auth, pooled connections, commands and PTY shells.
-
 use loa_util::LockExt;
 use loa_util::error::{Errc, Error, Result};
 use std::collections::{HashMap, VecDeque};
@@ -23,7 +21,6 @@ use crate::prompts::{HostKeyChange, HostKeyPrompt, PromptQueue};
 use crate::sftp::Sftp;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// A connection that misses three keepalives is redialled on next use.
 const KEEPALIVE: Duration = Duration::from_secs(30);
 
 pub(crate) fn ssh_err(host: &str, e: russh::Error) -> Error {
@@ -34,7 +31,6 @@ fn auth_err(msg: String) -> Error {
     Error::new(Errc::Auth, msg)
 }
 
-/// `SSH_AUTH_SOCK`; on Windows, falling back to the OpenSSH agent pipe.
 pub(crate) fn default_agent_from_env() -> Option<PathBuf> {
     let env = std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from);
     #[cfg(windows)]
@@ -80,7 +76,6 @@ impl client::Handler for ClientHandler {
 
 pub(crate) type SshHandle = client::Handle<ClientHandler>;
 
-/// An authenticated connection, with the jump connections it tunnels through kept alive.
 pub(crate) struct Session {
     pub(crate) host: String,
     pub(crate) handle: SshHandle,
@@ -106,7 +101,6 @@ impl Session {
 
 type Slot = Arc<tokio::sync::Mutex<Option<(Vec<Endpoint>, Arc<Session>)>>>;
 
-/// Dials hosts and keeps one connection per host for reuse.
 pub(crate) struct Connector {
     known: Arc<KnownHosts>,
     prompts: Arc<PromptQueue>,
@@ -130,7 +124,6 @@ impl Connector {
         }
     }
 
-    /// A live connection to `host`: the pooled one unless it closed or the host's hops changed.
     pub(crate) async fn session(&self, host: &Host) -> Result<Arc<Session>> {
         let slot = self.pool.locked().entry(host.name.clone()).or_default().clone();
         let mut pooled = slot.lock().await;
@@ -185,7 +178,6 @@ impl Connector {
     }
 }
 
-/// Authenticates `handle` as `user` with every identity the agent on `socket` offers (FIDO2 and certificates included).
 async fn authenticate(handle: &mut SshHandle, user: &str, host: &str, socket: &Path) -> Result<()> {
     let agent_err = |e: russh::keys::Error| auth_err(format!("ssh-agent at {}: {e}", socket.display()));
     #[cfg(unix)]
@@ -209,7 +201,6 @@ async fn authenticate(handle: &mut SshHandle, user: &str, host: &str, socket: &P
         match outcome {
             Ok(AuthResult::Success) => return Ok(()),
             Ok(AuthResult::Failure { .. }) => {}
-            // The agent refused to sign (a FIDO2 touch not given): try the next identity.
             Err(e) => tracing::debug!(host, user, error = %e, "agent could not sign"),
         }
     }
@@ -224,7 +215,6 @@ pub(crate) enum ExecEnd {
     Cancelled,
 }
 
-/// Captured result of a remote command; `*_dropped` count bytes past the output limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ExecOutput {
     pub(crate) stdout: String,
@@ -272,7 +262,6 @@ pub(crate) async fn exec(session: &Session, command: &str, max_output: usize, ti
         }
     };
     if end != ExecEnd::Exited {
-        // Ask the server to stop the process; closing the channel ends it on servers that ignore signals.
         let _ = channel.signal(Sig::KILL).await;
         let _ = channel.close().await;
     }
@@ -282,33 +271,26 @@ pub(crate) async fn exec(session: &Session, command: &str, max_output: usize, ti
 
 const TERM: &str = "xterm-256color";
 
-/// One read from a shell channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellRead {
-    /// Output (stdout and stderr, as a PTY merges them).
     Data(Bytes),
-    /// The shell ended; every later read returns this again.
     Closed { exit_status: Option<u32> },
 }
 
-/// Output side of an interactive shell.
 pub struct ShellReader {
     half: ChannelReadHalf,
-    /// Output that arrived while the PTY and shell requests were answered.
     pending: VecDeque<Bytes>,
     exit_status: Option<u32>,
     done: bool,
     _session: Arc<Session>,
 }
 
-/// Input and control side of an interactive shell; dropping it hangs up.
 pub struct ShellWriter {
     host: String,
     half: Option<ChannelWriteHalf<Msg>>,
     _session: Arc<Session>,
 }
 
-/// An open interactive shell.
 pub struct Shell {
     pub reader: ShellReader,
     pub writer: ShellWriter,
@@ -321,7 +303,6 @@ pub(crate) async fn open_shell(session: Arc<Session>, cols: u16, rows: u16) -> R
     channel.request_pty(true, TERM, u32::from(cols), u32::from(rows), 0, 0, &[]).await.map_err(ssh)?;
     channel.request_shell(true).await.map_err(ssh)?;
     let (mut read, write) = channel.split();
-    // Wait for both answers, keeping any output that races ahead of the second one.
     let (mut pending, mut answers) = (VecDeque::new(), 0);
     while answers < 2 {
         match read.wait().await {
@@ -340,7 +321,6 @@ pub(crate) async fn open_shell(session: Arc<Session>, cols: u16, rows: u16) -> R
 }
 
 impl ShellReader {
-    /// The next chunk of output, or [`ShellRead::Closed`].
     pub async fn read(&mut self) -> ShellRead {
         if let Some(data) = self.pending.pop_front() {
             return ShellRead::Data(data);
@@ -370,17 +350,14 @@ impl ShellWriter {
         ssh_err(&self.host, e)
     }
 
-    /// Sends keyboard input.
     pub async fn write(&mut self, bytes: Bytes) -> Result<()> {
         self.half()?.data_bytes(bytes).await.map_err(|e| self.ssh(e))
     }
 
-    /// Tells the remote PTY its new size.
     pub async fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         self.half()?.window_change(u32::from(cols), u32::from(rows), 0, 0).await.map_err(|e| self.ssh(e))
     }
 
-    /// Hangs up: sends EOF and closes the channel.
     pub async fn close(&mut self) -> Result<()> {
         let Some(half) = self.half.take() else { return Ok(()) };
         let _ = half.eof().await;

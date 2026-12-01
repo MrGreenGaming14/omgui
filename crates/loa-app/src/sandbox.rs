@@ -1,6 +1,3 @@
-//! `sandbox_task`: the tool from [`SandboxService`] every session on a host-tool harness gets, its runs and settings
-//! in the Sandbox tab, and the peer side: running on peers that granted sandbox access and serving ours.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,7 +10,8 @@ use loa_contracts::harness::SessionConfig;
 use loa_contracts::tools::ToolSpec;
 use loa_p2p::{AddedProtocol, Endpoint, Node, NodeSlot, PeerHandler, Stream};
 use loa_sandbox::isolation::{apply_patch, backend_name};
-use loa_sandbox::{Availability, Channel, OpenJournal, PROTOCOL, PeerLink, ProviderStatus, RunEntry, RunLog, RunState, SandboxConfig, SandboxEvent, SandboxKind, SandboxService, serve_stub};
+use loa_sandbox::{Availability, Channel, OpenJournal, PROTOCOL, PeerLink, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, serve_stub};
+use loa_settings::app::SandboxSettings;
 use loa_trust::{Action, Resource};
 use loa_util::error::{Errc, Error};
 use tokio::sync::broadcast;
@@ -29,10 +27,8 @@ use crate::watch::{PtrKey, watch};
 use crate::tools::ToolInfo;
 
 const TAB: &str = "sandbox";
-const SETTINGS_FILE: &str = "sandbox.json";
-/// Version of [`PROTOCOL`] on the node.
+const LEGACY_FILE: &str = "sandbox.json";
 const VERSION: u32 = 1;
-/// What a peer's grant must cover to run a sandbox here.
 const REQUIRED: (Resource, Action) = (Resource::Sandbox, Action::Exec);
 
 #[derive(Clone, Debug)]
@@ -51,22 +47,20 @@ pub enum Msg {
     PeerFailed(String, String),
 }
 
-struct Setting { kind: SandboxKind, field: Field, read: fn(&SandboxConfig) -> String, write: fn(&mut SandboxConfig, &str) }
+struct Setting { kind: SandboxKind, field: Field, read: fn(&SandboxSettings) -> String, write: fn(&mut SandboxSettings, &str) }
 
-const fn setting(kind: SandboxKind, key: &'static str, label: &'static str, placeholder: &'static str, read: fn(&SandboxConfig) -> String, write: fn(&mut SandboxConfig, &str)) -> Setting {
+const fn setting(kind: SandboxKind, key: &'static str, label: &'static str, placeholder: &'static str, read: fn(&SandboxSettings) -> String, write: fn(&mut SandboxSettings, &str)) -> Setting {
     Setting { kind, field: Field { key, label, placeholder }, read, write }
 }
 
-/// The settings form, in provider order. The VM ones show with `sandbox-vm`, and are kept without it.
 const SETTINGS: [Setting; 6] = [
     setting(SandboxKind::Docker, "docker.image", "Default image", "debian:stable-slim", |c| c.docker_image.clone(), |c, v| {
-        c.docker_image = if v.trim().is_empty() { SandboxConfig::default().docker_image } else { v.trim().to_owned() }
+        c.docker_image = if v.trim().is_empty() { SandboxSettings::default().docker_image } else { v.trim().to_owned() }
     }),
     setting(SandboxKind::Firecracker, "firecracker.kernel", "Guest kernel", "/path/to/vmlinux", |c| shown(&c.firecracker_kernel), |c, v| c.firecracker_kernel = path(v)),
     setting(SandboxKind::Firecracker, "firecracker.rootfs", "Root filesystem", "/path/to/rootfs.ext4", |c| shown(&c.firecracker_rootfs), |c, v| c.firecracker_rootfs = path(v)),
     setting(SandboxKind::Vm, "vm.disk", "Disk image", "/path/to/disk.img", |c| shown(&c.vm_disk), |c, v| c.vm_disk = path(v)),
     setting(SandboxKind::Vm, "vm.kernel", "Kernel (optional)", "boot from the disk", |c| shown(&c.vm_kernel), |c, v| c.vm_kernel = path(v)),
-    // Hosts separated by commas or spaces.
     setting(SandboxKind::Ssh, "ssh.hosts", "Hosts", "the hosts of ~/.ssh/config", |c| c.ssh_hosts.join(", "), |c, v| {
         c.ssh_hosts = v.split([',', ' ']).filter(|host| !host.is_empty()).map(str::to_owned).collect()
     }),
@@ -78,9 +72,9 @@ fn path(text: &str) -> Option<PathBuf> { Some(text.trim()).filter(|text| !text.i
 struct Draft { values: BTreeMap<&'static str, String>, network: bool }
 
 impl Draft {
-    fn of(config: &SandboxConfig) -> Self { Self { values: SETTINGS.iter().map(|s| (s.field.key, (s.read)(config))).collect(), network: config.docker_network } }
-    fn config(&self) -> SandboxConfig {
-        let mut config = SandboxConfig { docker_network: self.network, ..SandboxConfig::default() };
+    fn of(config: &SandboxSettings) -> Self { Self { values: SETTINGS.iter().map(|s| (s.field.key, (s.read)(config))).collect(), network: config.docker_network } }
+    fn config(&self) -> SandboxSettings {
+        let mut config = SandboxSettings { docker_network: self.network, ..SandboxSettings::default() };
         SETTINGS.iter().for_each(|setting| (setting.write)(&mut config, &self.values[setting.field.key]));
         config
     }
@@ -88,7 +82,6 @@ impl Draft {
 
 pub struct State {
     service: SandboxService,
-    /// Kept to subscribe the run feed and the failures of peers' runs on this device from.
     events: Arc<broadcast::Receiver<SandboxEvent>>,
     served: Arc<broadcast::Receiver<(String, String)>>,
     runs: RunLog,
@@ -98,21 +91,19 @@ pub struct State {
     selected: Option<u64>,
     applying: Option<u64>,
     draft: Draft,
-    file: PathBuf,
 }
 
 impl Default for State {
-    /// A service whose workers can't be journaled yet; [`boot`] replaces it.
     fn default() -> Self {
         let journal: OpenJournal = Arc::new(|_: &str| Err(Error::new(Errc::Unsupported, "the sandbox is not set up yet")));
-        Self::new(SandboxService::new(SandboxConfig::default(), journal), Arc::new(broadcast::channel(1).1), PathBuf::new())
+        Self::new(SandboxService::new(SandboxSettings::default(), journal), Arc::new(broadcast::channel(1).1))
     }
 }
 
 impl State {
-    fn new(service: SandboxService, served: Arc<broadcast::Receiver<(String, String)>>, file: PathBuf) -> Self {
+    fn new(service: SandboxService, served: Arc<broadcast::Receiver<(String, String)>>) -> Self {
         let (events, draft) = (Arc::new(service.subscribe()), Draft::of(service.config()));
-        Self { service, events, served, runs: RunLog::default(), statuses: None, probing: false, settings_shown: false, selected: None, applying: None, draft, file }
+        Self { service, events, served, runs: RunLog::default(), statuses: None, probing: false, settings_shown: false, selected: None, applying: None, draft }
     }
 }
 
@@ -161,19 +152,25 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    let file = app.services.dirs.data.join(SETTINGS_FILE);
-    let config = SandboxConfig::load(&file).unwrap_or_else(|error| {
-        app.notify(format!("Can't read the sandbox settings {}: {error}; using the defaults", file.display()));
-        SandboxConfig::default()
-    });
-    // Worker sessions live in the app's library, so they are journaled, listed and opened like any other.
+    import_legacy(app);
+    let config = app.read_config("sandbox settings").map(|c| c.sandbox).unwrap_or_default();
     let journal: OpenJournal = Arc::new(sessions::journal(app));
     let service = SandboxService::new(config, journal).with_peers(Arc::new(peer_link(app.services.peer.clone())));
     let (failures, served) = broadcast::channel(16);
     let handler = serve(service.stub().map(PathBuf::from), failures);
     app.services.peer.add_protocol(AddedProtocol { name: PROTOCOL, version: VERSION, required: REQUIRED, handler });
-    app.sandbox = State::new(service, Arc::new(served), file);
+    app.sandbox = State::new(service, Arc::new(served));
     probe(app)
+}
+
+fn import_legacy(app: &mut App) {
+    let file = app.services.dirs.data.join(LEGACY_FILE);
+    let legacy = loa_util::fs::read_json::<SandboxSettings>(&file);
+    let Some(legacy) = app.report("Can't import the old sandbox settings", legacy).flatten() else { return };
+    if app.edit_config("sandbox settings", |c| c.sandbox = legacy).is_some() {
+        let removed = std::fs::remove_file(&file);
+        app.report("Can't remove the imported sandbox.json", removed);
+    }
 }
 
 fn probe(app: &mut App) -> Task<Message> {
@@ -199,7 +196,6 @@ fn event(app: &mut App, event: SandboxEvent) -> Task<Message> {
     app.sandbox.runs.record(event);
     let Some(entry) = ended.and_then(|run| app.sandbox.runs.get(run)) else { return Task::none() };
     let (run, worker, patch, parent) = (entry.run.run, entry.run.worker.clone(), entry.pending_patch().is_some(), entry.run.parent.clone());
-    // The worker is done: release its journal unless the user opened it.
     sessions::release_worker(app, &worker);
     if !patch || !app.sessions.is_active(&parent) { return Task::none() }
     (app.sandbox.settings_shown, app.sandbox.selected) = (false, Some(run));
@@ -239,13 +235,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Network(network) => state.draft.network = network,
         Msg::Save => {
             let config = state.draft.config();
-            if let Err(error) = config.save(&state.file) {
-                let notice = format!("Can't save the sandbox settings {}: {error}", state.file.display());
-                app.notify(notice);
-                return Task::none();
-            }
-            state.draft = Draft::of(&config);
-            state.service.set_config(config);
+            if app.edit_config("sandbox settings", |c| c.sandbox = config.clone()).is_none() { return Task::none() }
+            app.sandbox.draft = Draft::of(&config);
+            app.sandbox.service.set_config(config);
             app.notify("Sandbox settings saved; new sessions use them");
             return probe(app);
         }
@@ -255,27 +247,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    // The patch shown belongs to the session the user just left.
     let state = &mut app.sandbox;
     if let Change::Activated(Some(id)) = change && state.selected.and_then(|run| state.runs.get(run)).is_none_or(|entry| entry.run.parent != id.as_str()) { state.selected = None; }
     Task::none()
 }
 
-pub fn host_tools(app: &App, target: &Target<'_>) -> Vec<ToolSpec> {
-    // The worker runs on the session's harness, through its host tools, with the session's settings.
+pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {
     let Some(adapter) = target.capabilities.host_tools.then(|| app.services.harnesses.adapter(target.harness)).flatten() else { return Vec::new() };
-    let session = app.sessions.get(target.session.as_str());
-    let attr = |name| session.and_then(|s| s.dom.root()?.str_attr(name).map(str::to_owned));
-    let template = SessionConfig {
-        session_id: target.session.to_string(),
-        node: app.services.node.key.clone(),
-        cwd: attr(loa_core::attr::CWD).map_or_else(|| app.shell.workspace.cwd.clone(), PathBuf::from),
-        project: attr(loa_core::attr::PROJECT).or_else(|| app.shell.workspace.project.clone()),
-        executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
-        approval_mode: app.harness.access.clone(),
-        ..SessionConfig::default()
-    };
-    app.sandbox.service.host_tool(adapter, &template).into_iter().collect()
+    app.sandbox.service.host_tool(adapter, base).into_iter().collect()
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
@@ -398,20 +377,16 @@ fn provider<'a>(s: &'a State, kind: SandboxKind, settings: iced::widget::Column<
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, SandboxConfig};
+    use super::{Draft, SandboxSettings};
 
     #[test]
     fn sandbox_settings_stay_readable_after_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("sandbox.json");
-        let mut draft = Draft::of(&SandboxConfig::default());
+        let mut draft = Draft::of(&SandboxSettings::default());
         for (key, value) in [("ssh.hosts", "a, b c"), ("docker.image", " "), ("vm.disk", "/disk.img")] { *draft.values.get_mut(key).unwrap() = value.into(); }
-        let config = draft.config();
-        config.save(&file).unwrap();
-        let saved = SandboxConfig::load(&file).unwrap();
-        assert_eq!(saved, config);
+        let saved = draft.config();
+        assert_eq!(Draft::of(&saved).config(), saved);
         assert_eq!(saved.ssh_hosts, ["a", "b", "c"]);
         assert_eq!(saved.vm_disk, Some("/disk.img".into()));
-        assert_eq!(saved.docker_image, SandboxConfig::default().docker_image);
+        assert_eq!(saved.docker_image, SandboxSettings::default().docker_image);
     }
 }

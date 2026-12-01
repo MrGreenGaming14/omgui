@@ -1,12 +1,11 @@
-//! Reading the MCP server configs of Claude Code, Cursor and Codex. The files are only ever read; every entry ends
-//! up imported, a duplicate, or unsupported with the reason.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::spec::{HttpSpec, ServerSpec, StdioSpec, Transport};
+use loa_contracts::harness::McpTransport;
+
+use crate::spec::ServerSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum App {
@@ -15,17 +14,14 @@ pub enum App {
     Codex,
 }
 
-/// A config file of another app: Codex's TOML `[mcp_servers.<name>]` tables, or a JSON `mcpServers` object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub app: App,
     pub path: PathBuf,
-    /// Also reads the local scope servers under `projects.<project>` (Claude's `~/.claude.json`).
     pub project: Option<PathBuf>,
 }
 
 impl Source {
-    /// The server entries in the file; a missing file has none.
     fn read(&self) -> Result<Vec<Found>, String> {
         let text = match std::fs::read_to_string(&self.path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -70,7 +66,6 @@ fn strings(entry: &Map<String, Value>, key: &str) -> Result<Vec<String>, String>
     }
 }
 
-/// A map of strings; numbers and booleans are written as text.
 fn strings_map(entry: &Map<String, Value>, key: &str) -> Result<BTreeMap<String, String>, String> {
     let scalar = |(name, value): (&String, &Value)| match value {
         Value::String(text) => Ok((name.clone(), text.clone())),
@@ -84,8 +79,6 @@ fn strings_map(entry: &Map<String, Value>, key: &str) -> Result<BTreeMap<String,
     }
 }
 
-/// One entry in any of the dialects: Claude/Cursor `type`/`headers`/`disabled`, Codex
-/// `http_headers`/`bearer_token`/`enabled`.
 fn entry_spec(name: &str, entry: &Value) -> Result<ServerSpec, String> {
     let entry = entry.as_object().ok_or("the entry isn't an object")?;
     let kind = string(entry, "type")?;
@@ -104,18 +97,18 @@ fn entry_spec(name: &str, entry: &Value) -> Result<ServerSpec, String> {
     if !strings_map(entry, "env_http_headers")?.is_empty() {
         return Err("headers taken from environment variables (`env_http_headers`) aren't supported".into());
     }
+    if string(entry, "cwd")?.is_some() {
+        return Err("a working directory (`cwd`) isn't supported".into());
+    }
     let transport = match (string(entry, "command")?, string(entry, "url")?) {
-        (Some(command), _) if !http => {
-            let cwd = string(entry, "cwd")?.map(PathBuf::from);
-            Transport::Stdio(StdioSpec { command, args: strings(entry, "args")?, env: strings_map(entry, "env")?, cwd })
-        }
+        (Some(command), _) if !http => McpTransport::Stdio { command, args: strings(entry, "args")?, env: strings_map(entry, "env")? },
         (_, Some(url)) => {
             let mut headers = strings_map(entry, "headers")?;
             headers.extend(strings_map(entry, "http_headers")?);
             if let Some(token) = string(entry, "bearer_token")? {
                 headers.insert("Authorization".into(), format!("Bearer {token}"));
             }
-            Transport::Http(HttpSpec { url, headers })
+            McpTransport::Http { url, headers }
         }
         _ => return Err("the entry needs a `command` or a `url`".into()),
     };
@@ -125,7 +118,6 @@ fn entry_spec(name: &str, entry: &Value) -> Result<ServerSpec, String> {
     Ok(spec)
 }
 
-/// The usual config locations under a home directory and, optionally, a project directory.
 pub fn defaults(home: &Path, project: Option<&Path>) -> Vec<Source> {
     let source = |app, path: PathBuf, project: Option<&Path>| Source { app, path, project: project.map(Path::to_path_buf) };
     let mut files = vec![source(App::Claude, home.join(".claude.json"), project)];
@@ -140,7 +132,6 @@ pub fn defaults(home: &Path, project: Option<&Path>) -> Vec<Source> {
     files
 }
 
-/// One server entry found in a config file: its spec, or why it can't be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub app: App,
@@ -152,7 +143,6 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Imported(ServerSpec),
-    /// Already registered (or imported earlier in the run) as `existing`, by name or by reaching the same server.
     Duplicate { existing: String },
     Unsupported { reason: String },
 }
@@ -165,7 +155,6 @@ pub struct ImportEntry {
     pub outcome: Outcome,
 }
 
-/// A file that couldn't be read or parsed; the other files still import.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileError {
     pub file: PathBuf,
@@ -178,13 +167,11 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
-    /// The specs to register.
     pub fn imported(&self) -> impl Iterator<Item = &ServerSpec> {
         self.entries.iter().filter_map(|entry| if let Outcome::Imported(spec) = &entry.outcome { Some(spec) } else { None })
     }
 }
 
-/// Decides read entries (the ones the user picked) against the `existing` servers.
 pub fn plan_found(existing: &[ServerSpec], found: impl IntoIterator<Item = Found>) -> ImportReport {
     let mut known = existing.to_vec();
     let entries = found.into_iter().map(|Found { app, file, name, spec }| {
@@ -203,7 +190,6 @@ pub fn plan_found(existing: &[ServerSpec], found: impl IntoIterator<Item = Found
     ImportReport { entries: entries.collect() }
 }
 
-/// Every entry of `files`, for the import list, and the files that failed.
 pub fn scan(files: &[Source]) -> (Vec<Found>, Vec<FileError>) {
     let (mut found, mut errors) = (Vec::new(), Vec::new());
     for file in files {

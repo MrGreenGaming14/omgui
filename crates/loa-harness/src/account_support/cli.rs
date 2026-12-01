@@ -1,12 +1,8 @@
-//! Driving a harness CLI login without a terminal: URLs, prompts and progress go to the sign-in screen, typed
-//! input to the CLI's stdin.
-
 use super::process;
 use loa_contracts::harness::{CommandSpec, LoginControl, LoginStrategy, LoginUpdate};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
 
-/// A CLI login, started when run.
 pub struct CliLogin {
     pub command: CommandSpec,
 }
@@ -96,7 +92,6 @@ async fn pump(mut reader: impl AsyncRead + Unpin, out: UnboundedSender<String>) 
     }
 }
 
-/// The first `http://` or `https://` URL in `text`.
 fn first_url(text: &str) -> Option<&str> {
     let start = text.find("https://").or_else(|| text.find("http://"))?;
     let rest = &text[start..];
@@ -110,7 +105,6 @@ enum Line {
     Prompt(String),
 }
 
-/// Splits output into lines without terminal escapes; an unterminated last line ending like a question is a prompt.
 #[derive(Default)]
 struct LineSplitter {
     partial: String,
@@ -141,7 +135,6 @@ impl LineSplitter {
     }
 }
 
-/// Removes ANSI escape sequences, carriage returns and control characters, then trims.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -155,7 +148,6 @@ fn clean(text: &str) -> String {
                         }
                     }
                 }
-                // Operating system command: ends at BEL or ESC \.
                 Some(']') => {
                     while let Some(c) = chars.next() {
                         if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {

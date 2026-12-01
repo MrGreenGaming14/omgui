@@ -1,5 +1,3 @@
-//! The `vm` surface server: RFB endpoints by `host:port`, listed after closing for reconnects.
-
 use crate::not_found;
 use crate::vnc::RfbSurface;
 use loa_contracts::surface::{Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
@@ -8,13 +6,10 @@ use loa_util::error::{Errc, Result, fail};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
-/// Server part of the uris, `surface://vm/<host:port>`.
 pub const SERVER_NAME: &str = "vm";
 
-/// VNC passwords the user typed, by `host:port`, kept in memory for reconnects.
 pub(crate) type Passwords = Arc<Mutex<HashMap<String, String>>>;
 
-/// The endpoints added so far; opening one that is already open returns the same connection.
 #[derive(Default)]
 pub struct RfbServer {
     endpoints: Mutex<Vec<String>>,
@@ -23,7 +18,6 @@ pub struct RfbServer {
 }
 
 impl RfbServer {
-    /// Adds the endpoint at `host:port` (`password` answers VNC Authentication) and returns its uri.
     pub fn add(&self, address: &str, password: Option<String>) -> Result<SurfaceUri> {
         let address = address.trim();
         let (host, port) = address.rsplit_once(':').unwrap_or_default();
@@ -42,7 +36,6 @@ impl RfbServer {
         Ok(uri)
     }
 
-    /// Every endpoint; one that is not open reports a 0x0 size, known only after connecting.
     pub fn list(&self) -> Vec<SurfaceInfo> {
         let endpoints = self.endpoints.locked().clone();
         let info = |address: String| match self.open.locked().get(&address).and_then(Weak::upgrade) {
@@ -55,7 +48,6 @@ impl RfbServer {
         endpoints.into_iter().filter_map(info).collect()
     }
 
-    /// Opens `uri`, reusing its live connection.
     pub async fn open(&self, uri: &SurfaceUri) -> Result<Arc<RfbSurface>> {
         let address = uri.name();
         if uri.server() != SERVER_NAME || !self.endpoints.locked().iter().any(|e| e == address) {
@@ -66,7 +58,6 @@ impl RfbServer {
         }
         let surface = RfbSurface::connect(uri.clone(), self.passwords.clone()).await?;
         let mut open = self.open.locked();
-        // A concurrent open may have connected first; keep its connection.
         if let Some(existing) = open.get(address).and_then(Weak::upgrade) {
             return Ok(existing);
         }

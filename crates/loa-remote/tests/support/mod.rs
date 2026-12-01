@@ -1,13 +1,11 @@
-//! In-process russh server (SFTP over a temp dir, exec, direct-tcpip), an ssh-agent on a unix socket, and
-//! [`Rig`], which wires a [`RemoteService`] and its tools to them. Binds loopback port 0 only.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use loa_contracts::tools::{CallCtx, ToolSpec, call};
-use loa_remote::{AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, HostLimits, Prompt, PromptQueue, RemoteService, RemoteServiceConfig, tools};
+use loa_settings::app::RemoteHost;
+use loa_remote::{AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, Prompt, PromptQueue, RemoteService, RemoteServiceConfig, tools};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
@@ -21,15 +19,12 @@ pub fn random_key() -> PrivateKey {
     PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
 }
 
-/// What [`TestServer::put`] creates.
 pub enum Node {
     Dir,
     File(&'static str),
-    /// A symlink; an absolute target stays inside the server's root.
     Link(&'static str),
 }
 
-/// SFTP over the directory `.0`: remote `/a` is `.0/a`; a file's handle is its remote path.
 struct DirSftp(PathBuf);
 
 impl DirSftp {
@@ -113,7 +108,6 @@ impl russh_sftp::server::Handler for DirSftp {
     }
 }
 
-/// What a server saw, in order: `connect`, `exec <command>`, `signal <name>`, `forward <port>`.
 pub type Log = Arc<Mutex<Vec<String>>>;
 
 #[derive(Clone)]
@@ -161,7 +155,6 @@ impl russh::server::Handler for Conn {
         Ok(())
     }
 
-    /// `echo X` prints X, `fail` exits 3 with `boom`, `hang` never ends.
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.log(format!("exec {command}"));
@@ -191,17 +184,14 @@ impl russh::server::Handler for Conn {
     }
 }
 
-/// A running in-process SSH server whose SFTP serves `root`.
 pub struct TestServer {
     pub port: u16,
-    /// The `known_hosts` line for the server's key.
     pub known_line: String,
     pub root: PathBuf,
     pub log: Log,
 }
 
 impl TestServer {
-    /// Serves `root` (created, with an empty `srv` directory) to the holder of `authorized`.
     pub async fn start(authorized: &PublicKey, root: PathBuf) -> Self {
         std::fs::create_dir_all(root.join("srv")).unwrap();
         let root = std::fs::canonicalize(root).unwrap();
@@ -221,7 +211,6 @@ impl TestServer {
         Self { port, known_line, root, log }
     }
 
-    /// The local path of remote `path`.
     pub fn local(&self, path: &str) -> PathBuf {
         self.root.join(path.trim_start_matches('/'))
     }
@@ -234,13 +223,11 @@ impl TestServer {
         }
     }
 
-    /// Log lines starting with `prefix`, the prefix stripped.
     pub fn seen(&self, prefix: &str) -> Vec<String> {
         self.log.lock().unwrap().iter().filter_map(|line| line.strip_prefix(prefix).map(|rest| rest.trim_start().to_owned())).collect()
     }
 }
 
-/// A service and its tools wired to one server (host `box`), and every question they asked.
 pub struct Rig {
     pub dir: tempfile::TempDir,
     pub agent: PublicKey,
@@ -251,15 +238,25 @@ pub struct Rig {
     pub tools: Vec<ToolSpec>,
 }
 
-/// A direct hop to `127.0.0.1:port` as [`USER`].
 pub fn endpoint(port: u16) -> Endpoint {
     Endpoint { alias: "127.0.0.1".into(), hostname: "127.0.0.1".into(), port, user: USER.into(), agent: AgentSocket::Default }
 }
 
+pub fn limits(paths: &[&str], read_only: bool, commands: bool, auto_approve: bool) -> RemoteHost {
+    RemoteHost {
+        host: "127.0.0.1".into(),
+        user: None,
+        port: None,
+        proxy_jump: None,
+        allowed_paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+        read_only,
+        commands,
+        auto_approve,
+    }
+}
+
 impl Rig {
-    /// `known` is the `known_hosts` text (`None` trusts the server); host keys are answered with
-    /// `accept_keys`, approvals from `approvals` and then denied.
-    pub async fn new(limits: HostLimits, known: Option<&str>, accept_keys: bool, mut approvals: Vec<Approval>) -> Self {
+    pub async fn new(entry: RemoteHost, known: Option<&str>, accept_keys: bool, mut approvals: Vec<Approval>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (socket, key) = (dir.path().join("agent.sock"), random_key());
         let listener = tokio_stream::wrappers::UnixListenerStream::new(tokio::net::UnixListener::bind(&socket).unwrap());
@@ -287,12 +284,11 @@ impl Rig {
         });
         let config = RemoteServiceConfig { known_hosts: vec![known_hosts.clone()], known_hosts_write: known_hosts.clone(), agent: Some(socket) };
         let service = Arc::new(RemoteService::new(Audit::memory(), queue, config));
-        service.hosts().replace_all([Host { name: "box".into(), target: endpoint(server.port), jumps: Vec::new(), limits }]);
+        service.hosts().replace_all([Host { name: "box".into(), target: endpoint(server.port), jumps: Vec::new(), entry }]);
         let agent = key.public_key().clone();
         Self { dir, agent, server, known_hosts, asked, tools: tools(service.clone()), service }
     }
 
-    /// Calls `tool` as `session`; `Err` holds an error result's text.
     pub async fn call(&self, session: &str, tool: &str, args: serde_json::Value) -> Result<String, String> {
         match call(&self.tools, CallCtx { session_id: session.into() }, tool, args).await {
             Ok(out) if !out.is_error => Ok(out.joined_text()),
@@ -301,12 +297,10 @@ impl Rig {
         }
     }
 
-    /// The newest audit row.
     pub fn last(&self) -> AuditRecord {
         self.service.audit().query(None, 1).unwrap().remove(0)
     }
 
-    /// Ports of the host keys asked about, and targets of the approvals asked for, in order.
     pub fn asked(&self) -> (Vec<u16>, Vec<String>) {
         let asked = self.asked.lock().unwrap();
         let keys = asked.iter().filter_map(|p| if let Prompt::HostKey(k) = p { Some(k.port) } else { None }).collect();

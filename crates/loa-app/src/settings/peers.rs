@@ -1,5 +1,3 @@
-//! This node on the peer network: the Peers tab, peers' sessions in Recents and opened, and peers' shared folders.
-
 mod panel;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -22,7 +20,7 @@ use crate::kit::text::format_bytes;
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
 use crate::sessions::{self, Change};
-use crate::shell::{self, sidebar::NodeStatus};
+use crate::shell;
 use crate::watch::watch;
 use crate::decisions;
 use panel::{Confirm, Edit, Panel};
@@ -38,7 +36,6 @@ pub enum Msg {
     Node(NodeEvent),
     Done(Answered<Outcome>),
     Resources(Vec<(Resource, String)>),
-    /// The old endpoint stopped; open the node again with the saved settings.
     Stopped,
     Edit(Edit),
     AddPeer,
@@ -53,9 +50,7 @@ pub enum Msg {
     OpenRemote { peer: String, session: String },
     ForkRemote { peer: String, session: String },
     Browse { peer: String, folder: String },
-    // The shared folder browser.
     Enter(String),
-    /// Go to the folder `depth` levels below the shared folder (0 is the shared folder).
     Crumb(usize),
     Refresh,
     Listed(String, Answered<Vec<FolderEntry>>),
@@ -73,7 +68,6 @@ pub enum Outcome {
     Done,
     Notice(String),
     Opened(Arc<RemoteView>),
-    /// A fork of a peer's session, now a local session with this id.
     Forked(String),
     Folder { peer: String, folder: String, entries: Vec<FolderEntry>, can_write: bool },
 }
@@ -81,9 +75,6 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct State {
     panel: Panel,
-    /// `None` when its stores couldn't be opened; the reason was shown.
-    node: Option<Node>,
-    /// Bumped each time the node is opened again, so its event feed restarts.
     generation: u64,
     folder: Option<Browser>,
 }
@@ -100,13 +91,10 @@ struct OpenFile {
     saving: bool,
 }
 
-/// A peer's shared folder browsed over `omp/folder/1`.
 struct Browser {
     peer: String,
     peer_name: String,
-    /// The granted folder, absolute on the peer.
     folder: String,
-    /// The folder shown, relative to `folder`; empty for the folder itself.
     path: String,
     entries: Vec<FolderEntry>,
     can_write: bool,
@@ -126,16 +114,12 @@ pub const COMMANDS: &[Command] = &[
     Command::new("peers.restart", "Restart the peer endpoint with the network settings", "Peers", |app, _| restart(app)),
 ];
 
-pub fn is_remote(id: &str) -> bool { sessions::remote::is_remote(id) }
-
 pub fn boot(app: &mut App) -> Task<Message> { open_node(app) }
 
-/// The node's settings from the saved `[network]`: the port, the relay, and which discovery runs.
 fn node_config(app: &mut App) -> NodeConfig {
     let network = app.read_config("network settings, using the defaults").unwrap_or_default().network;
     let mut config = NodeConfig::new(loa_p2p::data_dir(&app.services.dirs.data), app.services.node.label.clone(), env!("CARGO_PKG_VERSION"));
     config.bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
-    // loa-p2p reaches peers through relays the user runs; it has no public ones.
     config.relay = match &network.relay {
         Relay::Url(url) => RelayConfig::SelfHosted(url.clone()),
         Relay::Default | Relay::Off => RelayConfig::Off,
@@ -147,21 +131,17 @@ fn node_config(app: &mut App) -> NodeConfig {
     config
 }
 
-/// Opens the node over the app's library and grant store; the task starts its endpoint.
 fn open_node(app: &mut App) -> Task<Message> {
     app.peers.generation += 1;
     let config = node_config(app);
     let s = &app.services;
     match Node::open(config, &s.node.identity, s.node.key_source.clone(), Arc::clone(&s.library), Arc::clone(&s.node.grants)) {
         Ok(node) => {
-            s.node.peer_access.set(node.authorizer());
             s.peer.set(Some(node.clone()));
-            app.peers.node = Some(node.clone());
             sync(app);
             Task::batch([Task::perform(async move { node.start().await.map_err(|e| e.to_string()) }, |r| own(Msg::Started(r))), resources(app)])
         }
         Err(error) => {
-            app.peers.node = None;
             s.peer.set(None);
             app.notify(format!("The peer node can't open its stores: {error}"));
             sync(app);
@@ -173,37 +153,56 @@ fn open_node(app: &mut App) -> Task<Message> {
 pub fn nodes(app: &App) -> Vec<NodeStatus> {
     let local = &app.services.node;
     let data = &app.peers.panel.data;
-    let online = app.peers.node.is_some() && data.status.as_ref().is_some_and(|s| matches!(s.endpoint, Endpoint::Listening { .. }));
+    let running = app.services.peer.get().is_some();
+    let online = running && data.status.as_ref().is_some_and(|s| matches!(s.endpoint, Endpoint::Listening { .. }));
     let mut nodes = vec![NodeStatus { key: local.key.clone(), name: local.label.clone(), online, local: true }];
-    if app.peers.node.is_some() {
+    if running {
         nodes.extend(data.peers.iter().map(|peer| NodeStatus { key: peer.key.to_string(), name: data.peer_name(peer.key), online: peer.online, local: false }));
     }
     nodes
 }
 
-/// Brings the panel, the sidebar's machines and peers' sessions in line with the node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeStatus {
+    pub key: String,
+    pub name: String,
+    pub online: bool,
+    pub local: bool,
+}
+
+pub fn name(app: &App, key: &str) -> String {
+    let local = &app.services.node;
+    if key == local.key && !local.label.is_empty() {
+        return local.label.clone();
+    }
+    Node::parse_key(key).map_or_else(|_| key.to_owned(), |key| app.services.peer.get().map_or_else(|| key.fmt_short().to_string(), |node| node.peer_name(&key)))
+}
+
+pub fn node(app: &App, key: &str) -> NodeStatus {
+    nodes(app).into_iter().find(|n| n.key == key).unwrap_or_else(|| NodeStatus { key: key.to_owned(), name: name(app, key), online: false, local: false })
+}
+
 fn sync(app: &mut App) {
-    if let Some(node) = &app.peers.node {
-        app.peers.panel.refresh(node, loa_core::now_ms());
+    if let Some(node) = app.services.peer.get() {
+        app.peers.panel.refresh(&node, loa_util::time::now_ms());
     }
     let shared = std::mem::take(&mut app.peers.panel.data.remote);
     sessions::remote::list(app, &shared);
     app.peers.panel.data.remote = shared;
 }
 
-/// Looks up the SSH hosts and running MCP servers' surfaces that grants can name.
 fn resources(app: &mut App) -> Task<Message> {
-    if app.peers.node.is_none() {
+    if app.services.peer.get().is_none() {
         return Task::none();
     }
-    let hosts: Vec<String> = app.read_config("SSH hosts").unwrap_or_default().remote_hosts.into_keys().collect();
+    let hosts: Vec<String> = crate::tools::hosts(app).cloned().collect();
     let mcp = app.services.node.mcp.clone();
     Task::perform(async move {
-        let mut resources: Vec<(Resource, String)> = hosts.into_iter().map(|host| (Resource::Ssh { host: host.clone() }, format!("SSH {host}"))).collect();
+        let labelled = |resource: Resource| { let label = loa_p2p::resource_label(&resource); (resource, label) };
+        let mut resources: Vec<(Resource, String)> = hosts.into_iter().map(|host| labelled(Resource::Ssh { host })).collect();
         for spec in mcp.specs() {
-            // Servers that aren't running or declare no surfaces offer none.
             for (uri, _) in mcp.surfaces(&spec.name).await.unwrap_or_default() {
-                resources.push((Resource::Surface { uri: uri.to_string() }, format!("Surface {uri}")));
+                resources.push(labelled(Resource::Surface { uri: uri.to_string() }));
             }
         }
         resources
@@ -211,7 +210,7 @@ fn resources(app: &mut App) -> Task<Message> {
 }
 
 fn call<F: Future<Output = Result<Outcome>> + Send + 'static>(app: &mut App, work: impl FnOnce(Node) -> F) -> Task<Message> {
-    let Some(node) = app.peers.node.clone() else {
+    let Some(node) = app.services.peer.get() else {
         app.notify("The peer node isn't running; see the notice from startup");
         return Task::none();
     };
@@ -234,7 +233,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
             app.notify("Forked into a session on this node; it runs on this node's harness and keys");
         }
         Outcome::Folder { peer, folder, entries, can_write } => {
-            let peer_name = Node::parse_key(&peer).map_or_else(|_| peer.clone(), |key| app.peers.panel.data.peer_name(key));
+            let peer_name = name(app, &peer);
             app.peers.folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
             task = sessions::remote::close(app);
             shell::show_screen(app, SCREEN);
@@ -244,7 +243,6 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
     task
 }
 
-/// A peer asks this node to run a prompt or answer a decision.
 fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
     match event {
         NodeEvent::Changed => {
@@ -268,10 +266,11 @@ fn restart(app: &mut App) -> Task<Message> {
     app.peers.folder = None;
     let closed = sessions::remote::close(app);
     close_screen(app);
-    let stopped = match app.peers.node.take() {
+    let stopped = match app.services.peer.get() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
         None => Task::done(own(Msg::Stopped)),
     };
+    app.services.peer.set(None);
     Task::batch([closed, stopped])
 }
 
@@ -286,7 +285,7 @@ fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
 }
 
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
-    let Some((peer, session)) = id.strip_prefix(sessions::remote::PREFIX).and_then(|rest| rest.split_once(':')) else { return Task::none() };
+    let Some((peer, session)) = sessions::remote::split(&id) else { return Task::none() };
     if sessions::remote::show(app, &id) {
         app.peers.folder = None;
         return Task::none();
@@ -299,7 +298,6 @@ pub fn open(app: &mut App) -> Task<Message> {
     Task::batch([tab, refresh(app)])
 }
 
-/// Re-reads the node without switching the panel tab, for Settings › Peers.
 pub fn refresh(app: &mut App) -> Task<Message> {
     sync(app);
     resources(app)
@@ -319,9 +317,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             sync(app);
         }
         M::Resources(resources) => {
-            if let Some(node) = &app.peers.node {
-                node.set_resources(resources);
-            }
+            app.peers.panel.extra = resources;
             sync(app);
         }
         M::Stopped => return open_node(app),
@@ -347,7 +343,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             _ => {}
         },
         M::SubmitGrant => {
-            let Some(grant) = app.peers.node.clone().and_then(|node| app.peers.panel.grant(node)) else { return Task::none() };
+            let Some(grant) = app.services.peer.get().and_then(|node| app.peers.panel.grant(node)) else { return Task::none() };
             return Task::perform(async move { grant.await.map(|()| Outcome::Notice("Grant created".into())).map_err(|e| e.to_string()) }, |r| own(M::Done(r)));
         }
         M::RenewGrant(id) => return call(app, |node| async move {
@@ -378,13 +374,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 fn join(dir: &str, name: &str) -> String { if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") } }
 
-/// Asks the peer about `path` with `work(node, peer, folder, path)` and answers with `done(path, result)`.
 fn ask<T, F>(app: &mut App, path: String, work: impl FnOnce(Node, String, String, String) -> F, done: fn(String, Answered<T>) -> Msg) -> Task<Message>
 where
     T: Send + 'static,
     F: Future<Output = Result<T>> + Send + 'static,
 {
-    let (Some(node), Some(b)) = (app.peers.node.clone(), &app.peers.folder) else { return Task::none() };
+    let (Some(node), Some(b)) = (app.services.peer.get(), &app.peers.folder) else { return Task::none() };
     let work = work(node, b.peer.clone(), b.folder.clone(), path.clone());
     Task::perform(async move { work.await.map_err(|e| e.to_string()) }, move |result| own(done(path, result)))
 }
@@ -470,7 +465,6 @@ fn folder_update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-/// New sessions and prompts become resources grants can name.
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if matches!(change, Change::Loaded(_) | Change::TurnStarted { .. } | Change::Closed(_)) {
         sync(app);
@@ -478,9 +472,8 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-/// The node's events; a feed that fell behind reports a change.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    app.peers.node.as_ref().map_or_else(Subscription::none, |node| {
+    app.services.peer.get().map_or_else(Subscription::none, |node| {
         let opened = node.clone();
         watch((node.key(), app.peers.generation), move || opened.events(), |event| Some(own(Msg::Node(event.unwrap_or(NodeEvent::Changed)))))
     })
@@ -554,7 +547,7 @@ mod tests {
     #[test]
     fn peer_ids_and_recents_route_to_peers() {
         for (id, remote) in [("peer:abc:s1", true), ("loa-1-2-3", false), ("peer", false)] {
-            assert_eq!(is_remote(id), remote);
+            assert_eq!(sessions::remote::is_remote(id), remote);
         }
         let mut test = App::test("omp");
         assert!(nodes(&test.app).iter().any(|n| n.local && n.key == test.app.services.node.key), "this machine is listed");

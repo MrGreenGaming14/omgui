@@ -1,5 +1,3 @@
-//! One decision card: the `<decision>` it shows, its input state, per-kind behaviour and view.
-
 use iced::alignment::Vertical;
 use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text, text_editor, text_input};
 use iced::{Element, Fill, Font};
@@ -12,7 +10,6 @@ use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 
-/// One `<decision>` node as plain data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
     pub id: NodeId, pub kind: K, pub status: DecisionStatus, pub title: Option<String>, pub body: String, pub options: Vec<String>, pub multi: bool,
@@ -51,16 +48,13 @@ impl Decision {
 
     pub fn is_waiting(&self) -> bool { self.status == DecisionStatus::Waiting }
 
-    /// Approval buttons in shortcut order: "Allow for this session" only when offered.
     fn approvals(&self) -> Vec<Choice> { APPROVALS.into_iter().filter(|c| c.0 != answer::ALLOW_SESSION || self.options.iter().any(|o| o == answer::ALLOW_SESSION)).collect() }
 
-    /// `value` as an approval this decision offers: "allow for this session" falls back to "allow once".
     fn approval(&self, value: &str) -> Option<Choice> {
         let c = find(&APPROVALS, value)?;
         Some(if c.0 == answer::ALLOW_SESSION && self.approvals().len() < 3 { APPROVALS[0] } else { c })
     }
 
-    /// The decision's own default values when they are a valid answer.
     fn default_values(&self) -> Option<Vec<String>> {
         let d = &self.default;
         let valid = match self.kind {
@@ -72,7 +66,6 @@ impl Decision {
         valid.then(|| d.clone())
     }
 
-    /// The answer the unattended policy's `configured` value gives, and whether it refuses.
     pub fn policy(&self, configured: &str) -> Option<(String, bool)> {
         match self.kind {
             K::Approval => self.approval(configured).map(|c| (c.0.to_owned(), c.0 == answer::DENY)),
@@ -88,7 +81,6 @@ impl Decision {
         }
     }
 
-    /// One line about what it asks: tool or title, then the first line of its body.
     pub fn summary(&self) -> String {
         let first = self.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         let lead = if self.kind == K::Approval && self.tool.is_some() { self.tool.as_ref() } else { self.title.as_ref() };
@@ -100,13 +92,13 @@ impl Decision {
     }
 }
 
-/// Wire answer, button label, how an answered card reads.
 type Choice = (&'static str, &'static str, &'static str);
 const APPROVALS: [Choice; 3] = [(answer::ALLOW_ONCE, "Allow once", "Allowed"), (answer::ALLOW_SESSION, "Allow for this session", "Allowed for this session"), (answer::DENY, "Deny", "Denied")];
 const PLANS: [Choice; 3] = [(answer::APPROVE, "Approve", "Approved"), (answer::EDIT, "Edit", "Approved with edits"), (answer::REJECT, "Reject", "Rejected")];
+pub fn answer_label(value: &str) -> Option<&'static str> { find(&APPROVALS, value).map(|c| c.1) }
+
 fn find(choices: &[Choice], value: &str) -> Option<Choice> { choices.iter().copied().find(|c| c.0 == value) }
 
-/// Answers the unattended settings offer per kind, as `(answer, label)`; empty takes typed text.
 pub fn presets(kind: K) -> Vec<(&'static str, &'static str)> {
     match kind {
         K::Approval => APPROVALS.iter().rev().map(|c| (c.0, c.1)).collect(),
@@ -120,24 +112,18 @@ pub fn settings_label(kind: K) -> &'static str { ["Approvals", "Questions", "Pla
 pub fn notice(kind: K) -> &'static str { ["needs approval", "has a question", "has a plan to review", "needs a form filled in"][kind_index(kind)] }
 fn kind_index(kind: K) -> usize { [K::Approval, K::Question, K::Plan, K::Form].iter().position(|k| *k == kind).unwrap_or(0) }
 
-/// Values and reason of an answer, before the answering user is added.
 pub type Reply = (Vec<String>, Option<String>);
 fn reply(value: impl Into<String>, reason: Option<String>) -> Option<Reply> { Some((vec![value.into()], reason)) }
 
-/// `pending`: answered locally, waiting for the DOM to record it. `text`: deny reason, reject feedback or the typed answer.
-/// `diff`: line count of an approval body that is a unified diff. `since`: unix ms the wait started.
-/// `own`: the decision's own default and deadline, which wins over the policy.
 pub struct Card {
     pub decision: Decision, pub pending: bool, pub selected: Option<usize>, pub picked: Vec<bool>, pub text: String, plan: Vec<markdown::Item>,
     pub editor: Option<text_editor::Content>, form: Option<Result<Form, String>>, diff: Option<usize>, pub show_full: bool, pub since: i64,
     pub own: Option<(i64, Answer)>, pub fired: bool,
 }
 
-/// Lines of a diff shown before the rest waits behind a button.
 const PREVIEW_LINES: usize = 300;
 
-/// How a card is drawn: focused, view only, the local key and name, plan markdown settings.
-pub struct Cx<'a> { pub focused: bool, pub view_only: bool, pub names: (&'a str, &'a str), pub markdown: markdown::Settings }
+pub struct Cx { pub focused: bool, pub view_only: bool, pub by: Option<String>, pub markdown: markdown::Settings }
 
 impl Card {
     pub fn new(decision: Decision, now: i64) -> Self {
@@ -166,7 +152,6 @@ impl Card {
         }
     }
 
-    /// Takes the latest DOM state, keeping what the user entered while it waits.
     pub fn refresh(&mut self, decision: Decision) {
         if decision != self.decision {
             let old = std::mem::replace(&mut self.decision, decision);
@@ -187,7 +172,6 @@ impl Card {
         }
     }
 
-    /// Number key: highlight option `index` (tick it on a multi choice question).
     pub fn pick(&mut self, index: usize) {
         if index < self.options() {
             if self.decision.multi && self.decision.kind == K::Question {
@@ -208,7 +192,6 @@ impl Card {
         }
     }
 
-    /// A click on option `index`.
     pub fn choose(&mut self, i: usize) -> Option<Reply> {
         if i >= self.options() {
             return None;
@@ -225,7 +208,6 @@ impl Card {
         }
     }
 
-    /// Enter, or the submit button.
     pub fn confirm(&mut self) -> Option<Reply> {
         let d = &self.decision;
         match d.kind {
@@ -246,7 +228,6 @@ impl Card {
         }
     }
 
-    /// Esc or Skip: deny, reject (or leave plan editing), skip.
     pub fn dismiss(&mut self) -> Option<Reply> {
         match self.decision.kind {
             K::Approval => self.answer_choice(APPROVALS[2]),
@@ -256,7 +237,6 @@ impl Card {
         }
     }
 
-    /// Enter in the card's text field.
     pub fn submit_text(&mut self) -> Option<Reply> {
         match self.decision.kind {
             K::Approval => self.answer_choice(APPROVALS[2]),
@@ -361,19 +341,17 @@ impl Card {
         }
     }
 
-    /// A numbered option button; the one a number key highlighted is marked.
     fn option<'a>(&self, i: usize, label: &'a str, active: bool, primary: bool) -> Element<'a, CardMsg> {
         let content = row![text(i + 1).font(Font::MONOSPACE).size(ts(T::Caption)), text(label).size(ts(T::Label))].spacing(sp(Sp::S)).align_y(Vertical::Center);
         let kind = if primary { ButtonKind::Accent } else if self.selected == Some(i) { ButtonKind::Tab { active: true } } else { ButtonKind::Secondary };
         button(content).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(active.then_some(CardMsg::Choose(self.decision.id, i))).into()
     }
 
-    /// Status line: who answered, why it closed, or why it can't be clicked.
     fn footer<'a>(&'a self, cx: &Cx) -> Option<Element<'a, CardMsg>> {
         let d = &self.decision;
         let by = |prefix: &str| match d.by.as_deref() {
             Some(TIMEOUT_BY) => format!("{prefix} by timeout (default answer)"),
-            Some(by) => format!("{prefix} by {}", node_name(by, cx.names)),
+            Some(by) => format!("{prefix} by {}", cx.by.as_deref().unwrap_or(by)),
             None => prefix.to_owned(),
         };
         let list = if d.kind == K::Approval { &APPROVALS[..] } else if d.kind == K::Plan { &PLANS[..] } else { &[] };
@@ -406,11 +384,6 @@ impl Card {
         }
         Some(footer.into())
     }
-}
-
-/// How `by` reads: the local key as the local name, long alphanumeric node keys as their first 8 characters.
-fn node_name<'a>(by: &'a str, (local, name): (&str, &'a str)) -> &'a str {
-    if by == local && !name.is_empty() { name } else if by.len() >= 32 && by.bytes().all(|b| b.is_ascii_alphanumeric()) { &by[..8] } else { by }
 }
 
 fn action<'a>(label: &'a str, on: Option<CardMsg>, primary: bool) -> button::Button<'a, CardMsg> {
@@ -446,7 +419,6 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
     column(fields).spacing(sp(Sp::M)).into()
 }
 
-/// A unified diff: file paths muted, added and removed lines tinted, on a well.
 fn diff_view(body: &str, full: bool) -> Element<'_, CardMsg> {
     let lines = body.lines().filter(|l| !(l.starts_with("diff ") || l.starts_with("index ") || l.starts_with("--- "))).take(if full { usize::MAX } else { PREVIEW_LINES });
     let lines = lines.map(|line| -> Element<'_, CardMsg> {

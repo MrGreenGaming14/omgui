@@ -1,21 +1,15 @@
-//! Translation of surface input into CDP `Input.*` commands.
-
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventPointerType,
     DispatchMouseEventType, InsertTextParams, MouseButton as CdpButton,
 };
 use chromiumoxide::keys::{USKEYBOARD_LAYOUT, get_key_definition};
+use crate::pixels::MAX_EDGE;
 use loa_contracts::surface::{Input, Modifiers, MouseButton};
 use std::time::{Duration, Instant};
 
-/// Presses closer than this in time and space count as one multi-click.
 const MULTI_CLICK_TIME: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DISTANCE: f32 = 4.0;
 
-/// Largest surface edge a viewer may ask for.
-pub(crate) const MAX_EDGE: u32 = 8192;
-
-/// Each button with its CDP name and its bit of the CDP `buttons` field, in bit order.
 const BUTTONS: [(MouseButton, CdpButton, i64); 5] = [
     (MouseButton::Left, CdpButton::Left, 1),
     (MouseButton::Right, CdpButton::Right, 2),
@@ -24,7 +18,6 @@ const BUTTONS: [(MouseButton, CdpButton, i64); 5] = [
     (MouseButton::Forward, CdpButton::Forward, 16),
 ];
 
-/// One CDP call for one surface input.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Mouse(DispatchMouseEventParams),
@@ -33,21 +26,17 @@ pub(crate) enum Command {
     Resize { width: u32, height: u32 },
 }
 
-/// Pointer state CDP needs on every mouse event but the contract sends once.
 #[derive(Default)]
 pub(crate) struct InputMapper {
-    /// CDP `buttons` bit mask of the held buttons.
     held: i64,
     last_press: Option<(MouseButton, Instant, f32, f32)>,
     click_count: i64,
 }
 
 impl InputMapper {
-    /// The command for `input`, or `None` when it has no effect.
     pub fn map(&mut self, input: &Input, now: Instant) -> Option<Command> {
         let command = match *input {
             Input::MouseMove { x, y } => {
-                // CDP wants one `button` on moves: the first held one, else none.
                 let held = BUTTONS.iter().find(|(_, _, bit)| self.held & bit != 0);
                 let mut params = mouse(DispatchMouseEventType::MouseMoved, x, y, self.held, None);
                 params.button = Some(held.map_or(CdpButton::None, |(_, cdp, _)| cdp.clone()));
@@ -96,15 +85,10 @@ fn mouse(kind: DispatchMouseEventType, x: f32, y: f32, held: i64, modifiers: Opt
     params
 }
 
-/// Bits of the CDP `modifiers` field.
 fn modifier_bits(modifiers: Modifiers) -> i64 {
     i64::from(modifiers.alt) | i64::from(modifiers.ctrl) << 1 | i64::from(modifiers.meta) << 2 | i64::from(modifiers.shift) << 3
 }
 
-/// Key presses carry no text: committed text arrives as `Input::Text` and is
-/// inserted with `Input.insertText`. The exception is keys whose default
-/// action is a control character (Enter), which Chrome only performs on a
-/// key event with text.
 fn key_event(key: &str, code: &str, pressed: bool, modifiers: Modifiers) -> DispatchKeyEventParams {
     let definition = get_key_definition(key)
         .filter(|d| code.is_empty() || d.code == code)
@@ -153,7 +137,6 @@ mod tests {
         let (press, release, moved) =
             (DispatchMouseEventType::MousePressed, DispatchMouseEventType::MouseReleased, DispatchMouseEventType::MouseMoved);
         let l = Some(CdpButton::Left);
-        // A quick second press in place is a double click; a late or far one is not.
         let steps = [
             (left(10.0, true), ms(0), (press.clone(), l.clone(), Some(1), Some(1), Some(0))),
             (Input::MouseMove { x: 50.0, y: 60.0 }, ms(0), (moved.clone(), l.clone(), Some(1), None, None)),
@@ -187,9 +170,7 @@ mod tests {
             (("Backspace", "Backspace", true, none), (raw.clone(), Some(8), None, Some(0))),
             (("Enter", "Enter", true, none), (down, Some(13), Some("\r"), Some(0))),
             (("Enter", "Enter", false, none), (up, Some(13), None, Some(0))),
-            // Letters insert no text twice; select all keeps its Ctrl.
             (("a", "KeyA", true, ctrl), (raw.clone(), Some(65), None, Some(2))),
-            // A shifted layout key is still found by its physical code.
             (("!", "Digit1", true, shift), (raw, Some(49), None, Some(8))),
         ];
         for ((key, code, pressed, modifiers), want) in cases {

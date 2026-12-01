@@ -1,5 +1,3 @@
-//! What harness accounts share: CLI processes and logins, config file edits, the browser opener.
-
 pub mod cli;
 pub mod configdoc;
 pub mod process;
@@ -7,7 +5,6 @@ pub mod process;
 use loa_contracts::harness::UrlOpener;
 use loa_util::error::{Context, Errc, Result, fail};
 
-/// Checks a model name before it is written to a harness config: not empty, no whitespace or control characters.
 pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         return fail(Errc::InvalidArgument, format!("{field}: model name is empty"));
@@ -18,11 +15,16 @@ pub(crate) fn validate_model_name(field: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// [`UrlOpener`] over the platform opener; returns once it started and reaps it on a background thread.
+pub(crate) fn validate_effort(field: &str, effort: Option<&str>, allowed: &[&str]) -> Result<()> {
+    match effort.filter(|e| !allowed.contains(e)) {
+        Some(effort) => fail(Errc::InvalidArgument, format!("{field}: {effort:?} is not one of {}", allowed.join(", "))),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemUrlOpener;
 
-/// Program and arguments opening `url`; the URL is always one argument, never seen by a shell.
 fn opener_command(url: &str) -> (&'static str, Vec<&str>) {
     if cfg!(target_os = "macos") {
         ("open", vec![url])
@@ -35,7 +37,7 @@ fn opener_command(url: &str) -> (&'static str, Vec<&str>) {
 
 impl UrlOpener for SystemUrlOpener {
     fn open_url(&self, url: &str) -> Result<()> {
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
+        if !loa_util::text::is_http_url(url) {
             return fail(Errc::InvalidArgument, format!("refusing to open a non-web URL: {url}"));
         }
         let (program, args) = opener_command(url);
@@ -47,7 +49,6 @@ impl UrlOpener for SystemUrlOpener {
     }
 }
 
-/// Writes an executable `#!/bin/sh` script `name` into `dir` with `body` after the shebang; returns what to run.
 #[cfg(test)]
 pub(crate) fn fake_program(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);

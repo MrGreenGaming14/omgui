@@ -1,23 +1,17 @@
-//! Claude Code sign-in through `claude auth`, and model settings in its user `settings.json`.
-
 use crate::account_support::cli::CliLogin;
-use crate::account_support::configdoc::{ConfigDoc, JsonDoc, edit_file};
-use crate::account_support::{process, validate_model_name};
+use crate::account_support::configdoc::{ConfigDoc, JsonDoc, edit_file, load};
+use crate::account_support::{process, validate_effort, validate_model_name};
 use async_trait::async_trait;
 use loa_contracts::harness::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
-use loa_util::error::{Context, Errc, Error, Result, fail};
-use loa_util::fs::Snapshot;
+use loa_util::error::{Errc, Result, fail};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
 const MODEL_KEY: &str = "model";
 const EFFORT_KEY: &str = "effortLevel";
-/// Model value Claude Code treats as "no override".
 const DEFAULT_MODEL: &str = "default";
-/// Effort levels Claude Code accepts in `settings.json`.
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
-/// Claude Code reached through its CLI at `program`, with its user settings at `settings_path`.
 #[derive(Clone, Debug)]
 pub struct ClaudeCode {
     pub program: PathBuf,
@@ -32,18 +26,8 @@ impl ClaudeCode {
     fn command(&self, args: &[&str]) -> CommandSpec {
         CommandSpec::new(&self.program, args.iter().copied())
     }
-
-    /// The settings file as last seen on disk and its text; a missing file is empty.
-    fn load(&self) -> Result<(Snapshot, String)> {
-        let what = || self.settings_path.display().to_string();
-        let snapshot = Snapshot::load(&self.settings_path).with_context(what)?;
-        let text = String::from_utf8(snapshot.contents().unwrap_or_default().to_vec());
-        let text = text.map_err(|e| Error::new(Errc::Parse, format!("{}: {e}", what())))?;
-        Ok((snapshot, text))
-    }
 }
 
-/// The model settings of a `settings.json` root; values Claude Code would ignore read as unset.
 fn model_settings(root: &Map<String, Value>) -> ModelSettings {
     let text = |key| root.get(key).and_then(Value::as_str);
     ModelSettings {
@@ -52,7 +36,6 @@ fn model_settings(root: &Map<String, Value>) -> ModelSettings {
     }
 }
 
-/// Maps `claude auth status` to a sign-in state: exit 1 is signed out, exit 0 with JSON is mapped by `authMethod`.
 fn parse_auth_status(code: Option<i32>, stdout: &str) -> SignInState {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -79,7 +62,6 @@ fn parse_auth_status(code: Option<i32>, stdout: &str) -> SignInState {
         Some("api_key_helper") => SignInMethod::ApiKeyHelper,
         Some("oauth_token") => SignInMethod::OAuthToken,
         Some("third_party") => SignInMethod::ThirdParty,
-        // Kept only when it looks like an identifier, so it is safe to show.
         Some(name) if !name.is_empty() && name.len() <= 32 && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) => {
             SignInMethod::Other(name.to_owned())
         }
@@ -95,7 +77,7 @@ impl HarnessAccount for ClaudeCode {
     }
 
     fn name(&self) -> &'static str {
-        "Claude Code"
+        crate::registry::find(super::HARNESS).map_or(super::HARNESS, |h| h.label)
     }
 
     async fn sign_in_state(&self) -> SignInState {
@@ -130,20 +112,17 @@ impl HarnessAccount for ClaudeCode {
     }
 
     fn read_model(&self) -> Result<ModelSettings> {
-        let (_, text) = self.load()?;
+        let (_, text) = load(&self.settings_path)?;
         Ok(model_settings(&JsonDoc::parse(&text, &self.settings_path.display().to_string())?.root))
     }
 
-    /// Writes only the keys that changed; `None` (or model `default`) removes the key.
     fn write_model(&self, settings: &ModelSettings) -> Result<()> {
-        if let Some(effort) = settings.effort.as_deref().filter(|e| !EFFORTS.contains(e)) {
-            return fail(Errc::InvalidArgument, format!("{EFFORT_KEY}: {effort:?} is not one of {}", EFFORTS.join(", ")));
-        }
+        validate_effort(EFFORT_KEY, settings.effort.as_deref(), EFFORTS)?;
         let model = settings.model.as_deref().filter(|m| *m != DEFAULT_MODEL);
         if let Some(model) = model {
             validate_model_name(MODEL_KEY, model)?;
         }
-        let (mut snapshot, text) = self.load()?;
+        let (mut snapshot, text) = load(&self.settings_path)?;
         edit_file(&mut snapshot, &text, |doc: &mut JsonDoc| {
             let before = model_settings(&doc.root);
             if before.model != settings.model {

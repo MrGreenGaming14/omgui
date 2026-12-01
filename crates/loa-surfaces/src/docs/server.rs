@@ -1,5 +1,3 @@
-//! The `docs` surface server: opens files as document mode surfaces.
-
 use crate::docs::{Fonts, Format, PageSize, Paged, json, open_pages, request};
 use crate::{mode_error, not_found};
 use async_trait::async_trait;
@@ -15,38 +13,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
-/// Server part of the `surface://docs/<id>` uris.
 pub const SERVER_NAME: &str = "docs";
 
-/// Scale of `surface_screenshot` pages: keeps 10 pt text legible while a Letter page stays under 1200 px.
 const SCREENSHOT_SCALE: f32 = 1.5;
 
-/// Structured data the agent tools ask a document surface for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DataQuery {
-    /// Format, MIME type, page count and page sizes. Every format.
     Info,
-    /// Page text (PDF, one entry per page or just `page`), document text (DOCX) or slide text (PPTX).
     Text {
         #[serde(default)]
         page: Option<usize>,
     },
-    /// XLSX: sheet names and used sizes.
     Sheets,
-    /// XLSX: cells of `range` (A1 notation) in `sheet` (default: the first).
     Cells {
         #[serde(default)]
         sheet: Option<String>,
         range: String,
     },
-    /// DOCX: paragraphs with style, heading level, list level and runs, and tables.
     Outline,
-    /// PPTX: slides in presentation order with their shapes, text and notes.
     Slides,
 }
 
-/// Answer to [`DataQuery::Info`].
 #[derive(Serialize)]
 struct DocInfo<'a> {
     uri: &'a SurfaceUri,
@@ -67,12 +55,10 @@ struct Inner {
     parsed: Box<dyn Paged>,
 }
 
-/// One open document. Cheap to clone.
 #[derive(Clone)]
 pub struct DocSurface(Arc<Inner>);
 
 impl DocSurface {
-    /// Answers a structured data query as JSON; a query the format doesn't offer is `Errc::InvalidArgument`.
     pub async fn data(&self, query: DataQuery) -> Result<Value> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || this.answer(query)).await?
@@ -125,7 +111,6 @@ impl Surface for DocSurface {
         Ok(Document { name: self.0.name.clone(), mime: self.0.format.mime().to_owned(), data: self.0.bytes.clone() })
     }
 
-    /// The first page as PNG. Images are returned at their own size, a PNG file as it is.
     async fn screenshot(&self) -> Result<Bytes> {
         if self.0.format == Format::Png {
             return Ok(self.0.bytes.clone());
@@ -137,7 +122,6 @@ impl Surface for DocSurface {
     }
 }
 
-/// The `docs` surface server. Files are opened explicitly with [`DocsServer::open_file`].
 pub struct DocsServer {
     fonts: Fonts,
     next_id: AtomicU64,
@@ -145,13 +129,10 @@ pub struct DocsServer {
 }
 
 impl DocsServer {
-    /// `fonts` draws text in XLSX, DOCX and PPTX renderings; pass [`Fonts::system`] in the app.
     pub fn new(fonts: Fonts) -> Self {
         Self { fonts, next_id: AtomicU64::new(1), surfaces: Mutex::new(HashMap::new()) }
     }
 
-    /// Opens the file at `path` as `surface://docs/<id>`, its format from the extension or else the magic bytes.
-    /// The file is parsed now, so a broken file fails here.
     pub async fn open_file(&self, path: impl Into<PathBuf>) -> Result<DocSurface> {
         let path = path.into();
         let read = path.clone();
@@ -176,7 +157,6 @@ impl DocsServer {
         self.surfaces.locked().remove(uri);
     }
 
-    /// The open surface at `uri`, typed, for data queries.
     pub fn surface(&self, uri: &SurfaceUri) -> Result<DocSurface> {
         self.surfaces.locked().get(uri).cloned().ok_or_else(|| not_found(uri))
     }
