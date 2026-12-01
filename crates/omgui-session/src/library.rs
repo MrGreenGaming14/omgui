@@ -1,0 +1,250 @@
+use super::no_session;
+use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
+use omgui_contracts::harness::Adapter;
+use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
+use omgui_util::time::now_ms;
+use omgui_util::LockExt;
+use omgui_util::error::{Context, Errc, Error, Result, fail};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct Live {
+    pub writer: Arc<SessionWriter>,
+    pub journal: Arc<Journal>,
+}
+
+pub struct Library {
+    store: Store,
+    local: NodeKey,
+    authorize: Arc<dyn Authorize>,
+    live: Mutex<HashMap<String, Live>>,
+    cache: Mutex<HashMap<String, (u64, Arc<Dom>)>>,
+}
+
+fn no_turn() -> Error {
+    Error::new(Errc::NotFound, "no such turn in the session")
+}
+
+impl Library {
+    pub fn new(store: Store, local: NodeKey, authorize: Arc<dyn Authorize>) -> Self {
+        Self { store, local, authorize, live: Mutex::default(), cache: Mutex::default() }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn create(&self, id: &str) -> Result<Live> {
+        let journal = self.store.create(id)?;
+        self.attach(id, journal, Dom::new())
+    }
+
+    pub fn open(&self, id: &str) -> Result<Live> {
+        if let Some(live) = self.live(id) {
+            return Ok(live);
+        }
+        let journal = self.store.open(id)?;
+        let dom = journal.load()?;
+        self.attach(id, journal, dom)
+    }
+
+    pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
+        let fork = self.journal(source_id)?.fork(seq, new_id)?;
+        let dom = fork.load()?;
+        self.attach(new_id, fork, dom)
+    }
+
+    fn attach(&self, id: &str, journal: Journal, dom: Dom) -> Result<Live> {
+        let journal = Arc::new(journal);
+        let mut live = self.live.locked();
+        if live.contains_key(id) {
+            return fail(Errc::AlreadyExists, format!("session {id} is already open"));
+        }
+        let writer = Arc::new(SessionWriter::new(WriterConfig {
+            session: id.into(),
+            owner: self.local,
+            local: self.local,
+            dom,
+            persist: Box::new(Arc::clone(&journal)),
+            authorize: Arc::clone(&self.authorize),
+        }));
+        let session = Live { writer, journal };
+        live.insert(id.to_owned(), session.clone());
+        Ok(session)
+    }
+
+    pub fn live(&self, id: &str) -> Option<Live> {
+        self.live.locked().get(id).cloned()
+    }
+
+    pub fn close(&self, id: &str) -> Result<bool> {
+        let Some(live) = self.live.locked().remove(id) else { return Ok(false) };
+        live.writer.close();
+        live.journal.close()?;
+        Ok(true)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        self.close(id)?;
+        self.cache.locked().remove(id);
+        self.store.delete(id)
+    }
+
+    fn live_dom(&self, id: &str) -> Option<Arc<Dom>> {
+        self.live(id).map(|live| Arc::new(live.writer.with_dom(Dom::clone)))
+    }
+
+    pub fn load(&self, id: &str) -> Result<Arc<Dom>> {
+        if let Some(dom) = self.live_dom(id) {
+            return Ok(dom);
+        }
+        let seq = match self.store.inspect(id) {
+            Ok(info) => info.last_seq,
+            Err(e) => return self.live_dom(id).ok_or(e),
+        };
+        if let Some((_, dom)) = self.cache.locked().get(id).filter(|(at, _)| *at == seq) {
+            return Ok(dom.clone());
+        }
+        let dom = match self.store.read(id) {
+            Ok(dom) => Arc::new(dom),
+            Err(e) => return self.live_dom(id).ok_or(e),
+        };
+        self.cache.locked().insert(id.to_owned(), (dom.seq(), dom.clone()));
+        Ok(dom)
+    }
+
+    pub fn commit(&self, id: &str, draft: Draft) -> Result<Patch> {
+        if let Some(Live { writer, .. }) = self.live(id) {
+            return writer.commit_at(draft, now_ms());
+        }
+        let journal = self.store.open(id)?;
+        let mut dom = journal.load()?;
+        let patch = dom.commit(draft, now_ms())?;
+        journal.append_applied(&patch, &dom)?;
+        journal.sync()?;
+        let seq = journal.last_seq();
+        drop(journal);
+        self.cache.locked().insert(id.to_owned(), (seq, Arc::new(dom)));
+        Ok(patch)
+    }
+
+    pub fn ids(&self) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = self.live.locked().keys().cloned().collect();
+        for listing in self.store.list()? {
+            match listing {
+                Listing::Session(info) if !ids.contains(&info.id) => ids.push(info.id),
+                Listing::Session(_) => {}
+                Listing::Unreadable { id, error } => tracing::warn!(session = %id, %error, "skipping an unreadable session journal"),
+            }
+        }
+        Ok(ids)
+    }
+
+    fn journal(&self, id: &str) -> Result<Arc<Journal>> {
+        match self.live(id) {
+            Some(live) => Ok(live.journal),
+            None => Ok(Arc::new(self.store.open(id)?)),
+        }
+    }
+
+    fn load_at(&self, id: &str, seq: u64) -> Result<Dom> {
+        self.journal(id)?.load_at(seq)
+    }
+
+    fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core::Patch)) -> Result<()> {
+        for patch in self.journal(id)?.patches(1)? {
+            f(&patch?);
+        }
+        Ok(())
+    }
+
+    pub fn turn_seqs(&self, id: &str) -> Result<Vec<(NodeId, u64)>> {
+        let dom = self.load(id)?;
+        let Some(root) = dom.root().map(|r| r.id) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        self.each_patch(id, |patch| {
+            if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
+                && *parent == root
+                && dom.contains(patch.node)
+            {
+                out.push((patch.node, patch.seq));
+            }
+        })?;
+        Ok(out)
+    }
+
+    pub fn before_turn(&self, id: &str, node: NodeId) -> Result<Dom> {
+        let dom = self.load(id)?;
+        let turn = std::iter::once(node)
+            .chain(dom.ancestors(node).map(|n| n.id))
+            .find(|n| dom.get(*n).is_some_and(|n| n.kind == ElementKind::Turn))
+            .ok_or_else(no_turn)?;
+        let mut seq = None;
+        self.each_patch(id, |patch| {
+            if seq.is_none() && patch.node == turn && matches!(patch.op, Op::Insert { .. }) {
+                seq = Some(patch.seq);
+            }
+        })?;
+        self.load_at(id, seq.ok_or_else(no_turn)? - 1)
+    }
+
+    pub fn through_turn(&self, id: &str, turn: NodeId) -> Result<Dom> {
+        let turns = self.turn_seqs(id)?;
+        let at = turns.iter().position(|(node, _)| *node == turn).ok_or_else(no_turn)?;
+        match turns.get(at + 1) {
+            Some((_, next)) => self.load_at(id, next - 1),
+            None => self.load(id).map(Arc::unwrap_or_clone),
+        }
+    }
+
+    pub fn import(&self, adapter: &dyn Adapter, native: &Path, id: &str, node: &str) -> Result<Live> {
+        self.import_with(id, node, None, |live| adapter.import(native, live.writer.as_ref()))
+    }
+
+    pub fn import_staged(&self, id: &str, node: &str, project: &str, load: impl FnOnce(&Path, &Path, &dyn PatchSink) -> Result<()>) -> Result<()> {
+        const STAGE: &str = "Can't stage the imported session";
+        let staging = tempfile::Builder::new().prefix(".import-").tempdir_in(self.store.root()).context(STAGE)?;
+        let scratch = Self::new(self.store.with_root(staging.path())?, self.local, self.authorize.clone());
+        let target = self.store.root().join(id);
+        let staged = staging.path().join(id);
+        scratch.import_with(id, node, Some(project), |live| load(&staged, &target, live.writer.as_ref()))?;
+        scratch.close(id)?;
+        std::fs::rename(&staged, &target).context(STAGE)
+    }
+
+    fn import_with(&self, id: &str, node: &str, project: Option<&str>, load: impl FnOnce(&Live) -> Result<()>) -> Result<Live> {
+        let live = self.create(id)?;
+        let imported = load(&live).and_then(|()| {
+            let writer = &live.writer;
+            let root = writer.with_dom(|dom| dom.root().cloned()).ok_or_else(no_session)?;
+            if let Some(native_id) = root.str_attr(attr::ID).filter(|n| *n != id) {
+                if root.attr(attr::NATIVE_ID).is_none() {
+                    writer.commit(Draft::set(root.id, attr::NATIVE_ID, native_id))?;
+                }
+                writer.commit(Draft::set(root.id, attr::ID, id))?;
+            }
+            if root.str_attr(attr::NODE) != Some(node) {
+                writer.commit(Draft::set(root.id, attr::NODE, node))?;
+            }
+            if let Some(project) = project {
+                writer.commit(Draft::set(root.id, attr::PROJECT, project))?;
+            }
+            live.journal.sync()
+        });
+        if let Err(error) = imported {
+            let _ = self.delete(id);
+            return Err(error);
+        }
+        Ok(live)
+    }
+
+    pub fn export(&self, adapter: &dyn Adapter, id: &str, out: &Path) -> Result<()> {
+        adapter.export(&*self.load(id)?, out)
+    }
+
+    pub fn export_xml(&self, id: &str, out: &Path) -> Result<()> {
+        std::fs::write(out, omgui_core::xml::to_string(&*self.load(id)?)).with_context(|| out.display().to_string())
+    }
+}

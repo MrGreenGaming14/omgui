@@ -792,6 +792,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bincode"
+version = "1.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "biscuit-auth"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2559,6 +2568,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "fancy-regex"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fast-float2"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3647,6 +3667,7 @@ dependencies = [
  "iced_core",
  "iced_debug",
  "iced_futures",
+ "iced_highlighter",
  "iced_renderer",
  "iced_runtime",
  "iced_widget",
@@ -3719,6 +3740,16 @@ dependencies = [
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "iced_highlighter"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb24e1610502779b4e307c6f95da616ec7e883b67a18108cb0a036b169e50359"
+dependencies = [
+ "iced_core",
+ "two-face",
 ]
 
 [[package]]
@@ -3829,6 +3860,7 @@ version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1596afa0d3109c2618e8bc12bae6c11d3064df8f95c42dfce570397dbe957ab"
 dependencies = [
+ "iced_highlighter",
  "iced_renderer",
  "log",
  "num-traits",
@@ -4605,6 +4637,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
+name = "linked-hash-map"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0717cef1bc8b636c6e1c1bbdefc09e6322da8a9321966e8928ef80d20f7f770f"
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4627,396 +4665,6 @@ name = "litrs"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
-
-[[package]]
-name = "loa-app"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "arboard",
- "async-trait",
- "bytes",
- "futures",
- "iced",
- "iced_futures",
- "iced_runtime",
- "iced_test",
- "ignore",
- "image",
- "loa-bus",
- "loa-contracts",
- "loa-core",
- "loa-harness",
- "loa-mcp",
- "loa-models",
- "loa-p2p",
- "loa-projects",
- "loa-remote",
- "loa-sandbox",
- "loa-session",
- "loa-settings",
- "loa-surfaces",
- "loa-trust",
- "loa-updater",
- "loa-util",
- "notify-rust",
- "portable-pty",
- "semver",
- "serde_json",
- "similar",
- "tempfile",
- "tokio",
- "toml",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "loa-bus"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "loa-core",
- "loa-util",
- "prost 0.14.6",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "loa-contracts"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "loa-core",
- "loa-util",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "loa-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "loa-util",
- "serde",
-]
-
-[[package]]
-name = "loa-harness"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.23.1",
- "futures",
- "loa-contracts",
- "loa-core",
- "loa-harness",
- "loa-models",
- "loa-settings",
- "loa-util",
- "process-wrap",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml_edit",
- "tracing",
- "uuid",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "loa-mcp"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "bytes",
- "futures",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libtest-mimic",
- "loa-contracts",
- "loa-harness",
- "loa-settings",
- "loa-util",
- "process-wrap",
- "reqwest",
- "rmcp",
- "rustls",
- "serde",
- "serde_json",
- "shlex",
- "tempfile",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "url",
- "webpki-roots",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "loa-models"
-version = "0.1.0"
-dependencies = [
- "loa-contracts",
- "loa-settings",
- "loa-util",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "loa-p2p"
-version = "0.1.0"
-dependencies = [
- "ed25519-dalek 2.2.0",
- "futures",
- "iroh",
- "loa-bus",
- "loa-core",
- "loa-session",
- "loa-settings",
- "loa-trust",
- "loa-util",
- "mdns-sd",
- "prost 0.14.6",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "yamux",
-]
-
-[[package]]
-name = "loa-projects"
-version = "0.1.0"
-dependencies = [
- "loa-bus",
- "loa-contracts",
- "loa-core",
- "loa-settings",
- "loa-util",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "loa-remote"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "bytes",
- "hmac 0.12.1",
- "http",
- "loa-contracts",
- "loa-core",
- "loa-mcp",
- "loa-settings",
- "loa-util",
- "rand 0.10.4",
- "rmcp",
- "rusqlite",
- "russh",
- "russh-sftp",
- "schemars",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "loa-sandbox"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "loa-contracts",
- "loa-core",
- "loa-util",
- "postcard",
- "schemars",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "loa-sandbox-stub"
-version = "0.1.0"
-dependencies = [
- "libc",
- "loa-sandbox",
- "loa-util",
- "process-wrap",
-]
-
-[[package]]
-name = "loa-session"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures",
- "loa-bus",
- "loa-contracts",
- "loa-core",
- "loa-settings",
- "loa-util",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "loa-settings"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "loa-contracts",
- "loa-core",
- "loa-util",
- "semver",
- "serde",
- "serde_ignored",
- "serde_json",
- "serde_path_to_error",
- "tempfile",
- "tokio",
- "toml",
- "yaml-rust2",
-]
-
-[[package]]
-name = "loa-surfaces"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "calamine",
- "chromiumoxide",
- "crc32fast",
- "des",
- "docx-rs",
- "flate2",
- "futures",
- "hayro",
- "image",
- "jpeg-decoder",
- "loa-contracts",
- "loa-core",
- "loa-mcp",
- "loa-util",
- "prost 0.14.6",
- "quick-xml 0.42.0",
- "rmcp",
- "rust_xlsxwriter",
- "rusty_h264",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "x11rb",
- "zip 9.7.2",
-]
-
-[[package]]
-name = "loa-trust"
-version = "0.1.0"
-dependencies = [
- "biscuit-auth",
- "data-encoding",
- "ed25519-dalek 3.0.0",
- "futures",
- "getrandom 0.4.3",
- "iroh-base",
- "keyring",
- "loa-bus",
- "loa-core",
- "loa-util",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "loa-updater"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "ed25519-dalek 3.0.0",
- "flate2",
- "futures",
- "hex",
- "loa-contracts",
- "loa-harness",
- "loa-settings",
- "loa-util",
- "reqwest",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tar",
- "tempfile",
- "tokio",
- "tracing",
- "webpki-roots",
- "zip 9.7.2",
-]
-
-[[package]]
-name = "loa-util"
-version = "0.1.0"
-dependencies = [
- "dunce",
- "getrandom 0.3.4",
- "serde",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
-]
 
 [[package]]
 name = "lock_api"
@@ -6326,6 +5974,392 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
 dependencies = [
  "asn1-rs",
+]
+
+[[package]]
+name = "omgui"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "arboard",
+ "async-trait",
+ "bytes",
+ "futures",
+ "iced",
+ "iced_futures",
+ "iced_runtime",
+ "iced_test",
+ "ignore",
+ "image",
+ "notify-rust",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-surfaces",
+ "omgui-trust",
+ "omgui-updater",
+ "omgui-util",
+ "portable-pty",
+ "semver",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+ "toml",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-bus"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "omgui-core",
+ "omgui-util",
+ "prost 0.14.6",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-contracts"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "omgui-core",
+ "omgui-util",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "omgui-util",
+ "serde",
+]
+
+[[package]]
+name = "omgui-harness"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "futures",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-models",
+ "omgui-settings",
+ "omgui-util",
+ "process-wrap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "omgui-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libtest-mimic",
+ "omgui-contracts",
+ "omgui-harness",
+ "omgui-settings",
+ "omgui-util",
+ "process-wrap",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "omgui-models"
+version = "0.1.0"
+dependencies = [
+ "omgui-contracts",
+ "omgui-settings",
+ "omgui-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-p2p"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek 2.2.0",
+ "futures",
+ "iroh",
+ "mdns-sd",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-util",
+ "prost 0.14.6",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "yamux",
+]
+
+[[package]]
+name = "omgui-projects"
+version = "0.1.0"
+dependencies = [
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-util",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "omgui-remote"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "hmac 0.12.1",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-mcp",
+ "omgui-settings",
+ "omgui-util",
+ "rand 0.10.4",
+ "rusqlite",
+ "russh",
+ "russh-sftp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "omgui-sandbox"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-util",
+ "postcard",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "omgui-sandbox-stub"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "omgui-sandbox",
+ "omgui-util",
+ "process-wrap",
+]
+
+[[package]]
+name = "omgui-session"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-util",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "omgui-settings"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-util",
+ "serde",
+ "serde_ignored",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
+ "tokio",
+ "toml",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "omgui-surfaces"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "calamine",
+ "chromiumoxide",
+ "crc32fast",
+ "des",
+ "docx-rs",
+ "flate2",
+ "futures",
+ "hayro",
+ "image",
+ "jpeg-decoder",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-mcp",
+ "omgui-util",
+ "prost 0.14.6",
+ "quick-xml 0.42.0",
+ "rmcp",
+ "rust_xlsxwriter",
+ "rusty_h264",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "x11rb",
+ "zip 9.7.2",
+]
+
+[[package]]
+name = "omgui-trust"
+version = "0.1.0"
+dependencies = [
+ "biscuit-auth",
+ "data-encoding",
+ "ed25519-dalek 3.0.0",
+ "futures",
+ "getrandom 0.4.3",
+ "iroh-base",
+ "keyring",
+ "omgui-bus",
+ "omgui-core",
+ "omgui-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "omgui-updater"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "ed25519-dalek 3.0.0",
+ "flate2",
+ "futures",
+ "hex",
+ "omgui-contracts",
+ "omgui-harness",
+ "omgui-util",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zip 9.7.2",
+]
+
+[[package]]
+name = "omgui-util"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "getrandom 0.3.4",
+ "process-wrap",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "webpki-roots",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -9188,6 +9222,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "syntect"
+version = "5.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "656b45c05d95a5704399aeef6bd0ddec7b2b3531b7c9e900abbf7c4d2190c925"
+dependencies = [
+ "bincode",
+ "fancy-regex",
+ "flate2",
+ "fnv",
+ "once_cell",
+ "plist",
+ "regex-syntax",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "thiserror 2.0.21",
+ "walkdir",
+ "yaml-rust",
+]
+
+[[package]]
 name = "sys-locale"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9695,6 +9750,17 @@ dependencies = [
  "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
+]
+
+[[package]]
+name = "two-face"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39e51b6e60e545cfdae5a4639ff423818f52372211a8d9a3e892b4b0761f76b2"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
 ]
 
 [[package]]
@@ -11159,6 +11225,15 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
+
+[[package]]
+name = "yaml-rust"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56c1936c4cc7a1c9ab21a1ebb602eb942ba868cbd44a99cb7cdc5892335e1c85"
+dependencies = [
+ "linked-hash-map",
+]
 
 [[package]]
 name = "yaml-rust2"

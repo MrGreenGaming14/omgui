@@ -32,7 +32,7 @@ Rust code is.
    not a registry of trait objects or a factory trait.
 4. **Small public surface.** One or two public modules per crate, split by feature, not by layer. Everything
    else `pub(crate)` or private. Re-export shims, aliases and forwarding modules are deleted.
-5. **The GUI calls libs directly.** No view-model crate (`loa-view` dies), no intent/message ladders between
+5. **The GUI calls libs directly.** No view-model crate (`omgui-view` dies), no intent/message ladders between
    features of the same binary, no type-erased messages.
 6. **Delete on the way.** When an API moves, every caller migrates in the same phase. No compatibility shims,
    no deprecated aliases, no `TODO` left behind (except `TODO(relay)`).
@@ -42,18 +42,18 @@ Rust code is.
 
 | Concern | The pattern |
 |---|---|
-| Errors | `loa_util::error::{Error, Errc, Result, fail, Context}`: `Error { code: Errc, msg: String }`. Context is a prefix: `.context("opening journal")?`. No per-crate error enums, no `thiserror`. Callers branch on `e.code`. |
+| Errors | `omgui_util::error::{Error, Errc, Result, fail, Context}`: `Error { code: Errc, msg: String }`. Context is a prefix: `.context("opening journal")?`. No per-crate error enums, no `thiserror`. Callers branch on `e.code`. |
 | Async | tokio stays. Long-lived objects own their tasks and deliver through a channel or a callback; cancellation by dropping the task handle or the channels already in use. No `async_trait` on single-impl traits. |
-| Locks | `loa_util::{LockExt, RwLockExt}` (`.locked()`, `.read_ok()`, `.write_ok()`). |
-| Files | `loa_util::fs::write_atomic`; one text format per file. |
-| Processes | `tokio::process` through `loa_util::exec` helpers; one kill-tree/timeout path. |
+| Locks | `omgui_util::{LockExt, RwLockExt}` (`.locked()`, `.read_ok()`, `.write_ok()`). |
+| Files | `omgui_util::fs::write_atomic`; one text format per file. |
+| Processes | `tokio::process` through `omgui_util::exec` helpers; one kill-tree/timeout path. |
 | JSON / TOML / YAML | serde_json; `toml` with `#[serde(default)]` structs (unknown keys preserved where the config needs it); omp YAML edited in place to keep comments. |
 | Binary wire | prost from `.proto`; postcard for the sandbox stub. Hand framing only for RFB, yamux and the stub frame header. |
-| Registries | `static ROWS: &[Row]` + `find(id)`. `loa_util::registry` is deleted. |
-| Harnesses | `loa_harness`: one table of harness rows (meta, caps, launch, account). One engine type runs every session: it owns the child process, one transport (JSON lines, JSON-RPC 2.0, HTTP+SSE) and the turn state, and writes DOM patches. A per-harness *dialect* is plain functions/closures in a struct (encode command, decode frame → DOM ops, caps), plus its mapper and native import/export. No per-harness adapter/session trait impls; no factory trait. |
-| Tools | One `ToolSpec { name, description, input_schema, read_only, destructive, run }` value type in `loa_contracts::tools`, `run` a boxed async fn. Every provider returns `Vec<ToolSpec>`. No `Tool` trait with associated types, no `ToolSet` trait objects. |
+| Registries | `static ROWS: &[Row]` + `find(id)`. `omgui_util::registry` is deleted. |
+| Harnesses | `omgui_harness`: one table of harness rows (meta, caps, launch, account). One engine type runs every session: it owns the child process, one transport (JSON lines, JSON-RPC 2.0, HTTP+SSE) and the turn state, and writes DOM patches. A per-harness *dialect* is plain functions/closures in a struct (encode command, decode frame → DOM ops, caps), plus its mapper and native import/export. No per-harness adapter/session trait impls; no factory trait. |
+| Tools | One `ToolSpec { name, description, input_schema, read_only, destructive, run }` value type in `omgui_contracts::tools`, `run` a boxed async fn. Every provider returns `Vec<ToolSpec>`. No `Tool` trait with associated types, no `ToolSet` trait objects. |
 | DI | Constructor arguments taking concrete objects. Boxed closures only where behaviour varies per row (dialects, commands, gates). |
-| GUI composition | One iced app crate, `loa-app`. One struct per feature that owns its state with `update`/`view`. One top-level `Message` enum with one variant per feature carrying that feature's message enum. No `AreaDyn`, `AreaMsg`, `Typed`, `Intent` mirrors, `Component` trait or `PanelPane` trait. |
+| GUI composition | One iced app crate, `omgui`. One struct per feature that owns its state with `update`/`view`. One top-level `Message` enum with one variant per feature carrying that feature's message enum. No `AreaDyn`, `AreaMsg`, `Typed`, `Intent` mirrors, `Component` trait or `PanelPane` trait. |
 | Commands / keys | One `static COMMANDS: &[Command]` table (id, title, section, keys, slash) read by palette, slash popup and shortcuts. |
 | Theme | Named roles + one built-in token table + one `style` module of recipe functions. No `ThemeSource`/`ThemeLoader`/`ThemeRegistry` traits. `scripts/lint-ui-literals.sh` keeps passing. |
 | Tests | Per crate: table-driven cases against the public surface, using real objects (temp dirs, loopback sockets, in-memory SQLite, a scripted `sh` child). No mocks/fakes of our own traits. No `#[ignore]`/live/network/wall-clock tests. Tests ≤ ~12% of a crate's budget. |
@@ -61,17 +61,17 @@ Rust code is.
 ## 4. Target crates and dependency order
 
 ```text
-loa-util → loa-core → loa-contracts → loa-bus → loa-settings → loa-session
-loa-settings → loa-models → loa-harness → loa-mcp → (loa-remote, loa-surfaces)
-loa-trust → loa-p2p ; loa-projects ; loa-updater ; loa-sandbox (+ loa-sandbox-stub)
-loa-app (iced GUI) → every lib
+omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
+omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
+omgui-trust → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
+omgui (iced GUI) → every lib
 ```
 
-- **GUI = one crate `loa-app`**, rewritten with the same end-to-end interactions as commit `2cbc690e`;
+- **GUI = one crate `omgui`**, rewritten with the same end-to-end interactions as commit `2cbc690e`;
   `docs/gui-parity.md` lists every interaction as a row `P<n>`.
 - No library crate depends on `iced`.
 
-### 4.1 GUI design (`loa-app`)
+### 4.1 GUI design (`omgui`)
 
 1. **One state tree, one message enum, free functions.** `App` (`src/app.rs`) owns `services: Services`
    (library handles built at boot), `sessions: sessions::State` (every session), `shell: Shell` (layout,
@@ -108,9 +108,9 @@ loa-app (iced GUI) → every lib
    in `.` takes the rest as its argument.
 5. **Views pull.** Every `view(app: &App)` reads the owning data directly; no `set_*` setters, no mirror structs.
 6. **Async has one helper:** `app::task(fut, ok, err)` maps a `Result<T, E>` future to `ok(value)` or `err(error)`;
-   `app::notice` is the `err` that shows a `loa_util` error as `Message::Notice(String)`.
+   `app::notice` is the `err` that shows a `omgui_util` error as `Message::Notice(String)`.
 7. **Kit.** `kit/{theme,style,widgets,text,icons}`; `scripts/lint-ui-literals.sh` holds outside `kit/theme`.
-8. **Tests.** `App::test()` on temp dirs with `loa_harness::testing::ScriptedAdapter`, driving `app.update(msg)`;
+8. **Tests.** `App::test()` on temp dirs with `omgui_harness::testing::ScriptedAdapter`, driving `app.update(msg)`;
    a few table-driven cases per feature.
 
 | Path | Budget (lines, tests included) |
@@ -128,15 +128,15 @@ loa-app (iced GUI) → every lib
 
 ## 5. Per-crate direction (budgets in `scripts/budgets.txt`)
 
-- **loa-util:** error module (done), locks, fs, exec, time, text, `str_enum!`. Delete `registry`, any helper with one caller (inline it).
-- **loa-core:** Dom/patch/schema/xml/rewind/base64. One schema declaration.
-- **loa-contracts:** value types only; traits only where §2.2 allows. `ToolSpec` per §3.
-- **loa-bus:** Bus + one `Journal` type (create/open/lock, append, durability, torn-tail recovery, truncate, snapshots, fork links). Format byte-compatible.
-- **loa-settings:** `Config` + `Store` (atomic save, edit, watch), omp YAML/models/workflows editing. Field tables, not hand-written per-field code.
-- **loa-session:** Library on the journal, plan gate, turn hooks.
-- **loa-harness:** catalog table + one engine + dialects (§3). Target ≈ half of today. Mappers share one DOM-writing path.
-- **loa-models:** one blocking-or-async service over harness accounts; no duplicated settings types.
-- **loa-mcp / loa-remote / loa-surfaces / loa-sandbox / loa-projects / loa-updater / loa-trust / loa-p2p:** `ToolSpec` tools, provider/gate/protocol tables, one error type, real-object tests.
+- **omgui-util:** error module (done), locks, fs, exec, time, text, `str_enum!`. Delete `registry`, any helper with one caller (inline it).
+- **omgui-core:** Dom/patch/schema/xml/rewind/base64. One schema declaration.
+- **omgui-contracts:** value types only; traits only where §2.2 allows. `ToolSpec` per §3.
+- **omgui-bus:** One `Journal` type (create/open/lock, append, durability, torn-tail recovery, truncate, snapshots, fork links). Format byte-compatible.
+- **omgui-settings:** `Config` + `Store` (atomic save, edit, watch), omp YAML/models/workflows editing. Field tables, not hand-written per-field code.
+- **omgui-session:** Library on the journal, plan gate, turn hooks.
+- **omgui-harness:** catalog table + one engine + dialects (§3). Target ≈ half of today. Mappers share one DOM-writing path.
+- **omgui-models:** one blocking-or-async service over harness accounts; no duplicated settings types.
+- **omgui-mcp / omgui-remote / omgui-surfaces / omgui-sandbox / omgui-projects / omgui-updater / omgui-trust / omgui-p2p:** `ToolSpec` tools, provider/gate/protocol tables, one error type, real-object tests.
 
 ## 6. Rules for slim agents
 

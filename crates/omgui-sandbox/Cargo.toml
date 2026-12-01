@@ -1,0 +1,42 @@
+[package]
+name = "omgui-sandbox"
+description = "sandbox_task tool and its providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["host"]
+host = [
+    "dep:omgui-core",
+    "dep:omgui-bus",
+    "dep:omgui-contracts",
+    "dep:schemars",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:tempfile",
+    "dep:tar",
+    "dep:omgui-settings",
+]
+vm = ["host"]
+ovnfs = ["host"]
+
+[dependencies]
+omgui-util.workspace = true
+postcard = { version = "1", features = ["use-std"] }
+serde.workspace = true
+omgui-core = { workspace = true, optional = true }
+omgui-bus = { path = "../omgui-bus", optional = true }
+omgui-contracts = { workspace = true, optional = true }
+omgui-settings = { path = "../omgui-settings", optional = true }
+schemars = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-util = { version = "0.7", features = ["io-util"], optional = true }
+tempfile = { workspace = true, optional = true }
+tar = { version = "0.4.46", default-features = false, optional = true }
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
