@@ -1,0 +1,149 @@
+use iced::Task;
+use iced::keyboard::{Modifiers, key::Named};
+
+use crate::app::{App, Message};
+use crate::shell::keymap::{Chord, ChordKey, Key, Keymap, PRIMARY, Platform};
+use crate::shell::palette::{self, CommandId};
+
+pub type Section = &'static str;
+
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub section: Section,
+    pub keys: &'static [Key],
+    pub slash: Option<(&'static str, &'static str)>,
+    pub shown: fn(&App) -> bool,
+    pub each: Option<fn(&App) -> Vec<(String, String)>>,
+    pub run: fn(&mut App, &str) -> Task<Message>,
+}
+
+impl Command {
+    pub const fn new(id: &'static str, title: &'static str, section: Section, run: fn(&mut App, &str) -> Task<Message>) -> Self {
+        Self { id, title, section, keys: &[], slash: None, shown: |_| true, each: None, run }
+    }
+    pub const fn keys(self, keys: &'static [Key]) -> Self { Self { keys, ..self } }
+    pub const fn slash(self, name: &'static str, description: &'static str) -> Self { Self { slash: Some((name, description)), ..self } }
+    pub const fn shown(self, shown: fn(&App) -> bool) -> Self { Self { shown, ..self } }
+    pub const fn hidden(self) -> Self { Self { shown: |_| false, ..self } }
+    pub const fn session(self) -> Self { Self { shown: |app| app.sessions.active.is_some(), ..self } }
+    pub const fn each(self, each: fn(&App) -> Vec<(String, String)>) -> Self { Self { each: Some(each), ..self } }
+
+    fn matches<'a>(&self, id: &'a str) -> Option<&'a str> {
+        if self.id.ends_with('.') { id.strip_prefix(self.id) } else { (id == self.id).then_some("") }
+    }
+}
+
+pub const ALL: &[&[Command]] = &[
+    crate::app::COMMANDS,
+    crate::chat::COMMANDS,
+    crate::sessions::COMMANDS,
+    crate::sessions::branch::COMMANDS,
+    crate::sessions::plan::COMMANDS,
+    crate::sessions::transfer::COMMANDS,
+    crate::decisions::COMMANDS,
+    crate::settings::harness::COMMANDS,
+    crate::settings::models::COMMANDS,
+    crate::settings::agents::COMMANDS,
+    crate::settings::workflows::COMMANDS,
+    crate::settings::projects::COMMANDS,
+    crate::settings::peers::COMMANDS,
+    crate::settings::updates::COMMANDS,
+    crate::tools::COMMANDS,
+    crate::sandbox::COMMANDS,
+    crate::surfaces::COMMANDS,
+];
+
+fn all() -> impl Iterator<Item = &'static Command> { ALL.iter().flat_map(|commands| commands.iter()) }
+
+pub fn find(id: &str) -> Option<(&'static Command, &str)> {
+    all().find(|c| c.id == id).map(|c| (c, "")).or_else(|| all().find_map(|c| c.matches(id).map(|arg| (c, arg))))
+}
+
+pub fn find_slash(text: &str) -> Option<(&'static Command, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    all().find(|c| c.slash.is_some_and(|(slash, _)| slash == name)).map(|c| (c, args.trim()))
+}
+
+pub fn run(app: &mut App, id: &str) -> Task<Message> {
+    match find(id) {
+        Some((command, arg)) => (command.run)(app, arg),
+        None => unknown(app, id, ""),
+    }
+}
+
+pub fn unknown(app: &mut App, prefix: &str, arg: &str) -> Task<Message> {
+    app.notify(format!("Unknown command {prefix}{arg}"));
+    Task::none()
+}
+
+pub fn slash_rows() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let mut seen = Vec::new();
+    all().filter_map(|c| c.slash).filter(move |(name, _)| (!seen.contains(name)).then(|| seen.push(*name)).is_some())
+}
+
+const KEYS_SECTION: &str = "Keyboard shortcuts";
+
+pub fn palette(app: &App) -> Vec<palette::Command> {
+    let mut rows: Vec<palette::Command> = Vec::new();
+    for c in all() {
+        let listed: Vec<(CommandId, String)> = match c.each {
+            Some(each) => each(app).into_iter().map(|(arg, title)| (CommandId::new(format!("{}{arg}", c.id)), title)).collect(),
+            None if (c.shown)(app) => vec![(CommandId::from_static(c.id), c.title.to_owned())],
+            None => Vec::new(),
+        };
+        for (id, title) in listed {
+            if !rows.iter().any(|row| row.id == id) {
+                rows.push(palette::Command::new(id, title, c.section));
+            }
+        }
+    }
+    let keymap = &app.shell.keymap;
+    for row in &mut rows {
+        let bound = match row.id.as_str().strip_prefix(crate::shell::TAB_COMMAND) {
+            Some(tab) => app.shell.tabs.iter().position(|shown| shown.id == tab).map(|i| CommandId::new(format!("panel.tab.{}", i + 1))),
+            None => Some(row.id.clone()),
+        };
+        row.keys = bound.and_then(|id| keymap.chord_for(&id)).map(|chord| chord.label(keymap.platform()));
+    }
+    let at = rows.iter().position(|row| !crate::app::COMMANDS.iter().any(|own| row.id.as_str().starts_with(own.id))).unwrap_or(rows.len());
+    rows.splice(at..at, reference_keys(keymap));
+    rows
+}
+
+fn reference_keys(keymap: &Keymap) -> Vec<palette::Command> {
+    let platform = keymap.platform();
+    let primary = platform.primary();
+    let none = Modifiers::empty();
+    let label = |key: Named, modifiers| Chord::named(key, modifiers).label(platform);
+    let (escape, enter, tab) = (label(Named::Escape, none), label(Named::Enter, none), label(Named::Tab, none));
+    let (up, down) = (label(Named::ArrowUp, none), label(Named::ArrowDown, none));
+    let range = |modifiers| format!("{}–9", Chord::char('1', modifiers).label(platform));
+    let undo = format!("{} {}", Chord::char('z', primary).label(platform), Chord::char('z', primary | Modifiers::SHIFT).label(platform));
+    let rows = [
+        ("close", "Close the palette or a screen, dismiss the focused prompt", escape.clone()),
+        ("prompt.pick", "Prompt card: pick option 1 to 9", "1–9".to_owned()),
+        ("prompt.confirm", "Prompt card: confirm the pick", enter.clone()),
+        ("composer.send", "Composer: send", enter.clone()),
+        ("composer.newline", "Composer: new line", label(Named::Enter, Modifiers::SHIFT)),
+        ("composer.undo", "Composer: undo, redo", undo),
+        ("composer.popup", "Composer: move in the / and @ lists, accept", format!("{up} {down} {tab}")),
+        ("palette", "Palette: move, run, close", format!("{up} {down} {enter} {escape}")),
+        ("session.goto", "Go to session 1 to 9 in the sidebar", range(primary)),
+        ("panel.tab", "Show right panel tab 1 to 9", range(primary | Modifiers::ALT)),
+    ];
+    rows.into_iter().map(|(id, title, keys)| palette::Command::new(CommandId::new(format!("keys.{id}")), title, KEYS_SECTION).keys(keys).enabled(false)).collect()
+}
+
+pub fn keymap(platform: Platform) -> Keymap {
+    let rows = all().flat_map(|c| c.keys.iter().map(|key| (CommandId::from_static(c.id), *key)));
+    let digits = (1..=9u8).flat_map(|n| {
+        let digit = ChordKey::Char(char::from(b'0' + n));
+        [
+            (CommandId::new(format!("session.goto.{n}")), (digit, PRIMARY)),
+            (CommandId::new(format!("panel.tab.{n}")), (digit, PRIMARY | Modifiers::ALT)),
+        ]
+    });
+    Keymap::new(platform, rows.chain(digits))
+}

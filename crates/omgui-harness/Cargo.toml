@@ -1,0 +1,44 @@
+[package]
+name = "omgui-harness"
+description = "Harnesses on one engine: omp, claude, codex, opencode, acp, omp2"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
+omp = ["dep:base64"]
+claude = ["dep:base64", "dep:uuid"]
+codex = []
+opencode = ["dep:reqwest"]
+acp = []
+omp2 = ["dep:base64"]
+testing = []
+
+[dependencies]
+omgui-util.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+omgui-settings = { path = "../omgui-settings" }
+async-trait.workspace = true
+base64 = { version = "0.23", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
+uuid = { version = "1.29", features = ["v4"], optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml_edit = "0.25"
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+
+[dev-dependencies]
+omgui-harness = { path = ".", default-features = false, features = ["testing"] }
+omgui-models = { path = "../omgui-models" }
+base64 = "0.23"
+axum = "0.8"
+serde_json = { workspace = true, features = ["preserve_order"] }
+futures.workspace = true

@@ -1,0 +1,19 @@
+pub mod account_support;
+pub mod kit;
+pub mod native;
+pub mod registry;
+
+#[cfg(feature = "acp")]
+pub mod acp;
+#[cfg(feature = "claude")]
+pub mod claude;
+#[cfg(feature = "codex")]
+pub mod codex;
+#[cfg(feature = "omp")]
+pub mod omp;
+#[cfg(feature = "omp2")]
+pub mod omp2;
+#[cfg(feature = "opencode")]
+pub mod opencode;
+#[cfg(feature = "testing")]
+pub mod testing;

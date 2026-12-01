@@ -1,0 +1,22 @@
+[package]
+name = "omgui-settings"
+description = "Every setting the app reads, edits or displays: app config and omp model settings"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = "1.2"
+serde_ignored = "0.1.14"
+serde_path_to_error = "0.1.20"
+yaml-rust2 = "0.13"
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile.workspace = true

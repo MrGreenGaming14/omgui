@@ -17,7 +17,6 @@ diff them and triage every lost external API or literal as an intended removal o
 import json, re, sys, os
 from collections import defaultdict, deque
 
-# ---------- minimal protobuf decoding ----------
 def varint(b, i):
     r = s = 0
     while True:
@@ -87,7 +86,6 @@ def load(path):
         docs.append(d)
     return docs
 
-# ---------- graph ----------
 def is_fn(sym):
     return sym.endswith(").") and not sym.startswith("local ")
 
@@ -112,8 +110,8 @@ IDENT_LIT = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_./:@-]*$')
 
 def build(scip_path, root, out):
     docs = load(scip_path)
-    defs = {}                # fn symbol -> (path, enclosing range)
-    impls = defaultdict(set) # trait method -> impl methods
+    defs = {}
+    impls = defaultdict(set)
     workspace = set()
     ext_impl = set()
     for d in docs:
@@ -139,7 +137,6 @@ def build(scip_path, root, out):
         for o in d["occ"]:
             if o["roles"] & 1 or not o["symbol"] or o["symbol"].startswith("local "):
                 continue
-            # innermost enclosing fn
             owner = None
             for sym, enc in fns:
                 if inside(o["range"], enc):
@@ -149,12 +146,11 @@ def build(scip_path, root, out):
                 continue
             if pkg(o["symbol"]) in workspace:
                 if is_fn(o["symbol"]): edges[owner].add(o["symbol"])
-                else: edges[owner].add(o["symbol"])  # types: lets impls of external traits become reachable
+                else: edges[owner].add(o["symbol"])
             else:
                 ext[owner].add(short(o["symbol"]))
     for t, ims in impls.items():
         edges[t] |= ims
-    # type -> its methods (methods of external-trait impls are invoked by libraries: iced, serde, std)
     methods_of = defaultdict(set)
     for sym in defs:
         m = re.match(r"^(.*?)#[^#]*\)\.$", sym)
@@ -164,7 +160,6 @@ def build(scip_path, root, out):
             methods_of[m.group(1)].add(sym)
     roots = [s for s, (p, _) in defs.items()
              if re.search(r"(^|/)main\(\)\.$", s.split(" ", 4)[-1]) or s.endswith(" main().")]
-    # methods implementing a trait from outside the workspace are called by that library
     roots += [m for m, t in ext_impl if pkg(t) not in workspace and m in defs and not is_test(m, defs[m][0])]
     seen, q = set(roots), deque(roots)
     while q:
@@ -179,7 +174,6 @@ def build(scip_path, root, out):
             if n not in seen:
                 seen.add(n); q.append(n)
     reach = {s for s in seen if is_fn(s) and s in defs}
-    # literals inside reachable fns
     lits = defaultdict(set)
     src_cache = {}
     for sym in reach:
@@ -215,7 +209,6 @@ def build(scip_path, root, out):
           f"{len(dead)} unreachable, {len(ext_reach)} external symbols, {len(lits)} literals")
 
 def ext_key(s):
-    # compare external APIs by crate + last path segments; versions differ between runs
     p = s.split("::", 1)
     return (p[0], re.sub(r"\[[^\]]*\]", "", p[1]) if len(p) > 1 else "")
 
