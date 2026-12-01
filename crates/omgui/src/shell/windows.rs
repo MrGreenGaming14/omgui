@@ -124,7 +124,26 @@ pub enum Msg {
 }
 
 fn settings_for(size: Size) -> window::Settings {
-    window::Settings { size, min_size: Some(Size::new(width(LayoutRole::MinWidth), width(LayoutRole::MinHeight))), ..window::Settings::default() }
+    window::Settings {
+        size,
+        min_size: Some(Size::new(width(LayoutRole::MinWidth), width(LayoutRole::MinHeight))),
+        #[cfg(windows)]
+        icon: Some(window_icon()),
+        ..window::Settings::default()
+    }
+}
+
+#[cfg(windows)]
+fn window_icon() -> window::Icon {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../../icons/omp.ico"),
+        image::ImageFormat::Ico,
+    )
+    .expect("bundled OMP icon should decode")
+    .into_rgba8();
+    let (width, height) = image.dimensions();
+    window::icon::from_rgba(image.into_raw(), width, height)
+        .expect("bundled OMP icon should have valid RGBA dimensions")
 }
 
 fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }

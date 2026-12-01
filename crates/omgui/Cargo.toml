@@ -43,6 +43,12 @@ ratex-svg = { version = "0.1.16", features = ["standalone", "embed-fonts"] }
 ratex-types = "0.1.16"
 pulldown-cmark = { version = "0.12", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["ico"] }
+
+[build-dependencies]
+embed-resource = "3"
+
 [features]
 remote-video = ["omgui-surfaces/remote-video"]
 sandbox-vm = ["omgui-sandbox/vm"]
