@@ -1,5 +1,6 @@
 //! Chat transcript rendered from the session DOM: one virtual-list row per item.
 
+mod math;
 mod prose;
 mod rows;
 mod selection;
