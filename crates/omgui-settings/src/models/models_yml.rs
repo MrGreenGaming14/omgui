@@ -6,10 +6,10 @@ use omgui_util::fs::Snapshot;
 use super::files::SettingsValidator;
 use super::yaml::{Yaml, YamlDocument, load_doc};
 
-pub const APIS: [&str; 14] = [
+pub const APIS: [&str; 15] = [
     "openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages",
-    "bedrock-converse-stream", "google-generative-ai", "google-gemini-cli", "google-vertex", "typesafe",
-    "openrouter-decisions", "openai-decisions", "google-decisions", "workers-ai-systemone",
+    "bedrock-converse-stream", "google-generative-ai", "google-vertex", "typesafe", "openrouter-decisions", "openai-decisions",
+    "google-decisions", "workers-ai-systemone", "liquid-systemone", "nace-systemone",
 ];
 
 omgui_util::str_enum! {

@@ -1,3 +1,4 @@
+mod math;
 mod prose;
 mod rows;
 mod selection;

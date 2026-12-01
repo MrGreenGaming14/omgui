@@ -1,3 +1,4 @@
+use super::math;
 use super::rows::copy_button;
 use super::selection::Group;
 use super::Message;
@@ -5,7 +6,7 @@ use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
 use iced::widget::{checkbox, column, container, row, scrollable, space, span, text};
-use iced::{Element, Fill, Padding};
+use iced::{Color, Element, Fill, Padding};
 use crate::kit::style::{self as kit, Surface, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
 use crate::kit::widgets::label;
@@ -17,15 +18,24 @@ pub(crate) const LINE_HEIGHT: f32 = 1.6;
 #[derive(Debug, Default)]
 pub struct Streamed {
     content: markdown::Content,
+    math: bool,
     pub fed: usize,
     pub lines: usize,
 }
 
 impl Streamed {
     pub(crate) fn new(text: &str) -> Self {
-        let mut s = Self::default();
-        s.push(text);
-        s
+        let transformed = math::preprocess(text);
+        let (math, src) = match transformed.as_deref() {
+            Some(t) => (true, t),
+            None => (false, text),
+        };
+        Self {
+            content: markdown::Content::parse(&hard_breaks(src)),
+            math,
+            fed: text.len(),
+            lines: text.bytes().filter(|&b| b == b'\n').count(),
+        }
     }
 
     fn push(&mut self, chunk: &str) {
@@ -35,7 +45,8 @@ impl Streamed {
     }
 
     pub(crate) fn append(&mut self, text: &str, chunk: &str) {
-        if self.fed + chunk.len() == text.len() && text.ends_with(chunk) { self.push(chunk) } else { *self = Self::new(text) }
+        let incremental = !self.math && !chunk.contains('$') && self.fed + chunk.len() == text.len() && text.ends_with(chunk);
+        if incremental { self.push(chunk) } else { *self = Self::new(text) }
     }
 
     pub(crate) fn items(&self) -> &[Item] { self.content.items() }
@@ -72,25 +83,27 @@ fn code_text(code: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub markdown: Settings,
+    pub text_color: Color,
     pub generation: u64,
 }
 
 impl Look {
     pub(crate) fn new(t: &TokenSet) -> Self {
-        Self { markdown: kit::markdown(t), generation: generation() }
+        Self { markdown: kit::markdown(t), text_color: t.color(crate::kit::theme::ColorRole::Text), generation: generation() }
     }
 }
 
-pub(crate) fn view<'a>(items: &'a [Item], source: &'a str, look: Look) -> Element<'a, Message> {
+pub(crate) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look) -> Element<'a, Message> {
     let selection = Group::default();
-    let body = markdown::view_with(items, look.markdown, &Prose { selection: selection.clone(), source, code_index: Cell::new(0) });
-    selection.wrap(body)
+    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color };
+    selection.wrap(markdown::view_with(streamed.items(), look.markdown, &prose))
 }
 
 struct Prose<'a> {
     selection: Group,
     source: &'a str,
     code_index: Cell<usize>,
+    text_color: Color,
 }
 
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
@@ -117,13 +130,39 @@ fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option
     None
 }
 
+impl<'a> Prose<'a> {
+    fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> Element<'a, Message> {
+        let spans = text.spans(settings.style);
+        let is_math = |s: &iced::widget::text::Span<'_, _>| s.highlight.is_some() && s.text.starts_with(math::INLINE_SENTINEL);
+        if !spans.iter().any(is_math) {
+            let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
+            return self.selection.text(spans, size, line_height, settings.style.font);
+        }
+        let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        let mut run = Vec::new();
+        for s in spans.iter() {
+            if let Some(tex) = s.highlight.and_then(|_| s.text.strip_prefix(math::INLINE_SENTINEL)) {
+                if !run.is_empty() {
+                    parts.push(self.selection.text(std::mem::take(&mut run), size, line_height, settings.style.font));
+                }
+                parts.push(math::view_inline(tex, size.0, self.text_color));
+            } else {
+                let span = s.clone();
+                run.push(if span.highlight.is_some() { span.size(settings.code_size) } else { span });
+            }
+        }
+        if !run.is_empty() {
+            parts.push(self.selection.text(run, size, line_height, settings.style.font));
+        }
+        row(parts).align_y(Vertical::Center).wrap().into()
+    }
+}
+
 impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
     fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
 
     fn paragraph(&self, settings: Settings, text: &Text) -> Element<'a, Message> {
-        let spans = text.spans(settings.style);
-        let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
-        self.selection.text(spans, settings.text_size, LINE_HEIGHT.into(), settings.style.font)
+        self.inline_text(settings, text, settings.text_size, LINE_HEIGHT.into())
     }
 
     fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> Element<'a, Message> {
@@ -135,10 +174,9 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
             HeadingLevel::H5 => settings.h5_size,
             HeadingLevel::H6 => settings.h6_size,
         };
-        let heading = self.selection.text(text.spans(settings.style).to_vec(), size, LineHeight::default(), settings.style.font);
+        let heading = self.inline_text(settings, text, size, LineHeight::default());
         container(heading).padding(Padding::ZERO.top(if index == 0 { 0.0 } else { settings.text_size.0 / 2.0 })).into()
     }
-
     fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> Element<'a, Message> {
         let line = settings.text_size.0 * LINE_HEIGHT;
         let inner = Settings { spacing: settings.spacing * 0.5, ..settings };
@@ -155,6 +193,9 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
     }
 
     fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> Element<'a, Message> {
+        if language == Some("math") {
+            return math::view_display(code_text(code).trim(), settings.text_size.0, self.text_color);
+        }
         let plain = code_text(code);
         let plain = plain.strip_suffix('\n').unwrap_or(&plain);
         let (mut numbers, mut spans) = (String::new(), Vec::new());
@@ -213,7 +254,7 @@ mod tests {
             let mut streamed = Streamed::default();
             for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
             for target in ["gutter", "code", "last line"] {
-                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(streamed.items(), &source, look));
+                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look));
                 ui.find(if language.is_empty() { "text" } else { language }).unwrap();
                 let bounds = ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
                     iced_test::selector::Candidate::Text { bounds, content, .. }

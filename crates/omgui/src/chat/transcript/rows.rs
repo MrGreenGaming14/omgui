@@ -203,7 +203,7 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed.items(), value, cx.look),
+        Some(streamed) => prose::view(streamed, value, cx.look),
         None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));

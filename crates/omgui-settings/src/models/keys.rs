@@ -53,7 +53,7 @@ static BUILTIN_KEYS: &[(&str, bool, &[&str])] = &[
     ("cerebras", true, &["CEREBRAS_API_KEY"]), ("ollama", false, &["OLLAMA_API_KEY"]), ("lm-studio", false, &["LM_STUDIO_API_KEY"]), ("llama.cpp", false, &["LLAMA_CPP_API_KEY"]),
     ("litellm", false, &["LITELLM_API_KEY"]), ("bifrost", false, &["BIFROST_API_KEY"]), ("typesafe", false, &["TYPESAFE_API_KEY"]), ("azure", true, &["AZURE_OPENAI_API_KEY"]),
     ("github-copilot", false, &["COPILOT_GITHUB_TOKEN"]), ("cursor", false, &["CURSOR_ACCESS_TOKEN"]), ("zai", false, &["ZAI_API_KEY"]),
-    ("moonshot", false, &["MOONSHOT_API_KEY", "KIMI_API_KEY"]), ("minimax", false, &["MINIMAX_API_KEY"]), ("huggingface", false, &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
+    ("moonshot", true, &["MOONSHOT_API_KEY"]), ("kimi-code", true, &["KIMI_API_KEY"]), ("kimi-code-global", true, &["KIMI_CODE_GLOBAL_API_KEY"]), ("minimax", false, &["MINIMAX_API_KEY"]), ("huggingface", false, &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
     ("amazon-bedrock", true, &["AWS_BEARER_TOKEN_BEDROCK"]), ("google-vertex", true, &["GOOGLE_CLOUD_API_KEY"]),
 ];
 
