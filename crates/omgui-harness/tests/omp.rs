@@ -95,7 +95,7 @@ fn retry_compaction_and_notice_events_map_to_dom_rows() {
         ("compact_done", vec![json!({"type": "manual_compaction_start", "mode": "handoff"}), json!({"type": "manual_compaction_end", "aborted": false, "result": {"summary": "sum", "tokensBefore": 1000}})], true, Some("handoff"), "done", "sum"),
         ("compact_skip", vec![json!({"type": "manual_compaction_start"}), json!({"type": "manual_compaction_end", "aborted": false, "skipped": true, "errorMessage": "nothing to compact"})], true, Some("skipped"), "done", "nothing to compact"),
         ("compact_err", vec![json!({"type": "auto_compaction_start", "reason": "overflow", "action": "compact"}), json!({"type": "auto_compaction_end", "aborted": false, "errorMessage": "model failed"})], true, Some("overflow"), "error", "model failed"),
-        ("compact_bare_err", vec![json!({"type": "auto_compaction_end", "aborted": false})], true, None, "error", ""),
+        ("compact_shake_ok", vec![json!({"type": "auto_compaction_end", "aborted": false})], true, None, "done", ""),
     ];
     for (name, lines, compact, tag, status, text) in cases {
         let (_, dom) = feed(Mapper::new, lines);

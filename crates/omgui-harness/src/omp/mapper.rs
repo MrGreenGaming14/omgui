@@ -628,7 +628,7 @@ impl Mapper {
             Some(id) => id,
             None => w.insert(self.session(), K::Compaction, std::iter::empty::<(&str, Value)>(), "")?,
         };
-        let status = if aborted { JobStatus::Cancelled } else if skipped || result.is_some() { JobStatus::Done } else { JobStatus::Error };
+        let status = if aborted { JobStatus::Cancelled } else if !skipped && result.is_none() && error_message.is_some() { JobStatus::Error } else { JobStatus::Done };
         w.set(id, attr::STATUS, status)?;
         if skipped { w.set(id, attr::REASON, "skipped")?; }
         if let Some(r) = result {
