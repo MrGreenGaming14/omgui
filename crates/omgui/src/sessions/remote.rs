@@ -67,10 +67,9 @@ pub fn list(app: &mut App, shared: &[RemoteSession]) {
     shell::sidebar::reorder(app);
 }
 
-pub fn show(app: &mut App, id: &str) -> bool {
+pub fn show(app: &mut App, id: &str) -> Option<Task<Message>> {
     let followed = app.sessions.get(id).and_then(Session::remote).is_some_and(|r| r.ended.is_none());
-    if followed { shell::show_screen(app, SCREEN) }
-    followed
+    followed.then(|| shell::show_screen(app, SCREEN))
 }
 
 pub fn opened(app: &mut App, view: Arc<RemoteView>, peer_name: String) -> Task<Message> {
@@ -80,8 +79,8 @@ pub fn opened(app: &mut App, view: Arc<RemoteView>, peer_name: String) -> Task<M
     let id = key(&view.peer().to_string(), view.session());
     let session = Session::new(Source::Remote(Remote { view, peer_name, ended: None }), Some(writer), dom);
     app.sessions.open.insert(id.clone(), session);
-    shell::show_screen(app, SCREEN);
-    Task::batch([close, react(app, &Change::Loaded(id))])
+    let show = shell::show_screen(app, SCREEN);
+    Task::batch([close, show, react(app, &Change::Loaded(id))])
 }
 
 pub fn close(app: &mut App) -> Task<Message> { shown(app).map(|(id, ..)| id.clone()).map_or_else(Task::none, |id| super::close(app, id.as_str(), false)) }
@@ -112,8 +111,7 @@ pub(super) fn send(app: &mut App, id: &SessionId, prompt: Prompt) -> Task<Messag
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     if let Msg::Close = msg {
-        app.shell.screen.take_if(|screen| *screen == SCREEN);
-        return close(app);
+        return Task::batch([shell::close_screen(app, SCREEN), close(app)]);
     }
     if let Msg::Sent(id, text, result) = msg {
         let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };

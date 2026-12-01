@@ -13,6 +13,7 @@ use omgui_contracts::harness::Adapter;
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
+use omgui_settings::app::{Axis, Layout, Tile};
 use omgui_settings::models::files::OmpFiles;
 use omgui_settings::models::login::UrlOpener;
 use omgui_trust::NodeIdentity;
@@ -25,6 +26,7 @@ use crate::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
 use crate::chat::composer;
 use crate::shell::keymap::Platform;
 use crate::shell::palette::CommandId;
+use crate::shell::tiles;
 use crate::shell::windows::{self, Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -198,6 +200,10 @@ fn keymap_chords_run_app_commands() {
         (named(Named::Tab, Modifiers::CTRL), "session.next"),
         (named(Named::PageDown, Modifiers::CTRL), "project.tab.next"),
         (named(Named::Escape, Modifiers::empty()), "session.interrupt"),
+        (named(Named::ArrowLeft, Modifiers::CTRL | Modifiers::ALT), "tile.focus.left"),
+        (named(Named::ArrowRight, Modifiers::CTRL | Modifiers::ALT), "tile.focus.right"),
+        (named(Named::ArrowUp, Modifiers::CTRL | Modifiers::ALT), "tile.focus.up"),
+        (named(Named::ArrowDown, Modifiers::CTRL | Modifiers::ALT), "tile.focus.down"),
     ];
     for (event, id) in table {
         assert_eq!(keymap.resolve(&event).map(CommandId::as_str), Some(id));
@@ -289,4 +295,140 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let saved = config.load().unwrap();
     assert!(saved.pinned.contains("mine") && saved.pinned.contains("outside") && saved.pinned_projects.contains("outside"), "{saved:?}");
     assert!(test.app.shell.sidebar.pinned_projects.contains("outside"), "the app's save picks up the edit before it");
+}
+
+fn stack(tabs: &[&str]) -> Tile {
+    Tile::Stack { tabs: tabs.iter().map(|tab| tab.to_string()).collect(), active: 0 }
+}
+
+fn split_row(ratio: f32, a: Tile, b: Tile) -> Tile {
+    Tile::Split { split: Axis::Row, ratio, a: Box::new(a), b: Box::new(b) }
+}
+
+fn tile_message(msg: tiles::Msg) -> Message { Message::Shell(shell::Msg::Tiles(msg)) }
+
+#[test]
+fn tab_terminal_opens_in_the_dock_or_splits_right_of_chat() {
+    let mut test = App::test("fake");
+
+    let with_dock = Layout { main: split_row(0.63, stack(&["diff"]), split_row(0.7, stack(&["chat"]), stack(&["files"]))), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&with_dock);
+    let (dock, _) = test.app.shell.tiles.find("files").expect("files pane");
+    test.send(tile_message(tiles::Msg::Focus(dock)));
+    test.command("tab.terminal");
+    let (pane, index) = test.app.shell.tiles.find("terminal").expect("tab.terminal opens terminal");
+    assert_eq!(pane, dock, "terminal joins the focused dock stack");
+    assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, index);
+    assert_eq!(test.app.shell.tiles.focus, Some(pane));
+
+    let no_dock = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat"])), hidden: Vec::new(), windows: Vec::new() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&no_dock);
+    assert!(test.app.shell.tiles.dock().is_none(), "there is no dock");
+    let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
+    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.command("tab.terminal");
+    assert_eq!(test.app.shell.tiles.to_layout().main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
+}
+
+#[test]
+fn panel_toggle_hides_and_restores_the_dock_arrangement() {
+    let mut test = App::test("fake");
+    let before = Layout { main: split_row(0.3125, stack(&["files", "diff"]), stack(&["chat"])), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&before);
+
+    test.command("panel.toggle");
+    let hidden = test.app.shell.tiles.to_layout();
+    assert_eq!(hidden.main, stack(&["chat"]));
+    assert_eq!(hidden.hidden.len(), 1, "the dock stack is recorded as hidden");
+    assert_eq!(hidden.hidden[0].tabs, ["files", "diff"]);
+
+    test.command("panel.toggle");
+    assert_eq!(test.app.shell.tiles.to_layout(), before, "the dock returns to the same side and ratio");
+}
+
+#[test]
+fn detaching_and_reattaching_a_tab_tracks_its_window_entry() {
+    let mut test = App::test("fake");
+    assert!(!test.app.shell.windows.is_detached("files"));
+
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("files".into()))));
+    assert!(test.app.shell.windows.is_detached("files"), "detach records the tab's window");
+    assert!(test.app.shell.tiles.contains("files"), "the inline placeholder remains");
+    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout().windows[0].tab, "files");
+
+    let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(tab) if tab == "files").then_some(*id)).expect("the detached window");
+    test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
+    let layout = test.app.shell.tiles.to_layout();
+    assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Reattach(id))));
+    assert!(!test.app.shell.windows.is_detached("files"), "reattach forgets the window");
+    assert!(test.app.shell.tiles.contains("files"), "the tab is visible again");
+    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+}
+
+#[test]
+fn ctrl_alt_arrows_focus_adjacent_panes() {
+    let mut test = App::test("fake");
+    let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
+    let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
+
+    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.key(Key::Named(Named::ArrowRight), Modifiers::CTRL | Modifiers::ALT);
+    assert_eq!(test.app.shell.tiles.focus, Some(dock), "Ctrl+Alt+Right focuses the pane right of chat");
+
+    test.key(Key::Named(Named::ArrowLeft), Modifiers::CTRL | Modifiers::ALT);
+    assert_eq!(test.app.shell.tiles.focus, Some(chat), "Ctrl+Alt+Left focuses the pane left of the dock");
+}
+
+#[test]
+fn show_screen_selects_an_inactive_screen_tile() {
+    let mut test = App::test("fake");
+    let layout = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat", "screen.projects"])), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
+    let (pane, _) = test.app.shell.tiles.find("screen.projects").expect("the screen tile");
+    assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, 0, "the screen starts inactive");
+
+    let task = shell::show_screen(&mut test.app, "projects");
+    test.run(task);
+
+    assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, 1, "the screen tile is selected");
+    assert_eq!(test.app.shell.tiles.focus, Some(pane), "its pane is focused");
+    assert!(test.app.shell.screen.is_none(), "no chat fallback while the tile exists");
+}
+
+#[test]
+fn detached_screens_show_only_while_focused_and_close_without_reattach() {
+    let mut test = App::test("fake");
+    test.app.shell.tiles.open("screen.projects", true);
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("screen.projects".into()))));
+    assert!(test.app.shell.windows.is_detached("screen.projects"));
+    assert!(!shell::screen_is(&test.app, "projects"), "a detached screen is inert until its window is focused");
+
+    let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(tab) if tab == "screen.projects").then_some(*id)).expect("the detached window");
+    test.send(Message::Window(id, iced::window::Event::Focused));
+    assert!(shell::screen_is(&test.app, "projects"), "the detached screen shows while its window is focused");
+    test.send(Message::Window(id, iced::window::Event::Unfocused));
+    assert!(!shell::screen_is(&test.app, "projects"), "not active once unfocused, even though the inline placeholder remains");
+
+    let task = shell::show_screen(&mut test.app, "projects");
+    test.run(task);
+    assert!(test.app.shell.windows.is_detached("screen.projects"), "showing keeps the detached screen in its window");
+    assert!(test.app.shell.screen.is_none(), "and never sets the chat fallback");
+
+    let task = shell::close_screen(&mut test.app, "projects");
+    test.run(task);
+    assert!(!test.app.shell.windows.is_detached("screen.projects"), "closing dismisses the detached window");
+    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+}
+
+#[test]
+fn close_screen_guards_the_last_remaining_tile() {
+    let mut test = App::test("fake");
+    let layout = Layout { main: stack(&["screen.projects"]), ..Layout::default() };
+    test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
+    let task = shell::close_screen(&mut test.app, "projects");
+    test.run(task);
+    assert!(test.app.shell.tiles.contains("screen.projects"), "the last remaining tile cannot be closed");
+    assert!(test.app.shell.screen.is_none(), "but the fallback is cleared");
 }

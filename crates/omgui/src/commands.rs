@@ -102,7 +102,7 @@ pub fn palette(app: &App) -> Vec<palette::Command> {
     let keymap = &app.shell.keymap;
     for row in &mut rows {
         let bound = match row.id.as_str().strip_prefix(crate::shell::TAB_COMMAND) {
-            Some(tab) => app.shell.tabs.iter().position(|shown| shown.id == tab).map(|i| CommandId::new(format!("panel.tab.{}", i + 1))),
+            Some(tab) => app.shell.tiles.dock_tabs().iter().position(|shown| shown == tab).map(|i| CommandId::new(format!("panel.tab.{}", i + 1))),
             None => Some(row.id.clone()),
         };
         row.keys = bound.and_then(|id| keymap.chord_for(&id)).map(|chord| chord.label(keymap.platform()));
@@ -131,7 +131,7 @@ fn reference_keys(keymap: &Keymap) -> Vec<palette::Command> {
         ("composer.popup", "Composer: move in the / and @ lists, accept", format!("{up} {down} {tab}")),
         ("palette", "Palette: move, run, close", format!("{up} {down} {enter} {escape}")),
         ("session.goto", "Go to session 1 to 9 in the sidebar", range(primary)),
-        ("panel.tab", "Show right panel tab 1 to 9", range(primary | Modifiers::ALT)),
+        ("panel.tab", "Show dock tab 1 to 9", range(primary | Modifiers::ALT)),
     ];
     rows.into_iter().map(|(id, title, keys)| palette::Command::new(CommandId::new(format!("keys.{id}")), title, KEYS_SECTION).keys(keys).enabled(false)).collect()
 }

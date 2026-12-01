@@ -301,7 +301,7 @@ fn footer(app: &App) -> Element<'_, Message> {
 
 fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
-    let shown = app.sessions.is_active(&s.id) || (app.shell.screen == Some("peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
+    let shown = app.sessions.is_active(&s.id) || (crate::shell::screen_is(app, "peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));

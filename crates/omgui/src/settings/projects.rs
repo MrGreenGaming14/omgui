@@ -163,7 +163,7 @@ fn folder(app: &App, project: &str) -> Option<PathBuf> {
     app.projects.projects.iter().find(|summary| summary.name == project).and_then(|summary| summary.cwd.as_deref()).map(PathBuf::from).filter(|folder| folder.is_dir())
 }
 
-fn on_screen(app: &App) -> bool { app.shell.screen == Some("projects") }
+fn on_screen(app: &App) -> bool { shell::screen_is(app, "projects") }
 
 pub fn names(app: &App) -> Vec<String> { app.projects.projects.iter().map(|project| project.name.clone()).collect() }
 
@@ -188,15 +188,15 @@ fn show(app: &mut App, project: String) -> Task<Message> {
     if s.page.as_ref().is_none_or(|page| page.project != project) {
         s.page = Some(Page::new(project.clone()));
     }
-    shell::show_screen(app, "projects");
+    let screen = shell::show_screen(app, "projects");
     set_history(app, None, None);
-    Task::batch([load_overview(app, project.clone()), refresh_context(app, project)])
+    Task::batch([screen, load_overview(app, project.clone()), refresh_context(app, project)])
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
     app.projects.creating = Some(NewProject::new(app.shell.workspace.cwd.display().to_string()));
-    shell::show_screen(app, "projects");
-    iced::widget::operation::focus(NAME_ID)
+    let screen = shell::show_screen(app, "projects");
+    Task::batch([screen, iced::widget::operation::focus(NAME_ID)])
 }
 
 pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
@@ -316,8 +316,6 @@ fn open_history(app: &mut App, id: &str) -> Task<Message> {
     }, move |result| Msg::HistoryOpened(scan, done, result))
 }
 
-fn close_screen(app: &mut App) { app.shell.screen = None }
-
 fn current(app: &App) -> Option<String> {
     match app.sessions.active() {
         Some(session) => session.summary().and_then(|summary| summary.project.clone()),
@@ -366,8 +364,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::batch([reload_page(app), refresh_context(app, project)]);
         }
         OpenSession(id) if app.projects.page.as_ref().and_then(|p| p.overview.as_ref()).is_some_and(|o| o.sessions.iter().any(|s| s.id == id)) => {
-            close_screen(app);
-            return sidebar::open_session(app, id);
+            let closed = shell::close_screen(app, "projects");
+            return Task::batch([closed, sidebar::open_session(app, id)]);
         }
         Context(project, result) => if let Some(context) = app.report(&format!("Can't build the context of project {project}"), result) {
             app.projects.contexts.insert(project, context);
@@ -414,12 +412,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return Task::none();
             }
             app.projects.contexts.remove(&project);
+            let mut tasks = Vec::new();
             if app.projects.page.as_ref().is_some_and(|p| p.project == project) {
                 app.projects.page = None;
-                close_screen(app);
+                tasks.push(shell::close_screen(app, "projects"));
             }
             workspace::forget_project(app, &project);
-            return list(app);
+            tasks.push(list(app));
+            return Task::batch(tasks);
         }
         Form(edit) => if let Some(form) = &mut app.projects.creating { form.edit(edit) },
         ChooseFormFolder => if let Some(form) = &app.projects.creating {
@@ -438,7 +438,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         CancelForm => {
             app.projects.creating = None;
             if app.projects.page.is_none() {
-                close_screen(app);
+                return shell::close_screen(app, "projects");
             }
         }
         Created(name, Ok(folder)) => {
@@ -477,7 +477,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(id) = app.report("Can't open OMP terminal session", result) else { return Task::none() };
             let mut tasks = Vec::new();
             if scan == app.projects.history_scan && shown(app).is_some() {
-                close_screen(app);
+                tasks.push(shell::close_screen(app, "projects"));
                 tasks.push(sidebar::open_session(app, id));
             }
             tasks.extend([rescan_history(app), list(app)]);

@@ -86,9 +86,8 @@ fn open_for(app: &mut App, load: Load) -> Task<Message> {
         app.notify(OMP_ONLY);
         return Task::none();
     }
-    crate::shell::show_screen(app, "agents");
     let read = read(app, load);
-    Task::batch([read, crate::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
+    Task::batch([crate::shell::show_screen(app, "agents"), read, crate::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
 }
 
 pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents.ready).then(|| app.agents.body(app)) }
@@ -104,12 +103,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let (tools, _) = tool_choices(app);
     let s = &mut app.agents;
     let notice = match msg {
-        Msg::Loaded { load, result: Ok(data) } => loaded(app, load, data),
-        Msg::Loaded { load, result: Err(error) } => (load != Load::Refresh).then_some(error),
-        Msg::Close => {
-            app.shell.screen = None;
-            None
+        Msg::Loaded { load, result: Ok(data) } => {
+            let (notice, task) = loaded(app, load, data);
+            if let Some(notice) = notice {
+                app.notify(notice);
+            }
+            return task;
         }
+        Msg::Loaded { load, result: Err(error) } => (load != Load::Refresh).then_some(error),
+        Msg::Close => return crate::shell::close_screen(app, "agents"),
         Msg::Save => {
             (s.pending, s.show_errors) = (None, true);
             s.save(&cwd, &tools)
@@ -165,25 +167,25 @@ fn toggle(list: &mut Vec<String>, item: String, on: bool) -> Option<String> {
     None
 }
 
-fn loaded(app: &mut App, load: Load, data: Data) -> Option<String> {
+fn loaded(app: &mut App, load: Load, data: Data) -> (Option<String>, Task<Message>) {
     let s = &mut app.agents;
     s.agent_dir = Some(data.agent_dir);
     s.set_files(data.files);
     s.ready |= load != Load::Refresh;
-    match &load {
-        Load::Refresh => return None,
+    let miss = match &load {
+        Load::Refresh => return (None, Task::none()),
         Load::Edit(name) => match s.files.iter().position(|file| file.definition.name() == name.as_str()) {
-            Some(index) => drop(s.edit(index)),
-            None => {
-                if app.shell.screen == Some("agents") {
-                    app.shell.screen = None;
-                }
-                return Some(format!("No agent named {name}"));
-            }
+            Some(index) => { drop(s.edit(index)); None }
+            None => Some(name.clone()),
         },
-        Load::New => drop(s.fill(None, false)),
+        Load::New => { drop(s.fill(None, false)); None }
+    };
+    if let Some(name) = miss {
+        let close = if crate::shell::screen_is(app, "agents") { crate::shell::close_screen(app, "agents") } else { Task::none() };
+        return (Some(format!("No agent named {name}")), close);
     }
-    (!data.broken.is_empty()).then(|| format!("Some agent files can't be read: {}", data.broken.join("; ")))
+    let notice = (!data.broken.is_empty()).then(|| format!("Some agent files can't be read: {}", data.broken.join("; ")));
+    (notice, Task::none())
 }
 
 impl State {
