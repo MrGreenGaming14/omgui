@@ -3,6 +3,7 @@ use omgui_util::error::{Errc, Error};
 use iced::theme::Palette;
 use iced::{Border, Color, Font, Theme};
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
@@ -55,13 +56,18 @@ pub struct TokenSet {
     pub alphas: [f32; AlphaRole::COUNT],
     pub layout: [f32; LayoutRole::COUNT],
     pub styles: HashMap<StyleKey, StyleStates>,
+    pub line_height: f32,
+    pub text_scale: f32,
+    pub space_scale: f32,
 }
 
 impl TokenSet {
     pub fn color(&self, r: ColorRole) -> Color { self.colors[r as usize] }
-    pub fn text(&self, r: TextRole) -> f32 { self.text[r as usize].0 }
+    pub fn text(&self, r: TextRole) -> f32 { self.text[r as usize].0 * self.text_scale }
+    pub fn text_base(&self, r: TextRole) -> f32 { self.text[r as usize].0 }
     pub fn font(&self, r: TextRole) -> Font { self.text[r as usize].1 }
-    pub fn space(&self, r: SpaceRole) -> f32 { self.space[r as usize] }
+    pub fn space(&self, r: SpaceRole) -> f32 { self.space[r as usize] * self.space_scale }
+    pub fn space_base(&self, r: SpaceRole) -> f32 { self.space[r as usize] }
     pub fn radius(&self, r: RadiusRole) -> f32 { self.radii[r as usize] }
     pub fn alpha(&self, r: AlphaRole) -> f32 { self.alphas[r as usize] }
     pub fn layout(&self, r: LayoutRole) -> f32 { self.layout[r as usize] }
@@ -162,7 +168,55 @@ impl TokenSet {
         let mut flat = Vec::new();
         flatten("", t, &mut flat);
         let mut errors = Vec::new();
-        let mut values: Vec<_> = flat
+        let mut fonts = Vec::new();
+        let mut scales = Vec::new();
+        let mut rest = Vec::new();
+        for (k, v) in flat {
+            if let Some(role) = k.strip_prefix("font.") {
+                match v {
+                    toml::Value::String(s) => fonts.push((role.to_owned(), s.clone())),
+                    other => errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}"))),
+                }
+            } else if k.starts_with("scale.") {
+                match v {
+                    toml::Value::Integer(i) => scales.push((k, *i as f32)),
+                    toml::Value::Float(f) => scales.push((k, *f as f32)),
+                    other => errors.push(Error::new(Errc::InvalidArgument, format!("bad value for `{k}`: {other}"))),
+                }
+            } else {
+                rest.push((k, v));
+            }
+        }
+        for (_, fam) in fonts.iter().filter(|(r, _)| r.as_str() == "ui") {
+            for i in 0..TextRole::COUNT {
+                if TextRole::ALL[i] != TextRole::Mono {
+                    self.text[i].1 = if fam.as_str() == "default" { Font::DEFAULT } else { family(fam) };
+                }
+            }
+        }
+        for (role, fam) in fonts.iter().filter(|(r, _)| r.as_str() != "ui") {
+            if let Some(r) = TextRole::parse(role) {
+                self.text[r as usize].1 = if fam.as_str() == "default" {
+                    if r == TextRole::Mono { Font::MONOSPACE } else { Font::DEFAULT }
+                } else {
+                    family(fam)
+                };
+            } else {
+                errors.push(Error::new(Errc::NotFound, format!("unknown theme key `font.{role}`")));
+            }
+        }
+        for (k, value) in scales {
+            if !(0.5..=3.0).contains(&value) {
+                errors.push(Error::new(Errc::InvalidArgument, format!("`{k}` must be within [0.5, 3.0]")));
+                continue;
+            }
+            match k.as_str() {
+                "scale.text" => self.text_scale = value,
+                "scale.space" => self.space_scale = value,
+                _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{k}`"))),
+            }
+        }
+        let mut values: Vec<_> = rest
             .into_iter()
             .filter_map(|(k, v)| match v {
                 toml::Value::String(s) => Some((k, TokenValue::parse(s))),
@@ -175,12 +229,20 @@ impl TokenSet {
             })
             .collect();
         values.sort_by_key(|(_, v)| matches!(v, TokenValue::Ref(_) | TokenValue::Alpha { .. }));
-        errors.extend(values.into_iter().filter_map(|(k, v)| self.apply(&k, v).err()));
+        errors.extend(values.into_iter().filter_map(|(k, v)| {
+            if k == "line.height" {
+                return match v {
+                    TokenValue::Number(n) => { self.line_height = n.clamp(0.8, 3.0); None }
+                    _ => Some(Error::new(Errc::InvalidArgument, format!("bad value for `line.height`: expected a number"))),
+                };
+            }
+            self.apply(&k, v).err()
+        }));
         errors
     }
 }
 
-fn flatten<'a>(prefix: &str, t: &'a toml::Table, out: &mut Vec<(String, &'a toml::Value)>) {
+pub(super) fn flatten<'a>(prefix: &str, t: &'a toml::Table, out: &mut Vec<(String, &'a toml::Value)>) {
     for (k, v) in t {
         let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         match v {
@@ -209,5 +271,42 @@ fn hex(s: &str) -> Option<Color> {
         6 => Some(Color::from_rgb8(b(16), b(8), b(0))),
         8 => Some(Color::from_rgba8(b(24), b(16), b(8), f32::from(b(0)) / 255.0)),
         _ => None,
+    }
+}
+static FAMILIES: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Interns `name` into a leaked `'static str` so fonts can borrow it forever.
+pub fn family(name: &str) -> Font {
+    let mut map = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+    let leaked = map.entry(name.to_owned()).or_insert_with(|| Box::leak(Box::from(name)));
+    Font::with_name(leaked)
+}
+
+pub fn override_value<'a>(t: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    if let Some(v) = t.get(key) { return Some(v) }
+    let (head, tail) = key.split_once('.')?;
+    match t.get(head) {
+        Some(toml::Value::Table(inner)) => override_value(inner, tail),
+        _ => None,
+    }
+}
+
+pub fn set_override(t: &mut toml::Table, key: &str, value: Option<toml::Value>) {
+    t.remove(key);
+    if let Some((head, tail)) = key.split_once('.') {
+        if let Some(toml::Value::Table(inner)) = t.get_mut(head) {
+            set_override(inner, tail, None);
+            if inner.is_empty() { t.remove(head); }
+        }
+    }
+    if let Some(v) = value { t.insert(key.to_owned(), v); }
+}
+
+pub fn hex_string(c: Color) -> String {
+    let [r, g, b, a] = c.into_rgba8();
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
     }
 }

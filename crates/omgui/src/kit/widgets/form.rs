@@ -1,4 +1,4 @@
-use super::{label, section_header};
+use super::{label, plain, section_header};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
@@ -69,7 +69,7 @@ pub fn confirm<'a, M: Clone + 'a>(question: impl text::IntoFragment<'a>, yes: &'
 pub fn status<'a, M: 'a>(message: &'a str) -> Element<'a, M> { center(label(message, TextRole::Label, Tone::Muted)).into() }
 
 pub fn action<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> button::Button<'a, M> {
-    button(text(s).size(text_size(TextRole::Label))).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(kind)).on_press_maybe(on)
+    button(plain(s, TextRole::Label)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(kind)).on_press_maybe(on)
 }
 
 pub fn dot<'a, M: 'a>(tone: Tone) -> Element<'a, M> {

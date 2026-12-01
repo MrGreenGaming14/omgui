@@ -34,6 +34,7 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 unicode-segmentation = "1"
 similar = { version = "3.2", features = ["inline"] }
+iced_graphics = "0.14"
 ignore = "0.4.34"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
