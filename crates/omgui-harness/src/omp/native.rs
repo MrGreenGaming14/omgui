@@ -1,7 +1,7 @@
 use super::HARNESS;
 use super::mapper::{message_model, usage};
 use crate::kit::{NativeCodec, NativeSession, native};
-use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time;
 use serde_json::{Map, Value as Json, json};
@@ -389,7 +389,7 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     for child in dom.children(session.id) {
         match child.kind {
             K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child),
-            K::Compaction if !child.attrs.contains_key(X_LINE) => {
+            K::Compaction if !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty() => {
                 if child.text == super::session::CONTEXT_CLEARED {
                     writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "reset_boundary"}));
                 } else {

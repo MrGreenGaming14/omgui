@@ -80,6 +80,35 @@ fn subagent_progress_finds_its_job_by_nested_id_or_legacy_id_only() {
 }
 
 #[test]
+fn retry_compaction_and_notice_events_map_to_dom_rows() {
+    let cases: &[(&str, Vec<Value>, bool, Option<&str>, &str, &str)] = &[
+        ("retry_ok", vec![json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "503"}), json!({"type": "auto_retry_end", "success": true, "attempt": 1})], false, None, "done", "Retry succeeded on attempt 1"),
+        ("retry_err", vec![json!({"type": "auto_retry_start", "attempt": 2, "maxAttempts": 2, "delayMs": 500, "errorMessage": "503"}), json!({"type": "auto_retry_end", "success": false, "attempt": 2, "finalError": "exhausted"})], false, None, "error", "Retry failed after attempt 2: exhausted"),
+        ("fallback_applied", vec![json!({"type": "retry_fallback_applied", "from": "a/m1", "to": "b/m2", "role": "default", "reason": "429"})], false, Some("warning"), "done", "Fallback (default): a/m1 -> b/m2 (429)"),
+        ("fallback_ok", vec![json!({"type": "retry_fallback_succeeded", "model": "b/m2", "role": "default"})], false, None, "done", "Fallback (default) succeeded with b/m2"),
+        ("ttsr", vec![json!({"type": "ttsr_triggered", "rules": [{"name": "no-eval"}, {"name": "no-todo"}]})], false, None, "done", "TTSR triggered: no-eval, no-todo"),
+        ("irc", vec![json!({"type": "irc_message", "message": {"content": "hello from irc"}})], false, None, "done", "hello from irc"),
+        ("ext_err", vec![json!({"type": "extension_error", "extensionPath": "ext.ts", "event": "turn_end", "error": "boom"})], false, None, "error", "Extension error (ext.ts on turn_end): boom"),
+        ("config_warn", vec![json!({"type": "config_warnings_changed"})], false, Some("warning"), "done", "Configuration warnings updated"),
+        ("notice_warn", vec![json!({"type": "notice", "level": "warning", "message": "heads up", "source": "cli"})], false, Some("warning"), "done", "heads up"),
+        ("compact_run", vec![json!({"type": "auto_compaction_start", "reason": "threshold", "action": "context-full"})], true, Some("threshold"), "running", ""),
+        ("compact_done", vec![json!({"type": "manual_compaction_start", "mode": "handoff"}), json!({"type": "manual_compaction_end", "aborted": false, "result": {"summary": "sum", "tokensBefore": 1000}})], true, Some("handoff"), "done", "sum"),
+        ("compact_skip", vec![json!({"type": "manual_compaction_start"}), json!({"type": "manual_compaction_end", "aborted": false, "skipped": true, "errorMessage": "nothing to compact"})], true, Some("skipped"), "done", "nothing to compact"),
+        ("compact_err", vec![json!({"type": "auto_compaction_start", "reason": "overflow", "action": "compact"}), json!({"type": "auto_compaction_end", "aborted": false, "errorMessage": "model failed"})], true, Some("overflow"), "error", "model failed"),
+        ("compact_shake_ok", vec![json!({"type": "auto_compaction_end", "aborted": false})], true, None, "done", ""),
+    ];
+    for (name, lines, compact, tag, status, text) in cases {
+        let (_, dom) = feed(Mapper::new, lines);
+        let elem = if *compact { ElementKind::Compaction } else { ElementKind::Message };
+        let nodes: Vec<_> = dom.iter().filter(|n| n.kind == elem).collect();
+        assert_eq!(nodes.len(), 1, "{name}: count");
+        assert_eq!(nodes[0].str_attr(if *compact { attr::REASON } else { attr::KIND }), *tag, "{name}: tag");
+        assert_eq!(nodes[0].str_attr(attr::STATUS), Some(*status), "{name}: status");
+        assert_eq!(nodes[0].text, *text, "{name}: text");
+    }
+}
+
+#[test]
 fn native_sessions_round_trip() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/omp/native");
     for fixture in std::fs::read_dir(dir).unwrap() {

@@ -205,7 +205,8 @@ fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<Change> {
     let status = || node.str_attr(attr::STATUS);
     match (&patch.op, node.kind) {
         (Op::Insert { .. }, ElementKind::Turn) => Some(Change::TurnStarted { session, turn: node.id }),
-        (Op::Insert { .. }, ElementKind::Compaction) => Some(Change::Compaction { session, node: node.id }),
+        (Op::Set { name, .. }, ElementKind::Compaction) if name != attr::STATUS => None,
+        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Compaction) if status().is_none_or(|s| s == JobStatus::Done.as_str()) => Some(Change::Compaction { session, node: node.id }),
         (Op::Set { name, .. }, ElementKind::Decision) if name != attr::STATUS => None,
         (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => match status().and_then(DecisionStatus::parse)? {
             DecisionStatus::Waiting => Some(Change::DecisionWaiting { session, decision: node.id }),
