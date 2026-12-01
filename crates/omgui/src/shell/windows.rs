@@ -119,6 +119,7 @@ pub enum Msg {
     Detach(String),
     Show(String),
     Dismiss(String),
+    Remove(String),
     ReattachTab(String),
     Reattach(window::Id),
 }
@@ -216,6 +217,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             None => Task::none(),
         },
+        Msg::Remove(tab) => {
+            // The last remaining tile cannot be closed; keep its window too.
+            if let Some((pane, index)) = app.shell.tiles.find(&tab) {
+                if !app.shell.tiles.can_close(pane) {
+                    return Task::none();
+                }
+                app.shell.tiles.close(pane, index);
+            }
+            app.shell.tiles.remove_hidden_tab(&tab);
+            update(app, Msg::Dismiss(tab))
+        }
         Msg::ReattachTab(tab) => match windows.find(&Detached::Tab(tab)) {
             Some(id) => update(app, Msg::Reattach(id)),
             None => Task::none(),
@@ -352,7 +364,13 @@ pub fn title(app: &App, id: window::Id) -> String {
 pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return crate::shell::view(app) };
     let body = match what {
-        Detached::Tab(tab) if crate::shell::tiles::title(tab).is_none() => container(label(format!("Unknown tile `{tab}`"), TextRole::Body, Tone::Muted)).center(Fill).into(),
+        Detached::Tab(tab) if crate::shell::tiles::title(tab).is_none() => {
+            let on_remove = match app.shell.tiles.find(tab) {
+                Some((pane, _)) if !app.shell.tiles.can_close(pane) => None,
+                _ => Some(own(Msg::Remove(tab.clone()))),
+            };
+            crate::shell::tiles::unknown_kind(tab, on_remove)
+        }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
         Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),

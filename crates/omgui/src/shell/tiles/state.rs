@@ -48,8 +48,10 @@ impl Tiles {
     /// Builds a grid from a serialized layout, sanitizing it: ratios are
     /// clamped to [0.05, 0.95], empty stacks are dropped, and a duplicated tab
     /// id keeps its first occurrence (the rest are reported by
-    /// `take_duplicates`). Unknown ids are kept as-is. Hidden stacks are
-    /// normalized the same way.
+    /// `take_duplicates`). Unknown ids are kept as-is. Hidden stacks and
+    /// detached window rows are normalized the same way; window rows dedup
+    /// independently of the grid, since a tab may deliberately appear both
+    /// detached and inline.
     pub fn from_layout(layout: &Layout) -> Self {
         let mut seen = HashSet::new();
         let mut duplicates = Vec::new();
@@ -73,6 +75,22 @@ impl Tiles {
                 })
             })
             .collect();
+        // Detached window rows are deduplicated on their own: a tab may
+        // intentionally appear both in a window and as an inline placeholder
+        // or in a hidden dock, so those occurrences must not count here.
+        let mut window_seen = HashSet::new();
+        let windows = layout
+            .windows
+            .iter()
+            .filter_map(|window| {
+                if window_seen.insert(&window.tab) {
+                    Some(window.clone())
+                } else {
+                    duplicates.push(window.tab.clone());
+                    None
+                }
+            })
+            .collect();
         let grid = pane_grid::State::with_configuration(main);
         let focus = grid.iter().find(|(_, stack)| stack.tabs.iter().any(|tab| tab == CHAT))
             .map(|(pane, _)| *pane).or_else(|| grid.panes.keys().next().copied());
@@ -82,7 +100,7 @@ impl Tiles {
             dock_mru: Vec::new(),
             drag: Drag::default(),
             menu: None,
-            windows: layout.windows.clone(),
+            windows,
             hidden,
             duplicates,
         }
@@ -368,7 +386,7 @@ impl Tiles {
         }
     }
 
-    fn remove_hidden_tab(&mut self, id: &str) {
+    pub(in crate::shell) fn remove_hidden_tab(&mut self, id: &str) {
         self.hidden.retain_mut(|stack| {
             if let Some(index) = stack.tabs.iter().position(|tab| tab == id) {
                 stack.tabs.remove(index);
@@ -715,6 +733,50 @@ mod tests {
         let pane = *tiles.grid.panes.keys().next().unwrap();
         assert_eq!(tiles.grid.get(pane).unwrap().tabs, s(&["a", "b"]));
         assert_eq!(tiles.grid.get(pane).unwrap().active, 0);
+    }
+    #[test]
+    fn window_rows_dedup_keep_first_and_inline_placeholder() {
+        let layout = Layout {
+            main: stack(&["files", "chat"], 0),
+            hidden: vec![HiddenStack {
+                tabs: s(&["diff"]),
+                active: 0,
+                beside: "chat".to_owned(),
+                beside_end: None,
+                axis: Axis::Row,
+                after: true,
+                ratio: 0.5,
+            }],
+            windows: vec![
+                // duplicate rows with distinct sizes: only the first survives
+                WindowTab { tab: "diff".to_owned(), width: 320.0, height: 240.0 },
+                WindowTab { tab: "diff".to_owned(), width: 640.0, height: 480.0 },
+                // the same tab also sits inline in the grid: an intentional
+                // placeholder that window dedup must not touch
+                WindowTab { tab: "files".to_owned(), width: 800.0, height: 600.0 },
+                // unrelated window values survive verbatim
+                WindowTab { tab: "term".to_owned(), width: 500.0, height: 400.0 },
+            ],
+        };
+        let mut tiles = Tiles::from_layout(&layout);
+        assert_eq!(tiles.take_duplicates(), s(&["diff"]));
+        assert_eq!(
+            tiles.to_layout(),
+            Layout {
+                main: stack(&["files", "chat"], 0),
+                hidden: layout.hidden.clone(),
+                windows: vec![
+                    WindowTab { tab: "diff".to_owned(), width: 320.0, height: 240.0 },
+                    WindowTab { tab: "files".to_owned(), width: 800.0, height: 600.0 },
+                    WindowTab { tab: "term".to_owned(), width: 500.0, height: 400.0 },
+                ],
+            }
+        );
+        // the sanitized layout round-trips idempotently
+        let saved = tiles.to_layout();
+        let mut reloaded = Tiles::from_layout(&saved);
+        assert_eq!(reloaded.take_duplicates(), Vec::<String>::new());
+        assert_eq!(reloaded.to_layout(), saved);
     }
 
     #[test]
