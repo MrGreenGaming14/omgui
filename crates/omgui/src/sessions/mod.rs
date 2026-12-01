@@ -17,7 +17,7 @@ use omgui_bus::{Event, SessionId, SessionWriter};
 use omgui_contracts::harness::{Capabilities, Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
 use omgui_util::error::{Errc, Error, fail};
 
@@ -177,7 +177,12 @@ impl State {
 
 pub fn turns(dom: &Dom) -> impl Iterator<Item = &omgui_core::Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
 
-fn dom_busy(dom: &Dom) -> bool { turns(dom).any(omgui_core::Node::is_open_turn) }
+fn dom_busy(dom: &Dom) -> bool {
+    turns(dom).any(omgui_core::Node::is_open_turn)
+        || dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Job)).any(|job| {
+            job.str_attr(attr::KIND) == Some(JobKind::Shell.as_str()) && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())
+        })
+}
 
 pub fn turn_status(dom: &Dom) -> Option<&'static str> {
     match turns(dom).last()?.str_attr(attr::STATUS).and_then(TurnStatus::parse)? {

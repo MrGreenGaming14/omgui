@@ -8,7 +8,7 @@ use crate::kit::insert_root;
 use async_trait::async_trait;
 use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
-use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -248,7 +248,7 @@ fn harness_model(model: &ModelInfo) -> HarnessModel {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
-const CONTEXT_CLEARED: &str = "Context cleared";
+pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
 struct Shared {
     sink: Arc<dyn PatchSink>,
@@ -452,7 +452,7 @@ impl HarnessSession for OmpSession {
         }
         let job = {
             let session = self.shared.mapper.locked().session();
-            DomWriter::new(&*self.shared.sink).insert(session, ElementKind::Job, [(attr::KIND, Value::from("bash")), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?
+            DomWriter::new(&*self.shared.sink).insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?
         };
         self.bash_running.fetch_add(1, Ordering::Relaxed);
         let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;

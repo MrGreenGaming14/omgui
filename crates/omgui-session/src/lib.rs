@@ -178,7 +178,7 @@ pub async fn select_role(session: &dyn HarnessSession, capabilities: &Capabiliti
                 continue;
             }
         };
-        if let Err(error) = session.set_model(ModelSelection { model: model.to_owned(), role: None }).await {
+        if let Err(error) = session.set_model(ModelSelection { model: model.to_owned(), role: Some(role.to_owned()) }).await {
             last = error;
             continue;
         }
