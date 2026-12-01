@@ -114,11 +114,19 @@ pub fn tab_strip_tracked<'a, M: Clone + 'a>(
     enter: impl Fn(usize) -> M,
     leave: impl Fn(usize) -> M,
     hovered: Option<usize>,
+    trailing: bool,
 ) -> Element<'a, M> {
     let pills = tabs.into_iter().enumerate().map(|(i, t)| {
         let pill = mouse_area(tab_pill(t, true)).on_press(press(i)).on_enter(enter(i)).on_exit(leave(i)).interaction(mouse::Interaction::Pointer);
         if hovered == Some(i) {
-            stack![pill, container(Space::new()).width(3).height(Fill).style(drop_marker())].into()
+            let align = if trailing { Alignment::End } else { Alignment::Start };
+            let marker = container(
+                container(Space::new()).width(3).height(Fill).style(drop_marker()),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_x(align);
+            stack![pill, marker].into()
         } else {
             stack![pill].into()
         }
