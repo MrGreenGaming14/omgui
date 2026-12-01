@@ -527,6 +527,7 @@ impl Mapper {
         let (response, approval) = match request {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {
                 (_, None) => (cancelled(id), false),
+                (None, _) if answer.by == "timeout" => (cancelled(id), false),
                 (Some(approval), Some(v)) => (value(id, approval.label(v).ok_or_else(unknown)?), true),
                 (None, Some(v)) if !options.iter().any(|o| o == v) && options.iter().any(|o| o == OTHER) => (value(id, OTHER), false),
                 (None, Some(v)) => (value(id, v), false),

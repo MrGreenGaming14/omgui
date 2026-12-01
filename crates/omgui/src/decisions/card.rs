@@ -402,8 +402,9 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
         let input: Element<'_, CardMsg> = match value {
             FieldValue::Bool(on) => checkbox(*on).label(field.label.as_str()).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |b| set(FieldInput::Bool(b)))).into(),
             FieldValue::Choice(choice) if active => {
-                let pick = move |label: String| set(FieldInput::Choice(labels.iter().position(|l| *l == label).unwrap_or_default()));
-                pick_list(labels, choice.and_then(|c| labels.get(c)), pick).placeholder("Choose…").text_size(ts(T::Label)).style(kit::pick).into()
+                let items: Vec<PickItem> = labels.iter().enumerate().map(|(idx, l)| PickItem(idx, l.clone())).collect();
+                let selected = choice.and_then(|c| items.get(c).cloned());
+                pick_list(items, selected, move |item| set(FieldInput::Choice(item.0))).placeholder("Choose…").text_size(ts(T::Label)).style(kit::pick).into()
             }
             FieldValue::Choice(choice) => text(choice.and_then(|c| labels.get(c)).map_or("", String::as_str)).into(),
             FieldValue::Picks(picks) => column(labels.iter().zip(picks).enumerate().map(|(n, (label, on))| {
@@ -418,6 +419,12 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
         column![text(label).size(ts(T::Label))].push(field.description.clone().map(|d| caption(d, Tone::Muted))).push(input).push(error.map(|e| caption(e.to_string(), Tone::Danger))).spacing(sp(Sp::Xs)).into()
     });
     column(fields).spacing(sp(Sp::M)).into()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PickItem(usize, String);
+impl std::fmt::Display for PickItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.1) }
 }
 
 fn diff_view(body: &str, full: bool) -> Element<'_, CardMsg> {
