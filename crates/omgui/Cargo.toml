@@ -37,6 +37,11 @@ similar = { version = "3.2", features = ["inline"] }
 ignore = "0.4.34"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["ico"] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [features]
 remote-video = ["omgui-surfaces/remote-video"]
