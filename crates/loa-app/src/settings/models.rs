@@ -478,7 +478,7 @@ impl Picker {
             column![label(title, TextRole::Caption, Tone::Muted)].extend(rows).spacing(sp(SpaceRole::Xs) / 2.0).into()
         });
         let empty = self.rows.is_empty().then(|| label("No models match", TextRole::Label, Tone::Muted));
-        let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar(false));
+        let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar);
         // The picker's own close button does nothing: Esc and the screen's close are the app's.
         let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", None)].align_y(Alignment::Center);
         let body = container(column![head, search, list].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));

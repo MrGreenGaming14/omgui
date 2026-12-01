@@ -40,6 +40,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return Task::none();
             }
             let (task, intent) = app.chat.transcript.update(msg);
+            if let Some(session) = app.sessions.active_mut() {
+                session.scroll = app.chat.transcript.saved_scroll();
+            }
             let task = task.map(|m| own(Msg::Transcript(m)));
             let follow = match intent {
                 Some(transcript::Intent::Rewind(node)) => match app.sessions.active.clone() {
@@ -70,15 +73,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
+/// Restores the active session's transcript scroll position after the chat becomes visible again.
+pub fn restore_scroll(app: &mut App) -> Task<Message> {
+    let Some(saved) = app.sessions.active().map(|s| s.scroll) else { return Task::none() };
+    app.chat.transcript.restore(saved).map(|m| own(Msg::Transcript(m)))
+}
+
 /// Shows the active session in the chat, composer and frame.
 fn present(app: &mut App) -> Task<Message> {
     let empty = loa_core::Dom::new();
     let active = app.sessions.active();
     app.chat.transcript.load(active.map_or(&empty, |s| &s.dom));
     let cwd = active.and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone());
+    let restore = restore_scroll(app);
     composer::follow(app);
     crate::shell::workspace::sync_project_tabs(app);
-    crate::terminal::follow(app, cwd)
+    Task::batch([restore, crate::terminal::follow(app, cwd)])
 }
 
 /// Draws each change into the transcripts that show its session.

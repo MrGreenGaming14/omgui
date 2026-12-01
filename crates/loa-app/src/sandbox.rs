@@ -305,7 +305,7 @@ fn runs_view(app: &App) -> Element<'_, Message> {
     let selected = s.selected.and_then(|run| s.runs.get(run));
     let patch = selected.and_then(|entry| match &entry.state {
         RunState::Finished { patch: Some(patch), .. } if !patch.is_empty() => {
-            let body = scrollable(container(crate::panels::diff::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar(false)).width(Fill).height(Fill);
+            let body = scrollable(container(crate::panels::diff::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
             Some(container(body).padding(pad_x(Sp::S)).height(Fill))
         }
         _ => None,

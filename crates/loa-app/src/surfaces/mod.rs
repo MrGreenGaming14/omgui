@@ -14,7 +14,7 @@ use loa_contracts::surface::{SurfaceMode, SurfaceUri};
 use loa_contracts::tools::ToolSpec;
 use loa_core::{TurnStatus, attr};
 use loa_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
-use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom};
+use loa_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom, visible_to};
 use loa_util::error::Context;
 
 use crate::app::{App, Message, notice, task};
@@ -23,7 +23,7 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::truncate_trailing;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, action, field, label, section, tab_strip};
+use crate::kit::widgets::{Tab, action, field, label, section, tab_scroll, tab_strip};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
 use crate::shell::PanelTab;
@@ -70,7 +70,7 @@ pub enum Msg {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
-struct OpenTab { server: String, label: String, state: tab::State }
+struct OpenTab { server: String, label: String, owner: Option<String>, state: tab::State }
 /// Live video for network viewers: on, what they get (`None` while the encoders are tried), the working hardware encoders.
 #[derive(Default)]
 #[cfg_attr(not(feature = "remote-video"), allow(dead_code))]
@@ -97,8 +97,6 @@ pub struct State {
     error: Option<String>,
     video: Video,
     capture_pending: bool,
-    /// Surfaces opened while no session was shown; recorded in the next one shown.
-    unrecorded: Vec<SurfaceUri>,
 }
 
 fn m(msg: Msg) -> Message { Message::Surfaces(msg) }
@@ -153,39 +151,43 @@ fn start(app: &mut App, what: String, open: impl Future<Output = loa_util::error
     Task::perform(open, |result| m(Msg::Opened(result.map_err(|e| e.to_string()))))
 }
 
-/// Shows a surface the hub opened (by the launcher or an agent) in its tab and records it in the active session.
+/// Shows a surface the hub opened (by the launcher or an agent) in its tab and records it in its owner session.
 fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     let uri = opened.info.uri.clone();
     if !app.sessions.open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
     let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let foreground = visible_to(opened.owner.as_deref(), active_id(&app.sessions));
     let s = &mut app.surfaces;
-    (s.pending, s.active) = (None, Some(uri.clone()));
+    s.pending = None;
+    if foreground { s.active = Some(uri.clone()); }
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
     let (state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
-    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label: truncate_trailing(&state.info.name, TAB_LABEL_CHARS), state });
+    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label: truncate_trailing(&state.info.name, TAB_LABEL_CHARS), owner: opened.owner.clone(), state });
     task.map(move |msg| m(Msg::Tab(uri.clone(), msg)))
 }
 
-fn detach(s: &mut State, uri: &SurfaceUri) {
+fn active_id(sessions: &sessions::State) -> Option<&str> { sessions.active.as_ref().map(|id| id.as_str()) }
+
+fn detach(s: &mut State, uri: &SurfaceUri, active: Option<&str>) {
     let Some(index) = s.tabs.iter().position(|t| t.state.uri() == uri) else { return };
     s.tabs.remove(index);
-    if s.active.as_ref() == Some(uri) { s.active = s.tabs.get(index.saturating_sub(1)).map(|t| t.state.uri().clone()) }
+    if s.active.as_ref() == Some(uri) {
+        s.active = s.tabs.iter().filter(|t| visible_to(t.owner.as_deref(), active)).map(|t| t.state.uri().clone()).next();
+    }
 }
 
-/// Records `<surface>` for `opened` in the active session, under its running turn, or keeps it for the next session shown.
+/// Records `<surface>` for `opened` in its owning session, under its running turn or root.
 fn record(app: &mut App, opened: &Opened) {
+    let Some(owner) = opened.owner.as_deref() else { return };
     let uri = &opened.info.uri;
-    let Some(session) = app.sessions.active() else {
-        if !app.surfaces.unrecorded.contains(uri) { app.surfaces.unrecorded.push(uri.clone()) }
-        return;
-    };
+    let Some(session) = app.sessions.get(owner) else { return };
     let Some(root) = session.dom.root().map(|root| root.id) else { return };
     let running = sessions::turns(&session.dom).last()
         .filter(|turn| matches!(turn.str_attr(attr::STATUS).and_then(TurnStatus::parse), Some(TurnStatus::Running | TurnStatus::Waiting)))
         .map(|turn| turn.id);
     match session.commit(dom::opened(running.unwrap_or(root), &opened.info, &opened.origin)) {
         Ok(patch) => {
-            if let Some(session) = app.sessions.active_mut() {
+            if let Some(session) = app.sessions.get_mut(owner) {
                 session.surfaces.push((uri.clone(), patch.node));
             }
         }
@@ -195,8 +197,7 @@ fn record(app: &mut App, opened: &Opened) {
 
 /// Detaches `uri` and marks its `<surface>` elements closed in the sessions still open.
 fn closed(app: &mut App, uri: &SurfaceUri) {
-    detach(&mut app.surfaces, uri);
-    app.surfaces.unrecorded.retain(|open| open != uri);
+    detach(&mut app.surfaces, uri, active_id(&app.sessions));
     let mut failed = None;
     for session in app.sessions.open.values_mut() {
         let (mine, others) = std::mem::take(&mut session.surfaces).into_iter().partition(|(each, _)| each == uri);
@@ -254,6 +255,7 @@ fn pick(s: &mut State, pick: Pick) -> Option<PathBuf> {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let owner = app.sessions.active.as_ref().map(|id| id.to_string());
     let s = &mut app.surfaces;
     match msg {
         Msg::Tab(uri, msg) => {
@@ -269,7 +271,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Select(_) => {}
         Msg::Launcher => s.active = None,
         Msg::Close(uri) => {
-            detach(s, &uri);
+            detach(s, &uri, owner.as_deref());
             return Task::perform(async move { hub.close(&uri).await }, |result| match result {
                 Ok(()) => m(Msg::Closed),
                 Err(error) => Message::Notice(format!("Closing the surface failed: {error}")),
@@ -278,19 +280,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Url(url) => s.url = url,
         Msg::OpenUrl => {
             let url = s.url.trim().to_owned();
-            if !url.is_empty() && hub.config().browser.is_some() { return start(app, format!("Opening {url}"), async move { hub.open_browser(&url).await }) }
+            if !url.is_empty() && hub.config().browser.is_some() { return start(app, format!("Opening {url}"), async move { hub.open_browser(&url, owner).await }) }
         }
-        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return start(app, format!("Opening {}", path.display()), async move { hub.open_document(&path).await }) } }
+        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return start(app, format!("Opening {}", path.display()), async move { hub.open_document(&path, owner).await }) } }
         Msg::Address(address) => s.address = address,
         Msg::Password(password) => s.password = password,
         Msg::Connect => {
             let address = s.address.trim().to_owned();
             if !address.is_empty() {
                 let password = Some(std::mem::take(&mut s.password)).filter(|p| !p.is_empty());
-                return start(app, format!("Connecting to {address}"), async move { hub.open_vm(&address, password).await });
+                return start(app, format!("Connecting to {address}"), async move { hub.open_vm(&address, password, owner).await });
             }
         }
-        Msg::OpenAvailable(uri) => return start(app, format!("Opening {uri}"), async move { hub.open(&uri).await }),
+        Msg::OpenAvailable(uri) => return start(app, format!("Opening {uri}"), async move { hub.open(&uri, owner).await }),
         Msg::Video(enabled) => {
             if enabled == s.video.enabled { return Task::none() }
             s.video.enabled = enabled;
@@ -314,8 +316,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Closed | Msg::Hub(HubEvent::Declared) => return list(app),
         Msg::Hub(HubEvent::Opened { info, .. }) => {
             let Some(opened) = hub.opened(&info.uri) else { return Task::none() };
-            // Opened by an agent: show it.
-            let reveal = if s.tabs.iter().any(|t| t.state.uri() == &info.uri) { Task::none() } else { crate::shell::open_tab(app, TAB) };
+            let reveal = if s.tabs.iter().any(|t| t.state.uri() == &info.uri) || !visible_to(opened.owner.as_deref(), owner.as_deref()) {
+                Task::none()
+            } else {
+                crate::shell::open_tab(app, TAB)
+            };
             return Task::batch([reveal, show(app, &opened), list(app)]);
         }
         Msg::Hub(HubEvent::Closed { uri }) => {
@@ -349,17 +354,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    match change {
-        Change::Activated(Some(_)) => {
-            for uri in std::mem::take(&mut app.surfaces.unrecorded) { if let Some(opened) = app.surfaces.hub.as_ref().and_then(|hub| hub.opened(&uri)) { record(app, &opened) } }
+    if let Change::Activated(_) = change {
+        let active = active_id(&app.sessions);
+        let s = &mut app.surfaces;
+        let keep = s.active.as_ref().is_some_and(|uri| s.tabs.iter().any(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active)));
+        if !keep {
+            s.active = s.tabs.iter().find(|t| visible_to(t.owner.as_deref(), active)).map(|t| t.state.uri().clone());
         }
-        _ => {}
     }
     Task::none()
 }
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if !target.capabilities.host_tools && target.capabilities.mcp_servers && let Some(endpoint) = &app.surfaces.endpoint { config.mcp_servers.extend(endpoint.specs()); }
+    if !target.capabilities.host_tools && target.capabilities.mcp_servers && let Some(endpoint) = &app.surfaces.endpoint { config.mcp_servers.extend(endpoint.specs(Some(target.session.as_str()))); }
 }
 
 pub fn tool_specs(app: &App) -> Vec<ToolSpec> { app.surfaces.hub.as_ref().map(|hub| hub.tools()).unwrap_or_default() }
@@ -381,26 +388,25 @@ pub fn tabs(_app: &App) -> Vec<PanelTab> { Vec::new() }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
-    let s = &app.surfaces;
-    let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri)) {
+    let (s, active) = (&app.surfaces, active_id(&app.sessions));
+    let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active))) {
         Some(t) => {
             let uri = t.state.uri().clone();
             t.state.view().map(move |msg| m(Msg::Tab(uri.clone(), msg)))
         }
         None => launcher_view(s),
     };
-    Some(column![strip(s), rule::horizontal(1).style(style::rule), body].into())
+    Some(column![strip(s, active), rule::horizontal(1).style(style::rule), body].into())
 }
 
-fn strip(s: &State) -> Element<'_, Message> {
-    let tabs = s.tabs.iter().map(|t| {
+fn strip<'a>(s: &'a State, active: Option<&str>) -> Element<'a, Message> {
+    let tabs = s.tabs.iter().filter(|t| visible_to(t.owner.as_deref(), active)).map(|t| {
         let uri = t.state.uri();
         let close = button(tinted(Icon::X, TextRole::Caption, Tone::Muted)).on_press(m(Msg::Close(uri.clone())));
         let trailing = Some(close.padding(sp(Sp::Xs)).style(style::button(ButtonKind::Ghost)).into());
         Tab { label: &t.label, icon: Some(kind(&t.server, t.state.info.mode).0), active: s.active.as_ref() == Some(uri), on: m(Msg::Select(uri.clone())), id: None, trailing }
     });
-    let thin = scrollable::Scrollbar::new().width(sp(Sp::Xs) / 2.0).scroller_width(sp(Sp::Xs) / 2.0);
-    let tabs = scrollable(tab_strip(tabs)).direction(scrollable::Direction::Horizontal(thin)).style(style::scrollbar(true)).width(Fill);
+    let tabs = tab_scroll(tab_strip(tabs));
     let launcher = button(tinted(Icon::Plus, TextRole::Body, Tone::Muted)).on_press(m(Msg::Launcher)).padding(sp(Sp::Xs)).style(style::button(ButtonKind::Tab { active: s.active.is_none() }));
     container(row![tabs, launcher].spacing(sp(Sp::Xs)).align_y(Center)).padding([sp(Sp::Xs), sp(Sp::S)]).into()
 }
@@ -566,5 +572,59 @@ mod tests {
             pick(&mut s, Pick::Path(path.display().to_string()));
             assert_eq!(pick(&mut s, Pick::Submit), usable.then_some(path));
         }
+    }
+
+    #[test]
+    fn surfaces_record_into_owner_and_filter_panel_tabs_by_session() {
+        let mut test = App::test("fake");
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (loa_surfaces::docs::Fonts::none(), None);
+        let hub = SurfaceHub::new(config);
+        test.app.surfaces.hub = Some(Arc::clone(&hub));
+
+        let s1 = test.session("one");
+        let s2 = test.session("two");
+        assert_ne!(s1, s2);
+        assert_eq!(active_id(&test.app.sessions), Some(s2.as_str()));
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let img = |name: &str| {
+            let path = test.app.services.dirs.data.join(name);
+            std::fs::write(&path, loa_surfaces::pixels::RgbaImage::filled(4, 4, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
+            path
+        };
+        let owned_s1 = rt.block_on(hub.open_document(&img("s1.png"), Some(s1.to_string()))).unwrap();
+        let unowned = rt.block_on(hub.open_document(&img("u.png"), None)).unwrap();
+
+        // Background session open records into s1 (not active s2) and does not switch active tab.
+        let _ = update(&mut test.app, Msg::Hub(HubEvent::Opened { info: owned_s1.info.clone(), origin: owned_s1.origin.clone(), owner: owned_s1.owner.clone() }));
+        assert!(test.app.sessions.get(s1.as_str()).unwrap().surfaces.iter().any(|(u, _)| u == &owned_s1.info.uri));
+        assert!(test.app.sessions.get(s2.as_str()).unwrap().surfaces.is_empty());
+        assert_eq!(test.app.surfaces.active, None);
+
+        // Unowned surface is never recorded into any session, and is visible in every session.
+        let _ = update(&mut test.app, Msg::Hub(HubEvent::Opened { info: unowned.info.clone(), origin: unowned.origin.clone(), owner: None }));
+        assert!(test.app.sessions.get(s2.as_str()).unwrap().surfaces.is_empty());
+
+        let shown = |app: &App, session: Option<&str>| -> Vec<SurfaceUri> {
+            app.surfaces.tabs.iter().filter(|t| visible_to(t.owner.as_deref(), session)).map(|t| t.state.uri().clone()).collect()
+        };
+        for (session, expected) in [
+            (Some(s1.as_str()), vec![owned_s1.info.uri.clone(), unowned.info.uri.clone()]),
+            (Some(s2.as_str()), vec![unowned.info.uri.clone()]),
+            (None, vec![unowned.info.uri.clone()]),
+        ] {
+            assert_eq!(shown(&test.app, session), expected);
+        }
+
+        // Switching back to s1 makes s1's tab selectable; switching away hides it.
+        test.app.surfaces.active = Some(owned_s1.info.uri.clone());
+        test.app.sessions.active = Some(s2.clone().into());
+        let _ = changed(&mut test.app, &Change::Activated(Some(s2.into())));
+        assert_eq!(test.app.surfaces.active, Some(unowned.info.uri.clone()));
+        test.app.surfaces.active = None;
+        test.app.sessions.active = Some(s1.clone().into());
+        let _ = changed(&mut test.app, &Change::Activated(Some(s1.into())));
+        assert_eq!(test.app.surfaces.active, Some(owned_s1.info.uri));
     }
 }

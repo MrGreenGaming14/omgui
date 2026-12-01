@@ -95,7 +95,7 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     let (hub, image) = new_hub(dir.path(), "dot.png", 30, 20, [200, 10, 10, 255]);
     let (mut events, tools) = (hub.events(), hub.tools());
 
-    let opened = hub.open_document(&image).await.unwrap();
+    let opened = hub.open_document(&image, None).await.unwrap();
     assert_eq!((&opened.origin, opened.info.mode, opened.info.width, opened.info.height), (&Origin::Document, SurfaceMode::Document, 30, 20));
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Opened { origin: Origin::Document, .. }));
     let uri = opened.info.uri.as_str();
@@ -115,9 +115,9 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Closed { .. }));
 
     // A VM from host and port streams and takes agent clicks; it stays listed after closing.
-    assert_eq!(hub.open_vm("no-port", None).await.unwrap_err().code, Errc::InvalidArgument);
+    assert_eq!(hub.open_vm("no-port", None, None).await.unwrap_err().code, Errc::InvalidArgument);
     let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
-    let vm = hub.open_vm(&address, None).await.unwrap();
+    let vm = hub.open_vm(&address, None, None).await.unwrap();
     assert_eq!((&vm.origin, vm.info.uri.to_string()), (&Origin::Vm, format!("surface://vm/{address}")));
     let mut frames = vm.surface.frames().unwrap();
     update.send(()).unwrap();
@@ -139,13 +139,13 @@ fn http_spec(name: &str, url: String, token: &str) -> ServerSpec {
 async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, image) = new_hub(dir.path(), "blue.png", 12, 6, [0, 0, 255, 255]);
-    let doc = hub.open_document(&image).await.unwrap();
+    let doc = hub.open_document(&image, None).await.unwrap();
     let (address, _received, update) = rfb_server(6, 3, [250, 250, 0]).await;
-    let vm = hub.open_vm(&address, None).await.unwrap();
+    let vm = hub.open_vm(&address, None, None).await.unwrap();
     update.send(()).unwrap();
 
     let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
-    let names: Vec<_> = endpoint.specs().into_iter().map(|s| s.name).collect();
+    let names: Vec<_> = endpoint.specs(None).into_iter().map(|s| s.name).collect();
     assert_eq!(names, ["surface-browser", "surface-docs", "surface-vm"]);
     let manager = Manager::new(loa_mcp::Options::default()).unwrap();
     for server in ["docs", "vm"] {
@@ -169,7 +169,7 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     assert!(other.refresh_declared(&manager).await.is_empty());
     let listed = other.list().await;
     assert!(listed.len() == 2 && listed.iter().all(|l| !l.open && matches!(l.origin, Origin::Mcp(_))), "{listed:?}");
-    let remote_vm = other.open(&vm.info.uri).await.unwrap();
+    let remote_vm = other.open(&vm.info.uri, None).await.unwrap();
     assert_eq!(remote_vm.origin, Origin::Mcp("surface-vm".into()));
     let mut frames = remote_vm.surface.frames().unwrap();
     let frame = next_frame(&mut frames).await;
@@ -181,7 +181,7 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     }
     while next_frame(&mut frames).await.input_seq != 7 {}
     // Document mode: the file comes over once through resources/read.
-    let remote_doc = other.open(&doc.info.uri).await.unwrap();
+    let remote_doc = other.open(&doc.info.uri, None).await.unwrap();
     assert_eq!(remote_doc.surface.document().await.unwrap().data, std::fs::read(&image).unwrap());
     let shot = run(&other.tools(), "surface_screenshot", json!({ "uri": doc.info.uri.as_str() })).await.unwrap();
     assert!(png_of(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");
@@ -196,7 +196,7 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, image) = new_hub(dir.path(), "doc.png", 4, 2, [1, 2, 3, 255]);
     let (address, received, update) = rfb_server(8, 4, [0, 200, 0]).await;
-    let vm = hub.open_vm(&address, None).await.unwrap();
+    let vm = hub.open_vm(&address, None, None).await.unwrap();
     update.send(()).unwrap();
     // Datagrams with video, then the stream fallback with source frames.
     for (accepted, datagrams, encoding) in [(&ALL[..], Some(1200), Encoding::H264), (&ALL[..3], None, Encoding::Rgba)] {
@@ -219,7 +219,7 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
     wait_until(|| received.lock().unwrap().windows(6).any(|w| w == [5, 0, 0, 3, 0, 2])).await;
 
     // Documents arrive whole; another surface's uri is rejected.
-    let doc = hub.open_document(&image).await.unwrap();
+    let doc = hub.open_document(&image, None).await.unwrap();
     let (server_end, viewer_end) = memory_pair(Some(1200));
     tokio::spawn(serve(hub.network_surface(&doc.info.uri).await.unwrap(), server_end));
     let Ok(Viewer::Document(viewer)) = open(viewer_end, &doc.info.uri, ViewerOptions::new(vec![])).await else {
@@ -236,4 +236,63 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
 #[test]
 fn the_virtual_display_says_it_needs_linux_elsewhere() {
     assert_eq!(loa_surfaces::VirtualDisplaySetup::find(None, None).unwrap_err(), "needs Linux (Xvfb)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn surface_ownership_filters_list_and_rejects_other_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, img_a) = new_hub(dir.path(), "a.png", 8, 8, [10, 20, 30, 255]);
+    let img_u = dir.path().join("u.png");
+    std::fs::write(&img_u, RgbaImage::filled(8, 8, [40, 50, 60, 255]).to_png().unwrap()).unwrap();
+
+    let mut events = hub.events();
+    let doc_a = hub.open_document(&img_a, Some("s1".into())).await.unwrap();
+    assert!(matches!(&events.recv().await.unwrap(), HubEvent::Opened { owner: Some(o), .. } if o == "s1"));
+    let doc_u = hub.open_document(&img_u, None).await.unwrap();
+    assert!(matches!(events.recv().await.unwrap(), HubEvent::Opened { owner: None, .. }));
+
+    let tools = hub.tools();
+    for (caller, sees_a, can_read_a) in [("", false, false), ("s1", true, true), ("s2", false, false)] {
+        let ctx = || CallCtx { session_id: caller.into() };
+        let list = call(&tools, ctx(), "surface_list", json!({})).await.unwrap().joined_text();
+        assert_eq!(list.contains(doc_a.info.uri.as_str()), sees_a, "caller={caller:?}");
+        assert!(list.contains(doc_u.info.uri.as_str()), "unowned visible to {caller:?}");
+        let res = call(&tools, ctx(), "surface_screenshot", json!({ "uri": doc_a.info.uri.as_str() })).await;
+        assert_eq!(res.is_ok(), can_read_a, "caller={caller:?}");
+        if !can_read_a {
+            assert_eq!(res.unwrap_err().code, Errc::Rejected);
+        }
+    }
+
+    // Opening a closed VM via a session's tool context records that session as owner.
+    let (address, _received, update) = rfb_server(4, 4, [1, 2, 3]).await;
+    update.send(()).unwrap();
+    let vm = hub.open_vm(&address, None, None).await.unwrap();
+    hub.close(&vm.info.uri).await.unwrap();
+    call(&tools, CallCtx { session_id: "s2".into() }, "surface_screenshot", json!({ "uri": vm.info.uri.as_str() })).await.unwrap();
+    assert_eq!(hub.opened(&vm.info.uri).unwrap().owner.as_deref(), Some("s2"));
+
+    // Per-session bearer tokens isolate sessions through the loopback MCP endpoint.
+    let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();
+    let token_of = |owner| match &endpoint.specs(owner)[0].transport {
+        loa_contracts::harness::McpTransport::Http { headers, .. } => headers["Authorization"].strip_prefix("Bearer ").unwrap().to_owned(),
+        _ => panic!("expected http transport"),
+    };
+    let (tok_s1, tok_s2) = (token_of(Some("s1")), token_of(Some("s2")));
+    assert_eq!(tok_s1, token_of(Some("s1")));
+    assert_ne!(tok_s1, tok_s2);
+    let manager = Manager::new(loa_mcp::Options::default()).unwrap();
+    for (name, tok) in [("s1-docs", &tok_s1), ("s2-docs", &tok_s2)] {
+        manager.add(http_spec(name, endpoint.url("docs"), tok)).unwrap();
+        let mut status = manager.watch(name).unwrap();
+        tokio::time::timeout(PATIENCE, status.wait_for(|s| matches!(s, Status::Running))).await.unwrap().unwrap();
+    }
+    let s1_uris: Vec<_> = manager.surfaces("s1-docs").await.unwrap().into_iter().map(|(u, _)| u).collect();
+    let s2_uris: Vec<_> = manager.surfaces("s2-docs").await.unwrap().into_iter().map(|(u, _)| u).collect();
+    assert!(s1_uris.contains(&doc_a.info.uri) && s1_uris.contains(&doc_u.info.uri));
+    assert!(!s2_uris.contains(&doc_a.info.uri) && s2_uris.contains(&doc_u.info.uri));
+    assert!(manager.read_resource("s1-docs", doc_a.info.uri.as_str()).await.is_ok());
+    assert!(manager.read_resource("s2-docs", doc_a.info.uri.as_str()).await.is_err());
+    assert!(manager.probe(&http_spec("bad", endpoint.url("docs"), "unknown")).await.is_err());
+    manager.shutdown().await;
 }

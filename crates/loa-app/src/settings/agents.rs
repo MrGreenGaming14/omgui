@@ -401,7 +401,7 @@ impl State {
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth));
-        let form = scrollable(container(self.form()).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
+        let form = scrollable(container(self.form()).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 

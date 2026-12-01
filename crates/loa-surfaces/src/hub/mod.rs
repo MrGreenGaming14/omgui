@@ -132,17 +132,28 @@ pub struct Opened {
     pub info: SurfaceInfo,
     pub origin: Origin,
     pub surface: Arc<dyn Surface>,
+    /// The Loa session that owns this surface, or `None` when unowned.
+    pub owner: Option<String>,
 }
 
 impl Opened {
-    pub fn new(surface: Arc<dyn Surface>, origin: Origin) -> Self {
-        Self { info: surface.info(), origin, surface }
+    pub fn new(surface: Arc<dyn Surface>, origin: Origin, owner: Option<String>) -> Self {
+        Self { info: surface.info(), origin, surface, owner }
     }
+}
+
+/// Whether `session` may see and use a surface owned by `owner` (its own or unowned).
+pub fn visible_to(owner: Option<&str>, session: Option<&str>) -> bool {
+    owner.is_none() || owner == session
 }
 
 impl std::fmt::Debug for Opened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Opened").field("info", &self.info).field("origin", &self.origin).finish_non_exhaustive()
+        f.debug_struct("Opened")
+            .field("info", &self.info)
+            .field("origin", &self.origin)
+            .field("owner", &self.owner)
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,12 +163,13 @@ pub struct Listed {
     pub info: SurfaceInfo,
     pub origin: Origin,
     pub open: bool,
+    pub owner: Option<String>,
 }
 
 /// What changed in the hub, for the UI and the session record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubEvent {
-    Opened { info: SurfaceInfo, origin: Origin },
+    Opened { info: SurfaceInfo, origin: Origin, owner: Option<String> },
     Closed { uri: SurfaceUri },
     /// The surfaces MCP servers declare changed.
     Declared,
@@ -219,25 +231,25 @@ impl SurfaceHub {
     }
 
     /// Opens a browser tab at `url` (see [`normalize_url`]), launching the browser on first use.
-    pub async fn open_browser(&self, url: &str) -> Result<Opened> {
+    pub async fn open_browser(&self, url: &str, owner: Option<String>) -> Result<Opened> {
         let tab = self.browser_server().await?.open_tab(&normalize_url(url)).await?;
-        Ok(self.register(Opened::new(tab, Origin::Browser)))
+        Ok(self.register(Opened::new(tab, Origin::Browser, owner)))
     }
 
     /// Opens a PDF, XLSX, DOCX, PPTX or image file as a document surface.
-    pub async fn open_document(&self, path: &Path) -> Result<Opened> {
+    pub async fn open_document(&self, path: &Path, owner: Option<String>) -> Result<Opened> {
         let document = self.docs.open_file(path).await?;
-        Ok(self.register(Opened::new(Arc::new(document), Origin::Document)))
+        Ok(self.register(Opened::new(Arc::new(document), Origin::Document, owner)))
     }
 
     /// Connects to the RFB server at `host:port` as `surface://vm/<host:port>`.
-    pub async fn open_vm(&self, address: &str, password: Option<String>) -> Result<Opened> {
+    pub async fn open_vm(&self, address: &str, password: Option<String>, owner: Option<String>) -> Result<Opened> {
         let uri = self.vnc.add(address, password)?;
-        self.open(&uri).await
+        self.open(&uri, owner).await
     }
 
     /// Opens a listed surface; an open one is returned as is.
-    pub async fn open(&self, uri: &SurfaceUri) -> Result<Opened> {
+    pub async fn open(&self, uri: &SurfaceUri, owner: Option<String>) -> Result<Opened> {
         if let Some(opened) = self.opened(uri) {
             return Ok(opened);
         }
@@ -250,7 +262,7 @@ impl SurfaceHub {
             }
             _ => self.vnc.open(uri).await?,
         };
-        Ok(self.register(Opened::new(surface, found.origin)))
+        Ok(self.register(Opened::new(surface, found.origin, owner)))
     }
 
     #[cfg(feature = "remote-video")]
@@ -334,7 +346,7 @@ impl SurfaceHub {
             }
             open.push(opened.clone());
         }
-        self.emit(HubEvent::Opened { info: opened.info.clone(), origin: opened.origin.clone() });
+        self.emit(HubEvent::Opened { info: opened.info.clone(), origin: opened.origin.clone(), owner: opened.owner.clone() });
         opened
     }
 
@@ -372,18 +384,20 @@ impl SurfaceHub {
 
     /// VM endpoints and declared surfaces, whether open or not.
     fn closed(&self) -> Vec<Listed> {
-        let vms = self.vnc.list().into_iter().map(|info| Listed { info, origin: Origin::Vm, open: false });
+        let vms = self.vnc.list().into_iter().map(|info| Listed { info, origin: Origin::Vm, open: false, owner: None });
         let declared = self.declared.locked();
         let all = declared.iter().flat_map(|(server, infos)| infos.iter().map(move |i| (server, i)));
-        let mcp = all.map(|(server, info)| Listed { info: info.clone(), origin: Origin::Mcp(server.clone()), open: false });
+        let mcp = all.map(|(server, info)| Listed { info: info.clone(), origin: Origin::Mcp(server.clone()), open: false, owner: None });
         vms.chain(mcp).collect()
     }
 
     /// Open surfaces first, then the closed ones that can be opened by uri.
     pub async fn list(&self) -> Vec<Listed> {
         let open = self.open_surfaces();
-        let mut listed: Vec<Listed> =
-            open.iter().map(|o| Listed { info: o.surface.info(), origin: o.origin.clone(), open: true }).collect();
+        let mut listed: Vec<Listed> = open
+            .iter()
+            .map(|o| Listed { info: o.surface.info(), origin: o.origin.clone(), open: true, owner: o.owner.clone() })
+            .collect();
         listed.extend(self.closed().into_iter().filter(|l| !open.iter().any(|o| o.info.uri == l.info.uri)));
         listed
     }

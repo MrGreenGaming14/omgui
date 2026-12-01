@@ -131,6 +131,8 @@ pub struct Session {
     pub draft: Option<chat::composer::Draft>,
     /// The transcript view of this session where it is shown outside the center: a window, a peer screen, a subagent tab.
     pub view: Option<chat::transcript::State>,
+    /// Saved transcript scroll offset while another session or screen is shown (`None` = following the end).
+    pub scroll: Option<f32>,
     pub cards: decisions::Cards,
     pub plan: Option<plan::Plan>,
     pub role: roles::Role,
@@ -150,7 +152,7 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom, false);
         Self {
-            source, writer, dom, harness: None, sent: false, summary, draft: None, view: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, sent: false, summary, draft: None, view: None, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
         }
     }

@@ -407,7 +407,7 @@ impl State {
             }
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::ListWidth));
-        let form = scrollable(container(self.form()).padding(sp(SpaceRole::M))).style(style::scrollbar(false)).width(Fill).height(Fill);
+        let form = scrollable(container(self.form()).padding(sp(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 

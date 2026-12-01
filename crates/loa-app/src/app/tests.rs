@@ -162,6 +162,10 @@ impl TestApp {
 
     /// Starts a session with `text` and waits for its turn to end.
     pub(crate) fn session(&mut self, text: &str) -> String {
+        if let Some(prev) = self.active().map(str::to_owned) {
+            self.command("session.new");
+            self.until("a new session is active", |app| app.sessions.active.as_ref().is_some_and(|id| id.as_str() != prev));
+        }
         self.prompt(text);
         self.until("the session ran", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && crate::sessions::turns(&s.dom).next().is_some() && !s.busy()));
         self.active().expect("an active session").to_owned()

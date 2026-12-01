@@ -343,7 +343,7 @@ impl DocumentMode {
         let both = scrollable::Direction::Both { vertical: scrollable::Scrollbar::default(), horizontal: scrollable::Scrollbar::default() };
         scrollable(content)
             .direction(both)
-            .style(style::scrollbar(false))
+            .style(style::scrollbar)
             .on_scroll(|v| Message::DocumentScrolled { top: v.absolute_offset().y, viewport: v.bounds().size() })
             .width(Fill)
             .height(Fill)

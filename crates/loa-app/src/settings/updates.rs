@@ -212,6 +212,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(note) = note {
                 app.notify(note);
             }
+            // A check, swap or rollback may have found or replaced a harness install.
+            return super::harness::probe_all(app);
         }
     }
     Task::none()

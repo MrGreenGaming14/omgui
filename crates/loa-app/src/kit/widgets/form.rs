@@ -127,7 +127,7 @@ pub fn errors<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Element<'a,
 
 /// A screen body in a scroller.
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar(false)).height(Fill).into()
+    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar).height(Fill).into()
 }
 
 /// A text editor in the kit look, a list's height tall; read only without `on`.

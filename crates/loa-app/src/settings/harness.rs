@@ -84,7 +84,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     probe_all(app)
 }
 
-fn probe_all(app: &mut App) -> Task<Message> {
+pub fn probe_all(app: &mut App) -> Task<Message> {
     let ids: Vec<String> = app.services.harnesses.list.iter().map(|h| h.id.clone()).collect();
     Task::batch(ids.into_iter().map(|id| probe(app, id)))
 }

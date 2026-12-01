@@ -19,7 +19,7 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Tab, icon_button, label, splitter_edge, splitter_width, tab_strip, width_responsive};
+use crate::kit::widgets::{Tab, icon_button, label, splitter_edge, splitter_width, tab_scroll, tab_strip, width_responsive};
 use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools};
 use palette::{Chord, CommandId, Keymap, Platform};
 use windows::{Overlay, Windows};
@@ -268,6 +268,14 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
 
 /// Shows feature `screen`'s view in the center until closed.
 pub fn show_screen(app: &mut App, screen: &'static str) { app.shell.screen = Some(screen) }
+
+/// Whether the center chat is hidden by a screen, overlay, or another full-screen pane.
+pub fn chat_hidden(app: &App) -> bool {
+    app.shell.screen.is_some()
+        || app.shell.windows.overlay.is_some()
+        || app.shell.full.is_some_and(|p| p != Pane::Center)
+        || crate::panels::subagents::showing_child(app)
+}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let shell = &mut app.shell;
@@ -647,9 +655,7 @@ fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<
 
 /// A tab strip that scrolls sideways under the wheel.
 fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let w = sp(Sp::Xs) / 2.0;
-    let direction = scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(w).scroller_width(w).spacing(iced::Pixels::ZERO));
-    mouse_area(scrollable(tabs).id(id).direction(direction).style(style::scrollbar(true)).width(Fill)).on_scroll(move |d| shell(Msg::TabsWheel(id, d))).into()
+    mouse_area(tab_scroll(tabs).id(id)).on_scroll(move |d| shell(Msg::TabsWheel(id, d))).into()
 }
 
 /// The usage meter in the sidebar footer, re-exported for `usage`.

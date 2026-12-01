@@ -187,7 +187,8 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
+        let was_hidden = shell::chat_hidden(self);
+        let task = match message {
             Message::Shell(msg) => shell::update(self, msg),
             Message::Sessions(msg) => sessions::update(self, msg),
             Message::Chat(msg) => chat::update(self, msg),
@@ -217,7 +218,8 @@ impl App {
                 self.notify(notice);
                 Task::none()
             }
-        }
+        };
+        if was_hidden && !shell::chat_hidden(self) { Task::batch([task, chat::restore_scroll(self)]) } else { task }
     }
 
     pub fn view_window(&self, id: window::Id) -> Element<'_, Message> { shell::windows::view(self, id) }
