@@ -127,6 +127,13 @@ impl Mapper {
         self.queued.retain(|(queued, _)| queued != id);
     }
 
+    pub fn reset_after_rewind(&mut self) {
+        self.open = Open::default();
+        self.ledger = TurnLedger::new(self.session());
+        self.turns.clear();
+        self.current_message = None;
+    }
+
     fn close(&mut self, w: &DomWriter, node: NodeId, status: impl Into<Value>) -> Result<()> {
         self.open.closed.insert(node);
         w.set(node, attr::STATUS, status)
@@ -135,7 +142,10 @@ impl Mapper {
     fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let prompt = self.queued.pop_front();
-        let turn = self.ledger.begin_with(w, prompt.as_ref().map(|(_, p)| p))?;
+        let turn = self.ledger.begin_with(w, None)?;
+        if let Some((_, p)) = &prompt {
+            w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())], p.text.as_str())?;
+        }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
         self.open.echo = prompt.is_some();
@@ -198,6 +208,16 @@ impl Mapper {
                 Ok(())
             }
             Event::Notice { level, message, source } => self.ext(w, "notice", &json!({"level":level,"message":message,"source":source})),
+            Event::AdvisorCostChanged => w.set(session, "x-advisor-cost", w.now()),
+            Event::GoalUpdated { goal } => {
+                let (obj, status, tokens, budget) = goal.as_ref().map_or(("", "", 0, 0), |g| {
+                    (g.objective.as_str(), g.status.as_str(), g.tokens_used as i64, g.token_budget.unwrap_or(0) as i64)
+                });
+                w.set(session, "x-goal-objective", obj)?;
+                w.set(session, "x-goal-status", status)?;
+                w.set(session, "x-goal-tokens", tokens)?;
+                w.set(session, "x-goal-budget", budget)
+            }
             Event::Unknown(raw) => self.unknown(w, raw),
             _ => Ok(()),
         }

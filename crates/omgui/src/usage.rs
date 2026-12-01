@@ -108,12 +108,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let updated = match &s.usage { _ if s.loading => "Updating…".to_owned(), Some(Ok(usage)) => format!("Updated {}", ago(now, usage.generated_at)), _ => String::new() };
     let actions = [label(updated, T::Caption, Tone::Faint).into(), text_button("Refresh", ButtonKind::Ghost, Some(Message::Usage(Msg::Refresh))), icon_button(Icon::X, "Close", Some(Message::Usage(Msg::Close)))];
     let note = |t: &str| -> Element<'_, Message> { label(t.to_owned(), T::Body, Tone::Muted).into() };
-    let body: Vec<Element<'_, Message>> = match &s.usage {
-        None => vec![note("Reading usage from omp…")],
-        Some(Err(error)) => vec![note(error.as_str())],
-        Some(Ok(usage)) if usage.providers.is_empty() => vec![note("No signed-in providers report usage.")],
-        Some(Ok(usage)) => usage.providers.iter().map(|p| provider(s, p, now)).collect(),
-    };
+    let mut body: Vec<Element<'_, Message>> = Vec::new();
+    if let Some(session) = app.sessions.active() {
+        if let Some(stats) = &session.stats {
+            let t = &stats.tokens;
+            let line = format!("Session: ${:.4} · {} tokens (in {}, out {}, cache r/w {}/{})", stats.cost, t.total, t.input, t.output, t.cache_read, t.cache_write);
+            body.push(card(label(line, T::Caption, Tone::Normal)).width(Fill).into());
+        }
+        let goal = session.dom.root().and_then(|root| {
+            let obj = root.str_attr("x-goal-objective").filter(|s| !s.is_empty())?;
+            Some((
+                root.str_attr("x-goal-status").filter(|s| !s.is_empty()).unwrap_or("active"),
+                obj,
+                root.int_attr("x-goal-tokens").unwrap_or(0) as u64,
+                root.int_attr("x-goal-budget").filter(|b| *b > 0).map(|b| b as u64),
+            ))
+        });
+        if let Some((status, objective, used, budget)) = goal {
+            let text = match budget {
+                Some(b) => format!("Goal ({status}): {objective} · {used}/{b} tokens"),
+                None => format!("Goal ({status}): {objective} · {used} tokens"),
+            };
+            body.push(card(label(text, T::Caption, Tone::Normal)).width(Fill).into());
+        }
+    }
+    match &s.usage {
+        None => body.push(note("Reading usage from omp…")),
+        Some(Err(error)) => body.push(note(error.as_str())),
+        Some(Ok(usage)) if usage.providers.is_empty() => body.push(note("No signed-in providers report usage.")),
+        Some(Ok(usage)) => body.extend(usage.providers.iter().map(|p| provider(s, p, now))),
+    }
     let body = column(body).spacing(sp(Sp::M));
     let window = column![section_header("Usage", actions), scrollable(body)].spacing(sp(Sp::M));
     container(window).padding(sp(Sp::L)).style(style::container(Surface::Popup)).width(width(LayoutRole::DialogWidth)).max_height(width(LayoutRole::TallHeight)).into()

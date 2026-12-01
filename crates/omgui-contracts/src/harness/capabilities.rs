@@ -11,6 +11,8 @@ pub enum Feature {
     PlanMode,
     OmpTools,
     AdvisorRules,
+    RewindInPlace,
+    SessionExtras,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
