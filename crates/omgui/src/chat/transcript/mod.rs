@@ -446,7 +446,7 @@ mod tests {
     use crate::app::{App, Message as AppMsg};
     use crate::chat;
     use crate::sessions::Change;
-    use crate::shell;
+    use crate::settings::models::{Msg as ModelsMsg, Page};
     use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
 
     #[test]
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
 
-        shell::show_screen(&mut test.app, "models");
+        test.send(AppMsg::Models(ModelsMsg::Show(Page::Model)));
         let esc = keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             modified_key: Key::Named(Named::Escape),
@@ -474,8 +474,8 @@ mod tests {
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via Escape issues a scroll restore task");
 
-        shell::show_screen(&mut test.app, "models");
-        let task = test.app.update(AppMsg::Models(crate::settings::models::Msg::Close));
+        test.send(AppMsg::Models(ModelsMsg::Show(Page::Model)));
+        let task = test.app.update(AppMsg::Models(ModelsMsg::Close));
         assert!(test.app.shell.screen.is_none());
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via screen message issues a scroll restore task");

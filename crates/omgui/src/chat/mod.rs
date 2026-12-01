@@ -93,22 +93,43 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([ime, composer::subscription(app)])
 }
 
+pub fn view_composer<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
+    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
+    composer_opt(app, key, conv, sessions::can_send(app, key)).unwrap_or_else(|| space().into())
+}
+
+fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>) -> Option<Element<'a, Message>> {
+    match input {
+        Ok(()) => Some(composer::view(app, key, &conv.composer)),
+        Err(reason) if reason.is_empty() => None,
+        Err(reason) => Some(container(label(reason, TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
+    }
+}
+
+pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) -> Element<'a, Message> {
+    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
+    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions.get(id.as_str()))) else { return space().into() };
+    transcript(app, conv, id, session, inset)
+}
+
+fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
+    let cards = matches!(session.source, Source::Local | Source::Remote(_));
+    let owned = id.clone();
+    conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+        if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
+    })
+}
+
 pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
     let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
     let input = sessions::can_send(app, key);
-    let composer = match &input {
-        Ok(()) => Some(composer::view(app, key, &conv.composer)),
-        Err(reason) if reason.is_empty() => None,
-        Err(reason) => Some(container(label(reason.clone(), TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
-    };
-    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions.get(id.as_str()))) else { return composer.unwrap_or_else(|| space().into()) };
-    let cards = matches!(session.source, Source::Local | Source::Remote(_));
-    let owned = id.clone();
-    let inset = if input.is_ok() { width(LayoutRole::ComposerInset) } else { 0.0 };
-    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
-        if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
-    });
-    match (composer, input.is_ok()) {
+    let floating = input.is_ok();
+    let composer = composer_opt(app, key, conv, input);
+    let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
+    let Some(session) = app.sessions.get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
+    let inset = if floating { width(LayoutRole::ComposerInset) } else { 0.0 };
+    let transcript = transcript(app, conv, id, session, inset);
+    match (composer, floating) {
         (None, _) => transcript,
         (Some(line), false) => column![container(transcript).height(Fill), line].into(),
         (Some(composer), true) => {

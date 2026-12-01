@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, container, row, rule, scrollable, space};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::ThemeRef;
+use omgui_settings::app::{ThemeRef, WindowTab};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
@@ -118,6 +118,7 @@ pub enum Msg {
     CloseOverlay,
     Detach(String),
     Show(String),
+    Dismiss(String),
     ReattachTab(String),
     Reattach(window::Id),
 }
@@ -189,6 +190,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Detach(tab) => detach(app, Detached::Tab(tab)),
         Msg::Show(tab) => windows.find(&Detached::Tab(tab)).map_or_else(Task::none, window::gain_focus),
+        Msg::Dismiss(tab) => match windows.find(&Detached::Tab(tab)) {
+            Some(id) => {
+                let (_, closed) = forget(app, id);
+                Task::batch([closed, window::close(id)])
+            }
+            None => Task::none(),
+        },
         Msg::ReattachTab(tab) => match windows.find(&Detached::Tab(tab)) {
             Some(id) => update(app, Msg::Reattach(id)),
             None => Task::none(),
@@ -196,8 +204,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Reattach(id) => {
             let (what, closed) = forget(app, id);
             let Some(what) = what else { return Task::none() };
-            let show = if let Detached::Tab(tab) = what { tab } else { "agents".to_owned() };
-            Task::batch([closed, window::close(id), crate::shell::open_tab(app, &show)])
+            let task = match what {
+                Detached::Tab(tab) => {
+                    app.shell.tiles.open(&tab, true);
+                    Task::none()
+                }
+                Detached::Transcript(_) => crate::shell::open_tab(app, "agents"),
+            };
+            Task::batch([task, closed, window::close(id)])
         }
     }
 }
@@ -205,7 +219,20 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
     match event {
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
-        window::Event::Closed => forget(app, id).1,
+        window::Event::Closed => {
+            let (what, closed) = forget(app, id);
+            match what {
+                Some(Detached::Tab(tab)) if !app.shell.tiles.contains(&tab) => {
+                    app.shell.tiles.open(&tab, true);
+                    closed
+                }
+                _ => closed,
+            }
+        }
+        window::Event::Resized(size) => {
+            resized(app, id, size);
+            Task::none()
+        }
         window::Event::FileDropped(path) => crate::chat::file_dropped(app, path),
         window::Event::Focused => {
             app.shell.windows.focused = Some(id);
@@ -221,16 +248,31 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
     }
 }
 
+fn default_size(tab: &str) -> Size {
+    if tab.starts_with("surface") {
+        Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight))
+    } else {
+        Size::new(width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight))
+    }
+}
+
 pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
+    let size = match &what {
+        Detached::Tab(tab) => default_size(tab),
+        _ => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
+    };
+    detach_at(app, what, size)
+}
+
+fn detach_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
     }
-    let size = match &what {
-        Detached::Tab(tab) if !tab.starts_with("surface") => Size::new(width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight)),
-        _ => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
-    };
     let (id, open) = window::open(settings_for(size));
-    app.shell.windows.detached.push((id, what));
+    app.shell.windows.detached.push((id, what.clone()));
+    if let Detached::Tab(tab) = what {
+        app.shell.tiles.windows.push(WindowTab { tab, width: size.width, height: size.height });
+    }
     open.discard()
 }
 
@@ -238,6 +280,9 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     let windows = &mut app.shell.windows;
     let Some(index) = windows.detached.iter().position(|(window, _)| *window == id) else { return (None, Task::none()) };
     let (_, what) = windows.detached.remove(index);
+    if let Detached::Tab(tab) = &what {
+        app.shell.tiles.windows.retain(|w| w.tab != *tab);
+    }
     let closed = match &what {
         Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) => crate::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
@@ -245,11 +290,31 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     (Some(what), closed)
 }
 
+fn resized(app: &mut App, id: window::Id, size: Size) {
+    let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return };
+    let Detached::Tab(tab) = what else { return };
+    if let Some(win) = app.shell.tiles.windows.iter_mut().find(|w| w.tab == *tab) {
+        (win.width, win.height) = (size.width, size.height);
+    }
+}
+
 pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> { detach(app, Detached::Transcript(id)) }
+pub(super) fn restore_tiles(app: &mut App) -> Task<Message> {
+    let windows = std::mem::take(&mut app.shell.tiles.windows);
+    let tasks: Vec<_> = windows.into_iter().map(|win| {
+        let size = if win.width.is_finite() && win.height.is_finite() && win.width > 0.0 && win.height > 0.0 {
+            Size::new(win.width, win.height)
+        } else {
+            default_size(&win.tab)
+        };
+        detach_at(app, Detached::Tab(win.tab), size)
+    }).collect();
+    Task::batch(tasks)
+}
 
 fn detached_title(app: &App, what: &Detached) -> String {
     match what {
-        Detached::Tab(tab) => app.shell.tabs.iter().find(|shown| shown.id == *tab).map_or(tab.clone(), |shown| shown.title.clone()),
+        Detached::Tab(tab) => crate::shell::tiles::title(tab).map(str::to_owned).unwrap_or_else(|| tab.clone()),
         Detached::Transcript(key) => {
             let session = app.sessions.get(key.as_str());
             let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
@@ -268,7 +333,8 @@ pub fn title(app: &App, id: window::Id) -> String {
 pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return crate::shell::view(app) };
     let body = match what {
-        Detached::Tab(tab) => crate::shell::view_tab(app, tab),
+        Detached::Tab(tab) if crate::shell::tiles::title(tab).is_none() => container(label(format!("Unknown tile `{tab}`"), TextRole::Body, Tone::Muted)).center(Fill).into(),
+        Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
         Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };

@@ -68,10 +68,7 @@ pub struct State {
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| {
-        crate::shell::show_screen(app, "decisions");
-        Task::none()
-    }),
+    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| crate::shell::show_screen(app, "decisions")),
     Command::new("decisions.unattended.on", "", "Settings", |app, _| update(app, Msg::Enabled(true)))
         .each(|app| if enabled(&app.decisions.policy) { vec![] } else { vec![(String::new(), "Unattended prompts: deny approvals and reject plans after 5 min".to_owned())] }),
     Command::new("decisions.unattended.off", "", "Settings", |app, _| update(app, Msg::Enabled(false)))
@@ -283,7 +280,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Card(key, msg) => return card_msg(app, key, msg),
         Msg::Key(key) => return shortcut(app, key),
-        Msg::Close => app.shell.screen = None,
+        Msg::Close => return crate::shell::close_screen(app, "decisions"),
         Msg::Tick(now) => {
             let mut due = Vec::new();
             let policy = &app.decisions.policy;

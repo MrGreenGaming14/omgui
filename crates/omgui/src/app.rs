@@ -1,12 +1,14 @@
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
+use iced::widget::pane_grid;
 use iced::{Element, Subscription, Task, Theme, window};
 use omgui_util::error::Result;
 
 use crate::commands::{Command, unknown};
 use crate::services::Services;
 use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
 use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
 
@@ -98,10 +100,14 @@ impl App {
     }
 
     pub fn build(services: Services) -> (Self, Task<Message>) {
+        Self::build_with_layout(services, &omgui_settings::app::Layout::default())
+    }
+
+    pub fn build_with_layout(services: Services, layout: &omgui_settings::app::Layout) -> (Self, Task<Message>) {
         let saved = services.config.load().unwrap_or_default();
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
-        let (mut shell, setup) = Shell::new(&saved);
+        let (mut shell, setup) = Shell::new(&saved, layout);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
         let harness = settings::harness::State::new(services.harnesses.default_id());
         let mut app = Self {
@@ -242,20 +248,45 @@ impl App {
 const NONE: Modifiers = Modifiers::empty();
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const CTRL: Modifiers = Modifiers::CTRL;
+const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
+
+fn tile_menu(app: &mut App, axis: Option<pane_grid::Axis>) -> Task<Message> {
+    let Some(pane) = app.shell.tiles.focus else { return Task::none() };
+    tiles::update(app, tiles::Msg::Menu(pane, axis))
+}
+
+fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
+    let Some(pane) = app.shell.tiles.focus.and_then(|pane| app.shell.tiles.grid.adjacent(pane, direction)) else { return Task::none() };
+    tiles::update(app, tiles::Msg::Focus(pane))
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
-    Command::new("panel.toggle", "Toggle right panel", "Commands", |app, _| {
-        app.shell.set_panel_open(!app.shell.panel_open);
-        Task::none()
-    })
-    .keys(&[(C('b'), PRIMARY)]),
+    Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
+    Command::new("tile.close", "Close active tile", "Commands", |app, _| {
+        let Some(pane) = app.shell.tiles.focus.filter(|&pane| app.shell.tiles.can_close(pane)) else { return Task::none() };
+        let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
+        let active = stack.active;
+        tiles::update(app, tiles::Msg::Close(pane, active))
+    }),
+    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Vertical))),
+    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Horizontal))),
+    Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
+    Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
+        let Some(pane) = app.shell.tiles.focus else { return Task::none() };
+        tiles::update(app, tiles::Msg::Maximize(pane))
+    }),
+    Command::new("tile.focus.left", "Focus pane to the left", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Left)).keys(&[(N(Named::ArrowLeft), FOCUS_MODS)]),
+    Command::new("tile.focus.right", "Focus pane to the right", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Right)).keys(&[(N(Named::ArrowRight), FOCUS_MODS)]),
+    Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
+    Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
+    Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, tiles::Msg::Reset)),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|_| shell::all_tabs().into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id.clone(), format!("Open {} tab", tab.title))).collect()),
+        .each(|_| tiles::KINDS.iter().filter(|(id, ..)| *id != "agents").map(|(id, title, ..)| ((*id).to_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !crate::kit::theme::THEMES.iter().any(|(key, ..)| *key == theme) {
             return unknown(app, "theme.", theme);
@@ -299,10 +330,10 @@ pub const COMMANDS: &[Command] = &[
         pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
     }),
     Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {
-        Ok(index) => match app.shell.tabs.get(index.wrapping_sub(1)).map(|tab| tab.id.clone()) {
+        Ok(index) => match app.shell.tiles.dock_tabs().get(index.wrapping_sub(1)).cloned() {
             Some(tab) => shell::open_tab(app, &tab),
             None => {
-                app.notify(format!("There is no panel tab {n}"));
+                app.notify(format!("There is no dock tab {n}"));
                 Task::none()
             }
         },

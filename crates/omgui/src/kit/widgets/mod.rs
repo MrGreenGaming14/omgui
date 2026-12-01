@@ -8,12 +8,12 @@ pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::kit::icons::tinted;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size as size, tokens};
+use crate::kit::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, TextRole, for_theme, sp, text_size as size, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
-use iced::widget::{Space, button, column, container, mouse_area, row, rule, text, tooltip};
-use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Vector, mouse};
+use iced::widget::{Space, button, column, container, mouse_area, row, rule, stack, text, tooltip};
+use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Theme, Vector, border, mouse};
 use crate::kit::icons::Icon;
 
 pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> text::Text<'a> {
@@ -89,14 +89,39 @@ pub struct Tab<'a, M> {
     pub trailing: Option<Element<'a, M>>,
 }
 
+fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tracked: bool) -> Element<'a, M> {
+    let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
+    if let Some(i) = t.icon { r = r.push(tinted(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted })) }
+    let r = r.push(text(t.label).size(size(TextRole::Label)));
+    let pill = if tracked {
+        let style = style::button(ButtonKind::Tab { active: t.active });
+        button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(move |theme, _| style(theme, iced::widget::button::Status::Active))
+    } else {
+        button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Tab { active: t.active })).on_press(t.on)
+    };
+    let pill = match t.id { Some(id) => container(pill).id(id), None => container(pill) };
+    row![pill].push(t.trailing).align_y(Alignment::Center).into()
+}
+
 pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) -> Element<'a, M> {
-    let pills = tabs.into_iter().map(|t| {
-        let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
-        if let Some(i) = t.icon { r = r.push(tinted(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted })) }
-        let r = r.push(text(t.label).size(size(TextRole::Label)));
-        let pill = button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Tab { active: t.active })).on_press(t.on);
-        let pill = match t.id { Some(id) => container(pill).id(id), None => container(pill) };
-        row![pill].push(t.trailing).align_y(Alignment::Center).into()
+    row(tabs.into_iter().map(|t| tab_pill(t, false))).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
+}
+
+/// Uses the ordinary tab presentation, but delegates selection to the drag tracker.
+pub fn tab_strip_tracked<'a, M: Clone + 'a>(
+    tabs: impl IntoIterator<Item = Tab<'a, M>>,
+    press: impl Fn(usize) -> M,
+    enter: impl Fn(usize) -> M,
+    leave: impl Fn(usize) -> M,
+    hovered: Option<usize>,
+) -> Element<'a, M> {
+    let pills = tabs.into_iter().enumerate().map(|(i, t)| {
+        let pill = mouse_area(tab_pill(t, true)).on_press(press(i)).on_enter(enter(i)).on_exit(leave(i)).interaction(mouse::Interaction::Pointer);
+        if hovered == Some(i) {
+            stack![pill, container(Space::new()).width(3).height(Fill).style(drop_marker())].into()
+        } else {
+            stack![pill].into()
+        }
     });
     row(pills).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
@@ -106,6 +131,14 @@ pub const SCROLLBAR: f32 = 6.0;
 pub fn tab_scroll<'a, M: 'a>(tabs: impl Into<Element<'a, M>>) -> iced::widget::Scrollable<'a, M> {
     let bar = iced::widget::scrollable::Scrollbar::new().width(SCROLLBAR).scroller_width(SCROLLBAR).spacing(iced::Pixels::ZERO);
     iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(bar)).style(style::scrollbar).width(Fill)
+}
+
+fn drop_marker() -> impl Fn(&Theme) -> container::Style {
+    move |theme| container::Style {
+        background: Some(for_theme(theme).paint(Paint::Alpha(ColorRole::Accent, AlphaRole::Tint)).into()),
+        border: border::rounded(for_theme(theme).radius(RadiusRole::Chip)),
+        ..container::Style::default()
+    }
 }
 
 pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
@@ -122,12 +155,6 @@ pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, 
     row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
 }
 
-pub fn splitter_width() -> f32 { sp(SpaceRole::Xs) + 2.0 }
-
-pub fn splitter_edge<'a, M: Clone + 'a>(on_press: M) -> Element<'a, M> {
-    let line = container(rule::vertical(1).style(style::rule)).center_x(splitter_width()).height(Fill);
-    mouse_area(line).on_press(on_press).interaction(mouse::Interaction::ResizingHorizontally).into()
-}
 
 pub fn width_responsive<'a, M, T, R>(
     view: impl Fn(f32) -> Element<'a, M, T, R> + 'a,

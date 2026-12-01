@@ -81,11 +81,11 @@ fn read(app: &App, load: Load) -> Task<Message> {
 pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::Open) }
 
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
-    crate::shell::show_screen(app, "workflows");
+    let screen = crate::shell::show_screen(app, "workflows");
     if app.workflows.busy.is_some() {
-        return Task::none();
+        return screen;
     }
-    reload(app, load)
+    Task::batch([screen, reload(app, load)])
 }
 
 fn reload(app: &mut App, load: Load) -> Task<Message> {
@@ -141,10 +141,11 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    let new_screen = matches!(&msg, Msg::New) && crate::shell::screen_is(app, "workflows");
     let s = &mut app.workflows;
     match msg {
         Msg::Open => open_for(app, Load::Open),
-        Msg::New if s.busy.is_none() && app.shell.screen == Some("workflows") => {
+        Msg::New if s.busy.is_none() && new_screen => {
             s.new_workflow();
             Task::none()
         }
