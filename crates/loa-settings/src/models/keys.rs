@@ -51,7 +51,7 @@ static BUILTIN_KEYS: &[(&str, &[&str])] = &[
     ("cerebras", &["CEREBRAS_API_KEY"]), ("ollama", &["OLLAMA_API_KEY"]), ("lm-studio", &["LM_STUDIO_API_KEY"]), ("llama.cpp", &["LLAMA_CPP_API_KEY"]),
     ("litellm", &["LITELLM_API_KEY"]), ("bifrost", &["BIFROST_API_KEY"]), ("typesafe", &["TYPESAFE_API_KEY"]), ("azure", &["AZURE_OPENAI_API_KEY"]),
     ("github-copilot", &["COPILOT_GITHUB_TOKEN"]), ("cursor", &["CURSOR_ACCESS_TOKEN"]), ("zai", &["ZAI_API_KEY"]),
-    ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]), ("minimax", &["MINIMAX_API_KEY"]), ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
+    ("moonshot", &["MOONSHOT_API_KEY"]), ("kimi-code", &["KIMI_API_KEY"]), ("kimi-code-global", &["KIMI_CODE_GLOBAL_API_KEY"]), ("minimax", &["MINIMAX_API_KEY"]), ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
     ("amazon-bedrock", &["AWS_BEARER_TOKEN_BEDROCK"]), ("google-vertex", &["GOOGLE_CLOUD_API_KEY"]),
 ];
 
@@ -59,6 +59,9 @@ static BUILTIN_KEYS: &[(&str, &[&str])] = &[
 pub fn builtin_environment_names(provider: &str) -> &'static [&'static str] {
     BUILTIN_KEYS.iter().find(|(id, _)| *id == provider).map(|&(_, names)| names).unwrap_or_default()
 }
+
+/// The providers with built-in key variables.
+pub fn builtin_providers() -> impl Iterator<Item = &'static str> { BUILTIN_KEYS.iter().map(|&(id, _)| id) }
 
 #[cfg(test)]
 mod tests {

@@ -10,11 +10,11 @@ use loa_util::fs::Snapshot;
 use super::files::{SettingsValidator, save_snapshot};
 use super::yaml::{Yaml, YamlDocument, load_doc};
 
-/// The `api` values omp accepts for providers and models.
-pub const APIS: [&str; 14] = [
+/// The `api` values omp's models.yml schema accepts for providers and models.
+pub const APIS: [&str; 15] = [
     "openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages",
-    "bedrock-converse-stream", "google-generative-ai", "google-gemini-cli", "google-vertex", "typesafe",
-    "openrouter-decisions", "openai-decisions", "google-decisions", "workers-ai-systemone",
+    "bedrock-converse-stream", "google-generative-ai", "google-vertex", "typesafe", "openrouter-decisions", "openai-decisions",
+    "google-decisions", "workers-ai-systemone", "liquid-systemone", "nace-systemone",
 ];
 
 loa_util::str_enum! {

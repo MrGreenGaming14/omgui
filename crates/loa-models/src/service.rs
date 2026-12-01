@@ -171,16 +171,12 @@ impl Backend {
     /// API key rows: the custom providers of `models.yml` and the built in providers whose key
     /// variable is set. Names only, never key values.
     async fn api_key_rows(&self) -> Vec<ProviderEntry> {
-        const BUILTIN: [&str; 14] = [
-            "anthropic", "openai", "google", "groq", "openrouter", "mistral", "xai", "deepseek", "together",
-            "fireworks", "cerebras", "azure", "amazon-bedrock", "google-vertex",
-        ];
         let Ok(files) = self.files().await else { return Vec::new() };
         let Ok(models) = ModelsYml::load(&files.models()) else { return Vec::new() };
         let oauth: Vec<String> = self.0.login_providers.locked().iter().map(|p| p.id.clone()).collect();
         let source = |provider: &str| keys::credential_source(&models, provider, keys::builtin_environment_names(provider), &keys::env_present);
         let custom = models.providers().into_iter().filter(|e| (e.api_key.is_some() || e.base_url.is_some()) && !oauth.contains(&e.id)).map(|e| e.id);
-        let builtin = BUILTIN.into_iter().filter(|p| models.provider(p).is_none() && matches!(source(*p), KeySource::Environment(_))).map(str::to_owned);
+        let builtin = keys::builtin_providers().filter(|p| models.provider(p).is_none() && matches!(source(p), KeySource::Environment(_))).map(str::to_owned);
         custom
             .chain(builtin)
             .map(|provider| {
