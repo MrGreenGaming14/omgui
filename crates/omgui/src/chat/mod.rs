@@ -158,7 +158,15 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             if app.sessions.is_active(id.as_str()) { return shown(app, &key) }
         }
         Change::Patch(id, patch) => {
-            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&Some(id.clone())), app.sessions.get(id.as_str())) { conv.transcript.apply(patch, &session.dom) }
+            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&Some(id.clone())), app.sessions.get(id.as_str())) {
+                conv.transcript.apply(patch, &session.dom);
+                if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
+                    && let Some(node) = session.dom.get(patch.node)
+                    && node.str_attr(omgui_core::attr::TYPE) == Some("set_editor_text")
+                {
+                    conv.composer.set_text(&node.text);
+                }
+            }
         }
         Change::Closed(id) => drop(app.chat.convs.remove(&Some(id.clone()))),
         _ => {}

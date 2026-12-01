@@ -163,6 +163,12 @@ impl State {
         self.content.move_to(Cursor { position: Position { line, column }, selection: None });
     }
 
+    pub(super) fn set_text(&mut self, text: &str) {
+        self.history.break_group();
+        self.history.begin(EditKind::Other, self.snapshot());
+        self.replace(text);
+    }
+
     pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
         let typed = self.content.text();
         let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
@@ -509,10 +515,13 @@ fn activity(app: &App, key: Option<&SessionId>) -> Activity {
 }
 
 fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
+    let status = || key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     match (sessions::busy(app, key), activity(app, key)) {
-        (false, _) | (_, Activity::Waiting) => None,
-        (_, Activity::Working { label, .. }) => Some(label),
-        (true, Activity::Idle) if sessions::running(app, key) => Some(working::WORKING.to_owned()),
+        (false, _) => status(),
+        (_, Activity::Waiting) => None,
+        (_, Activity::Working { label, .. }) if label != working::WORKING => Some(label),
+        (_, Activity::Working { .. }) => status().or_else(|| Some(working::WORKING.to_owned())),
+        (true, Activity::Idle) if sessions::running(app, key) => status().or_else(|| Some(working::WORKING.to_owned())),
         (true, Activity::Idle) => Some(working::STARTING.to_owned()),
     }
 }

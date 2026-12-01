@@ -6,7 +6,7 @@ use omgui_core::schema::TEXT;
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
@@ -55,6 +55,7 @@ pub struct Mapper {
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
     todos: HashMap<String, NodeId>,
+    status_items: BTreeMap<String, String>,
     current_message: Option<String>,
     commands: Option<Json>,
     titled: bool,
@@ -66,7 +67,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -464,33 +465,75 @@ impl Mapper {
                     None => Ok(()),
                 },
                 UiRequest::Notify { message, notify_type, .. } => self.ext(w, "notice", &json!({"level":notify_type,"message":message,"source":"extension"})),
+                UiRequest::SetStatus { status_key, status_text, .. } => {
+                    let key = format!("s:{status_key}");
+                    match status_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(text) => { self.status_items.insert(key, text.to_owned()); }
+                        None => { self.status_items.remove(&key); }
+                    }
+                    self.sync_status(w)
+                }
+                UiRequest::SetWidget { widget_key, widget_lines, .. } => {
+                    let key = format!("w:{widget_key}");
+                    let joined = widget_lines.as_deref().unwrap_or_default().iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    if joined.is_empty() { self.status_items.remove(&key); } else { self.status_items.insert(key, joined); }
+                    self.sync_status(w)
+                }
                 UiRequest::SetTitle { title, .. } => {
                     self.titled = true;
                     w.set(self.session(), attr::TITLE, title.as_str())
                 }
+                UiRequest::SetEditorText { text, .. } => w.insert(self.turn().unwrap_or(self.session()), K::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "set_editor_text")], text.as_str()).map(drop),
                 UiRequest::OpenUrl { url, launch_url, instructions, .. } => self.ext(w, "open_url", &json!({"url":url,"launchUrl":launch_url,"instructions":instructions})),
                 _ => Ok(()),
             };
         }
         let turn = self.ensure_turn(w)?;
+        let mut default_values: Vec<String> = Vec::new();
+        let mut fields_schema: Option<String> = None;
         let (kind, title, body, options, multi, timeout) = match request {
-            UiRequest::Select { title, options, timeout, .. } => match Approval::of(options) {
+            UiRequest::Select { title, options, option_details, initial_index, selection_marker, checked_indices, markable_count, timeout, .. } => match Approval::of(options) {
                 Some(approval) => (DecisionKind::Approval, title.lines().next().unwrap_or_default().to_owned(), title.clone(), approval.answers(), false, *timeout),
-                None => (DecisionKind::Question, title.clone(), title.clone(), options.clone(), false, *timeout),
+                None => {
+                    if let Some(opt) = initial_index.and_then(|i| options.get(i)) { default_values.push(opt.clone()); }
+                    let mut extra: Vec<String> = options.iter().enumerate().filter_map(|(i, opt)| {
+                        let desc = option_details.get(i)?.description.as_deref()?.trim();
+                        (!desc.is_empty()).then(|| format!("{opt} — {desc}"))
+                    }).collect();
+                    if selection_marker.as_deref() == Some("checkbox") {
+                        let limit = markable_count.unwrap_or(options.len()).min(options.len());
+                        let checked: Vec<&str> = checked_indices.iter().copied().filter(|&i| i < limit).map(|i| options[i].as_str()).collect();
+                        if !checked.is_empty() { extra.push(format!("Checked: {}", checked.join(", "))); }
+                    }
+                    let body = if extra.is_empty() { title.clone() } else { format!("{title}\n\n{}", extra.join("\n")) };
+                    (DecisionKind::Question, title.clone(), body, options.clone(), false, *timeout)
+                }
             },
             UiRequest::Confirm { title, message, timeout, .. } => (DecisionKind::Approval, title.clone(), message.clone(), vec!["yes".into(), "no".into()], false, *timeout),
             UiRequest::Input { title, timeout, .. } => (DecisionKind::Question, title.clone(), title.clone(), Vec::new(), false, *timeout),
             UiRequest::Editor { title, prefill, .. } => (DecisionKind::Plan, title.clone(), prefill.clone().unwrap_or_default(), Vec::new(), false, None),
             UiRequest::Ask { questions, timeout, .. } => match questions.as_slice() {
                 [q] => (DecisionKind::Question, q.header.clone().unwrap_or_else(|| q.question.clone()), q.question.clone(), labels(q), q.multi, *timeout),
-                _ => (DecisionKind::Form, "Questions".into(), questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n"), Vec::new(), false, *timeout),
+                _ => {
+                    fields_schema = Some(form_fields(questions));
+                    (DecisionKind::Form, "Questions".into(), questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n"), Vec::new(), false, *timeout)
+                }
             },
+            UiRequest::Form { html, timeout, .. } => {
+                let parsed = super::form::parse(html);
+                fields_schema = Some(parsed.schema);
+                let title = parsed.title.unwrap_or_else(|| "Form".into());
+                (DecisionKind::Form, title, parsed.body, Vec::new(), false, *timeout)
+            }
             _ => return Ok(()),
         };
         let mut attrs = vec![(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request.id().into()), (attr::TITLE, title.into()), (attr::OPTIONS, options.into()), (attr::MULTI, multi.into())];
         attrs.extend(timeout.map(|t| (attr::TIMEOUT_MS, Value::Int(t as i64))));
-        if let (UiRequest::Ask { questions, .. }, DecisionKind::Form) = (request, kind) {
-            attrs.push((attr::FIELDS, form_fields(questions).into()));
+        if !default_values.is_empty() {
+            attrs.push((attr::DEFAULT, default_values.into()));
+        }
+        if let Some(schema) = fields_schema {
+            attrs.push((attr::FIELDS, schema.into()));
         }
         let node = w.insert(turn, K::Decision, attrs, body)?;
         self.open.decisions.insert(request.id().to_owned(), node);
@@ -499,30 +542,40 @@ impl Mapper {
         w.set(turn, attr::STATUS, TurnStatus::Waiting)
     }
 
+    fn sync_status(&self, w: &DomWriter) -> Result<()> {
+        let text = self.status_items.values().map(String::as_str).collect::<Vec<_>>().join(" · ");
+        if text.is_empty() { w.clear(self.session(), attr::STATUS) } else { w.set(self.session(), attr::STATUS, text.as_str()) }
+    }
+
     fn reply(&self, decision: NodeId, answer: &Answer) -> Result<Reply> {
         let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
         let request = self.open.requests.get(&decision).ok_or_else(unknown_decision)?;
         let id = request.id().to_owned();
+        let cancelled = |id: String| if answer.by == "timeout" { UiResponse::TimedOut { id } } else { UiResponse::Cancelled { id } };
         let first = answer.values.first().map(String::as_str);
         let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let value = |id: String, value: &str| UiResponse::Value { id, value: value.to_owned() };
         let (response, approval) = match request {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {
-                (_, None) => (UiResponse::Cancelled { id }, false),
+                (_, None) => (cancelled(id), false),
+                (None, _) if answer.by == "timeout" => (cancelled(id), false),
                 (Some(approval), Some(v)) => (value(id, approval.label(v).ok_or_else(unknown)?), true),
                 (None, Some(v)) if !options.iter().any(|o| o == v) && options.iter().any(|o| o == OTHER) => (value(id, OTHER), false),
                 (None, Some(v)) => (value(id, v), false),
             },
-            UiRequest::Input { .. } | UiRequest::Editor { .. } => (first.map_or_else(|| UiResponse::Cancelled { id: id.clone() }, |v| value(id.clone(), v)), false),
+            UiRequest::Input { .. } | UiRequest::Editor { .. } => (first.map_or_else(|| cancelled(id.clone()), |v| value(id.clone(), v)), false),
             UiRequest::Confirm { .. } => (UiResponse::Confirmed { id, confirmed: matches!(first, Some(answer::ALLOW_ONCE | answer::ALLOW_SESSION | answer::APPROVE | "yes" | "true")) }, true),
-            UiRequest::Ask { questions, .. } => (ask_answers(questions, &answer.values).map_or_else(|| UiResponse::Cancelled { id: id.clone() }, |answers| UiResponse::Answers { id: id.clone(), answers }), false),
+            UiRequest::Ask { questions, .. } => (ask_answers(questions, &answer.values).map_or_else(|| cancelled(id.clone()), |answers| UiResponse::Answers { id: id.clone(), answers }), false),
+            UiRequest::Form { html, .. } => match super::form::parse(html).reply(&answer.values)? {
+                Some(data) => (UiResponse::Data { id, data }, false),
+                None => (cancelled(id), false),
+            },
             _ => return Err(unknown_decision()),
         };
         let reason = answer.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty());
         let steer = reason.filter(|_| approval && first == Some(answer::DENY)).map(|reason| format!("I denied that tool call: {reason}"));
         Ok(Reply { response, steer })
     }
-
     fn answered(&mut self, w: &DomWriter, id: NodeId, answer: &Answer) -> Result<()> {
         w.answer(id, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.ledger.answered(id);
@@ -757,4 +810,44 @@ pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     attrs.extend(usage.get("cost").and_then(|cost| cost.get("total")).and_then(Json::as_f64).map(|cost| (attr::COST, cost.into())));
     attrs.extend(message_model(message).map(|model| (attr::MODEL, model.into())));
     Some(attrs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{Draft, MemorySink, PatchSink};
+
+    fn setup() -> (MemorySink, Mapper) {
+        let sink = MemorySink::new();
+        let attrs: Vec<(&str, Value)> = vec![(attr::ID, "s1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "n1".into()), (attr::CREATED, 1_i64.into())];
+        let session = sink.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, "")).unwrap().node;
+        (sink, Mapper::new(session))
+    }
+
+    #[test]
+    fn form_and_status_requests() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        let html = r#"<form><legend>Setup</legend><p>Pick a database.</p><label><input type="radio" name="db" value="pg" checked> PG</label><label><input type="radio" name="db" value="sqlite"> SQLite</label><label><input type="checkbox" name="agree" value="yes"> Agree</label></form>"#;
+        mapper.apply(Input::Frame(Incoming::from_json(json!({"type": "extension_ui_request", "id": "f1", "method": "form", "html": html}))), &w).unwrap();
+        let node = sink.dom().iter().find(|n| n.kind == K::Decision).unwrap().id;
+        let ok = Answer { values: vec![json!({"db__other": "mysql", "agree": true}).to_string()], by: "user".into(), reason: None };
+        match mapper.reply(node, &ok).unwrap().response {
+            UiResponse::Data { id, data } => assert_eq!((id.as_str(), data["db"].as_str(), data["agree"].as_str()), ("f1", Some("mysql"), Some("yes"))),
+            other => panic!("expected Data, got {other:?}"),
+        }
+        assert_eq!(mapper.reply(node, &Answer { values: vec![], by: "user".into(), reason: None }).unwrap().response, UiResponse::Cancelled { id: "f1".into() });
+        assert_eq!(mapper.reply(node, &Answer { values: vec![], by: "timeout".into(), reason: None }).unwrap().response, UiResponse::TimedOut { id: "f1".into() });
+
+        for f in [
+            json!({"type": "extension_ui_request", "id": "p1", "method": "setStatus", "statusKey": "k1", "statusText": "Indexing"}),
+            json!({"type": "extension_ui_request", "id": "p2", "method": "setWidget", "widgetKey": "w1", "widgetLines": ["L1", "L2"]}),
+        ] { mapper.apply(Input::Frame(Incoming::from_json(f)), &w).unwrap(); }
+        assert_eq!(sink.dom().root().unwrap().str_attr(attr::STATUS), Some("Indexing · L1 · L2"));
+        for f in [
+            json!({"type": "extension_ui_request", "id": "p4", "method": "setStatus", "statusKey": "k1"}),
+            json!({"type": "extension_ui_request", "id": "p5", "method": "setWidget", "widgetKey": "w1"}),
+        ] { mapper.apply(Input::Frame(Incoming::from_json(f)), &w).unwrap(); }
+        assert_eq!(sink.dom().root().unwrap().str_attr(attr::STATUS), None);
+    }
 }

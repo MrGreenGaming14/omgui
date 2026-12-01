@@ -52,6 +52,7 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
                 Some(JobStatus::Error) => "Compaction failed".into(),
                 _ if node.str_attr(attr::REASON) == Some("skipped") => "Compaction skipped".into(),
                 _ => match node.attr(attr::COVERS).and_then(|v| v.as_list()).map_or(0, <[_]>::len) {
+                    0 if node.text == "Context cleared" => node.text.clone(),
                     0 => "Conversation compacted".into(),
                     1 => "Compacted 1 turn".into(),
                     n => format!("Compacted {n} turns"),
