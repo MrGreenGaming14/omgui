@@ -13,17 +13,17 @@ flowchart LR
 
 ## OMP terminal history
 
-Open a project with a saved folder to see **OMP terminal history**. Loa matches saved OMP conversations by their recorded working directory, not their title or the name of OMP's storage folder. Subfolders are not included. Conversations already in Loa are not listed a second time.
+Open a project with a saved folder to see **OMP terminal history**. Oh My GUI matches saved OMP conversations by their recorded working directory, not their title or the name of OMP's storage folder. Subfolders are not included. Conversations already in Oh My GUI are not listed a second time.
 
-Opening a history row imports a snapshot into the project and opens it as a Loa chat. The original OMP file is left alone, including if it is still open in a terminal. Later changes to the terminal conversation are not synced to the imported copy.
+Opening a history row imports a snapshot into the project and opens it as a Oh My GUI chat. The original OMP file is left alone, including if it is still open in a terminal. Later changes to the terminal conversation are not synced to the imported copy.
 
-Delete on a history row asks for a confirmation on that row, then removes the conversation from OMP's own storage: the folder of artifacts and subagent sessions next to its session file first, then the file. Copies already imported into Loa stay. When a folder or file can't be removed, for example while a terminal on Windows still holds something in it open, the project page names it and the conversation stays listed, so Delete can be tried again once it is closed.
+Delete on a history row asks for a confirmation on that row, then removes the conversation from OMP's own storage: the folder of artifacts and subagent sessions next to its session file first, then the file. Copies already imported into Oh My GUI stay. When a folder or file can't be removed, for example while a terminal on Windows still holds something in it open, the project page names it and the conversation stays listed, so Delete can be tried again once it is closed.
 
 ## Ideas notes
 
 Every project has an **Ideas** box on its page for the user's own development ideas and notes. Save stores them with the rest of the page in a Markdown file of their own, `<name>.ideas.md` in the app's `projects` data folder next to the project's settings, so projects without a folder have notes too and nothing is written into the user's repository. The file can also be edited outside the app: the page shows it again on its next load, and Save rewrites it only when the notes were edited on the page. Line endings are kept as written. Deleting the project deletes its notes.
 
-Save never replaces notes changed outside the app since the page loaded the notes its edit started from. The rest of the page is still saved; the Ideas box says the notes were changed outside Loa and keeps the page's edit until **Reload** shows the file's notes instead. A notes file that can't be read, such as one that isn't UTF-8, shows why in the Ideas box, which can't be edited then; the rest of the page works as usual.
+Save never replaces notes changed outside the app since the page loaded the notes its edit started from. The rest of the page is still saved; the Ideas box says the notes were changed outside Oh My GUI and keeps the page's edit until **Reload** shows the file's notes instead. A notes file that can't be read, such as one that isn't UTF-8, shows why in the Ideas box, which can't be edited then; the rest of the page works as usual.
 
 **Use ideas as agent context** is off by default. While it is off, the notes reach no session. When it is on and the notes aren't blank, new chats in the project get them under "Ideas and notes" in the project context, after the shared instructions; they count against the context budget like the instructions and pins. Notes that can't be read are left out, and the rest of the context still goes in. New chats get the notes as of the last time the project context was built: when the project page is opened or saved, or a session digest is rebuilt; an edit made outside reaches them after that.
 

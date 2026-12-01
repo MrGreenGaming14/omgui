@@ -26,7 +26,7 @@ flowchart LR
 - RPC sign in covers subscription logins (OAuth) only. omp's RPC does not accept secret prompts, so API keys go where omp already reads them (its config, an environment variable or a secret command), never through the app
 - Every row with a Sign in button has a Sign out button beside it, enabled while the provider is signed in and no login runs. It lists the stored sign ins on the row, each with its own Remove, and removes nothing until one is picked. The rows are read again afterwards; the outcome, including what still signs the provider in or why removal failed, stays on the row until dismissed
 
-The settings editor uses `loa_settings::models::settings` for its shared model and
+The settings editor uses `omgui_settings::models::settings` for its shared model and
 diff-and-apply logic; omp remains the authority for provider validation. Claude
 settings edits preserve JSON key order but may normalize whitespace.
 

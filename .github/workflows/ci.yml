@@ -22,7 +22,7 @@ jobs:
       - name: Install OMP for bridge integration tests
         shell: bash
         run: |
-          dir="$RUNNER_TEMP/loa-ci-omp"
+          dir="$RUNNER_TEMP/omgui-ci-omp"
           mkdir -p "$dir"
           cd "$dir"
           curl --fail --silent --show-error --location --retry 3 \
@@ -34,14 +34,12 @@ jobs:
       - run: xvfb-run -a cargo test --workspace --profile ci
       - name: Remote video (default-off feature)
         run: |
-          cargo test -p loa-surfaces --features remote-video --profile ci
-          xvfb-run -a cargo test -p loa-app --features remote-video --profile ci surface
+          cargo test -p omgui-surfaces --features remote-video --profile ci
+          xvfb-run -a cargo test -p omgui --features remote-video --profile ci surface
   windows:
     runs-on: windows-latest
     env:
-      # Hosted runners have no reliable GPU; keep the headless pixel assertions.
       ICED_TEST_BACKEND: tiny-skia
-      # Avoid slow Windows Schannel CRL lookups when Cargo touches crates.io.
       CARGO_HTTP_CHECK_REVOKE: "false"
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +70,7 @@ jobs:
       - name: Install OMP for bridge integration tests
         shell: pwsh
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'loa-ci-omp'
+          $dir = Join-Path $env:RUNNER_TEMP 'omgui-ci-omp'
           New-Item -ItemType Directory -Force $dir | Out-Null
           $omp = Join-Path $dir 'omp.exe'
           Invoke-WebRequest https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/omp-windows-x64.exe -OutFile $omp
