@@ -68,12 +68,24 @@ impl Form {
 fn unsupported(field: &str, ty: impl std::fmt::Display) -> String { format!("field `{field}` has unsupported type `{ty}`") }
 
 fn field_type(name: &str, prop: &Json) -> Result<FieldType, String> {
-    let enumeration = |p: &Json| p.get("enum").and_then(Json::as_array).map(|values| (values.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect(), values.clone()));
-    if let Some((labels, values)) = enumeration(prop) {
+    let choices = |p: &Json| {
+        if let Some(values) = p.get("enum").and_then(Json::as_array) {
+            return Some((values.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect(), values.clone()));
+        }
+        let items = p.get("oneOf").or_else(|| p.get("anyOf")).and_then(Json::as_array)?;
+        let (mut labels, mut values) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
+        for item in items {
+            let val = item.get("const")?;
+            labels.push(item.get("title").and_then(Json::as_str).map(str::to_owned).unwrap_or_else(|| val.as_str().map_or_else(|| val.to_string(), str::to_owned)));
+            values.push(val.clone());
+        }
+        (!values.is_empty()).then_some((labels, values))
+    };
+    if let Some((labels, values)) = choices(prop) {
         return Ok(FieldType::Enum { labels, values });
     }
     if prop.get("type").and_then(Json::as_str) == Some("array")
-        && let Some((labels, values)) = prop.get("items").and_then(enumeration)
+        && let Some((labels, values)) = prop.get("items").and_then(choices)
     {
         return Ok(FieldType::Multi { labels, values });
     }
