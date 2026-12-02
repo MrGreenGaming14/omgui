@@ -79,12 +79,25 @@ pub struct InteropSettings {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub harness: BTreeMap<String, InteropHarness>,
+    #[serde(default = "delegation_depth")]
+    pub max_depth: usize,
+    #[serde(default = "delegation_fanout")]
+    pub max_children: usize,
+    #[serde(default = "delegation_total")]
+    pub max_live: usize,
 }
+
+fn delegation_depth() -> usize { 3 }
+fn delegation_fanout() -> usize { 8 }
+fn delegation_total() -> usize { 32 }
 
 fn yes_value(value: &bool) -> bool { *value }
 
 impl Default for InteropSettings {
-    fn default() -> Self { Self { enabled: true, harness: BTreeMap::new() } }
+    fn default() -> Self { Self {
+        enabled: true, harness: BTreeMap::new(), max_depth: delegation_depth(),
+        max_children: delegation_fanout(), max_live: delegation_total(),
+    } }
 }
 
 impl InteropSettings {

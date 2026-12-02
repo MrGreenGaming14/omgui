@@ -43,9 +43,44 @@ impl AccessLevel {
     }
 }
 
+/// Validate a prospective child using the full ancestor chain, nearest first.
+/// The caller is responsible for reading the counts and recording the child
+/// within the same critical section.
+pub fn check_delegation_limits(
+    ancestors: &[&str], child: &str, live_siblings: usize, live_total: usize,
+    max_depth: usize, max_children: usize, max_live: usize,
+) -> Result<()> {
+    let reason = if ancestors.is_empty() {
+        "parent_not_active"
+    } else if ancestors.contains(&child) {
+        "ancestor_loop"
+    } else if ancestors.len() > max_depth {
+        "depth_exceeded"
+    } else if live_siblings >= max_children || live_total >= max_live {
+        "too_many_children"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(Errc::InvalidArgument, reason))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegation_limit_boundaries() {
+        let check = |chain: &[&str], child, siblings, total| {
+            check_delegation_limits(chain, child, siblings, total, 3, 8, 32)
+                .map_err(|error| error.msg)
+        };
+        assert_eq!(check(&["parent", "grandparent", "root"], "child", 7, 31), Ok(()));
+        assert_eq!(check(&[], "child", 0, 0), Err("parent_not_active".into()));
+        assert_eq!(check(&["parent", "root"], "root", 0, 0), Err("ancestor_loop".into()));
+        assert_eq!(check(&["a", "b", "c", "d"], "child", 0, 0), Err("depth_exceeded".into()));
+        assert_eq!(check(&["parent"], "child", 8, 31), Err("too_many_children".into()));
+        assert_eq!(check(&["parent"], "child", 7, 32), Err("too_many_children".into()));
+    }
 
     #[test]
     fn delegated_access_obeys_request_target_and_caller() {
