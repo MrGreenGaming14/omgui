@@ -114,7 +114,7 @@ struct Session {
 impl Session {
     async fn call(&self) -> Result<()> {
         for (tool, args) in self.calls {
-            let output = call(&self.tools, CallCtx { session_id: self.id.clone() }, tool, serde_json::from_str(args)?).await?;
+            let output = call(&self.tools, CallCtx { session_id: self.id.clone(), ..Default::default() }, tool, serde_json::from_str(args)?).await?;
             self.log.lock().unwrap().push(output.joined_text());
         }
         Ok(())
@@ -238,7 +238,7 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
     assert!(kinds.contains(&"local".into()) && !kinds.contains(&"firecracker".into()), "{kinds:?}");
 
     let args = serde_json::json!({"task": "Write the notes", "kind": "local", "isolation": true});
-    let run = call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into() }, "sandbox_task", args);
+    let run = call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args);
     let answer = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the worker doesn't wait on nobody").unwrap();
     let result: SandboxTaskResult = serde_json::from_str(&answer.joined_text()).unwrap();
     let log = log.lock().unwrap().clone();
@@ -272,7 +272,7 @@ async fn a_failed_run_is_reported() {
     let mut events = service.subscribe();
     let template = SessionConfig { session_id: "parent".into(), cwd: plain.path().into(), ..SessionConfig::default() };
     let spec = service.host_tool(Arc::new(Scripted::default()), &template).unwrap();
-    let ctx = CallCtx { session_id: "parent".into() };
+    let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
     let error = (spec.run)(ctx.clone(), serde_json::json!({"task": "x", "kind": "local", "isolation": true})).await.unwrap_err();
     assert!(error.msg.contains("isolation"), "{error}");
     assert!(matches!(events.recv().await.unwrap(), SandboxEvent::Started(_)));

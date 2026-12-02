@@ -1,3 +1,4 @@
+mod interop;
 mod page;
 mod remote;
 
@@ -88,6 +89,7 @@ pub enum Msg {
     Block(String, bool),
     Expand(ToolId),
     ServersOpened(Shared<Registry>),
+    InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     ServersChanged,
@@ -107,6 +109,7 @@ pub struct State {
     projects: Vec<String>,
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
+    interop: interop::Interop,
     remote: Remote,
     ssh: Arc<OpenSshCli>,
     omp_tools: Option<Result<Vec<ToolInfo>, String>>,
@@ -133,7 +136,7 @@ impl State {
         let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
-            registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
+            interop: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
             server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None,
         };
         (state, warning)
@@ -373,7 +376,11 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)));
     let tools = app.tools.remote.tools.clone();
     let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::Tools(Msg::RemoteServing(result)));
-    Task::batch([open, serve, harness])
+    let interop = app.tools.interop.server();
+    let bind = Task::perform(async move {
+        omgui_mcp::HttpHost::start(vec![("loa".into(), interop)]).await.map(Arc::new).map_err(|error| error.to_string())
+    }, |result| Message::Tools(Msg::InteropServing(result)));
+    Task::batch([open, serve, bind, harness])
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -495,6 +502,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tools.registry = Some(registry);
             refresh_servers(app);
         }
+        Msg::InteropServing(result) => match result {
+            Ok(host) => tools.interop.host = Some(host),
+            Err(error) => app.notify(format!("Session tools could not start: {error}")),
+        },
         Msg::RemoteServing(result) => {
             if let Err(error) = &result { app.notify(format!("The remote server can't serve MCP clients: {error}")) }
             app.tools.remote.http = Some(result);
@@ -554,7 +565,10 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Loaded(id) => remote::cancel_stale(app, id),
-        Change::Closed(id) => app.tools.remote.forget(id.as_str()),
+        Change::Closed(id) => {
+            app.tools.interop.forget(id.as_str());
+            app.tools.remote.forget(id.as_str());
+        }
         _ => {}
     }
     match change {
@@ -580,6 +594,12 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     if !capabilities.mcp_servers && !capabilities.host_tools { return }
     let settings = session_settings(app, config);
     for name in omgui_mcp::session_disabled_tools(&settings) { if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name) } }
+    if target.harness != "antigravity" {
+        let parent = app.sessions.get(target.session.as_str()).and_then(|session| {
+            session.dom.root().and_then(|root| root.str_attr(omgui_core::attr::PARENT_SESSION)).map(str::to_owned)
+        });
+        app.tools.interop.register(config, target, parent);
+    }
     if !capabilities.mcp_servers { return }
     config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled).map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
     if let Some(Ok(http)) = &app.tools.remote.http { config.mcp_servers.push(http.session_spec(&config.session_id)) }
@@ -591,6 +611,7 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let settings = session_settings(app, base);
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
+    if target.harness != "antigravity" { tools.push(app.tools.interop.tool()); }
     tools.extend(app.tools.remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }

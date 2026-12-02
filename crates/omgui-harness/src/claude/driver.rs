@@ -192,7 +192,7 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
             json!({ "tools": list })
         }
         "tools/call" => {
-            let (name, ctx) = (message["params"]["name"].as_str().unwrap_or_default(), CallCtx { session_id: session_id.to_owned() });
+            let (name, ctx) = (message["params"]["name"].as_str().unwrap_or_default(), CallCtx { session_id: session_id.to_owned(), ..Default::default() });
             let args = message["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (text, is_error) = match tools::call(tools, ctx, name, args).await {
                 Ok(out) => (out.joined_text(), out.is_error),

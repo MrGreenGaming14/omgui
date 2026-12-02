@@ -72,7 +72,7 @@ fn digest(w: &SessionWriter, summary: &str) {
 }
 
 async fn tool(env: &Env, caller: &str, name: &str, args: Json) -> Result<String> {
-    Ok(call(&env.service.tools(), CallCtx { session_id: caller.into() }, name, args).await?.joined_text())
+    Ok(call(&env.service.tools(), CallCtx { session_id: caller.into(), ..Default::default() }, name, args).await?.joined_text())
 }
 
 #[tokio::test]

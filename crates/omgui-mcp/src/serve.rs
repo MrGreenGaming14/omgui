@@ -194,6 +194,9 @@ impl std::fmt::Debug for HttpHost {
 }
 
 async fn authenticate(State(tokens): State<Tokens>, mut request: Request, next: Next) -> Response {
+    if request.headers().contains_key(http::header::ORIGIN) {
+        return http::StatusCode::FORBIDDEN.into_response();
+    }
     let bearer = request.headers().get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     match bearer.and_then(|token| tokens.locked().get(token).cloned()) {
         Some(ctx) => {
@@ -254,4 +257,24 @@ impl Drop for HttpHost {
 
 pub fn request_ctx(context: &RequestContext<RoleServer>) -> Option<&CallCtx> {
     context.extensions.get::<http::request::Parts>().and_then(|parts| parts.extensions.get::<CallCtx>())
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_http_requires_a_live_token_and_rejects_browser_origins() {
+        let host = HttpHost::start(vec![("loa".into(), ToolServer::new(Vec::new(), "loa"))]).await.unwrap();
+        let client = reqwest::Client::new();
+        let url = host.url("loa");
+        let unauthorized = client.post(&url).send().await.unwrap();
+        assert_eq!(unauthorized.status(), http::StatusCode::UNAUTHORIZED);
+        let token = host.token(CallCtx { session_id: "parent".into(), ..Default::default() });
+        let from_browser = client.post(&url).bearer_auth(&token).header("Origin", "null").send().await.unwrap();
+        assert_eq!(from_browser.status(), http::StatusCode::FORBIDDEN);
+        host.forget("parent");
+        let revoked = client.post(&url).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(revoked.status(), http::StatusCode::UNAUTHORIZED);
+    }
 }

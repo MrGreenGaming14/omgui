@@ -55,7 +55,7 @@ impl OmpAdapterConfig {
         opts.cwd = Some(session.cwd.clone());
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         opts.host_tools = session.host_tools.clone();
-        opts.ctx = CallCtx { session_id: session.session_id.clone() };
+        opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
         let mut arg = |flag: &str, value: OsString| opts.args.extend([flag.into(), value]);
         let digests = self.memory == MemoryMode::AppDigests;
         if digests {

@@ -23,7 +23,7 @@ impl RemoteHttp {
     }
 
     pub fn session_spec(&self, session_id: &str) -> McpServerSpec {
-        self.host.spec(SERVER_NAME, "mcp", &self.host.token(CallCtx { session_id: session_id.to_owned() }))
+        self.host.spec(SERVER_NAME, "mcp", &self.host.token(CallCtx { session_id: session_id.to_owned(), ..Default::default() }))
     }
 
     pub fn forget(&self, session_id: &str) {
