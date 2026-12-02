@@ -3,7 +3,7 @@ use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
-    PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr,
+    PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
 };
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -45,6 +45,7 @@ struct Streaming {
 struct Call {
     node: NodeId,
     job: Option<NodeId>,
+    task_tool: bool,
 }
 
 struct Pending {
@@ -69,6 +70,8 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    todos: Vec<NodeId>,
+    tasks: HashMap<String, NodeId>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +134,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, todos: Vec::new(), tasks: HashMap::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -171,6 +174,8 @@ impl Mapper {
             self.w().set(node, attr::ID, id)?;
         }
         self.uncompacted.push(node);
+        self.todos.clear();
+        self.tasks.clear();
         Ok(node)
     }
 
@@ -386,7 +391,7 @@ impl Mapper {
         let call = self.w().insert(turn, E::Call, attrs, "")?;
         let input = self.w().insert(call, E::Input, [(attr::FORMAT, "json")], input)?;
         self.ledger.open(Key::Call(id.to_owned()), call);
-        self.calls.insert(id.to_owned(), Call { node: call, job: None });
+        self.calls.insert(id.to_owned(), Call { node: call, job: None, task_tool: tool == "TaskCreate" });
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
@@ -397,6 +402,22 @@ impl Mapper {
         }
         if let Some(title) = call_title(input) {
             self.w().set(call, attr::TITLE, title)?;
+        }
+        if let Some(turn) = self.turn() {
+            match tool {
+                "TodoWrite" => self.write_todos(turn, input)?,
+                "TaskUpdate" => {
+                    if let Some(node) = input["taskId"].as_str().and_then(|id| self.tasks.get(id)).copied() {
+                        if let Some(status) = input["status"].as_str() {
+                            self.w().set(node, attr::STATE, Self::todo_state(Some(status)))?;
+                        }
+                        if let Some(subject) = input["subject"].as_str() {
+                            self.w().set_text(node, subject)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         if !SUBAGENT_TOOLS.contains(&tool) || self.jobs.contains_key(id) {
             return Ok(());
@@ -410,6 +431,35 @@ impl Mapper {
             && let Some(entry) = self.calls.get_mut(id)
         {
             entry.job = Some(job);
+        }
+        Ok(())
+    }
+
+    fn todo_state(status: Option<&str>) -> TodoState {
+        match status {
+            Some("completed") => TodoState::Done,
+            Some("in_progress") => TodoState::InProgress,
+            Some("deleted") => TodoState::Cancelled,
+            _ => TodoState::Pending,
+        }
+    }
+
+    fn write_todos(&mut self, turn: NodeId, input: &Value) -> Result<()> {
+        let Some(todos) = input["todos"].as_array() else { return Ok(()) };
+        for (index, item) in todos.iter().enumerate() {
+            let text = item["content"].as_str().unwrap_or_default();
+            let state = Self::todo_state(item["status"].as_str());
+            if let Some(node) = self.todos.get(index).copied() {
+                self.w().set_text(node, text)?;
+                self.w().set(node, attr::STATE, state)?;
+            } else {
+                let node = self.w().insert(turn, E::Todo, [(attr::STATE, state)], text)?;
+                self.todos.push(node);
+            }
+        }
+        let remaining = self.todos.len().min(todos.len());
+        for node in self.todos.split_off(remaining) {
+            self.w().set(node, attr::STATE, TodoState::Cancelled)?;
         }
         Ok(())
     }
@@ -496,7 +546,7 @@ impl Mapper {
 
     fn on_tool_result(&mut self, block: &Value, uuid: Option<&str>) -> Result<()> {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(&Call { node, job }) = self.calls.get(id) else { return self.ext("tool_result", block) };
+        let Some(&Call { node, job, task_tool }) = self.calls.get(id) else { return self.ext("tool_result", block) };
         let content = &block["content"];
         let (text, json) = match content_text(content) {
             _ if content.is_null() => (String::new(), false),
@@ -504,6 +554,13 @@ impl Mapper {
             None => (content.to_string(), true),
         };
         let is_error = block["is_error"] == true;
+        if task_tool && !is_error
+            && let Some(turn) = self.turn()
+            && let Some((id, subject)) = text.strip_prefix("Task #").and_then(|s| s.split_once(" created successfully: "))
+        {
+            let todo = self.w().insert(turn, E::Todo, [(attr::ID, V::from(id)), (attr::STATE, TodoState::Pending.into())], subject)?;
+            self.tasks.insert(id.to_owned(), todo);
+        }
         let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
         attrs.extend(json.then(|| (attr::FORMAT, "json".into())));
