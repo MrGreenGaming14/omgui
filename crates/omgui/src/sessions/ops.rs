@@ -82,7 +82,11 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
 
 pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
     match load(app, &id) {
-        _ if app.sessions.is_active(id.as_str()) => Task::none(),
+        _ if app.sessions.is_active(id.as_str()) => {
+            // Reopening the active session still reveals its chat over a full-screen view.
+            app.shell.screen = None;
+            Task::none()
+        }
         Ok(()) => activate(app, Some(id)),
         Err(error) => {
             if crate::script::transition_failed(app, &error) { return Task::none() }

@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use iced::Font;
 use omgui::app::App;
+#[cfg(windows)]
+use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
@@ -16,6 +18,19 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(windows)]
+    let _instance = match primary() {
+        Ok(Launch::Primary(instance)) => instance,
+        Ok(Launch::Handled) => return ExitCode::SUCCESS,
+        Ok(Launch::Unresponsive) => {
+            report_launch("OMGUI is already running but didn't respond. Try again, or end it in Task Manager.");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            report_launch(&format!("Can't start OMGUI: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
     log_to_file();
     let result = iced::daemon(App::boot, App::update, App::view_window)
         .title(App::title)
