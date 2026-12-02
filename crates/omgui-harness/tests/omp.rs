@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -248,6 +248,28 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn interrupt_closes_a_turn_that_omp_already_settled() {
+    let mut script = session_script(r#"{"sessionId":"native-2","isStreaming":false}"#);
+    script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+    script.push_str("> {\"type\":\"agent_start\"}\n");
+    script.push_str(&reply("abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#));
+    script.push_str(&reply("get_state", r#"{"sessionId":"native-2","isStreaming":false}"#));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-2".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn opens", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && node.is_open_turn())).await;
+    session.interrupt().await.unwrap();
+    let dom = sink.inner.dom();
+    let turn = dom.iter().find(|node| node.kind == ElementKind::Turn).expect("a turn");
+    assert_eq!((turn.str_attr(attr::STATUS), turn.is_open_turn()), (Some("cancelled"), false));
+    assert_eq!(session.state(), SessionState::Idle);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#);
     let header = json!({"type":"session","version":3,"id":"child"});
@@ -286,6 +308,24 @@ async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
     assert_eq!(reads, [0, 100, 200]);
     let steer = frames.iter().find(|frame| frame["type"] == "steer_subagent").unwrap();
     assert_eq!((&steer["subagentId"], &steer["message"]), (&json!("alpha"), &json!("hello")));
+}
+
+#[tokio::test]
+async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_omp() {
+    let mut script = session_script(r#"{"sessionId":"native-q","isStreaming":false}"#);
+    script.push_str("> {\"type\":\"queue_update\",\"steering\":[\"steer\"],\"followUp\":[\"next\"]}\n");
+    script.push_str(&reply("promote_queued_message", r#"{"promoted":true}"#));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-q".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, Arc::new(MemorySink::new())).await.unwrap();
+    let update = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(update, SessionEvent::QueueUpdate { steering: vec!["steer".into()], follow_up: vec!["next".into()] });
+    assert!(session.promote_queued("next".into()).await.unwrap());
+    session.shutdown().await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().is_none(), "the harness releases the event stream on shutdown");
+    assert!(fake.received().iter().any(|frame| frame["type"] == "promote_queued_message" && frame["message"] == "next"));
 }
 
 #[derive(Default)]

@@ -320,6 +320,15 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
 }
 
 #[test]
+fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
+    let mut test = App::test("fake");
+    let id = test.session("hello");
+    test.app.sessions.get_mut(id.as_str()).expect("the session").sent = true;
+    test.command("session.interrupt");
+    test.until("the stuck send is released", |app| !crate::sessions::busy(app, Some(&omgui_bus::SessionId::from(id.as_str()))));
+}
+
+#[test]
 fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let mut test = App::test("omp");
     let config = test.app.services.config.clone();

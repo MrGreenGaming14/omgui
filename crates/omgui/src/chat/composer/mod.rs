@@ -3,16 +3,17 @@ mod input;
 mod working;
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{self as w, button, column, container, row, space, text_input};
+use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt};
+use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
 use omgui_settings::app::Place;
 
 use super::Key;
@@ -34,6 +35,8 @@ const GHOST_DELAY: Duration = Duration::from_millis(300);
 pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
+pub const SEND_NOW_LABEL: &str = "Send now";
+pub const NOT_QUEUED_LABEL: &str = "That message isn't queued anymore";
 pub const MENTION_LABEL: &str = "Mention a file (@)";
 
 #[derive(Clone, Debug)]
@@ -56,6 +59,9 @@ pub enum Message {
     PredictDue(u64),
     GhostAccept,
     GhostDismiss,
+    RemoveQueued(QueueKind, String),
+    PromoteQueued(String),
+    QueueCall(Result<bool, String>),
 }
 
 #[derive(Clone, Debug)]
@@ -378,6 +384,10 @@ fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessio
 
 fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat.convs.get_mut(key).map(|c| &mut c.composer) }
 
+fn harness(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
+    key.as_ref().and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.harness.clone())
+}
+
 fn refresh_popup(app: &mut App, key: &Key) {
     let local = local(app, key);
     let Some(state) = composer(app, key) else { return };
@@ -632,6 +642,29 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.remove_image(n);
             Task::none()
         }
+        Message::RemoveQueued(kind, text) => {
+            let Some(harness) = harness(app, &key) else { return Task::none() };
+            Task::perform(async move { harness.remove_queued(text, kind).await.map_err(|e| e.msg) }, {
+                let key = key.clone();
+                move |result| own(&key, Message::QueueCall(result))
+            })
+        }
+        Message::PromoteQueued(text) => {
+            let Some(harness) = harness(app, &key) else { return Task::none() };
+            Task::perform(async move { harness.promote_queued(text).await.map_err(|e| e.msg) }, {
+                let key = key.clone();
+                move |result| own(&key, Message::QueueCall(result))
+            })
+        }
+        Message::QueueCall(Ok(true)) => Task::none(),
+        Message::QueueCall(Ok(false)) => {
+            app.notify(NOT_QUEUED_LABEL.to_owned());
+            Task::none()
+        }
+        Message::QueueCall(Err(error)) => {
+            app.notify(error);
+            Task::none()
+        }
     };
     if refresh {
         refresh_popup(app, &key);
@@ -780,7 +813,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let frame = container(column![slot(working), slot(images), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
-    let queue = (!state.queue.items.is_empty()).then(|| queue_view(state, &own));
+    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|session| &session.queue).filter(|queue| !queue.is_empty());
+    let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat.bar_width.set(available);
@@ -806,14 +840,40 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
-fn queue_view<'a>(state: &'a State, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
-    let rows = state.queue.items.iter().map(|item| {
-        let (id, edit) = (item.id, own.clone());
+fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Queue>) -> Element<'a, AppMessage> {
+    let local = own.clone();
+    let rows = state.queue.items.iter().map(move |item| {
+        let (id, edit) = (item.id, local.clone());
         let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::Queue(id, None)));
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
-    container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    let omp_rows = omp.into_iter().flat_map(move |queue| {
+        queued_rows(QueueKind::Steering, &queue.steering, own.clone()).chain(queued_rows(QueueKind::FollowUp, &queue.follow_up, own.clone()))
+    });
+    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
+    container(list).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+}
+
+fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
+    let mut seen = HashSet::new();
+    texts.iter().map(move |text| {
+        let first = seen.insert(text.as_str());
+        queued_row(text, kind, first, &own)
+    })
+}
+
+fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
+    let caption = match kind { QueueKind::Steering => "Steering", QueueKind::FollowUp => "Follow-up" };
+    let mut line = row![label(caption, T::Caption, Tone::Muted), plain(text, T::Label).width(Length::Fill)].spacing(sp(Sp::S)).align_y(Center);
+    if first {
+        if kind == QueueKind::FollowUp {
+            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(text.to_owned()))));
+        }
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
+        line = line.push(tip(remove, REMOVE_QUEUED_LABEL, Top));
+    }
+    line.into()
 }
 
 fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
