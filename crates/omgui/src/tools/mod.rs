@@ -633,9 +633,11 @@ pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target
     }
 }
 
-pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) {
-    interop::finish(app, id, status, text);
+pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
+    interop::finish(app, id, status, text)
 }
+
+pub(crate) fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> { interop::release_results(app, id) }
 
 pub(crate) fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
 

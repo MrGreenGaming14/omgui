@@ -26,6 +26,7 @@ use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
+pub(crate) use ops::interrupt_and_close;
 
 #[derive(Clone, Debug)]
 pub enum Change {
@@ -184,7 +185,7 @@ impl State {
 
 pub fn turns(dom: &Dom) -> impl Iterator<Item = &omgui_core::Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
 
-fn dom_busy(dom: &Dom) -> bool {
+pub(crate) fn dom_busy(dom: &Dom) -> bool {
     turns(dom).any(omgui_core::Node::is_open_turn)
         || dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Job)).any(|job| {
             job.str_attr(attr::KIND) == Some(JobKind::Shell.as_str()) && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())
@@ -475,7 +476,11 @@ fn ask_stop_subagents(app: &mut App, id: &SessionId) {
     app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::Sessions(Msg::StopSubagents(id.clone())));
 }
 
-fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> { if app.sessions.is_active(id.as_str()) && roles::hold(app) { Task::none() } else { chat::release(app, id) } }
+fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
+    if app.sessions.is_active(id.as_str()) && roles::hold(app) { return Task::none(); }
+    let queued = chat::release(app, id);
+    Task::batch([queued, tools::release_delegation_results(app, id)])
+}
 
 fn undelivered(app: &mut App, id: &SessionId, text: &str, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false }

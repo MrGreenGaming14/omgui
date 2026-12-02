@@ -305,11 +305,13 @@ pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
     Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), r)))
 }
 
-pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for(app, id, delete, None) }
+pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for(app, id, delete, None, false) }
 
-pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bool) -> Task<Message> { close_for(app, id, delete, Some(successor)) }
+pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bool) -> Task<Message> { close_for(app, id, delete, Some(successor), false) }
 
-fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<SessionId>>) -> Task<Message> {
+pub(crate) fn interrupt_and_close(app: &mut App, id: &str) -> Task<Message> { close_for(app, id, false, None, true) }
+
+fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<SessionId>>, interrupt: bool) -> Task<Message> {
     let id = SessionId::from(id);
     if app.sessions.starting.take_if(|starting| *starting == id).is_some() {
         crate::script::session_cancelled(app);
@@ -340,7 +342,14 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     }
     if let Some(successor) = successor { chat::succeeded(app, &id, successor.as_ref()) }
     tasks.push(react(app, &Change::Closed(id)));
-    tasks.extend(session.harness.map(release));
+    tasks.extend(session.harness.map(|harness| {
+        if interrupt {
+            fallible(async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), harness.interrupt()).await;
+                harness.shutdown().await
+            })
+        } else { release(harness) }
+    }));
     shell::sidebar::reorder(app);
     Task::batch(tasks)
 }
@@ -379,8 +388,8 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, result))
         }
         Msg::Sent(id, text, Err(error)) => {
-            crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
-            super::undelivered(app, &id, &text, error)
+            let delegation = crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
+            Task::batch([delegation, super::undelivered(app, &id, &text, error)])
         }
         Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, _, Ok(())) => {
@@ -470,8 +479,8 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
     {
         app.notify(&error);
         crate::tools::forget_session(app, id.as_str());
-        crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
-        return (release(harness), Err(error));
+        let delegation = crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
+        return (Task::batch([release(harness), delegation]), Err(error));
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else {
         return (release(harness), Err(format!("Session {id} is no longer open")));
@@ -510,8 +519,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
         }
         How::Delegated => {
             let _ = app.services.library.delete(id.as_str());
-            crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.msg);
-            Task::none()
+            crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.msg)
         }
         How::Spawned => {
             let _ = app.services.library.delete(id.as_str());
