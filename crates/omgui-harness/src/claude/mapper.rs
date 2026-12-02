@@ -18,6 +18,7 @@ pub enum Output {
 }
 
 pub const UUID_ATTR: &str = "x-claude-uuid";
+pub(super) const RESUME_AT_ATTR: &str = "x-claude-resume-at";
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +71,7 @@ pub struct Mapper {
     open_compaction: Option<NodeId>,
     draining: u32,
     cursors: HashMap<String, NodeId>,
+    resume_at: Option<String>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -119,6 +121,7 @@ impl Mapper {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
+        mapper.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => {
@@ -139,7 +142,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, cursors: HashMap::new() }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, cursors: HashMap::new(), resume_at: None }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -214,14 +217,47 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn after_rewind(&mut self, entry: &str) {
+    pub fn before_rewind(&self, entry: &str) -> Option<String> {
+        let at = self.cursors.get(entry)?;
+        self.cursors.iter().filter(|(uuid, node)| *node < at && uuid::Uuid::parse_str(uuid).is_ok())
+            .max_by_key(|(_, node)| *node).map(|(uuid, _)| uuid.clone())
+    }
+
+    fn record_resume_at(&mut self, cursor: Option<&str>) -> Result<()> {
+        if self.resume_at.as_deref() == cursor {
+            return Ok(());
+        }
+        self.w().set(self.ledger.session, RESUME_AT_ATTR, cursor.unwrap_or_default())?;
+        self.resume_at = cursor.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn after_rewind(&mut self, entry: &str, cursor: &str) -> Result<()> {
         if let Some(turn) = self.cursors.get(entry).copied() {
             self.cursors.retain(|_, node| *node < turn);
             self.uncompacted.retain(|node| *node < turn);
+            self.jobs.retain(|_, node| *node < turn);
         }
         self.calls.clear();
+        self.pending.clear();
         self.stream = None;
         self.open_compaction = None;
+        self.draining = 0;
+        self.record_resume_at(Some(cursor))
+    }
+
+    pub fn after_reset(&mut self, id: &str) -> Result<()> {
+        self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+        self.native_id = Some(id.to_owned());
+        self.cursors.clear();
+        self.uncompacted.clear();
+        self.jobs.clear();
+        self.calls.clear();
+        self.pending.clear();
+        self.stream = None;
+        self.open_compaction = None;
+        self.draining = 0;
+        self.record_resume_at(None)
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
@@ -280,6 +316,7 @@ impl Mapper {
                 if let Some(id) = raw["session_id"].as_str().filter(|id| self.native_id.as_deref() != Some(id)) {
                     self.native_id = Some(id.to_owned());
                     self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+                    self.record_resume_at(None)?;
                 }
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
@@ -473,6 +510,12 @@ impl Mapper {
                 }
                 self.finish_message(node)?;
             }
+        }
+        if self.resume_at.is_some()
+            && let Some(uuid) = uuid.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok())
+            && self.resume_at.as_deref() != Some(uuid)
+        {
+            self.record_resume_at(Some(uuid))?;
         }
         Ok(())
     }

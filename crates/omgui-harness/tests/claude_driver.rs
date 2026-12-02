@@ -169,6 +169,43 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
 }
 
 #[tokio::test]
+async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    for text in ["rollback fixture first", "rollback fixture second"] {
+        session.send(prompt(text)).await.unwrap();
+        session.wait_idle().await.unwrap();
+    }
+    let turn_ids: Vec<_> = find(&sink.inner.dom(), ElementKind::Turn).iter().map(|turn| turn.str_attr(attr::ID).unwrap().to_owned()).collect();
+    let old = root_attr(&sink, attr::NATIVE_ID).unwrap();
+    session.send(prompt("rollback fixture hang")).await.unwrap();
+    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap_err().code, Errc::Busy);
+    session.interrupt().await.unwrap();
+
+    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap(), "second");
+    assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()), "rollback keeps the current native session");
+    assert!(files.stdin().iter().any(|line| line["request"] == json!({"subtype":"rewind_conversation","target_message_uuid":turn_ids[1]})));
+    let dom = sink.inner.dom();
+    session.shutdown().await.unwrap();
+    let resumed = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
+    let args = files.args();
+    assert!(args.iter().any(|arg| arg == &format!("--resume={old}")));
+    assert!(args.iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
+    assert!(!args.iter().any(|arg| arg == "--fork-session"));
+
+    assert_eq!(resumed.rewind_in_place(Some(&turn_ids[0]), 0, "first").await.unwrap(), "first");
+    assert_ne!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()));
+    assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some("99999999-2222-4333-8444-555555555555"));
+    let dom = sink.inner.dom();
+    resumed.shutdown().await.unwrap();
+    let reset = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == "--resume=99999999-2222-4333-8444-555555555555"));
+    assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
+    reset.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn crashes_and_missing_executables_fail_cleanly() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();

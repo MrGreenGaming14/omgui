@@ -34,11 +34,30 @@ while IFS= read -r line; do
           ok "$(rid "$line")"
           printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
           ;;
+        *'"subtype":"rewind_conversation"'*)
+          target=$(printf '%s' "$line" | sed 's/.*"target_message_uuid":"\([^"]*\)".*/\1/')
+          if [ "$target" = "$line" ]; then
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"target_message_uuid is required"}}\n' "$(rid "$line")"
+          else
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":true,"targetMessageUuid":"%s","precedingAssistantUuid":"11111111-2222-4333-8444-555555555555"}}}\n' "$(rid "$line")" "$target"
+          fi
+          ;;
         *) ok "$(rid "$line")" ;;
       esac
       ;;
     *'"type":"user"'*)
       case "$line" in
+        *'"content":"/clear"'*)
+          prompt_id=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-4333-8444-555555555555","model":"fake-model"}'
+          printf '{"type":"result","subtype":"success","is_error":false,"local_command":"clear","session_id":"99999999-2222-4333-8444-555555555555","user_message_uuid":"%s"}\n' "$prompt_id"
+          ;;
+        *'rollback fixture hang'*) ;;
+        *'rollback fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-aaaa-4333-8444-555555555555","model":"fake-model"}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"uuid":"11111111-2222-4333-8444-555555555555","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-aaaa-4333-8444-555555555555"}'
+          ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'
           printf '%s\n' 'warning: not json'

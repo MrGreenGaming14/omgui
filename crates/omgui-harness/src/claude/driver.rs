@@ -1,4 +1,4 @@
-use crate::claude::mapper::{Mapper, Output, UUID_ATTR, control_response};
+use crate::claude::mapper::{Mapper, Output, RESUME_AT_ATTR, UUID_ATTR, control_response};
 use crate::claude::{HARNESS, native::ClaudeNative};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
@@ -37,7 +37,9 @@ impl ClaudeAdapter {
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
-        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
+        let shared = Arc::new_cyclic(|me| Shared {
+            me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), reset: Mutex::new(None), config,
+        });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None, changes: tokio::sync::Mutex::new(()) };
@@ -94,6 +96,8 @@ fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
         let at = dom.iter().filter_map(|n| Some((n.id, uuid(n)?))).max_by_key(|(id, _)| *id);
         args.push("--fork-session".to_owned());
         args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
+    } else if let Some(cursor) = dom.root().and_then(|root| root.str_attr(RESUME_AT_ATTR)).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok()) {
+        args.push(format!("--resume-session-at={cursor}"));
     }
     Ok(args)
 }
@@ -215,7 +219,14 @@ struct Shared {
     mapper: Mutex<Mapper>,
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
+    reset: Mutex<Option<Reset>>,
     config: SessionConfig,
+}
+
+struct Reset {
+    command: String,
+    previous: String,
+    completion: oneshot::Sender<Result<()>>,
 }
 
 impl Shared {
@@ -238,6 +249,17 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, _kind: &str, msg: Value) {
+        if msg["type"] == "result"
+            && let Some(reset) = self.reset.locked().take_if(|reset| msg["user_message_uuid"] == reset.command.as_str())
+        {
+            let result = msg["session_id"].as_str()
+                .filter(|id| *id != reset.previous.as_str() && uuid::Uuid::parse_str(id).is_ok()
+                    && msg["local_command"] == "clear" && msg["subtype"] == "success" && msg["is_error"] == false)
+                .ok_or_else(|| Error::new(Errc::Protocol, "Claude did not confirm the conversation reset"))
+                .and_then(|id| self.mapped(|mapper| mapper.after_reset(id)));
+            let _ = reset.completion.send(result);
+            return;
+        }
         match self.mapped(|m| m.handle(msg)) {
             Ok(Some(Output::Write(line))) => {
                 if let Err(err) = self.write(&line) {
@@ -285,6 +307,25 @@ impl ClaudeSession {
             RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
             other => other.into(),
         })
+    }
+
+    async fn reset_conversation(&self) -> Result<()> {
+        let command = uuid::Uuid::new_v4().to_string();
+        let native_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
+        let (completion, response) = oneshot::channel();
+        let line = json!({"type": "user", "session_id": native_id, "uuid": command, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "/clear"}});
+        *self.shared.reset.locked() = Some(Reset { command, previous: native_id, completion });
+        let result = async {
+            self.shared.write(&line)?;
+            tokio::select! {
+                ack = response => ack.map_err(|_| Error::new(Errc::Closed, "The Claude session closed during reset"))?,
+                error = self.rpc.closed() => Err(error.into()),
+                _ = tokio::time::sleep(EXIT_GRACE) => fail(Errc::Protocol, "Claude did not acknowledge the conversation reset"),
+            }
+        }.await;
+        self.shared.reset.locked().take();
+        result
     }
 }
 
@@ -357,7 +398,7 @@ impl HarnessSession for ClaudeSession {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
     }
 
-    async fn rewind_in_place(&self, entry: Option<&str>, _user_index: usize, text: &str) -> Result<String> {
+    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
         let _change = self.changes.lock().await;
         match self.state() {
             SessionState::Idle => {}
@@ -366,8 +407,18 @@ impl HarnessSession for ClaudeSession {
         }
         let entry = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok())
             .ok_or_else(|| Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"))?;
-        self.control("rewind_conversation", json!({"user_message_id": entry})).await?;
-        self.shared.mapped(|mapper| mapper.after_rewind(entry));
+        if user_index == 0 {
+            self.reset_conversation().await?;
+            return Ok(text.to_owned());
+        }
+        let earlier_user = self.shared.mapper.locked().before_rewind(entry)
+            .ok_or_else(|| Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"))?;
+        let response = self.control("rewind_conversation", json!({"target_message_uuid": entry})).await?;
+        if response["rewound"] != true || response["targetMessageUuid"] != entry {
+            return fail(Errc::Protocol, "Claude did not confirm the requested rewind");
+        }
+        let cursor = response["precedingAssistantUuid"].as_str().filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()).unwrap_or(&earlier_user);
+        self.shared.mapped(|mapper| mapper.after_rewind(entry, cursor))?;
         Ok(text.to_owned())
     }
 
