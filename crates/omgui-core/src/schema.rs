@@ -87,7 +87,7 @@ schema! {
         ID = "id", SCHEMA = "schema", HARNESS = "harness", PROJECT = "project", NODE = "node",
         CREATED = "created", TITLE = "title", CWD = "cwd", MODEL = "model", ROLE = "role",
         MODEL_ROLE = "model_role", EFFORT = "effort", MODE = "mode", PARENT_SESSION = "parent_session",
-        FORKED_AT = "forked_at", NATIVE_ID = "native_id", EXCLUDED = "excluded", STATUS = "status",
+        PARENT_CALL = "parent_call", DELEGATED_ACCESS = "delegated_access", FORKED_AT = "forked_at", NATIVE_ID = "native_id", EXCLUDED = "excluded", STATUS = "status",
         STARTED = "started", ENDED = "ended", KIND = "kind", TOOL = "tool", CALL_ID = "call_id",
         FORMAT = "format", IS_ERROR = "is_error", TRUNCATED = "truncated", INPUT_TOKENS = "input_tokens",
         OUTPUT_TOKENS = "output_tokens", CACHE_READ_TOKENS = "cache_read_tokens",
@@ -104,7 +104,7 @@ schema! {
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
-        opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt FORKED_AT: Int, opt NATIVE_ID: Str,
+        opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt PARENT_CALL: Int, opt DELEGATED_ACCESS: Str, opt FORKED_AT: Int, opt NATIVE_ID: Str,
         opt EXCLUDED: Bool, opt STATUS: Str,
     }
     Turn = "turn" under [Session] {
@@ -131,7 +131,7 @@ schema! {
     }
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
-        opt SESSION: Str, opt AGENT: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
+        opt SESSION: Str, opt AGENT: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str }
     Surface = "surface" under [Turn, Call, Session] {

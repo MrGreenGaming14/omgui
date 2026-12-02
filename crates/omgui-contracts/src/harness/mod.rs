@@ -47,6 +47,7 @@ pub struct SessionConfig {
     pub effort: Option<String>,
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
+    pub delegated_access: Option<AccessLevel>,
     pub context: Option<String>,
     pub instructions: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
@@ -126,6 +127,8 @@ pub trait Adapter: Send + Sync {
     }
 
     fn capabilities(&self) -> Capabilities;
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 

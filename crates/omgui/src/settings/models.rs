@@ -220,6 +220,16 @@ fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, 
     (options, current.model, efforts, effort)
 }
 
+pub(crate) fn delegation_models(app: &App, harness: &str) -> Vec<String> {
+    if let Some(models) = app.models.listed.get(harness).filter(|models| !models.is_empty()) {
+        return models.iter().map(|model| model.id.clone()).collect();
+    }
+    if has_roles(app, harness) {
+        return app.models.roles.iter().flatten().map(|role| role.model.selector()).collect();
+    }
+    Vec::new()
+}
+
 pub fn models(app: &App) -> Vec<String> { composer_state(app).0.into_iter().map(|o| o.name).collect() }
 
 pub fn efforts(app: &App) -> Vec<String> { composer_state(app).2 }

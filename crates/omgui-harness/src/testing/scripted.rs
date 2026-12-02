@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, unsupported,
+    AccessLevel, Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, unsupported,
 };
 use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
@@ -23,12 +23,13 @@ pub struct ScriptedAdapter {
     capabilities: Capabilities,
     effort: bool,
     models: Vec<HarnessModel>,
+    delegation_access: &'static [AccessLevel],
     seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), seen: Arc::default() }
+        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], seen: Arc::default() }
     }
 
     pub fn capabilities(self, capabilities: Capabilities) -> Self {
@@ -44,6 +45,8 @@ impl ScriptedAdapter {
         };
         Self { models: models.iter().map(model).collect(), ..self }
     }
+
+    pub fn with_delegation_access(self, delegation_access: &'static [AccessLevel]) -> Self { Self { delegation_access, ..self } }
 
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
@@ -74,6 +77,8 @@ impl Adapter for ScriptedAdapter {
     fn capabilities(&self) -> Capabilities {
         self.capabilities.clone()
     }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { self.delegation_access }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let w = DomWriter::new(&*sink);

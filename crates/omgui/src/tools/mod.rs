@@ -90,6 +90,7 @@ pub enum Msg {
     Expand(ToolId),
     ServersOpened(Shared<Registry>),
     InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
+    Interop(interop::Request),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     ServersChanged,
@@ -386,6 +387,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = &mut app.tools;
     match msg {
+        Msg::Interop(request) => return interop::handle(app, request),
         Msg::Section(section) => {
             tools.section = section;
             return load_omp_tools(app);
@@ -568,15 +570,16 @@ pub(crate) fn forget_session(app: &App, id: &str) {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    let delegation = interop::changed(app, change);
     match change {
         Change::Loaded(id) => remote::cancel_stale(app, id),
         Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
-    match change {
+    Task::batch([delegation, match change {
         Change::Activated(_) | Change::Loaded(_) | Change::Closed(_) => load_omp_tools(app),
         _ => Task::none(),
-    }
+    }])
 }
 
 fn session_settings(app: &App, config: &SessionConfig) -> ProjectTools {
@@ -617,14 +620,33 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let settings = session_settings(app, base);
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
-    if interop_inject(app, target.harness) { tools.push(app.tools.interop.tool(app.services.config.clone())); }
+    if interop_inject(app, target.harness) { tools.extend(app.tools.interop.tools(app.services.config.clone())); }
     tools.extend(app.tools.remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }
 
+pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+    // Only app-owned interop is available under the delegated access ceiling.
+    if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
+        app.tools.interop.register(config, target, parent);
+        config.host_tools.extend(app.tools.interop.tools(app.services.config.clone()));
+    }
+}
+
+pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) {
+    interop::finish(app, id, status, text);
+}
+
+pub(crate) fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
+
+pub(crate) fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
+
+pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
+
 pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools.remote.queue));
     Subscription::batch([
+        app.tools.interop.subscription(),
         watch("tools.mcp", move || mcp.events(), |_| Some(Message::Tools(Msg::ServersChanged))),
         watch(PtrKey(&app.tools.remote.queue), move || queue.subscribe(), |()| Some(Message::Tools(Msg::PromptsChanged))),
     ])

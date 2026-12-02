@@ -6,7 +6,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -72,7 +72,9 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if let Some(mode) = session.approval_mode.as_ref().or(self.approval_mode.as_ref()) {
+        if session.delegated_access.is_some() {
+            arg("--approval-mode", "always-ask".into());
+        } else if let Some(mode) = session.approval_mode.as_ref().or(self.approval_mode.as_ref()) {
             arg("--approval-mode", mode.into());
         }
         if let Some(model) = &session.model {
@@ -81,7 +83,14 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if !session.disabled_tools.is_empty() {
+        if let Some(access) = session.delegated_access {
+            if access != AccessLevel::ReadOnly || !session.mcp_servers.is_empty() {
+                return fail(Errc::Unsupported, "target_access_unsupported");
+            }
+            // Delegation can inherit a sandbox with narrower read scope than OMP.
+            opts.args.extend(["--no-tools", "--no-extensions", "--no-skills", "--no-lsp", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
+            if let Some(effort) = &session.effort { opts.args.push(format!("--thinking={effort}").into()); }
+        } else if !session.disabled_tools.is_empty() {
             let tools: Vec<&str> = DEFAULT_TOOLS.iter().copied().filter(|tool| !session.disabled_tools.iter().any(|off| off == tool)).collect();
             opts.args.push(tools_arg(&tools));
         }
@@ -129,6 +138,15 @@ impl OmpAdapter {
 
     async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let mut options = self.config.spawn_options(&config, resume)?;
+        if config.delegated_access.is_some() {
+            let mut probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            probe.arg("--help").kill_on_drop(true);
+            let supported = tokio::time::timeout(Duration::from_secs(5), probe.output()).await.ok().and_then(|output| output.ok())
+                .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                    line.contains("--no-tools") && line.contains("load no MCP") && line.contains("extensions") && line.contains("custom tools")
+                }));
+            if !supported { return fail(Errc::Unsupported, "target_access_unsupported"); }
+        }
         let (client, mut events) = loop {
             match RpcClient::spawn(options.clone()).await {
                 Err(RpcError::Exited { stderr, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
@@ -201,6 +219,8 @@ impl Adapter for OmpAdapter {
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
     }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;

@@ -87,6 +87,10 @@ pub(super) fn activated(app: &mut App, id: &SessionId) -> Task<Message> {
 
 fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
     let verb = branch.verb();
+    if app.sessions.get(source).is_some_and(|session| session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()))) {
+        app.notify(format!("Can't {verb} a delegated session"));
+        return Task::none();
+    }
     let Some(harness) = branch.harness() else {
         app.notify(format!("Can't {verb} a session that never started"));
         return Task::none();
@@ -118,7 +122,7 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
             Ok(Arc::from(running))
         })
     });
-    super::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None })
+    super::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None, delegated: None })
 }
 
 fn name(library: &Library, id: &str, title: &str) -> Result<(), String> {

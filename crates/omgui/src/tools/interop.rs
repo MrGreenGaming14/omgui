@@ -1,29 +1,120 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use omgui_contracts::harness::SessionConfig;
+use iced::{Subscription, Task};
+use omgui_bus::{SessionId, SessionWriter};
+use omgui_contracts::harness::{AccessLevel, HarnessSession, Prompt, SessionConfig, check_delegation_limits};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
-use omgui_util::LockExt;
-use serde_json::json;
+use omgui_util::{LockExt, time::now_ms};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::sessions::Target;
+use crate::app::{App, Message};
+use crate::sessions::{self, Change, Spawn, SpawnStart, Target};
+use crate::watch::{PtrKey, Source};
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Isolation { #[default] Shared, Worktree }
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Mode { #[default] Wait, Async }
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Delegate {
+    task: String,
+    harness: String,
+    title: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    role: Option<String>,
+    access: Option<String>,
+    #[serde(default)]
+    isolation: Isolation,
+    #[serde(default)]
+    mode: Mode,
+    timeout_ms: Option<u64>,
+    request_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum Operation { Capabilities, Delegate(Delegate) }
+
+type Outcome = Result<(String, watch::Receiver<Json>), &'static str>;
+
+#[derive(Clone, Debug)]
+enum Reply { Capabilities(Json), Delegate(Outcome) }
+
+#[derive(Clone, Debug)]
+pub struct Request {
+    session: String,
+    operation: Operation,
+    reply: Arc<Mutex<Option<oneshot::Sender<Reply>>>>,
+    retries: u8,
+}
+
+impl Request {
+    fn reply(&self, value: Reply) {
+        if let Some(reply) = self.reply.locked().take() { let _ = reply.send(value); }
+    }
+}
+
+struct Requests(Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>);
+
+impl Source for Requests {
+    type Item = Request;
+    async fn next(&mut self) -> Option<Request> { self.0.lock().await.recv().await }
+}
+
+struct Child {
+    parent: String,
+    job: NodeId,
+    writer: Arc<SessionWriter>,
+    status: watch::Sender<Json>,
+}
+
 pub(super) struct Interop {
     pub host: Option<Arc<HttpHost>>,
     callers: Arc<Mutex<HashMap<String, CallCtx>>>,
+    send: mpsc::Sender<Request>,
+    recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>,
+    live: HashMap<String, Child>,
+}
+
+impl Default for Interop {
+    fn default() -> Self {
+        let (send, recv) = mpsc::channel(32);
+        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new() }
+    }
+}
+
+fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) }
+fn problem(code: &str) -> ToolOutput { ToolOutput::error(json!({"code":code}).to_string()) }
+
+async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operation) -> Option<Reply> {
+    let (reply, recv) = oneshot::channel();
+    let request = Request { session, operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
+    send.try_send(request).ok()?;
+    recv.await.ok()
 }
 
 impl Interop {
     pub fn server(&self, config: ConfigStore) -> ToolServer {
-        ToolServer::new(vec![self.tool(config)], "loa")
+        ToolServer::new(self.tools(config), "loa")
     }
 
-    pub fn tool(&self, config: ConfigStore) -> ToolSpec {
+    pub fn tools(&self, config: ConfigStore) -> Vec<ToolSpec> {
         let callers = Arc::clone(&self.callers);
-        ToolSpec {
+        let info = ToolSpec {
             name: "session_info".into(),
             description: "Read the calling session's identity, harness, approval mode and parent.".into(),
             input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
@@ -34,23 +125,60 @@ impl Interop {
                 let output = match ctx {
                     Some(ref ctx) if !config.load().is_ok_and(|config| {
                         ctx.harness.as_deref().is_some_and(|harness| config.interop.inject(harness))
-                    }) => ToolOutput::error("interop_disabled"),
-                    Some(ctx) => ToolOutput::text(json!({
+                    }) => problem("interop_disabled"),
+                    Some(ctx) => response(json!({
                         "session": ctx.session_id, "harness": ctx.harness,
                         "approval_mode": ctx.approval_mode, "parent": ctx.parent,
-                    }).to_string()),
-                    None => ToolOutput::error("parent_not_active"),
+                    })),
+                    None => problem("parent_not_active"),
                 };
                 Box::pin(async move { Ok(output) })
             }),
-        }
+        };
+        let send = self.send.clone();
+        let caps = ToolSpec::typed("interop_capabilities", "List available delegation targets, known models and grantable access.", move |ctx, _: NoArgs| {
+            let send = send.clone();
+            async move {
+                let result = submit(send, ctx.session_id, Operation::Capabilities).await;
+                Ok(match result {
+                    Some(Reply::Capabilities(value)) if value.get("code").is_some() => ToolOutput::error(value.to_string()),
+                    Some(Reply::Capabilities(value)) => response(value),
+                    _ => problem("interop_busy"),
+                })
+            }
+        }).read_only();
+        let send = self.send.clone();
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access.", move |ctx, args: Delegate| {
+            let send = send.clone();
+            async move {
+                let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
+                let wait = matches!(args.mode, Mode::Wait);
+                let result = submit(send, ctx.session_id, Operation::Delegate(args)).await;
+                let output = match result {
+                    Some(Reply::Delegate(Ok((id, mut status)))) => {
+                        let ready = |value: &Json| value["status"] != "working";
+                        if wait {
+                            let _ = tokio::time::timeout(timeout, status.wait_for(ready)).await;
+                        }
+                        let mut value = status.borrow().clone();
+                        value["id"] = id.into();
+                        response(value)
+                    }
+                    Some(Reply::Delegate(Err(code))) => problem(code),
+                    _ => problem("interop_busy"),
+                };
+                Ok(output)
+            }
+        });
+        vec![info, caps, delegate]
     }
 
     pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+        let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
         let ctx = CallCtx {
             session_id: config.session_id.clone(),
             harness: Some(target.harness.to_owned()),
-            approval_mode: config.approval_mode.clone(),
+            approval_mode,
             parent,
         };
         self.callers.locked().insert(ctx.session_id.clone(), ctx.clone());
@@ -63,5 +191,440 @@ impl Interop {
     pub fn forget(&self, session: &str) {
         self.callers.locked().remove(session);
         if let Some(host) = &self.host { host.forget(session); }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let recv = Arc::clone(&self.recv);
+        crate::watch::watch(PtrKey(&self.recv), move || Requests(recv), |request| Some(Message::Tools(super::Msg::Interop(request))))
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
+    use AccessLevel::{Ask, Edits, Full, ReadOnly};
+    let root = dom.root();
+    if let Some(access) = root.and_then(|root| root.str_attr(attr::DELEGATED_ACCESS)) {
+        return AccessLevel::parse(access).unwrap_or(ReadOnly);
+    }
+    if root.and_then(|root| root.str_attr(attr::MODE)) == Some("plan") { return ReadOnly; }
+    // Only OMP uses the app's approval setting. Other source modes are harness-owned.
+    match (harness, mode) {
+        ("omp", Some("yolo")) => Full,
+        ("omp", Some("write")) => Edits,
+        ("omp", Some("always-ask" | "always-ask-cached") | None) => Ask,
+        _ => ReadOnly,
+    }
+}
+
+pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
+    let caller = app.tools.interop.callers.locked().get(&request.session).cloned();
+    let config = app.services.config.load().ok();
+    let result = (|| {
+        let caller = caller.ok_or("parent_not_active")?;
+        let parent = app.sessions.get(&request.session).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
+        let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
+        let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
+        if !policy.inject(harness) { return Err("interop_disabled"); }
+        let access = parent.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom));
+        let Operation::Delegate(args) = &request.operation else {
+            let targets: Vec<_> = app.services.harnesses.list.iter().filter(|h| h.available && policy.target(&h.id)).filter_map(|target| {
+                let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
+                (!levels.is_empty()).then(|| json!({
+                    "harness": target.id, "access": levels,
+                    "models": crate::settings::models::delegation_models(app, &target.id),
+                }))
+            }).collect();
+            return Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()));
+        };
+        start(app, &request.session, args, policy, access)
+    })();
+    match result {
+        Ok((reply, task)) => { request.reply(reply); task }
+        Err("parent_call_pending") if request.retries < 80 => {
+            request.retries += 1;
+            Task::perform(tokio::time::sleep(Duration::from_millis(25)), move |()| Message::Tools(super::Msg::Interop(request.clone())))
+        }
+        Err(code) => {
+            request.reply(match &request.operation {
+                Operation::Delegate(_) => Reply::Delegate(Err(code)),
+                Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
+            });
+            Task::none()
+        }
+    }
+}
+
+fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
+    let parent = app.sessions.get(parent_id).ok_or("parent_not_active")?;
+    let writer = parent.writer.clone().ok_or("parent_not_active")?;
+    if let Some((session, mut status)) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
+        let updates = match app.tools.interop.live.get(&session) {
+            Some(child) => child.status.subscribe(),
+            None => {
+                if status["status"] == "working" { status["status"] = "cancelled".into(); }
+                watch::channel(status).1
+            }
+        };
+        return Ok((Reply::Delegate(Ok((session, updates))), Task::none()));
+    }
+    if !policy.target(&args.harness) { return Err("target_disabled"); }
+    let adapter = app.services.harnesses.runnable(&args.harness).ok_or("target_unavailable")?;
+    let requested = args.access.as_deref().map(AccessLevel::parse).transpose().map_err(|_| "unknown_access_level")?;
+    let access = caller_access.for_child(requested, adapter.delegation_access()).map_err(|error|
+        if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
+    validate(args)?;
+    let (call, cwd, project) = writer.with_dom(|dom| -> Result<_, &'static str> {
+        let root = dom.root().ok_or("parent_not_active")?;
+        let call = call_node(dom, args).ok_or("parent_call_pending")?;
+        let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
+        Ok((call, PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
+    })?;
+    if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
+    if app.sessions.starting.is_some() { return Err("session_starting"); }
+    let id = sessions::new_session_id();
+    let ancestors = ancestors(app, parent_id)?;
+    let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
+    let live = &app.tools.interop.live;
+    let siblings = live.values().filter(|child| child.parent == parent_id).count();
+    check_delegation_limits(&ancestor_refs, &id, siblings, live.len(), policy.max_depth, policy.max_children, policy.max_live)
+        .map_err(|error| match error.msg.as_str() {
+            "depth_exceeded" => "depth_exceeded",
+            "too_many_children" => "too_many_children",
+            "ancestor_loop" => "ancestor_loop",
+            _ => "parent_not_active",
+        })?;
+    let role = args.role.as_deref().unwrap_or("general");
+    let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
+    let (config, prompt) = (
+        SessionConfig {
+            session_id: id.clone(), node: app.services.node.key.clone(), cwd, project,
+            executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
+            model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+            ..Default::default()
+        },
+        Prompt { text: format!("Act as the {role} sub-agent.\n\n{}", args.task.trim()), by: "delegate".into(), ..Default::default() },
+    );
+    let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()), (attr::CALL, call.into()),
+        (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
+    attrs.extend(args.request_id.as_deref().map(|value| (attr::REQUEST_ID, value.into())));
+    let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
+    let (status, updates) = watch::channel(json!({"status":"working"}));
+    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status });
+    let start = start_child(app, args, parent_id, call, title, adapter);
+    let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
+    Ok((Reply::Delegate(Ok((id, updates))), task))
+}
+
+fn validate(args: &Delegate) -> Result<(), &'static str> {
+    let safe_selector = |value: &str| {
+        !value.is_empty() && value.len() <= 256 && value.as_bytes()[0].is_ascii_alphanumeric()
+            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._:+-".contains(&b))
+    };
+    if args.task.trim().is_empty() || args.task.len() > 128 * 1024 { return Err("invalid_task"); }
+    if args.model.as_deref().is_some_and(|model| !safe_selector(model)) { return Err("invalid_model"); }
+    if args.effort.as_deref().is_some_and(|effort| !matches!(effort, "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto")) {
+        return Err("invalid_effort");
+    }
+    if args.role.as_deref().is_some_and(|role| role.trim().is_empty() || role.len() > 128 || role.chars().any(char::is_control)) {
+        return Err("invalid_role");
+    }
+    if args.request_id.as_ref().is_some_and(|id| id.trim().is_empty() || id.len() > 256) { return Err("invalid_request_id"); }
+    if args.title.as_ref().is_some_and(|title| title.len() > 256) { return Err("invalid_title"); }
+    Ok(())
+}
+
+fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
+    let expected = serde_json::to_value(args).ok()?;
+    let mut calls = dom.iter().filter(|node| {
+        node.kind == ElementKind::Call
+            && matches!(node.str_attr(attr::TOOL), Some("delegate" | "mcp__loa__delegate" | "loa/delegate"))
+            && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
+            && dom.children_of_kind(node.id, ElementKind::Job).next().is_none()
+            && dom.children_of_kind(node.id, ElementKind::Input).any(|input| {
+                serde_json::from_str::<Delegate>(&input.text).ok().and_then(|actual| serde_json::to_value(actual).ok()).as_ref() == Some(&expected)
+            })
+    });
+    let call = calls.next()?.id;
+    calls.next().is_none().then_some(call)
+}
+
+fn prior_request(dom: &Dom, request_id: &str) -> Option<(String, Json)> {
+    let job = dom.iter().find(|node| node.kind == ElementKind::Job && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
+        && node.str_attr(attr::REQUEST_ID) == Some(request_id))?;
+    let id = job.str_attr(attr::SESSION)?.to_owned();
+    let status = match job.str_attr(attr::STATUS).and_then(JobStatus::parse) {
+        Some(JobStatus::Done) => json!({"status":"done","text":job.text}),
+        Some(JobStatus::Error) => json!({"status":"failed","text":job.text}),
+        Some(JobStatus::Cancelled) => json!({"status":"cancelled"}),
+        _ => json!({"status":"working"}),
+    };
+    Some((id, status))
+}
+
+fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
+    let mut ancestors = Vec::new();
+    let mut current = Some(parent.to_owned());
+    while let Some(id) = current {
+        if ancestors.contains(&id) { return Err("ancestor_loop"); }
+        let read = |dom: &Dom| dom.root().and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
+        current = match app.sessions.get(&id) {
+            Some(session) => session.with_journal(read),
+            None => read(app.services.library.load(&id).map_err(|_| "parent_not_active")?.as_ref()),
+        };
+        ancestors.push(id);
+    }
+    Ok(ancestors)
+}
+
+fn start_child(app: &App, args: &Delegate, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
+    let library = Arc::clone(&app.services.library);
+    let worktree = matches!(args.isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
+    let (parent, title) = (parent.to_owned(), title.to_owned());
+    Arc::new(move |mut config| {
+        let (library, worktree, parent, title, adapter) = (library.clone(), worktree.clone(), parent.clone(), title.clone(), Arc::clone(&adapter));
+        Box::pin(async move {
+            let checkout = if let Some(worktree) = worktree {
+                let (cwd, child) = (config.cwd.clone(), config.session_id.clone());
+                let checkout = tokio::task::spawn_blocking(move || Worktree::create(&cwd, &worktree.join(child))).await
+                    .map_err(|error| error.to_string())??;
+                config.cwd = checkout.cwd.clone();
+                Some(checkout)
+            } else { None };
+            let id = config.session_id.clone();
+            let access = config.delegated_access.ok_or("target_access_unsupported")?;
+            let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
+            let harness = adapter.start(config, Arc::clone(&writer) as Arc<dyn PatchSink>).await.map_err(|error| error.to_string())?;
+            if let Err(error) = record_lineage(&writer, &parent, call, &title, access) {
+                let _ = harness.shutdown().await;
+                return Err(error);
+            }
+            if let Some(checkout) = checkout { checkout.keep(); }
+            Ok(Arc::from(harness))
+        })
+    })
+}
+
+fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title: &str, access: AccessLevel) -> Result<(), String> {
+    let root = writer.with_dom(|dom| dom.root().map(|root| root.id)).ok_or("child_journal_unavailable")?;
+    for (name, value) in [(attr::PARENT_SESSION, Value::from(parent)), (attr::PARENT_CALL, call.into()),
+        (attr::TITLE, title.into()), (attr::DELEGATED_ACCESS, access.as_str().into())] {
+        writer.commit(Draft::set(root, name, value)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+struct Worktree { source: PathBuf, root: PathBuf, cwd: PathBuf, keep: bool }
+
+fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
+    use omgui_util::exec::NoWindow;
+    let mut command = std::process::Command::new("git");
+    command.no_window().current_dir(cwd).args(args).args(path);
+    let output = command.output().map_err(|error| format!("worktree_unavailable: {error}"))?;
+    if !output.status.success() { return Err(format!("worktree_unavailable: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    String::from_utf8(output.stdout).map_err(|error| format!("worktree_unavailable: {error}"))
+}
+
+impl Worktree {
+    fn create(cwd: &Path, path: &Path) -> Result<Self, String> {
+        let cwd = cwd.canonicalize().map_err(|error| error.to_string())?;
+        let source = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"], None)?.trim_end_matches(['\r', '\n']));
+        let source = source.canonicalize().map_err(|error| error.to_string())?;
+        let relative = cwd.strip_prefix(&source).map_err(|error| error.to_string())?;
+        let parent = path.parent().ok_or("worktree_unavailable")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let parent = parent.canonicalize().map_err(|error| error.to_string())?;
+        let root = parent.join(path.file_name().ok_or("worktree_unavailable")?);
+        let disabled_hooks = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
+        let no_hooks = format!("core.hooksPath={}", disabled_hooks.path().display());
+        // With a single positional path, a detached worktree uses HEAD.
+        git(&source, &["-c", &no_hooks, "worktree", "add", "--detach", "--"], Some(&root))?;
+        let worktree = Self { source, cwd: root.join(relative), root, keep: false };
+        let resolved = worktree.cwd.canonicalize().map_err(|error| error.to_string())?;
+        if !resolved.starts_with(worktree.root.canonicalize().map_err(|error| error.to_string())?) || !resolved.is_dir() {
+            return Err("worktree_cwd_unavailable".into());
+        }
+        let mut worktree = worktree;
+        worktree.cwd = resolved;
+        Ok(worktree)
+    }
+
+    fn keep(mut self) { self.keep = true; }
+}
+
+impl Drop for Worktree {
+    fn drop(&mut self) {
+        if !self.keep { let _ = git(&self.source, &["worktree", "remove", "--"], Some(&self.root)); }
+    }
+}
+
+pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, text: String) {
+    let Some(child) = app.tools.interop.live.remove(id) else { return };
+    let value = match status {
+        JobStatus::Done => "done",
+        JobStatus::Error => "failed",
+        JobStatus::Cancelled => "cancelled",
+        JobStatus::Running => "working",
+    };
+    if !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, &text)); }
+    let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
+    let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
+    child.status.send_replace(json!({"status":value,"text":text}));
+}
+
+pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    let id = match change {
+        Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
+        _ => return Task::none(),
+    };
+    if !app.tools.interop.live.contains_key(id) { return Task::none(); }
+    let terminal = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
+        let turn = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).next())?;
+        let status = match turn.str_attr(attr::STATUS).and_then(TurnStatus::parse)? {
+            TurnStatus::Done => JobStatus::Done,
+            TurnStatus::Cancelled => JobStatus::Cancelled,
+            TurnStatus::Error => JobStatus::Error,
+            _ => return None,
+        };
+        let text = dom.children_of_kind(turn.id, ElementKind::Message)
+            .filter(|message| message.str_attr(attr::ROLE) == Some(Role::Assistant.as_str())
+                && message.str_attr(attr::KIND).is_none_or(|kind| kind == MessageKind::Text.as_str()))
+            .flat_map(|message| message.text.chars().chain(['\n']))
+            .take(16_384).collect::<String>().trim().to_owned();
+        Some((status, text))
+    }));
+    if let Some((status, text)) = terminal { finish(app, id, status, text); }
+    Task::none()
+}
+
+pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
+    let children: Vec<_> = app.tools.interop.live.iter().filter(|(_, child)| {
+        child.parent == id || ancestors(app, &child.parent).is_ok_and(|chain| chain.iter().any(|ancestor| ancestor == id))
+    }).map(|(id, child)| (id.clone(), child.parent.clone())).collect();
+    finish(app, id, JobStatus::Cancelled, String::new());
+    Task::batch(children.into_iter().map(|(child, parent)| cancel(app, &parent, &child)).collect::<Vec<_>>())
+}
+
+pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+    if app.tools.interop.live.get(id).is_none_or(|child| child.parent != parent) { return Task::none(); }
+    if app.sessions.starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
+        finish(app, id, JobStatus::Cancelled, String::new());
+        Task::none()
+    } else {
+        sessions::close(app, id, false)
+    }
+}
+
+pub(super) fn starting_child(app: &App, id: &str) -> bool { app.tools.interop.live.contains_key(id) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_contracts::harness::Capabilities;
+    use omgui_harness::testing::ScriptedAdapter;
+
+    fn call(writer: &SessionWriter, args: &Json) -> NodeId {
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let call = writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, Value::from("mcp__loa__delegate")), (attr::STATUS, CallStatus::Running.into())], "")).unwrap().node;
+        writer.commit(Draft::insert(call, ElementKind::Input, [(attr::FORMAT, "json")], args.to_string())).unwrap();
+        call
+    }
+
+    fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<Reply>) {
+        let (reply, recv) = oneshot::channel();
+        let request = Request { session: session.to_owned(), operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
+        (Message::Tools(super::super::Msg::Interop(request)), recv)
+    }
+
+    #[test]
+    fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id() {
+        let mut test = App::test("claude");
+        let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+            .with_delegation_access(&[AccessLevel::ReadOnly]);
+        test.app.services.harnesses.add_adapter(Arc::new(target.clone()), "omp", true, None, None);
+        test.prompt("Private parent prompt");
+        let parent = test.app.sessions.active.clone().unwrap();
+        let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+        let parent_root = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit(Draft::set(parent_root, attr::PROJECT, "original-project")).unwrap();
+        let args = json!({"harness":"omp","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
+        let call = call(&writer, &args);
+        let args: Delegate = serde_json::from_value(args).unwrap();
+        let (capabilities, mut recv) = request(parent.as_str(), Operation::Capabilities);
+        test.send(capabilities);
+        let Reply::Capabilities(capabilities) = recv.try_recv().unwrap() else { panic!("expected capabilities") };
+        assert_eq!(capabilities["caller_access"], "read-only");
+        assert_eq!(capabilities["targets"][0]["harness"], "omp");
+        assert_eq!(capabilities["targets"][0]["access"], json!(["read-only"]));
+
+        let escalate = Delegate { access: Some("full".into()), ..args.clone() };
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(escalate));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("access_escalation_denied"))));
+        assert!(target.seen().configs.is_empty());
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
+        test.send(message);
+        let Reply::Delegate(Ok((child, status))) = recv.try_recv().unwrap() else { panic!("expected a delegation") };
+        assert_eq!(test.app.sessions.active.as_ref(), Some(&parent));
+        let child_session = test.app.sessions.get(&child).unwrap();
+        child_session.with_journal(|dom| {
+            let root = dom.root().unwrap();
+            assert_eq!(root.str_attr(attr::PARENT_SESSION), Some(parent.as_str()));
+            assert_eq!(root.int_attr(attr::PARENT_CALL), i64::try_from(call.0).ok());
+            assert_eq!(root.str_attr(attr::DELEGATED_ACCESS), Some("read-only"));
+            assert_eq!(root.str_attr(attr::TITLE), Some("Review"));
+        });
+        let seen = target.seen();
+        assert_eq!(seen.configs.len(), 1);
+        assert_eq!(seen.configs[0].cwd, test.app.sessions.get(parent.as_str()).unwrap().cwd().unwrap());
+        assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
+        assert!(seen.configs[0].mcp_servers.is_empty());
+        let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(tools, ["session_info", "interop_capabilities", "delegate"]);
+        assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
+        changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
+        assert_eq!(status.borrow()["text"], "ok");
+        writer.with_dom(|dom| {
+            let job = dom.children_of_kind(call, ElementKind::Job).next().unwrap();
+            assert_eq!(job.str_attr(attr::SESSION), Some(child.as_str()));
+            assert_eq!(job.str_attr(attr::STATUS), Some("done"));
+        });
+        let (retry, mut recv) = request(parent.as_str(), Operation::Delegate(args));
+        test.send(retry);
+        let Reply::Delegate(Ok((same, status))) = recv.try_recv().unwrap() else { panic!("expected the existing child") };
+        assert_eq!(same, child);
+        assert_eq!(status.borrow()["text"], "ok");
+        assert_eq!(target.seen().configs.len(), 1);
+    }
+
+    #[test]
+    fn invalid_selectors_and_unknown_launch_fields_are_rejected() {
+        for model in ["--config=bad", "x y", "model\nother", ""] {
+            let args = serde_json::from_value(json!({"harness":"omp","task":"check","model":model})).unwrap();
+            assert_eq!(validate(&args), Err("invalid_model"));
+        }
+        assert!(serde_json::from_value::<Delegate>(json!({"harness":"omp","task":"check","env":{"a":"b"}})).is_err());
+    }
+
+    #[test]
+    fn worktree_starts_at_head_and_preserves_the_callers_relative_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(repo.join("subdir")).unwrap();
+        git(&repo, &["init"], None).unwrap();
+        std::fs::write(repo.join("subdir/example"), "committed").unwrap();
+        git(&repo, &["add", "."], None).unwrap();
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial"], None).unwrap();
+        std::fs::write(repo.join("subdir/example"), "working").unwrap();
+        let path = temp.path().join("delegate");
+        let worktree = Worktree::create(&repo.join("subdir"), &path).unwrap();
+        assert_eq!(worktree.cwd, path.join("subdir").canonicalize().unwrap());
+        assert_eq!(std::fs::read_to_string(worktree.cwd.join("example")).unwrap(), "committed");
+        drop(worktree);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(repo.join("subdir/example")).unwrap(), "working");
     }
 }

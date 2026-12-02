@@ -41,7 +41,7 @@ pub enum Change {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum How { New, Spawned, Resumed }
+pub enum How { New, Spawned, Delegated, Resumed }
 
 type Started = Result<Arc<dyn HarnessSession>, Error>;
 
@@ -408,6 +408,15 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         approval_mode: app.harness.access.clone(),
         ..SessionConfig::default()
     };
+    if let Some(access) = attr(attr::DELEGATED_ACCESS) {
+        let mut config = SessionConfig {
+            delegated_access: Some(omgui_contracts::harness::AccessLevel::parse(access).unwrap_or(omgui_contracts::harness::AccessLevel::ReadOnly)),
+            approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
+            named: true, ..base
+        };
+        tools::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
+        return config;
+    }
     let mut c = SessionConfig { mode: Some(attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)), ..base.clone() };
     tools::contribute(app, &mut c, target);
     surfaces::contribute(app, &mut c, target);

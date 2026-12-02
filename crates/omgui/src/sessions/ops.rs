@@ -16,7 +16,13 @@ use crate::{chat, panels, shell};
 pub type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
 
 #[derive(Clone)]
-pub struct Spawn { pub id: SessionId, pub harness: String, pub start: SpawnStart, pub prompt: Option<Prompt> }
+pub struct Spawn {
+    pub id: SessionId,
+    pub harness: String,
+    pub start: SpawnStart,
+    pub prompt: Option<Prompt>,
+    pub delegated: Option<(SessionConfig, String)>,
+}
 
 fn own(msg: Msg) -> Message { Message::Sessions(msg) }
 
@@ -26,7 +32,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
     app.read_config("settings, starting the session on the defaults");
     let capabilities = app.services.harnesses.adapter(harness).map(|a| a.capabilities()).unwrap_or_default();
     let mut config = super::config(app, &Target { session, harness, capabilities, resume }, dom);
-    app.sessions.starting_hooks = hooks::start(app, &mut config, harness);
+    app.sessions.starting_hooks = if config.delegated_access.is_none() { hooks::start(app, &mut config, harness) } else { None };
     config
 }
 
@@ -66,12 +72,19 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
         app.notify("A session is already starting");
         return Task::none();
     }
-    let Spawn { id, harness, start, prompt } = spawn;
+    let Spawn { id, harness, start, prompt, delegated } = spawn;
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let config = session_config(app, &id, &harness, false, None);
+    let (config, how) = match delegated {
+        Some((mut config, parent)) => {
+            let capabilities = app.services.harnesses.adapter(&harness).map(|a| a.capabilities()).unwrap_or_default();
+            crate::tools::contribute_delegated(app, &mut config, &Target { session: &id, harness: &harness, capabilities, resume: false }, Some(parent));
+            (config, How::Delegated)
+        }
+        None => (session_config(app, &id, &harness, false, None), How::Spawned),
+    };
     Task::perform(async move { start(config).await.map_err(|e| Error::new(Errc::Io, e)) }, move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::Spawned, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how, prompt: prompt.clone(), result })
     })
 }
 
@@ -224,13 +237,14 @@ pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Mes
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
     session.sent = true;
     let Some(harness) = session.harness.clone() else { return resume(app, id, prompt) };
-    if app.services.harnesses.has(harness.harness(), Feature::Shell)
+    let delegated = session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
+    if !delegated && app.services.harnesses.has(harness.harness(), Feature::Shell)
         && let Some((cmd, exclude)) = parse_shell_command(prompt.text.trim())
     {
         let (cmd, text) = (cmd.to_owned(), prompt.text);
         return Task::perform(async move { harness.shell(cmd, exclude).await.map_err(|e| e.msg) }, move |r| own(Msg::ShellDone(id.clone(), text.clone(), r)));
     }
-    super::before_send(app, &id, &mut prompt);
+    if !delegated { super::before_send(app, &id, &mut prompt); }
     let text = prompt.text.clone();
     Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), text.clone(), r)))
 }
@@ -243,6 +257,10 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     let harness = session.harness_id().map(str::to_owned);
     let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| app.services.harnesses.runnable(h))) else {
+        if session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) {
+            unsend(app, &id);
+            return refuse(app, Some(&id), "The delegated session's harness is unavailable".into(), Some(prompt));
+        }
         app.notify("This session's harness isn't available here; continuing in a new session");
         return start(app, Some(prompt));
     };
@@ -296,7 +314,8 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if app.sessions.starting.take_if(|starting| *starting == id).is_some() {
         crate::script::session_cancelled(app);
     }
-    let mut tasks = if app.sessions.is_active(id.as_str()) { vec![activate(app, None)] } else { Vec::new() };
+    let mut tasks = vec![crate::tools::close_delegations(app, id.as_str())];
+    if app.sessions.is_active(id.as_str()) { tasks.push(activate(app, None)); }
     let session = app.sessions.open.remove(id.as_str());
     let local = session.as_ref().is_none_or(Session::is_local);
     if local {
@@ -359,7 +378,10 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, result))
         }
-        Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::Sent(id, text, Err(error)) => {
+            crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
+            super::undelivered(app, &id, &text, error)
+        }
         Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, _, Ok(())) => {
             unsend(app, &id);
@@ -431,6 +453,11 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
 fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions.starting = None;
     let hooks = app.sessions.starting_hooks.take();
+    if how == How::Delegated && !crate::tools::starting_delegation(app, id.as_str()) {
+        crate::tools::forget_session(app, id.as_str());
+        let _ = app.services.library.close(id.as_str());
+        return (result.map_or_else(|_| Task::none(), release), Err("parent_not_active".into()));
+    }
     let harness = match result {
         Ok(harness) => harness,
         Err(error) => {
@@ -438,10 +465,12 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
             return (start_failed(app, id, how, prompt, error), Err(reason));
         }
     };
-    if how == How::Spawned
+    if matches!(how, How::Spawned | How::Delegated)
         && let Err(error) = load(app, &id)
     {
         app.notify(&error);
+        crate::tools::forget_session(app, id.as_str());
+        crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
         return (release(harness), Err(error));
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else {
@@ -450,6 +479,11 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
     session.harness = Some(harness);
     session.hooks = hooks.or(session.hooks.take());
     session.dom = session.with_journal(Dom::clone);
+    if how == How::Delegated {
+        let loaded = react(app, &Change::Loaded(id.clone()));
+        let first_prompt = prompt.map_or_else(Task::none, |prompt| send(app, id, prompt));
+        return (Task::batch([loaded, first_prompt]), Ok(()));
+    }
     let mut tasks = vec![if app.sessions.is_active(id.as_str()) { react(app, &Change::Loaded(id.clone())) } else { activate(app, Some(id.clone())) }];
     if how == How::Resumed
         && let Some((title, h)) = app.sessions.get(id.as_str()).and_then(|s| Some((s.dom.root()?.str_attr(attr::TITLE)?.to_owned(), s.harness.clone()?)))
@@ -474,6 +508,11 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
             chat::start_failed(app);
             Task::none()
         }
+        How::Delegated => {
+            let _ = app.services.library.delete(id.as_str());
+            crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.msg);
+            Task::none()
+        }
         How::Spawned => {
             let _ = app.services.library.delete(id.as_str());
             app.notify(error.msg);
@@ -482,6 +521,9 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
         How::Resumed => {
             unsend(app, &id);
             let Some(prompt) = prompt else { return Task::none() };
+            if app.sessions.get(id.as_str()).is_some_and(|s| s.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) {
+                return super::undelivered(app, &id, &prompt.text, error.msg);
+            }
             let continued = match error.code {
                 Errc::Unsupported | Errc::Parse => format!("Can't resume this session ({error}); continuing in a new session"),
                 Errc::NotFound => "This session's harness history is gone; continuing in a new session".to_owned(),
