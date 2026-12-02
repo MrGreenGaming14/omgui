@@ -305,7 +305,12 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
     let library = &test.app.services.library;
     let live = library.create(id).unwrap();
     let writer = DomWriter::new(&*live.writer);
-    let root = writer.insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, [(attr::HARNESS, "fake")], "").unwrap();
+    let root = writer.insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, omgui_core::Value::from(id)),
+        (attr::HARNESS, "fake".into()),
+        (attr::NODE, test.app.services.node.key.as_str().into()),
+        (attr::CREATED, omgui_util::time::now_ms().into()),
+    ], "").unwrap();
     let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Waiting.as_str())], "").unwrap();
     drop(live);
     library.close(id).unwrap();
