@@ -355,22 +355,51 @@ fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
     session.events = None;
     session.queue = super::Queue::default();
+    session.dictation = None;
     session.harness.take().map_or_else(Task::none, release)
 }
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
-        Msg::Event(token, id, SessionEvent::QueueUpdate { steering, follow_up }) => {
-            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
-                session.queue = super::Queue { steering, follow_up };
+        Msg::Event(token, id, event) => {
+            let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) else { return Task::none() };
+            match event {
+                SessionEvent::QueueUpdate { steering, follow_up } => {
+                    session.queue = super::Queue { steering, follow_up };
+                    Task::none()
+                }
+                SessionEvent::DictationState { capture_id, state } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        (dictation.state, dictation.confirmed) = (state, true);
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationTranscript { capture_id, text } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        dictation.preview = text;
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationEnd { capture_id, text, error } => {
+                    let Some(dictation) = session.dictation.take_if(|d| d.capture == capture_id) else { return Task::none() };
+                    let key = Some(id.clone());
+                    let mut tasks = Vec::new();
+                    if !text.is_empty() {
+                        tasks.push(chat::composer::script_insert(app, &key, &text));
+                    }
+                    if let Some(error) = error.filter(|_| !dictation.cancelled) {
+                        app.notify(error);
+                    }
+                    Task::batch(tasks)
+                }
             }
-            Task::none()
         }
         Msg::QueueEnded(token, id) => {
             if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
                 session.events = None;
                 session.queue = super::Queue::default();
+                session.dictation = None;
             }
             Task::none()
         }

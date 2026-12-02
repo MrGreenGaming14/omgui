@@ -43,6 +43,9 @@ pub enum QueueKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     QueueUpdate { steering: Vec<String>, follow_up: Vec<String> },
+    DictationState { capture_id: String, state: String },
+    DictationTranscript { capture_id: String, text: String },
+    DictationEnd { capture_id: String, text: String, error: Option<String> },
 }
 
 #[derive(Clone, Default)]
@@ -282,6 +285,14 @@ pub trait HarnessSession: Send + Sync {
 
     async fn export_html(&self, _output_path: Option<String>) -> Result<String> {
         Err(unsupported(self.harness(), "HTML export"))
+    }
+
+    async fn dictation_start(&self, _capture_id: String) -> Result<()> {
+        Err(unsupported(self.harness(), "dictation"))
+    }
+
+    async fn dictation_stop(&self) -> Result<String> {
+        Err(unsupported(self.harness(), "dictation"))
     }
 
     fn harness(&self) -> &'static str;

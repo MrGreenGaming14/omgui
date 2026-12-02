@@ -109,6 +109,16 @@ pub struct Queue {
     pub follow_up: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dictation {
+    pub capture: String,
+    pub state: String,
+    pub preview: String,
+    pub stopping: bool,
+    pub confirmed: bool,
+    pub cancelled: bool,
+}
+
 pub type Events = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>>;
 
 impl Queue {
@@ -122,6 +132,7 @@ pub struct Session {
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub events: Option<Events>,
     pub queue: Queue,
+    pub dictation: Option<Dictation>,
     pub sent: bool,
     pub stop: bool,
     summary: Option<SessionSummary>,
@@ -142,7 +153,7 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, events: None, queue: Queue::default(), sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None,
         }

@@ -104,6 +104,8 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    DictationStart { capture_id: String },
+    DictationStop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -365,6 +367,9 @@ pub enum Event {
     AdvisorCostChanged,
     GoalUpdated { goal: Option<GoalInfo> },
     QueueUpdate { #[serde(default)] steering: Vec<String>, #[serde(default)] follow_up: Vec<String> },
+    DictationState { capture_id: String, state: String },
+    DictationTranscript { capture_id: String, text: String },
+    DictationEnd { capture_id: String, text: String, error: Option<String> },
     #[serde(skip)]
     Unknown(Value),
 }
