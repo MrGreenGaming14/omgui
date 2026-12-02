@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, Prompt, SessionConfig};
+use omgui_contracts::harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
 use omgui_core::{ElementKind as K, answer, attr};
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::EngineAdapter;
@@ -75,4 +75,60 @@ async fn canonical_answer_matches_kind_before_option_id() {
     let sent = fake.received();
     let reply = sent.iter().find(|frame| frame["id"] == "p1").unwrap();
     assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+}
+
+#[tokio::test]
+async fn config_options_drive_model_and_effort() {
+    let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","configOptions":[@models@,"currentValue":"quick"},@efforts@,"currentValue":"low"}]}}
+< session/set_config_option start
+> {"jsonrpc":"2.0","id":{{start}},"result":{"configOptions":[@models@,"currentValue":"smart"},@efforts@,"currentValue":"low"}]}}
+< session/set_config_option start_effort
+> {"jsonrpc":"2.0","id":{{start_effort}},"result":{"configOptions":[@models@,"currentValue":"smart"},@efforts@,"currentValue":"high"}]}}
+< session/set_config_option model
+> {"jsonrpc":"2.0","id":{{model}},"result":{"configOptions":[@models@,"currentValue":"quick"},@efforts@,"currentValue":"low"}]}}
+< session/set_config_option effort
+> {"jsonrpc":"2.0","id":{{effort}},"result":{"configOptions":[@models@,"currentValue":"quick"},@efforts@,"currentValue":"high"}]}}
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"smart","options":[{"value":"smart","name":"Smart"}]},{"id":"reasoning","name":"Reasoning","type":"select","category":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}}}
+"#
+    .replace("@models@", r#"{"id":"engine","name":"Model","type":"select","category":"model","options":[{"group":"default","name":"Default","options":[{"value":"quick","name":"Quick"}]},{"group":"advanced","name":"Advanced","options":[{"value":"smart","name":"Smart"}]}]"#)
+    .replace("@efforts@", r#"{"id":"reasoning","name":"Reasoning","type":"select","category":"thought_level","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-3".into(), cwd: dir.path().to_owned(), model: Some("smart".into()), effort: Some("high".into()), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+
+    let caps = adapter.capabilities();
+    assert_eq!(caps.model_switch, ModelSwitch::PerTurn);
+    assert!(caps.effort);
+    let models = session.models().await.unwrap();
+    assert_eq!(models.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("quick", "Quick"), ("smart", "Smart")]);
+    assert!(models.iter().all(|m| m.efforts == ["low", "high"]));
+    let settings = |model, effort| sink.inner.with_dom(|dom| {
+        let root = dom.root().unwrap();
+        assert_eq!(root.str_attr(attr::MODEL), Some(model));
+        assert_eq!(root.str_attr(attr::EFFORT), Some(effort));
+    });
+    settings("smart", "high");
+    session.set_model(ModelSelection { model: "quick".into(), role: None }).await.unwrap();
+    settings("quick", "low");
+    session.set_effort("high".into()).await.unwrap();
+    sink.until("the config option update", |dom| dom.root().unwrap().str_attr(attr::MODEL) == Some("smart")).await;
+    settings("smart", "high");
+    let models = session.models().await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "smart");
+    assert_eq!(models[0].efforts, ["high"]);
+    session.shutdown().await.unwrap();
+
+    let sent = fake.received();
+    let params: Vec<_> = sent.iter().filter(|f| f["method"] == "session/set_config_option").map(|f| &f["params"]).collect();
+    assert_eq!(params.len(), 4);
+    for (params, (id, value)) in params.into_iter().zip([("engine", "smart"), ("reasoning", "high"), ("engine", "quick"), ("reasoning", "high")]) {
+        assert_eq!(params, &serde_json::json!({ "sessionId": "native-1", "configId": id, "value": value }));
+    }
 }

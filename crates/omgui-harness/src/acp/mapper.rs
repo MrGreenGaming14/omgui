@@ -84,6 +84,8 @@ enum Update {
     },
     #[serde(rename_all = "camelCase")]
     CurrentModeUpdate { current_mode_id: String },
+    #[serde(rename_all = "camelCase")]
+    ConfigOptionUpdate { config_options: Json },
     SessionInfoUpdate { title: Option<String> },
     #[serde(other)]
     Other,
@@ -135,6 +137,7 @@ pub struct AcpMapper {
     pub(super) modes: Vec<String>,
     pub(super) initial_mode: Option<String>,
     pub(super) models: Option<Json>,
+    pub(super) config_options: Json,
     todos: Vec<Todo>,
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     replay: bool,
@@ -144,7 +147,7 @@ pub struct AcpMapper {
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, todos: Vec::new(), decisions, replay: false, host }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host }
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -182,6 +185,31 @@ impl AcpMapper {
         w.set(self.root(), attr::MODEL, model)
     }
 
+    fn config_changed(&mut self, w: &DomWriter, options: &Json) -> Result<()> {
+        if !options.is_array() {
+            return Ok(());
+        }
+        for (key, category) in [(attr::MODEL, "model"), (attr::EFFORT, "thought_level")] {
+            if key == attr::MODEL && self.models.is_some() {
+                continue;
+            }
+            let value = select_option(options, category).and_then(|o| o["currentValue"].as_str());
+            let previous = select_option(&self.config_options, category).and_then(|o| o["currentValue"].as_str());
+            if value == previous {
+                continue;
+            }
+            match value {
+                Some(value) => w.set(self.root(), key, value)?,
+                None => w.clear(self.root(), key)?,
+            }
+            if key == attr::MODEL {
+                self.model = value.map(str::to_owned);
+            }
+        }
+        self.config_options = options.clone();
+        Ok(())
+    }
+
     pub(crate) fn mode_id(&self) -> Option<&str> {
         self.mode_id.as_deref()
     }
@@ -215,6 +243,12 @@ impl AcpMapper {
     pub(crate) fn response(&mut self, w: &DomWriter, id: &str, result: std::result::Result<&Json, String>) -> Result<Vec<Json>> {
         self.replay = false;
         if self.turn.prompt.as_deref() != Some(id) || self.ledger.turn().is_none() {
+            if let Ok(result) = result {
+                if result["models"]["currentModelId"].is_string() {
+                    self.models = Some(result["models"].clone());
+                }
+                self.config_changed(w, &result["configOptions"])?;
+            }
             return Ok(Vec::new());
         }
         let end = match result.map(|r| StopReason::deserialize(&r["stopReason"])) {
@@ -323,6 +357,7 @@ impl AcpMapper {
             Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
             Update::Plan { entries } => self.plan(w, entries),
             Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
+            Update::ConfigOptionUpdate { config_options } => self.config_changed(w, &config_options),
             Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
             Update::Other => {
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));
@@ -482,6 +517,16 @@ impl AcpMapper {
     fn ext_here(&self, w: &DomWriter, kind: &str, raw: &(impl std::fmt::Display + ?Sized)) -> Result<()> {
         w.ext(self.turn_node().unwrap_or(self.root()), HARNESS, kind, raw).map(drop)
     }
+}
+
+pub(super) fn select_option<'a>(options: &'a Json, category: &str) -> Option<&'a Json> {
+    options.as_array()?.iter().find(|o| o["type"] == "select" && (o["category"] == category || o["id"] == category))
+}
+
+pub(super) fn select_values(option: &Json) -> impl Iterator<Item = &Json> {
+    option["options"].as_array().into_iter().flatten().flat_map(|value| {
+        value["options"].as_array().map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+    })
 }
 
 fn finish_call(w: &DomWriter, node: NodeId, status: CallStatus, content: Vec<Json>, raw_output: Option<Json>) -> Result<()> {
