@@ -5,7 +5,7 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
@@ -126,8 +126,9 @@ impl ClaudeAdapter {
         if !config.host_tools.is_empty() {
             launch_servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
         }
+        let requested = requested_mode(&config).map(str::to_owned);
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
-        command.args(command_args(&config, resume, &launch_servers));
+        command.args(command_args(&config, resume, &launch_servers, requested.as_deref()));
         command.env_remove("CLAUDECODE");
         if !resume.is_empty() {
             command.env("CLAUDE_CODE_RESUME_REASON", "user_resume");
@@ -140,10 +141,10 @@ impl ClaudeAdapter {
         let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None, changes: tokio::sync::Mutex::new(()) };
-        let init = match tokio::time::timeout(self.boot_limit, session.request("initialize", json!({"hooks": null}))).await {
-            Ok(Ok(init)) => init,
-            Ok(Err(error)) => {
+        let mut session = ClaudeSession { shared, rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() };
+        let (init, revision) = match tokio::time::timeout(self.boot_limit, session.request_permission("initialize", json!({"hooks": null}))).await {
+            Ok((Ok(init), revision)) => (init, revision),
+            Ok((Err(error), _)) => {
                 let error = session.startup_error(error, !resume.is_empty());
                 session.abort_startup().await;
                 return Err((error, None));
@@ -155,7 +156,7 @@ impl ClaudeAdapter {
             }
         };
         if !legacy && !servers.is_empty() {
-            match tokio::time::timeout(self.mcp_limit, session.request("mcp_set_servers", json!({"servers": servers}))).await {
+            match tokio::time::timeout(self.mcp_limit, session.request_control("mcp_set_servers", json!({"servers": servers}))).await {
                 Ok(Ok(reply)) => {
                     if let Some(errors) = reply["errors"].as_object().filter(|errors| !errors.is_empty()) {
                         tracing::warn!(failed = errors.len(), "Claude could not start some configured MCP servers");
@@ -183,6 +184,20 @@ impl ClaudeAdapter {
         if session.state() == SessionState::Closed && resume.iter().any(|arg| arg.starts_with("--session-id=")) {
             session.abort_startup().await;
             return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
+        }
+        if let Some(effective) = native_mode(&init["current_permission_mode"]) {
+            let permission = async {
+                if session.shared.mapped(|mapper| mapper.acknowledge_permission(revision.at_reply(), effective))?
+                    && let Some(requested) = requested.as_deref().filter(|requested| *requested != effective)
+                {
+                    session.notify_permission_fallback(requested, effective, None).await?;
+                }
+                Ok(())
+            };
+            if let Err(error) = permission.await {
+                session.abort_startup().await;
+                return Err((error, None));
+            }
         }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
@@ -226,14 +241,74 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
     }
 }
 
-fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>) -> Vec<String> {
+fn requested_mode(config: &SessionConfig) -> Option<&str> {
+    if config.mode == Some(SessionMode::Plan) {
+        Some("plan")
+    } else {
+        config.approval_mode.as_deref().filter(|mode| super::PERMISSION_MODES.contains(mode))
+    }
+}
+
+fn native_mode(value: &Value) -> Option<&str> {
+    value.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode))
+}
+
+fn mode_name(mode: &str) -> &str {
+    match mode {
+        "default" => "Default",
+        "plan" => "Plan",
+        "dontAsk" => "Approved tools only",
+        "acceptEdits" => "Accept edits",
+        "bypassPermissions" => "Bypass permissions",
+        "auto" => "Automatic",
+        _ => mode,
+    }
+}
+
+fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
+    let disables = |settings: &Value| match mode {
+        "bypassPermissions" => settings.pointer("/permissions/disableBypassPermissionsMode").is_some_and(|value| value == "disable"),
+        "auto" => settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable",
+        _ => false,
+    };
+    if !disables(&reply["effective"]) {
+        return None;
+    }
+    let sources = reply["sources"].as_array()?;
+    [
+        ("policySettings", "Managed Claude settings"),
+        ("userSettings", "Your Claude settings"),
+        ("localSettings", "Your local project settings"),
+        ("projectSettings", "This project's Claude settings"),
+    ].into_iter().find_map(|(key, label)| {
+        sources.iter().any(|source| source["source"] == key && disables(&source["settings"])).then_some(label)
+    })
+}
+
+fn permission_unavailable(code: Option<&str>) -> Option<&'static str> {
+    match code? {
+        "auto_mode_settings" | "bypass_disabled" => Some("Claude settings disable this mode."),
+        "bypass_restricted" => Some("This Claude session restricts permission bypass."),
+        "bypass_not_launched" => Some("This Claude session did not start with permission bypass available."),
+        "auto_mode_fast_mode" => Some("Automatic mode is unavailable in Fast mode."),
+        "auto_mode_model" => Some("The current model does not support Automatic mode."),
+        "auto_mode_circuit_breaker" | "auto_mode_unavailable" => Some("Claude reports that Automatic mode is unavailable."),
+        _ => None,
+    }
+}
+
+fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>, permission: Option<&str>) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
     let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
-    let plan = (config.mode == Some(SessionMode::Plan)).then_some("plan");
+
     let context = config.context.as_deref().filter(|c| !c.is_empty());
-    let disabled = (!config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
-    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", plan), ("--append-system-prompt", context)];
+    let mut disabled = config.disabled_tools.clone();
+    if permission == Some("bypassPermissions") || config.approval_mode.as_deref() == Some("bypassPermissions") {
+        disabled.extend(["Bash(rm -rf /)", "Bash(rm -fr /)", "Bash(rm -rf /*)", "Bash(rm -fr /*)"].map(str::to_owned));
+    }
+    let disabled = (!disabled.is_empty()).then(|| disabled.join(","));
+    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
     for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref())]) {
         if let Some(value) = value {
             flag(name, value);
@@ -241,6 +316,9 @@ fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<
     }
     if !launch_servers.is_empty() {
         flag("--mcp-config", &json!({ "mcpServers": launch_servers }).to_string());
+    }
+    if permission == Some("plan") && config.approval_mode.as_deref() == Some("bypassPermissions") {
+        args.push("--allow-dangerously-skip-permissions".to_owned());
     }
     args.extend(resume.iter().cloned());
     args
@@ -313,7 +391,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth, Feature::FastMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
@@ -369,7 +447,7 @@ impl Adapter for ClaudeAdapter {
         if let Some(root) = dom.root().filter(|root| root.attr(RECOVERY_FORK_ATTR).is_some()) {
             DomWriter::new(&*sink).clear(root.id, RECOVERY_FORK_ATTR)?;
         }
-        self.launch(config, Mapper::attach(sink, dom)?, &resume).await
+        self.launch(config, Mapper::attach(sink, dom)?.expect_fork_init(), &resume).await
     }
 
     fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
@@ -437,7 +515,8 @@ impl Framing for ClaudeControl {
         let result = match response["subtype"].as_str() {
             Some("error") => {
                 let message = response["error"].as_str().unwrap_or("control request failed").to_owned();
-                Err(RpcError::Command { command: "control".to_owned(), message, code: None })
+                let code = response["error_code"].as_str().map(str::to_owned);
+                Err(RpcError::Command { command: "control".to_owned(), message, code })
             }
             _ => Ok(response["response"].take()),
         };
@@ -501,6 +580,16 @@ fn mcp_error(message: &Value, text: String) -> Value {
     json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": crate::kit::jsonrpc::METHOD_NOT_FOUND, "message": text}})
 }
 
+struct PermissionRequest {
+    id: String,
+    sent: u64,
+    received: Option<u64>,
+}
+
+impl PermissionRequest {
+    fn at_reply(&self) -> u64 { self.received.unwrap_or(self.sent) }
+}
+
 struct Shared {
     me: Weak<Shared>,
     mapper: Mutex<Mapper>,
@@ -508,6 +597,8 @@ struct Shared {
     writer: OnceLock<Writer<ClaudeControl>>,
     reset: Mutex<Option<Reset>>,
     delivery: Mutex<Option<PromptReceipt>>,
+    mode_switch: tokio::sync::Mutex<()>,
+    permission_request: Mutex<Option<PermissionRequest>>,
     config: SessionConfig,
     pdf_bytes: Mutex<usize>,
     activity: Mutex<Activity>,
@@ -531,7 +622,7 @@ impl Shared {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
             me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config,
-            reset: Mutex::default(), delivery: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
+            reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
 
@@ -658,6 +749,14 @@ impl Inbound for Shared {
         }
     }
 
+    async fn on_response(&self, id: &str, _result: &std::result::Result<Value, RpcError>) {
+        if let Some(pending) = self.permission_request.locked().as_mut()
+            .filter(|pending| pending.id == id && pending.received.is_none())
+        {
+            pending.received = Some(self.mapper.locked().permission_revision());
+        }
+    }
+
     async fn on_closed(&self, status: Option<ExitStatus>, _stderr: &str) {
         self.delivery.locked().take();
         let _ = tokio::time::timeout(Duration::from_secs(2), read_shell_tasks(self, true)).await;
@@ -713,6 +812,8 @@ struct ClaudeSession {
     rpc: Arc<StdioRpc<ClaudeControl>>,
     models: Option<Vec<HarnessModel>>,
     changes: tokio::sync::Mutex<()>,
+    rename: tokio::sync::Mutex<()>,
+    flags: tokio::sync::Mutex<()>,
 }
 
 async fn watch_activity(
@@ -742,9 +843,20 @@ async fn watch_activity(
 }
 
 impl ClaudeSession {
-    async fn request(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
-        // MCP registration can carry credentials in headers and environment values.
-        let prefix = if subtype == "mcp_set_servers" { PRIVATE_REQUEST } else { "omgui_" };
+    async fn apply_flags(&self, settings: Value) -> Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
+        match result {
+            Err(error) if error.msg == "Unsupported control request subtype: apply_flag_settings" => {
+                fail(Errc::Unsupported, "This Claude Code version cannot change session settings live")
+            }
+            other => other.map(drop),
+        }
+    }
+
+    async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
+        // These controls may carry credentials in requests or replies.
+        let prefix = if subtype.starts_with("mcp_") || subtype == "get_settings" { PRIVATE_REQUEST } else { "omgui_" };
         let id = Value::from(format!("{prefix}{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await
     }
@@ -763,16 +875,61 @@ impl ClaudeSession {
     }
 
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
-        self.request(subtype, request).await.map_err(|error| {
-            let mut error = match error {
-                RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
-                other => other.into(),
-            };
+        self.request_control(subtype, request).await.map_err(|error| {
+            let mut error = control_error(error);
             if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.msg) {
                 error.msg = detail;
             }
             error
         })
+    }
+
+    async fn notify_permission_fallback(&self, requested: &str, effective: &str, code: Option<&str>) -> Result<()> {
+        let source = if matches!(requested, "auto" | "bypassPermissions")
+            && matches!(code, None | Some("auto_mode_settings" | "bypass_disabled"))
+        {
+            tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+                .await.ok().and_then(|result| result.ok()).and_then(|settings| policy_source(&settings, requested))
+        } else {
+            None
+        };
+        let reason = source.map(|source| format!("{source} disable {} mode.", mode_name(requested)))
+            .or_else(|| permission_unavailable(code).map(str::to_owned))
+            .unwrap_or_else(|| format!("Claude reports that {} mode is unavailable.", mode_name(requested)));
+        let notice = format!("Using {} mode. {reason}", mode_name(effective));
+        self.shared.mapped(|mapper| mapper.permission_notice(effective, &notice))
+    }
+
+    async fn request_permission(&self, subtype: &str, request: Value) -> (std::result::Result<Value, RpcError>, PermissionRequest) {
+        // Startup and live mode switches issue one permission request at a time.
+        let id = format!("omgui_{}", self.rpc.next_id());
+        let sent = self.shared.mapper.locked().permission_revision();
+        *self.shared.permission_request.locked() = Some(PermissionRequest { id: id.clone(), sent, received: None });
+        let result = self.rpc.request_as(id.into(), subtype, request).await;
+        let request = self.shared.permission_request.locked().take().expect("permission request in flight");
+        (result, request)
+    }
+
+    async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
+        let _switch = self.shared.mode_switch.lock().await;
+        let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": requested })).await;
+        let (response, revision, fallback, rejected) = match response {
+            Ok(response) => (response, revision, requested, None),
+            Err(RpcError::Command { code, .. }) if permission_unavailable(code.as_deref()).is_some() => {
+                let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": "default" })).await;
+                (response.map_err(control_error)?, revision, "default", code)
+            }
+            Err(error) => return Err(control_error(error)),
+        };
+        // Explicit replies are ordered at dispatch. For older replies without an
+        // effective mode, only infer the requested mode if no native update arrived.
+        let (applied, revision) = native_mode(&response["mode"])
+            .map_or((fallback, revision.sent), |mode| (mode, revision.at_reply()));
+        let current = self.shared.mapped(|mapper| mapper.acknowledge_permission(revision, applied))?;
+        if current && applied != requested {
+            self.notify_permission_fallback(requested, applied, rejected.as_deref()).await?;
+        }
+        Ok(())
     }
 
     fn startup_error(&self, error: RpcError, resumed: bool) -> Error {
@@ -782,6 +939,15 @@ impl ClaudeSession {
     async fn abort_startup(&self) {
         self.rpc.kill();
         self.rpc.shutdown(EXIT_GRACE).await;
+    }
+
+    async fn prompt_rename(&self, prompt: &Prompt) -> Option<Result<()>> {
+        if !prompt.attachments.is_empty() { return None; }
+        let title = prompt.text.trim().strip_prefix("/rename")?;
+        if !title.is_empty() && !title.starts_with(char::is_whitespace) { return None; }
+        let _change = self.changes.lock().await;
+        if self.state() == SessionState::Closed { return Some(fail(Errc::Closed, "the session is closed")); }
+        Some(self.rename(title.trim().to_owned()).await)
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
@@ -872,8 +1038,7 @@ impl ClaudeSession {
     }
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
-        let id = Value::from(format!("{PRIVATE_REQUEST}{}", self.rpc.next_id()));
-        tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.rpc.request_as(id, subtype, request)).await
+        tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.request_control(subtype, request)).await
             .map_err(|_| Error::new(Errc::Timeout, format!("{error}: the request timed out")))?
             .map_err(|err| Error::new(Error::from(err).code, error))
     }
@@ -887,6 +1052,13 @@ impl ClaudeSession {
         let servers = response["mcpServers"].take();
         self.shared.mapped(|m| m.record_mcp_status(&servers))?;
         Ok(servers)
+    }
+}
+
+fn control_error(err: RpcError) -> Error {
+    match err {
+        RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+        other => other.into(),
     }
 }
 
@@ -926,6 +1098,7 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        if let Some(result) = self.prompt_rename(&prompt).await { return result; }
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
@@ -933,6 +1106,12 @@ impl HarnessSession for ClaudeSession {
         let RecoveredInput::Prompt(prompt) = input else {
             return Err(DeliveryError::Rejected(omgui_contracts::harness::unsupported(HARNESS, "shell commands")));
         };
+        if let Some(result) = self.prompt_rename(&prompt).await {
+            return result.map_err(|error| match error.code {
+                Errc::Parse | Errc::Unsupported | Errc::Rejected => DeliveryError::Rejected(error),
+                _ => DeliveryError::Uncertain(error),
+            });
+        }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
         self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
@@ -996,10 +1175,17 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
-        match self.shared.mapped(|m| m.answer(decision, answer))? {
-            Some(line) => self.shared.write(&line),
-            None => Ok(()),
+        let (line, restore) = self.shared.mapped(|mapper| {
+            let line = mapper.answer(decision, answer)?;
+            Ok::<_, Error>((line, mapper.take_plan_restore()))
+        })?;
+        if let Some(line) = line {
+            self.shared.write(&line)?;
         }
+        if restore {
+            self.set_mode(SessionMode::Plan).await?;
+        }
+        Ok(())
     }
 
     async fn mcp_auth_status(&self) -> Result<McpAuthStatus> {
@@ -1056,8 +1242,10 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
-        self.control("set_permission_mode", json!({"mode": if mode == SessionMode::Plan { "plan" } else { "default" }})).await?;
-        self.shared.mapper.locked().record_mode(mode)
+        let requested = if mode == SessionMode::Plan { "plan" } else {
+            self.shared.config.approval_mode.as_deref().filter(|mode| *mode != "plan" && super::PERMISSION_MODES.contains(mode)).unwrap_or("default")
+        };
+        self.switch_permission_mode(requested).await
     }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
@@ -1208,6 +1396,43 @@ impl HarnessSession for ClaudeSession {
         };
         tokio::time::timeout(Duration::from_secs(2), stop).await
             .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
+    }
+
+    async fn set_effort(&self, effort: String) -> Result<()> {
+        let known = super::account::EFFORTS.contains(&effort.as_str())
+            || self.models.iter().flatten().any(|model| model.efforts.contains(&effort));
+        if !known {
+            return fail(Errc::InvalidArgument, "Claude Code does not recognize this effort level");
+        }
+        let _flags = self.flags.lock().await;
+        self.apply_flags(json!({"effortLevel": effort})).await?;
+        self.shared.mapped(|mapper| mapper.record_effort(&effort))
+    }
+
+    async fn set_option(&self, option: SessionOption) -> Result<()> {
+        match option {
+            SessionOption::Fast(enabled) => {
+                let _flags = self.flags.lock().await;
+                self.apply_flags(json!({"fastMode": enabled})).await
+            }
+            _ => fail(Errc::Unsupported, "Claude Code only supports the fast session option"),
+        }
+    }
+
+    async fn rename(&self, name: String) -> Result<()> {
+        let title = name.trim();
+        if title.is_empty() {
+            return fail(Errc::Parse, "Enter a Claude session title");
+        }
+        let _rename = self.rename.lock().await;
+        let revision = self.shared.mapper.locked().title_revision();
+        match self.request_control("rename_session", json!({"title": title, "source": "host"})).await {
+            Ok(_) => self.shared.mapped(|mapper| mapper.acknowledge_title(revision, title)),
+            Err(RpcError::Command { message, .. }) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
+                fail(Errc::Unsupported, "This Claude Code version cannot rename sessions")
+            }
+            Err(error) => Err(control_error(error)),
+        }
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
@@ -1497,6 +1722,20 @@ mod tests {
         shared.on_notification("system", json!({
             "type": "system", "subtype": "api_retry", "attempt": 1, "maxAttempts": 4, "retryDelayMs": 500
         })).await;
+    }
+
+    #[tokio::test]
+    async fn native_permission_event_after_reply_takes_precedence() {
+        let (shared, sink) = fixture();
+        let id = "omgui_1";
+        *shared.permission_request.locked() = Some(PermissionRequest { id: id.into(), sent: 0, received: None });
+        let response = Ok(json!({ "mode": "plan" }));
+        shared.on_response(id, &response).await;
+        shared.on_notification("system", json!({ "type": "system", "subtype": "status", "permissionMode": "acceptEdits" })).await;
+        let request = shared.permission_request.locked().take().unwrap();
+        assert_eq!(request.received, Some(0));
+        assert!(!shared.mapped(|mapper| mapper.acknowledge_permission(request.at_reply(), "plan")).unwrap());
+        sink.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr("x-claude-permission-mode"), Some("acceptEdits")));
     }
 
     #[tokio::test(start_paused = true)]

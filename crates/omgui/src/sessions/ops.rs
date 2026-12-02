@@ -221,6 +221,19 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
     if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
     let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone());
     let name = name.to_owned();
+    if let Some(claude) = harness.as_ref().filter(|h| h.harness() == omgui_harness::claude::HARNESS && h.state() != SessionState::Closed).cloned() {
+        return fallible(async move {
+            match claude.rename(name.clone()).await {
+                Err(error) if error.code == Errc::Unsupported => {
+                    if let (Some(writer), Some(root)) = (writer, root) {
+                        writer.commit(Draft::set(root, attr::TITLE, name))?;
+                    }
+                    Ok(())
+                }
+                result => result,
+            }
+        });
+    }
     if let (Some(writer), Some(root)) = (writer, root) {
         app.report("Can't rename session", writer.commit(Draft::set(root, attr::TITLE, name.clone())).map(drop));
     }
@@ -262,14 +275,19 @@ const OPTION_ROWS: &[(&str, &str, SessionOption)] = &[
     ("interrupt_mode=wait", "Interrupt mode: wait", SessionOption::Interrupt(InterruptMode::Wait)),
 ];
 
+fn supported_options(app: &App) -> impl Iterator<Item = &'static (&'static str, &'static str, SessionOption)> {
+    let all = active_has(app, Feature::SessionOptions);
+    let fast = active_has(app, Feature::FastMode);
+    OPTION_ROWS.iter().filter(move |(_, _, option)| all || fast && matches!(option, SessionOption::Fast(_)))
+}
+
 pub(super) fn option_rows(app: &App) -> Vec<(String, String)> {
-    if !active_has(app, Feature::SessionOptions) { return Vec::new() }
-    OPTION_ROWS.iter().map(|&(arg, title, _)| (arg.to_owned(), title.to_owned())).collect()
+    supported_options(app).map(|&(arg, title, _)| (arg.to_owned(), title.to_owned())).collect()
 }
 
 pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
     if let Some(reason) = app.sessions.active().and_then(Session::rewind_block) { return refuse(app, None, reason.to_owned(), None) }
-    let Some(&(_, _, option)) = OPTION_ROWS.iter().find(|&&(k, ..)| k == arg) else { return Task::none() };
+    let Some(&(_, _, option)) = supported_options(app).find(|&&(key, ..)| key == arg) else { return Task::none() };
     let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else { return Task::none() };
     fallible(async move { harness.set_option(option).await })
 }

@@ -20,6 +20,7 @@ pub enum Feature {
     LiveVoice,
     McpAuth,
     SubagentTranscripts,
+    FastMode,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

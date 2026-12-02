@@ -1310,3 +1310,52 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
     assert_eq!(text, merged);
     assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
 }
+
+#[test]
+fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
+    use omgui_contracts::harness::SessionConfig;
+    use omgui_core::{Dom, Draft, PatchSink, attr};
+    use omgui_harness::claude::ClaudeAdapter;
+
+    let mut test = App::test("claude");
+    test.session("Initial title");
+    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::NATIVE_ID, "cc-fake")).unwrap();
+    writer.commit(Draft::set(root, attr::TITLE, "Initial title")).unwrap();
+    let title = || writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned());
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("claude");
+    omgui_util::exec::write_executable(&path, include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh")).unwrap();
+    let path = omgui_util::exec::resolve(&path);
+    let env = [("ARGS_FILE", "args"), ("LOG_FILE", "stdin")].into_iter().map(|(key, file)| {
+        (key.to_owned(), directory.path().join(file).to_string_lossy().into_owned())
+    }).collect();
+    let config = SessionConfig { cwd: directory.path().to_owned(), env, ..Default::default() };
+    let dom = writer.with_dom(Dom::clone);
+    let session = test.runtime.block_on(async {
+        ClaudeAdapter::with_executable(path).resume(config, &dom, Arc::clone(&writer) as Arc<dyn PatchSink>).await.unwrap()
+    });
+    let session: Arc<dyn HarnessSession> = Arc::from(session);
+    test.app.sessions.active_mut().unwrap().harness = Some(Arc::clone(&session));
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+
+    let task = rename(&mut test.app, "Rejected title");
+    assert_eq!(title(), "Initial title");
+    test.run(task);
+    assert_eq!(title(), "Initial title");
+    assert!(test.notice().contains("rename denied"));
+
+    let task = rename(&mut test.app, "Approved title");
+    assert_eq!(title(), "Initial title");
+    test.run(task);
+    assert_eq!(title(), "Approved title");
+
+    let task = rename(&mut test.app, "Unsupported title");
+    assert_eq!(title(), "Approved title");
+    test.run(task);
+    assert_eq!(title(), "Unsupported title");
+
+    test.runtime.block_on(session.shutdown()).unwrap();
+}
