@@ -306,6 +306,16 @@ impl Mapper {
         Ok(())
     }
 
+    pub fn active_retry(&self) -> Option<NodeId> { self.retry }
+
+    pub fn expire_retry(&mut self, retry: NodeId) -> Result<bool> {
+        let Some(turn) = self.turn().filter(|_| self.retry == Some(retry)) else { return Ok(false) };
+        self.w().ext(turn, HARNESS, "error", "Claude API retry time budget exhausted")?;
+        self.draining += 1;
+        self.end_turn(TurnStatus::Error)?;
+        Ok(true)
+    }
+
     fn finish_retry(&mut self, status: &str) -> Result<()> {
         if let Some(node) = self.retry.take() {
             self.w().set(node, "status", status)?;
@@ -720,6 +730,30 @@ fn permission_response(pending: &Pending) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_retry_timeout_only_fails_the_current_retry() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "retry-test".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn("first turn", "owner", "turn-one").unwrap();
+        mapper.handle(json!({"type":"system","subtype":"api_retry","attempt":1})).unwrap();
+        let earlier = mapper.active_retry().unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+
+        mapper.open_turn("second turn", "owner", "turn-two").unwrap();
+        mapper.handle(json!({"type":"system","subtype":"api_retry","attempt":1})).unwrap();
+        let current = mapper.active_retry().unwrap();
+        assert_ne!(current, earlier);
+        assert!(!mapper.expire_retry(earlier).unwrap());
+        assert!(mapper.expire_retry(current).unwrap());
+        assert!(mapper.active_retry().is_none());
+
+        let dom = sink.dom();
+        let turn = dom.iter().filter(|node| node.kind == E::Turn).last().unwrap();
+        assert_eq!(turn.str_attr(attr::STATUS), Some(TurnStatus::Error.as_str()));
+        assert!(dom.iter().any(|node| node.kind == E::Ext && node.text.contains("retry time budget exhausted")));
+    }
 
     #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {

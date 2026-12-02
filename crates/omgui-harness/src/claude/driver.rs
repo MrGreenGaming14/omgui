@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
+const RETRY_BUDGET: Duration = Duration::from_secs(2 * 60);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
@@ -226,6 +227,25 @@ impl Shared {
         out
     }
 
+    fn watch_retry(&self, retry: NodeId) {
+        let weak = self.me.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(RETRY_BUDGET).await;
+            let Some(shared) = weak.upgrade() else { return };
+            let result = shared.mapped(|mapper| {
+                if mapper.expire_retry(retry)? {
+                    shared.write(&json!({
+                        "type": "control_request",
+                        "request_id": format!("omgui_retry_expired_{retry}"),
+                        "request": {"subtype":"interrupt"},
+                    }))?;
+                }
+                Ok::<_, Error>(())
+            });
+            if let Err(error) = result { tracing::warn!(%error, "timing out a Claude API retry failed"); }
+        });
+    }
+
     fn write(&self, line: &Value) -> Result<()> {
         Ok(self.writer.get().ok_or_else(|| Error::new(Errc::Closed, "the session is closed"))?.send(line)?)
     }
@@ -238,7 +258,14 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, _kind: &str, msg: Value) {
-        match self.mapped(|m| m.handle(msg)) {
+        let (result, retry) = self.mapped(|mapper| {
+            let previous = mapper.active_retry();
+            let result = mapper.handle(msg);
+            (result, mapper.active_retry().filter(|retry| Some(*retry) != previous))
+        });
+        if let Some(retry) = retry { self.watch_retry(retry); }
+
+        match result {
             Ok(Some(Output::Write(line))) => {
                 if let Err(err) = self.write(&line) {
                     tracing::warn!(%err, "writing to claude failed");
