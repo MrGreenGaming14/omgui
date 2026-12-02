@@ -279,7 +279,7 @@ async fn permission_denials_protect_bypass_and_restore_plan_mode() {
     session.send(prompt("review the plan")).await.unwrap();
     sink.until("the plan approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
     let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
-    session.answer(decision, Answer { values: vec![answer::DENY.into()], reason: None, by: "alice".into() }).await.unwrap();
+    session.answer(decision, Answer { values: vec![answer::REJECT.into()], reason: None, by: "alice".into() }).await.unwrap();
     assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some("plan"));
     let stdin = files.stdin();
     let denied = stdin.iter().position(|frame| frame["response"]["request_id"] == "exit-plan" && frame["response"]["response"]["behavior"] == "deny").unwrap();
