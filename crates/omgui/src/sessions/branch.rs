@@ -211,7 +211,16 @@ pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message>
         && let Some(running) = open.harness.clone()
         && app.services.harnesses.has(running.harness(), Feature::RewindInPlace)
     {
-        let entry = entry_id_of(&open.dom, node);
+        let entry = if running.harness() == "claude-code" {
+            if running.state() != omgui_contracts::harness::SessionState::Idle {
+                return notice(app, "Wait for the Claude turn to finish before rewinding".to_owned());
+            }
+            let is_user = |n: &&omgui_core::Node| n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == Some("user");
+            open.dom.get(node).filter(is_user).or_else(|| open.dom.descendants(turn_of(&open.dom, node)?).find(is_user))
+                .and_then(|message| message.str_attr(attr::ID)).map(str::to_owned)
+        } else {
+            entry_id_of(&open.dom, node)
+        };
         if let Some((index, text)) = user_msg_pos(&open.dom, node).or_else(|| entry.is_some().then(|| (0, String::new()))) {
             let session = session.clone();
             return Task::perform(

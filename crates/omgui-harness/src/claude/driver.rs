@@ -40,7 +40,7 @@ impl ClaudeAdapter {
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None };
+        let mut session = ClaudeSession { shared, rpc, models: None, changes: tokio::sync::Mutex::new(()) };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
@@ -110,7 +110,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -275,6 +275,7 @@ struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<ClaudeControl>,
     models: Option<Vec<HarnessModel>>,
+    changes: tokio::sync::Mutex<()>,
 }
 
 impl ClaudeSession {
@@ -304,6 +305,7 @@ async fn attachment_block(attachment: &Attachment) -> Result<Value> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -353,6 +355,20 @@ impl HarnessSession for ClaudeSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
+    }
+
+    async fn rewind_in_place(&self, entry: Option<&str>, _user_index: usize, text: &str) -> Result<String> {
+        let _change = self.changes.lock().await;
+        match self.state() {
+            SessionState::Idle => {}
+            SessionState::Closed => return fail(Errc::Closed, "The Claude session is closed"),
+            _ => return fail(Errc::Busy, "Wait for the Claude turn to finish before rewinding"),
+        }
+        let entry = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"))?;
+        self.control("rewind_conversation", json!({"user_message_id": entry})).await?;
+        self.shared.mapped(|mapper| mapper.after_rewind(entry));
+        Ok(text.to_owned())
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

@@ -69,6 +69,7 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    cursors: HashMap<String, NodeId>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -120,7 +121,14 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         for child in dom.children(root.id) {
             match child.kind {
-                E::Turn => mapper.uncompacted.push(child.id),
+                E::Turn => {
+                    mapper.uncompacted.push(child.id);
+                    for message in dom.children(child.id).filter(|n| n.kind == E::Message && n.str_attr(attr::ROLE) == Some("user")) {
+                        if let Some(id) = message.str_attr(attr::ID) {
+                            mapper.cursors.insert(id.to_owned(), child.id);
+                        }
+                    }
+                }
                 E::Compaction => mapper.uncompacted.clear(),
                 _ => {}
             }
@@ -131,7 +139,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, cursors: HashMap::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -161,6 +169,7 @@ impl Mapper {
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
+        self.cursors.insert(uuid.to_owned(), turn);
         Ok(turn)
     }
 
@@ -203,6 +212,16 @@ impl Mapper {
         self.pending.clear();
         self.stream = None;
         Ok(())
+    }
+
+    pub fn after_rewind(&mut self, entry: &str) {
+        if let Some(turn) = self.cursors.get(entry).copied() {
+            self.cursors.retain(|_, node| *node < turn);
+            self.uncompacted.retain(|node| *node < turn);
+        }
+        self.calls.clear();
+        self.stream = None;
+        self.open_compaction = None;
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
