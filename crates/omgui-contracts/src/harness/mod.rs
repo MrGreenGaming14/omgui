@@ -260,6 +260,14 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "messaging subagents"))
     }
 
+    async fn predict_word(&self, _text: String, _cursor: u32) -> Result<Option<String>> {
+        Err(unsupported(self.harness(), "word prediction"))
+    }
+
+    async fn predict_word_feedback(&self, _text: String, _cursor: u32, _suggestion: String, _accepted: bool) -> Result<()> {
+        Err(unsupported(self.harness(), "word prediction"))
+    }
+
     async fn rewind_in_place(&self, _entry: Option<&str>, _user_index: usize, _text: &str) -> Result<String> {
         Err(unsupported(self.harness(), "rewind in place"))
     }

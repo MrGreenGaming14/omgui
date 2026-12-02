@@ -248,6 +248,28 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn interrupt_closes_a_turn_that_omp_already_settled() {
+    let mut script = session_script(r#"{"sessionId":"native-2","isStreaming":false}"#);
+    script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+    script.push_str("> {\"type\":\"agent_start\"}\n");
+    script.push_str(&reply("abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#));
+    script.push_str(&reply("get_state", r#"{"sessionId":"native-2","isStreaming":false}"#));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-2".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn opens", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && node.is_open_turn())).await;
+    session.interrupt().await.unwrap();
+    let dom = sink.inner.dom();
+    let turn = dom.iter().find(|node| node.kind == ElementKind::Turn).expect("a turn");
+    assert_eq!((turn.str_attr(attr::STATUS), turn.is_open_turn()), (Some("cancelled"), false));
+    assert_eq!(session.state(), SessionState::Idle);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#);
     let header = json!({"type":"session","version":3,"id":"child"});
