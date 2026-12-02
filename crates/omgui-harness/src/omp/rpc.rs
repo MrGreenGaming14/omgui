@@ -102,6 +102,8 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    PredictWord { text: String, cursor: u32 },
+    PredictWordFeedback { text: String, cursor: u32, suggestion: String, accepted: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -203,6 +205,12 @@ pub struct ClearContextResult {
 pub struct RpcModelPickerResult {
     pub rows: Vec<RpcModelPickerRow>,
     pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WordPrediction {
+    pub suffix: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -599,6 +607,10 @@ impl RpcClient {
 
     pub async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.request_as(self.reserve_id(), command).await
+    }
+
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.inner.rpc.send(&serde_json::to_value(&command)?)
     }
 
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {
