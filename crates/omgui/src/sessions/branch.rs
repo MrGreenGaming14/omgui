@@ -79,7 +79,10 @@ pub(super) fn activated(app: &mut App, id: &SessionId) -> Task<Message> {
     match branching {
         Branching::Tree => crate::shell::reveal_tab(app, "session"),
         Branching::Compacts(old) => {
-            if let Some(session) = app.sessions.get_mut(old.as_str()) { session.harness = None }
+            if let Some(session) = app.sessions.get_mut(old.as_str()) {
+                session.harness = None;
+                session.interrupt_btw();
+            }
             super::replace(app, old.as_str(), Some(id.clone()), false)
         }
     }
