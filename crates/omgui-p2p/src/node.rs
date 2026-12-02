@@ -385,7 +385,10 @@ impl Node {
 
     pub async fn set_tailscale(&self, settings: TailscaleSettings, auth_key: Option<String>) -> Result<()> {
         let mut current = self.0.tailscale.lock().await;
-        self.apply_tailscale(&settings, auth_key).await?;
+        // Startup applies the latest settings once its listener is ready.
+        if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
+            self.apply_tailscale(&settings, auth_key).await?;
+        }
         *current = settings;
         Ok(())
     }
