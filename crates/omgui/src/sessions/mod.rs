@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{Capabilities, Feature, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts::harness::{Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
@@ -50,7 +50,9 @@ pub type Turns = Vec<(NodeId, u64, String)>;
 #[derive(Clone)]
 pub enum Msg {
     Feed(SessionId, Feed),
-    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, result: Started },
+    Event(usize, SessionId, SessionEvent),
+    QueueEnded(usize, SessionId),
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, result: Started },
     Sent(SessionId, String, Result<(), String>),
     ShellDone(SessionId, String, Result<(), String>),
     Interrupted(SessionId, Result<(), String>),
@@ -101,11 +103,25 @@ impl Stored {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Queue {
+    pub steering: Vec<String>,
+    pub follow_up: Vec<String>,
+}
+
+pub type Events = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>>;
+
+impl Queue {
+    pub fn is_empty(&self) -> bool { self.steering.is_empty() && self.follow_up.is_empty() }
+}
+
 pub struct Session {
     pub source: Source,
     pub writer: Option<Arc<SessionWriter>>,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
+    pub events: Option<Events>,
+    pub queue: Queue,
     pub sent: bool,
     pub stop: bool,
     summary: Option<SessionSummary>,
@@ -126,12 +142,13 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, events: None, queue: Queue::default(), sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None,
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
+    pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| Arc::as_ptr(events) as usize) }
     pub fn turn_busy(&self) -> bool { dom_busy(&self.dom) }
     pub fn running(&self) -> bool { (self.harness.is_some() || !self.is_local()) && self.turn_busy() }
     pub fn busy(&self) -> bool { self.sent || self.running() }
@@ -478,7 +495,7 @@ const SMALL_MODEL: &str = "@smol";
 
 fn small_model_available() -> bool { !cfg!(test) && omgui_util::exec::which("omp").is_some() }
 
-pub fn subscription(app: &App) -> Subscription<Message> { feed::subscription(app) }
+pub fn subscription(app: &App) -> Subscription<Message> { Subscription::batch([feed::subscription(app), feed::events(app)]) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.model", "", "", |app, model| {

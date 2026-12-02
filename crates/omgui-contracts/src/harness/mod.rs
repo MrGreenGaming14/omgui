@@ -34,6 +34,17 @@ pub struct McpServerSpec {
     pub transport: McpTransport,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum QueueKind {
+    Steering,
+    FollowUp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEvent {
+    QueueUpdate { steering: Vec<String>, follow_up: Vec<String> },
+}
+
 #[derive(Clone, Default)]
 pub struct SessionConfig {
     pub session_id: String,
@@ -53,6 +64,7 @@ pub struct SessionConfig {
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
     pub named: bool,
+    pub session_events: Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>,
 }
 
 impl std::fmt::Debug for SessionConfig {
@@ -251,6 +263,14 @@ pub trait HarnessSession: Send + Sync {
 
     async fn stats(&self) -> Result<SessionStats> {
         Err(unsupported(self.harness(), "session stats"))
+    }
+
+    async fn promote_queued(&self, _message: String) -> Result<bool> {
+        Err(unsupported(self.harness(), "promoting queued messages"))
+    }
+
+    async fn remove_queued(&self, _message: String, _queue: QueueKind) -> Result<bool> {
+        Err(unsupported(self.harness(), "removing queued messages"))
     }
 
     async fn goal(&self, _op: GoalOp) -> Result<Option<GoalInfo>> {

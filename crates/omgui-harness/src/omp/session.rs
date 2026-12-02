@@ -1,12 +1,12 @@
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -129,6 +129,7 @@ impl OmpAdapter {
 
     async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let mut options = self.config.spawn_options(&config, resume)?;
+        let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::spawn(options.clone()).await {
                 Err(RpcError::Exited { stderr, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
@@ -168,8 +169,12 @@ impl OmpAdapter {
             w.set(root, attr::MODEL, model.selector())?;
         }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
+        let queue = state.queued_messages;
         let mapper = Mutex::new(Mapper::new(root).titled(titled || config.named));
-        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade() });
+        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events) });
+        if let Some(queue) = queue {
+            shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
+        }
         let reader = shared.clone();
         tokio::spawn(async move {
             while let Some(incoming) = events.recv().await {
@@ -305,10 +310,15 @@ struct Shared {
     state: watch::Sender<SessionState>,
     failure: Mutex<Option<String>>,
     client: WeakRpcClient,
+    events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
 }
 
 impl Shared {
     fn feed(self: &Arc<Self>, input: Input) -> Result<()> {
+        if let Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) = input {
+            self.emit(SessionEvent::QueueUpdate { steering, follow_up });
+            return Ok(());
+        }
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
@@ -346,8 +356,15 @@ impl Shared {
         });
     }
 
+    fn emit(&self, event: SessionEvent) {
+        if let Some(events) = self.events.locked().as_ref() {
+            let _ = events.send(event);
+        }
+    }
+
     fn fail(&self, message: String) {
         let _ = self.update(|mapper, w| mapper.cancel_subagents(w));
+        self.events.locked().take();
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
     }
@@ -501,6 +518,20 @@ impl HarnessSession for OmpSession {
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
         self.open()?;
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
+    }
+
+    async fn promote_queued(&self, message: String) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<PromoteQueuedResult>(Command::PromoteQueuedMessage { message }).await?.promoted)
+    }
+
+    async fn remove_queued(&self, message: String, queue: QueueKind) -> Result<bool> {
+        self.open()?;
+        let queue = match queue {
+            QueueKind::Steering => QueuedQueue::Steering,
+            QueueKind::FollowUp => QueuedQueue::FollowUp,
+        };
+        Ok(self.request::<RemoveQueuedResult>(Command::RemoveQueuedMessage { message, queue }).await?.removed)
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {
@@ -657,6 +688,7 @@ impl HarnessSession for OmpSession {
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
         let _ = self.shared.update(|mapper, w| mapper.cancel_subagents(w));
+        self.shared.events.locked().take();
         self.shared.state.send_replace(SessionState::Closed);
         Ok(())
     }
@@ -739,10 +771,15 @@ mod tests {
             (Command::Bash { command: "ls".into(), exclude_from_context: None }, json!({"type":"bash","command":"ls"})),
             (Command::Bash { command: "pwd".into(), exclude_from_context: Some(true) }, json!({"type":"bash","command":"pwd","excludeFromContext":true})),
             (Command::AbortBash, json!({"type":"abort_bash"})),
+            (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
+            (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
+            (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),
         ];
         for (cmd, expected) in cases {
             assert_eq!(serde_json::to_value(cmd).unwrap(), *expected);
         }
+        let queue: Event = serde_json::from_value(json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]})).unwrap();
+        assert_eq!(queue, Event::QueueUpdate { steering: vec!["a".into()], follow_up: vec!["b".into(), "c".into()] });
         let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
         assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
         let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();
