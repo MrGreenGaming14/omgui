@@ -725,6 +725,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_steer_echoes_are_acknowledged_and_unconsumed_steers_are_cancelled() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "steer-fixture".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn("initial prompt", "owner", "initial").unwrap();
+        mapper.steer("accepted steer", "owner", "steer-one").unwrap();
+        mapper.steer("unconsumed steer", "owner", "steer-two").unwrap();
+
+        mapper.handle(json!({
+            "type": "user", "uuid": "steer-one", "isReplay": true,
+            "message": { "role": "user", "content": "accepted steer" }
+        })).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+
+        let dom = sink.dom();
+        let statuses = |id| dom.iter().filter(|node| {
+            node.kind == E::Message && node.str_attr(attr::ID) == Some(id)
+        }).map(|node| node.str_attr(attr::STATUS)).collect::<Vec<_>>();
+        assert_eq!(statuses("steer-one"), [Some(MessageStatus::Done.as_str())]);
+        assert_eq!(statuses("steer-two"), [Some(MessageStatus::Cancelled.as_str())]);
+    }
+
+    #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {
         let pending = Pending {
             request_id: "req-1".into(),
