@@ -31,6 +31,14 @@ jobs:
           echo 'c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf  omp' | sha256sum --check
           chmod +x omp
           echo "$dir" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - name: Build omgui-netd for P2P tests
+        run: |
+          go build -C netd -o "$GITHUB_WORKSPACE/target/ci/omgui-netd" ./cmd/omgui-netd
+          echo "OMGUI_NETD=$GITHUB_WORKSPACE/target/ci/omgui-netd" >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --profile ci
       - run: xvfb-run -a cargo test --workspace --profile ci
       - name: Remote video (default-off feature)
@@ -78,6 +86,17 @@ jobs:
           $hash = (Get-FileHash $omp -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne '36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941') { throw "omp.exe checksum mismatch: $hash" }
           Add-Content $env:GITHUB_PATH $dir
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - name: Build omgui-netd for P2P tests
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target\ci\omgui-netd.exe'
+          go build -C netd -o $exe ./cmd/omgui-netd
+          if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+          "OMGUI_NETD=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build workspace test targets
         run: cargo test --workspace --lib --tests --no-run --profile ci --timings --locked
       - name: Check workspace binaries
