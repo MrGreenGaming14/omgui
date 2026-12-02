@@ -245,6 +245,7 @@ impl Mapper {
             "assistant" => self.on_assistant(&raw),
             "user" => self.on_user(&raw),
             "result" => self.on_result(&raw),
+            "rate_limit_event" => self.record_rate_limit(&raw["rate_limit_info"], None),
             "control_request" => return self.on_control(&raw),
             "control_cancel_request" => raw["request_id"].as_str().map_or(Ok(()), |id| self.on_cancel(id)),
             "stream_event" | "keep_alive" | "tool_progress" => Ok(()),
@@ -516,12 +517,48 @@ impl Mapper {
         }
     }
 
+    fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
+        let window = match info["rateLimitType"].as_str() {
+            Some("five_hour") => "5-hour",
+            Some("seven_day") => "7-day",
+            Some("seven_day_opus") => "7-day Opus",
+            Some("seven_day_sonnet") => "7-day Sonnet",
+            Some("overage") => "overage",
+            Some(other) => other,
+            None => "API",
+        };
+        let status = info["status"].as_str().unwrap_or("rejected");
+        let reset = ["resetsAt", "overageResetsAt"].iter().filter_map(|key| info[*key].as_i64()).max();
+        let mut attrs = vec![(attr::HARNESS, V::from(HARNESS)), (attr::TYPE, "rate_limit".into()),
+            ("window", window.into()), ("status", status.into())];
+        attrs.extend(reset.map(|time| ("reset_at", time.into())));
+        let mut text = format!("Claude {window} limit: {}", status.replace('_', " "));
+        if let Some(time) = reset {
+            text.push_str(&format!(" (resets at Unix time {time})"));
+        }
+        if let Some(detail) = detail {
+            text.push_str(&format!(" — {detail}"));
+        }
+        let parent = self.turn().unwrap_or(self.ledger.session);
+        self.w().insert(parent, E::Ext, attrs, text)?;
+        Ok(())
+    }
+
     fn on_result(&mut self, raw: &Value) -> Result<()> {
         if self.draining > 0 {
             self.draining -= 1;
             return Ok(());
         }
         let Some(turn) = self.turn() else { return Ok(()) };
+        let info = &raw["rate_limit_info"];
+        let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(raw["result"].as_str());
+        let detail = errors.into_iter().find(|error| {
+            let lower = error.to_ascii_lowercase();
+            ["429", "529", "overloaded", "rate limit", "reset after"].iter().any(|marker| lower.contains(marker))
+        });
+        if info.is_object() || detail.is_some() {
+            self.record_rate_limit(info, detail)?;
+        }
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
