@@ -20,6 +20,16 @@ pub enum Output {
 pub const UUID_ATTR: &str = "x-claude-uuid";
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
+fn token_window(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (number, scale) = match value.as_bytes().last() {
+        Some(b'k' | b'K') => (&value[..value.len() - 1], 1_000),
+        Some(b'm' | b'M') => (&value[..value.len() - 1], 1_000_000),
+        _ => (value, 1),
+    };
+    number.parse::<i64>().ok()?.checked_mul(scale).filter(|window| *window >= 100_000)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Message(NodeId),
@@ -72,6 +82,8 @@ pub struct Mapper {
     context: Option<NodeId>,
     context_usage: Value,
     context_window: Option<i64>,
+    compact_window: Option<i64>,
+    compact_percent: Option<i64>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -134,7 +146,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, context: None, context_usage: Value::Null, context_window: None }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -175,6 +187,7 @@ impl Mapper {
         }
         self.uncompacted.push(node);
         self.context = None;
+        self.context_usage = Value::Null;
         Ok(node)
     }
 
@@ -533,6 +546,13 @@ impl Mapper {
         }
     }
 
+    pub fn configure_context(&mut self, config: &SessionConfig) {
+        let variable = |name: &str| config.env.get(name).cloned().or_else(|| std::env::var(name).ok());
+        self.compact_window = variable("CLAUDE_CODE_AUTO_COMPACT_WINDOW").as_deref().and_then(token_window);
+        self.compact_percent = variable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+            .and_then(|value| value.parse::<i64>().ok()).filter(|value| (1..=100).contains(value));
+    }
+
     fn publish_context(&mut self) -> Result<()> {
         let Some(turn) = self.turn().filter(|_| self.context_usage.is_object()) else { return Ok(()) };
         let usage = &self.context_usage;
@@ -545,6 +565,16 @@ impl Mapper {
             if let Some(tokens) = usage["cache_creation"][key].as_i64().filter(|&tokens| tokens > 0) {
                 text.push_str(&format!(", {tokens} {label} cache tokens"));
             }
+        }
+        let window = match (self.context_window, self.compact_window) {
+            (Some(model), Some(configured)) => Some(model.min(configured)),
+            (model, configured) => model.or(configured),
+        };
+        if let Some((window, percentage)) = window.zip(self.compact_percent) {
+            let target = window.saturating_mul(percentage) / 100;
+            text.push_str(&format!(", configured auto-compact target {target} tokens"));
+        } else if let Some(window) = window.filter(|_| self.compact_window.is_some()) {
+            text.push_str(&format!(", auto-compact window {window} tokens"));
         }
         if let Some(node) = self.context {
             return self.w().set_text(node, text);
@@ -740,6 +770,30 @@ fn permission_response(pending: &Pending) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_context_usage_honors_the_configured_target_and_clears_between_turns() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig {
+            session_id: "context-fixture".into(),
+            env: [("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "120k".into()),
+                ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "50".into())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.configure_context(&config);
+        mapper.open_turn("first", "owner", "turn-one").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"msg-one","usage":{"input_tokens":1_000,"cache_read_input_tokens":2_000}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","modelUsage":{"model":{"contextWindow":200_000}}})).unwrap();
+        let dom = sink.dom();
+        let usage = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("Context usage")).unwrap();
+        assert_eq!(usage.text, "3000 / 200000 context tokens, configured auto-compact target 60000 tokens");
+
+        mapper.open_turn("second", "owner", "turn-two").unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        assert_eq!(sink.dom().iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage")).count(), 1);
+    }
 
     #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {

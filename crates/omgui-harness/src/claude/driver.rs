@@ -32,10 +32,11 @@ impl ClaudeAdapter {
         Self { executable: executable.into() }
     }
 
-    async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+    async fn launch(&self, config: SessionConfig, mut mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
+        mapper.configure_context(&config);
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
