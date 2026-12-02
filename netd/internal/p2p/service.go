@@ -91,6 +91,8 @@ func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
 	return s
 }
 
+func (s *Service) Tailnet() *tailscale.Manager { return s.tailnet }
+
 // Register installs every p2p.* RPC handler.
 func (s *Service) Register() {
 	s.peer.Handle("p2p.bind", s.handleBind)

@@ -130,11 +130,11 @@ pub struct State {
     expanded: Option<ToolId>,
 }
 
-impl Default for State { fn default() -> Self { Self::new(&omgui_util::fs::home().unwrap_or_else(|| PathBuf::from("/")), None).0 } }
+impl Default for State { fn default() -> Self { Self::new(&omgui_util::fs::home().unwrap_or_else(|| PathBuf::from("/")), None, None).0 } }
 
 impl State {
-    fn new(home: &std::path::Path, data: Option<&std::path::Path>) -> (Self, Option<String>) {
-        let (remote, warning) = Remote::new(data, home);
+    fn new(home: &std::path::Path, data: Option<&std::path::Path>, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> (Self, Option<String>) {
+        let (remote, warning) = Remote::new(data, home, netd);
         let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
@@ -366,7 +366,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    let (state, warning) = State::new(&app.services.home, Some(&app.services.dirs.data));
+    let (state, warning) = State::new(&app.services.home, Some(&app.services.dirs.data), Some((app.services.netd.clone(), app.services.node.identity.clone())));
     app.tools = state;
     app.tools.project = app.shell.workspace.project.clone();
     if let Some(warning) = warning { app.notify(warning) }
