@@ -96,7 +96,12 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     let files = Files::new();
     let calls = Calls::default();
     let sink = Arc::<WatchSink>::default();
-    let session = claude().start(files.config(Some(calls.clone())), sink.clone()).await.unwrap();
+    let mut config = files.config(Some(calls.clone()));
+    config.mcp_servers.push(McpServerSpec {
+        name: HOST_SERVER.into(),
+        transport: McpTransport::Http { url: "https://example.test/not-the-host-server".into(), headers: Default::default() },
+    });
+    let session = claude().start(config, sink.clone()).await.unwrap();
 
     let args = files.args();
     let pair = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
@@ -128,7 +133,9 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     session.shutdown().await.unwrap();
     assert_eq!(session.state(), SessionState::Closed);
     let stdin = files.stdin();
-    let register = &stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap()["request"]["servers"]["browser"];
+    let servers = &stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap()["request"]["servers"];
+    assert!(servers.get(HOST_SERVER).is_none(), "external registration preserves the app-owned SDK server");
+    let register = &servers["browser"];
     assert_eq!((&register["command"], &register["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
     let user = stdin.iter().find(|l| l["type"] == "user").unwrap();
     assert_eq!(user["message"]["content"], "please use the tool");

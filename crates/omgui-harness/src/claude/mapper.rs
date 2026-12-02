@@ -138,8 +138,11 @@ impl Mapper {
         DomWriter::new(&*self.sink)
     }
 
-    pub fn retry_start(&self) -> Self {
-        Self::new(self.sink.clone(), self.ledger.session, None, self.model.clone(), self.mode)
+    pub fn retry_start(&self, fresh: bool) -> Self {
+        let native_id = if fresh { None } else { self.native_id.clone() };
+        let mut mapper = Self::new(self.sink.clone(), self.ledger.session, native_id, self.model.clone(), self.mode);
+        if !fresh { mapper.uncompacted = self.uncompacted.clone(); }
+        mapper
     }
 
     pub fn native_id(&self) -> Option<&str> {

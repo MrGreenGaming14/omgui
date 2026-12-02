@@ -49,6 +49,9 @@ while IFS= read -r line; do
         *'"subtype":"mcp_set_servers"'*)
           case "$STARTUP_KIND:$first" in
             mcp-timeout:yes|mcp-repeat:*) ;;
+            mcp-legacy:*)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Unsupported control request subtype: mcp_set_servers"}}\n' "$(rid "$line")"
+              ;;
             *) ok "$(rid "$line")" ;;
           esac
           ;;
