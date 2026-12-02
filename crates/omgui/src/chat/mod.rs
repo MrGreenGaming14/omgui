@@ -164,14 +164,16 @@ pub(crate) fn active_saved_scroll(app: &App) -> Option<f32> {
 fn shown(app: &mut App, key: &Key) -> Task<Message> {
     ensure(app, key);
     let left = std::mem::replace(&mut app.chat.shown, key.clone());
-    if left != *key && (left.is_some() || !app.chat.pending) && let Some(conv) = app.chat.convs.get_mut(&left) { conv.composer.unqueue() }
-    if !sessions::busy(app, key.as_ref()) && let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.unqueue() }
     if left != *key { restore_scroll(app) } else { Task::none() }
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Activated(key) => return shown(app, key),
+        Change::Activated(key) => {
+            let scroll = shown(app, key);
+            let queued = if key.is_some() && !sessions::busy(app, key.as_ref()) { composer::release(app, key) } else { Task::none() };
+            return Task::batch([scroll, queued]);
+        }
         Change::Loaded(id) => {
             let key = Some(id.clone());
             ensure(app, &key);
@@ -202,6 +204,8 @@ fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
     ensure(app, key);
     if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
 }
+
+pub fn pending_center_send(app: &App) -> bool { app.chat.pending }
 
 pub fn started(app: &mut App, id: &SessionId) {
     let key = Some(id.clone());
