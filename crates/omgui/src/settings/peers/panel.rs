@@ -65,7 +65,7 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn peer_name(&self, key: NodeId) -> String { self.node.as_ref().map_or_else(|| key.fmt_short().to_string(), |node| node.peer_name(&key)) }
+    pub fn peer_name(&self, key: NodeId) -> String { self.node.as_ref().map_or_else(|| key.fmt_short(), |node| node.peer_name(&key)) }
     fn online(&self, key: NodeId) -> bool { self.peers.iter().any(|p| p.key == key && p.online) }
     fn given(&self, id: &GrantId) -> bool { self.grants.iter().any(|g| &g.id == id && g.direction == GrantDirection::Given) }
 
@@ -329,7 +329,7 @@ impl Panel {
         };
         let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| ago(self.data.now, at)) };
         let (transport, protocol) = match peer { Contact::Saved(p) => (p.transport, p.shared_protocol), Contact::Nearby(_) => (None, None) };
-        let transport = match transport { Some(TransportKind::Quic) => "direct", Some(TransportKind::Relay) => "relay", Some(TransportKind::Tcp) => "TCP fallback", None => "disconnected" };
+        let transport = match transport { Some(TransportKind::Quic) => "direct", Some(TransportKind::Tcp) => "TCP fallback", None => "disconnected" };
         let protocol = match protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" };
         let presence = if online { "online" } else { "offline" };
         let details = format!("{} · {presence} · {transport} · last seen {age} · {v} ({relation})", peer.source());

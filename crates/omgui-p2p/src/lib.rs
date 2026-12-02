@@ -22,9 +22,10 @@ pub use protocols::extra::{AddedProtocol, NodeSlot, PeerHandler};
 pub use protocols::folder::{FolderEntry, SharedFolder};
 pub use protocols::session::{DriveOutcome, RemoteSession, RemoteView};
 pub use sessions::{LocalSession, LocalTurn};
-pub use transport::{RelayConfig, Stream, TransportKind};
+pub use transport::{Stream, TransportKind};
 
-pub type NodeId = iroh::PublicKey;
+pub use omgui_net::NetdSlot;
+pub type NodeId = omgui_trust::PublicKey;
 
 use omgui_util::error::{Errc, Error};
 
