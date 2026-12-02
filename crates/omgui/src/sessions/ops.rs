@@ -209,13 +209,18 @@ const OPTION_ROWS: &[(&str, &str, SessionOption)] = &[
     ("interrupt_mode=wait", "Interrupt mode: wait", SessionOption::Interrupt(InterruptMode::Wait)),
 ];
 
+fn supported_options(app: &App) -> impl Iterator<Item = &'static (&'static str, &'static str, SessionOption)> {
+    let all = active_has(app, Feature::SessionOptions);
+    let fast = active_has(app, Feature::FastMode);
+    OPTION_ROWS.iter().filter(move |(_, _, option)| all || fast && matches!(option, SessionOption::Fast(_)))
+}
+
 pub(super) fn option_rows(app: &App) -> Vec<(String, String)> {
-    if !active_has(app, Feature::SessionOptions) { return Vec::new() }
-    OPTION_ROWS.iter().map(|&(arg, title, _)| (arg.to_owned(), title.to_owned())).collect()
+    supported_options(app).map(|&(arg, title, _)| (arg.to_owned(), title.to_owned())).collect()
 }
 
 pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
-    let Some(&(_, _, option)) = OPTION_ROWS.iter().find(|&&(k, ..)| k == arg) else { return Task::none() };
+    let Some(&(_, _, option)) = supported_options(app).find(|&&(key, ..)| key == arg) else { return Task::none() };
     let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else { return Task::none() };
     fallible(async move { harness.set_option(option).await })
 }

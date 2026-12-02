@@ -22,6 +22,14 @@ while IFS= read -r line; do
         *'"subtype":"initialize"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
           ;;
+        *'"subtype":"apply_flag_settings"'*)
+          case "$line" in
+            *'"effortLevel":"xhigh"'*)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"effort is unavailable"}}\n' "$(rid "$line")"
+              ;;
+            *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$(rid "$line")" ;;
+          esac
+          ;;
         *'"subtype":"set_model"'*)
           case "$line" in
             *'"model":"bad-model"'*)

@@ -40,7 +40,7 @@ impl ClaudeAdapter {
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None };
+        let mut session = ClaudeSession { shared, rpc, models: None, flags: Default::default() };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
@@ -110,7 +110,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::SessionOptions]);
+        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::FastMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -275,13 +275,19 @@ struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<ClaudeControl>,
     models: Option<Vec<HarnessModel>>,
+    flags: tokio::sync::Mutex<()>,
 }
 
 impl ClaudeSession {
     async fn apply_flags(&self, settings: Value) -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
-            .await.map_err(|_| Error::new(Errc::Protocol, "Claude Code did not apply the session settings within 10 seconds"))??;
-        Ok(())
+        let result = tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
+        match result {
+            Err(error) if error.msg == "Unsupported control request subtype: apply_flag_settings" => {
+                fail(Errc::Unsupported, "This Claude Code version cannot change session settings live")
+            }
+            other => other.map(drop),
+        }
     }
 
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
@@ -362,13 +368,22 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
+        let known = super::account::EFFORTS.contains(&effort.as_str())
+            || self.models.iter().flatten().any(|model| model.efforts.contains(&effort));
+        if !known {
+            return fail(Errc::InvalidArgument, "Claude Code does not recognize this effort level");
+        }
+        let _flags = self.flags.lock().await;
         self.apply_flags(json!({"effortLevel": effort})).await?;
         self.shared.mapped(|mapper| mapper.record_effort(&effort))
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {
         match option {
-            SessionOption::Fast(enabled) => self.apply_flags(json!({"fastMode": enabled})).await,
+            SessionOption::Fast(enabled) => {
+                let _flags = self.flags.lock().await;
+                self.apply_flags(json!({"fastMode": enabled})).await
+            }
             _ => fail(Errc::Unsupported, "Claude Code only supports the fast session option"),
         }
     }

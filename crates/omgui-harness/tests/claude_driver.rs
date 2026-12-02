@@ -213,3 +213,32 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     }
     forked.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn effort_and_fast_mode_update_on_the_same_claude_process() {
+    use omgui_contracts::harness::{Feature, SessionOption};
+
+    assert!(claude().capabilities().has(Feature::FastMode));
+    assert!(!claude().capabilities().has(Feature::SessionOptions));
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.set_effort("medium".into()).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("medium"));
+    assert_eq!(session.set_effort("not-an-effort".into()).await.unwrap_err().code, Errc::InvalidArgument);
+    assert!(session.set_effort("xhigh".into()).await.is_err());
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("medium"));
+    for enabled in [true, false] {
+        session.set_option(SessionOption::Fast(enabled)).await.unwrap();
+    }
+    assert_eq!(session.set_option(SessionOption::Slow(true)).await.unwrap_err().code, Errc::Unsupported);
+    assert_eq!(session.state(), SessionState::Idle);
+    session.shutdown().await.unwrap();
+
+    let frames = files.stdin();
+    let requests: Vec<_> = frames.iter().filter_map(|frame| frame.get("request")).collect();
+    assert_eq!(requests.iter().filter(|request| request["subtype"] == "initialize").count(), 1);
+    let flags: Vec<_> = requests.iter().filter(|request| request["subtype"] == "apply_flag_settings").map(|request| request["settings"].clone()).collect();
+    assert_eq!(flags, [json!({"effortLevel": "medium"}), json!({"effortLevel": "xhigh"}), json!({"fastMode": true}), json!({"fastMode": false})]);
+    assert!(find(&sink.inner.dom(), ElementKind::Turn).is_empty());
+}

@@ -17,6 +17,7 @@ pub enum Feature {
     AdvisorRules,
     RewindInPlace,
     SessionExtras,
+    FastMode,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
