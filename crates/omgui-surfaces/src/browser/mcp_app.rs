@@ -1,5 +1,6 @@
 //! Local-only MCP Apps over an opaque sandbox iframe in a fresh browser profile.
 use super::{BrowserConfig, BrowserServer, Tab, cdp};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use omgui_contracts::harness::McpApp;
 use omgui_contracts::surface::Surface;
 use omgui_util::error::{Errc, Error, OrCode, Result, fail};
@@ -29,7 +30,10 @@ pub struct BrowserApp {
 impl BrowserApp {
     pub async fn open(config: BrowserConfig, app: &McpApp, dark: bool) -> Result<Self> {
         let browser = Arc::new(BrowserServer::launch_app(config).await?);
-        let tab = match browser.open_tab("about:blank").await {
+        // A concrete parent document lets Chromium assign the opaque child a site instance.
+        // Only the static host shell goes in the URL. The app and its data arrive after going offline.
+        let shell = format!("data:text/html;base64,{}", STANDARD.encode(SHELL));
+        let tab = match browser.open_tab(&shell).await {
             Ok(tab) => tab,
             Err(error) => {
                 let _ = browser.shutdown().await;
@@ -47,7 +51,6 @@ impl BrowserApp {
         #[allow(deprecated)]
         let offline = EmulateNetworkConditionsParams::new(true, 0.0, -1.0, -1.0);
         self.tab.page.execute(offline).await.map_err(cdp)?;
-        self.tab.page.set_content(SHELL).await.map_err(cdp)?;
         let theme = if dark { "dark" } else { "light" };
         let payload = json!({"html": format!("{POLICY}{}", app.html), "input": app.input, "output": app.output, "tool": app.tool, "theme": theme});
         self.send("mount", &payload).await?;
