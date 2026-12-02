@@ -307,6 +307,11 @@ impl HarnessSession for ClaudeSession {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
+        if let Some(title) = prompt.text.strip_prefix("/rename ").map(str::trim).filter(|title| !title.is_empty())
+            && prompt.attachments.is_empty()
+        {
+            return self.rename(title.to_owned()).await;
+        }
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
@@ -353,6 +358,15 @@ impl HarnessSession for ClaudeSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
+    }
+
+    async fn rename(&self, name: String) -> Result<()> {
+        let title = name.trim();
+        if title.is_empty() {
+            return fail(Errc::Parse, "Enter a Claude session title");
+        }
+        self.control("rename_session", json!({"title": title})).await?;
+        self.shared.mapped(|mapper| mapper.record_title(title))
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

@@ -205,6 +205,10 @@ impl Mapper {
         Ok(())
     }
 
+    pub fn record_title(&self, title: &str) -> Result<()> {
+        self.w().set(self.ledger.session, attr::TITLE, title)
+    }
+
     pub fn record_model(&mut self, model: &str) -> Result<()> {
         if self.model.as_deref() == Some(model) {
             return Ok(());
@@ -267,6 +271,7 @@ impl Mapper {
                 }
                 mode.map_or(Ok(()), |m| self.record_mode(m))
             }
+            "session_title_changed" => raw["title"].as_str().map_or(Ok(()), |title| self.record_title(title)),
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
             "compact_boundary" => {
                 let open = self.turn();
