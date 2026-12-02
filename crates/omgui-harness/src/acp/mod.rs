@@ -131,10 +131,14 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
     }
     let model = config.model.as_deref().filter(|_| models.is_null());
+    if let Some(model) = model
+        && e.with(|m, _| Ok(select_option(&m.config_options, "model").is_none()))?
+    {
+        return fail(Errc::Unsupported, format!("the agent offers no way to select model {model}"));
+    }
     for (category, value) in [("model", model), ("thought_level", config.effort.as_deref())] {
         let Some(value) = value else { continue };
-        let switches = e.with(|m, _| Ok(select_option(&m.config_options, category).is_some_and(|option| option["currentValue"] != value)))?;
-        if switches {
+        if e.with(|m, _| Ok(select_option(&m.config_options, category).is_some()))? {
             set_config_option(e, category, value).await?;
         }
     }
@@ -162,16 +166,63 @@ async fn switch(e: &Engine<AcpMapper>, what: &str, id: &str) -> Result<Json> {
     e.request(&format!("session/set_{what}"), json!({ "sessionId": native, key: id })).await
 }
 
-async fn set_config_option(e: &Engine<AcpMapper>, category: &str, value: &str) -> Result<()> {
-    let params = e.with(|m, _| {
-        let (command, label) = if category == "model" { ("set_model", "model") } else { ("set_effort", "effort") };
+async fn set_config_option(e: &Engine<AcpMapper>, category: &str, wanted: &str) -> Result<Json> {
+    let (command, label) = if category == "model" { ("set_model", "model") } else { ("set_effort", "effort") };
+    let (value, params) = e.with(|m, _| {
         let option = select_option(&m.config_options, category).ok_or_else(|| unsupported(HARNESS, command))?;
-        if !select_values(option).any(|choice| choice["value"] == value) {
-            return fail(Errc::Protocol, format!("the agent doesn't offer {label} {value}"));
-        }
-        Ok(json!({ "sessionId": m.native(), "configId": option["id"], "value": value }))
+        let value = resolve_choice(option, label, wanted)?;
+        let params = (option["currentValue"] != value.as_str()).then(|| json!({ "sessionId": m.native(), "configId": option["id"], "value": value }));
+        Ok((value, params))
     })?;
-    e.request("session/set_config_option", params).await.map(drop)
+    if let Some(params) = params {
+        // The engine hands the reply to the mapper (which stores its `configOptions`) before `request` returns.
+        e.request("session/set_config_option", params).await?;
+    }
+    let current = e.with(|m, _| Ok(select_option(&m.config_options, category).and_then(|option| option["currentValue"].as_str().map(str::to_owned))))?;
+    if current.as_deref() == Some(value.as_str()) {
+        return Ok(Json::String(value));
+    }
+    let still = current.map_or_else(String::new, |current| format!(" (it is still {current})"));
+    fail(Errc::Protocol, format!("the agent didn't apply {label} {wanted}{still}"))
+}
+
+/// Maps a requested value onto one of the option's choices: an exact `value`, else the unique choice whose
+/// `value` or `name` matches once case and punctuation are normalized (`gemini-3.8-flash` finds `Gemini 3.8 Flash`).
+fn resolve_choice(option: &Json, label: &str, wanted: &str) -> Result<String> {
+    let choices: Vec<(&str, &str)> = select_values(option).filter_map(|choice| {
+        let value = choice["value"].as_str()?;
+        Some((value, choice["name"].as_str().filter(|name| !name.is_empty() && *name != value).unwrap_or("")))
+    }).collect();
+    let list = |choices: &mut dyn Iterator<Item = &(&str, &str)>| {
+        choices.map(|&(value, name)| if name.is_empty() { value.to_owned() } else { format!("{value} ({name})") }).collect::<Vec<_>>().join(", ")
+    };
+    if let Some(&(value, _)) = choices.iter().find(|(value, _)| *value == wanted) {
+        return Ok(value.to_owned());
+    }
+    let key = normalized(wanted);
+    let mut matches = choices.iter().filter(|(value, name)| !key.is_empty() && (normalized(value) == key || normalized(name) == key));
+    match (matches.next(), matches.next()) {
+        (Some(&(value, _)), None) => Ok(value.to_owned()),
+        (Some(first), Some(second)) => {
+            let candidates = list(&mut [first, second].into_iter().chain(matches));
+            fail(Errc::Protocol, format!("{label} {wanted} is ambiguous, the agent offers {candidates}"))
+        }
+        _ if choices.is_empty() => fail(Errc::Protocol, format!("the agent doesn't offer {label} {wanted}; it offers no choices")),
+        _ => fail(Errc::Protocol, format!("the agent doesn't offer {label} {wanted}; available: {}", list(&mut choices.iter()))),
+    }
+}
+
+fn normalized(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(out.trim_end_matches('-').len());
+    out
 }
 
 fn legacy_model_values(models: &Json) -> impl Iterator<Item = &Json> {
@@ -231,7 +282,7 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                 let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model))))?;
                 match (offered, &selection.role) {
                     (_, Some(_)) => return Err(unsupported(HARNESS, "model roles")),
-                    (None, None) => set_config_option(&e, "model", &selection.model).await?,
+                    (None, None) => return set_config_option(&e, "model", &selection.model).await,
                     (Some(false), None) => return fail(Errc::Protocol, format!("the agent doesn't offer model {}", selection.model)),
                     (Some(true), None) => {
                         switch(&e, "model", &selection.model).await?;
@@ -253,7 +304,7 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                 }
                 Ok(json!({ "harness": e.harness(), "current": m.model, "models": m.models, "configOptions": m.config_options }))
             }),
-            Cmd::SetEffort(effort) => set_config_option(&e, "thought_level", &effort).await?,
+            Cmd::SetEffort(effort) => return set_config_option(&e, "thought_level", &effort).await,
             Cmd::Compact(_) => return Err(unsupported(HARNESS, "compact")),
         }
         Ok(Json::Null)

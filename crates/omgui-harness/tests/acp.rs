@@ -133,3 +133,105 @@ async fn config_options_drive_model_and_effort() {
         assert_eq!(params, &serde_json::json!({ "sessionId": "native-1", "configId": id, "value": value }));
     }
 }
+
+fn select(id: &str, category: &str, current: &str, choices: &[(&str, &str)]) -> String {
+    let choices: Vec<_> = choices.iter().map(|(value, name)| serde_json::json!({ "value": value, "name": name })).collect();
+    serde_json::json!({ "id": id, "name": id, "type": "select", "category": category, "currentValue": current, "options": choices }).to_string()
+}
+
+fn options(model: &str, effort: &str) -> String {
+    let models = select("engine", "model", model, &[("g-flash", "Gemini 3.8 Flash"), ("g-pro", "Gemini 3.8 Pro")]);
+    let efforts = select("reasoning", "thought_level", effort, &[("low", "Low"), ("high", "High")]);
+    format!("[{models},{efforts}]")
+}
+
+fn config_script(created: &str, replies: &[String]) -> String {
+    let mut script = format!(
+        "< initialize init\n> {{\"jsonrpc\":\"2.0\",\"id\":{{{{init}}}},\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}\n< session/new new\n> {{\"jsonrpc\":\"2.0\",\"id\":{{{{new}}}},\"result\":{{\"sessionId\":\"native-1\",\"configOptions\":{created}}}}}\n"
+    );
+    for (n, reply) in replies.iter().enumerate() {
+        script += &format!("< session/set_config_option set{n}\n> {{\"jsonrpc\":\"2.0\",\"id\":{{{{set{n}}}}},\"result\":{{\"configOptions\":{reply}}}}}\n");
+    }
+    script
+}
+
+fn set_params(fake: &FakeProcess) -> Vec<serde_json::Value> {
+    fake.received().iter().filter(|f| f["method"] == "session/set_config_option").map(|f| f["params"].clone()).collect()
+}
+
+async fn start_with(script: &str, model: Option<&str>, effort: Option<&str>) -> (omgui_util::error::Result<Box<dyn omgui_contracts::harness::HarnessSession>>, FakeProcess, Arc<WatchSink>) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = EngineAdapter::new(const { &Dialect { harness: "test-acp", probe: Probe::Handshake, ..DIALECT } }, fake.executable());
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-4".into(), cwd: dir.path().to_owned(), model: model.map(Into::into), effort: effort.map(Into::into), ..Default::default() };
+    let started = adapter.start(config, sink.clone()).await;
+    std::mem::forget(dir);
+    (started, fake, sink)
+}
+
+#[tokio::test]
+async fn human_friendly_names_resolve_to_option_values() {
+    let script = config_script(&options("g-pro", "low"), &[options("g-flash", "low"), options("g-flash", "high"), options("g-pro", "high")]);
+    let (session, fake, sink) = start_with(&script, Some("gemini-3.8-flash"), Some("HIGH")).await;
+    let session = session.unwrap();
+    sink.inner.with_dom(|dom| {
+        let root = dom.root().unwrap();
+        assert_eq!((root.str_attr(attr::MODEL), root.str_attr(attr::EFFORT)), (Some("g-flash"), Some("high")));
+    });
+    session.set_model(ModelSelection { model: "Gemini 3.8 Pro".into(), role: None }).await.unwrap();
+    sink.inner.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some("g-pro")));
+    session.shutdown().await.unwrap();
+    let values: Vec<_> = set_params(&fake).iter().map(|p| (p["configId"].as_str().unwrap().to_owned(), p["value"].as_str().unwrap().to_owned())).collect();
+    assert_eq!(values, [("engine".to_owned(), "g-flash".to_owned()), ("reasoning".to_owned(), "high".to_owned()), ("engine".to_owned(), "g-pro".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_unknown_model_fails_the_start_and_lists_the_choices() {
+    let (session, fake, _) = start_with(&config_script(&options("g-pro", "low"), &[]), Some("gemini-9"), None).await;
+    let error = session.err().expect("the start must fail").to_string();
+    assert!(error.contains("doesn't offer model gemini-9"), "{error}");
+    assert!(error.contains("g-flash (Gemini 3.8 Flash), g-pro (Gemini 3.8 Pro)"), "{error}");
+    assert!(set_params(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_effort_fails_the_start_and_lists_the_choices() {
+    let (session, _, _) = start_with(&config_script(&options("g-pro", "low"), &[]), None, Some("extreme")).await;
+    let error = session.err().expect("the start must fail").to_string();
+    assert!(error.contains("doesn't offer effort extreme") && error.contains("low (Low), high (High)"), "{error}");
+}
+
+#[tokio::test]
+async fn an_ambiguous_name_fails_the_start() {
+    let models = select("engine", "model", "a", &[("a", "Gemini Flash"), ("b", "gemini-flash"), ("c", "Gemini Pro")]);
+    let (session, _, _) = start_with(&config_script(&format!("[{models}]"), &[]), Some("GEMINI flash"), None).await;
+    let error = session.err().expect("the start must fail").to_string();
+    assert!(error.contains("ambiguous") && error.contains("a (Gemini Flash)") && error.contains("b (gemini-flash)") && !error.contains("Gemini Pro"), "{error}");
+}
+
+#[tokio::test]
+async fn a_reply_that_keeps_the_old_value_fails_the_start() {
+    let script = config_script(&options("g-pro", "low"), &[options("g-pro", "low")]);
+    let (session, fake, _) = start_with(&script, Some("gemini-3.8-flash"), None).await;
+    let error = session.err().expect("the start must fail").to_string();
+    assert!(error.contains("didn't apply model gemini-3.8-flash"), "{error}");
+    assert_eq!(set_params(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn a_configured_model_without_a_model_option_fails_the_start() {
+    let efforts = format!("[{}]", select("reasoning", "thought_level", "low", &[("low", "Low"), ("high", "High")]));
+    let (session, _, _) = start_with(&config_script(&efforts, &[]), Some("gemini-3.8-flash"), None).await;
+    let error = session.err().expect("the start must fail");
+    assert_eq!(error.code, omgui_util::error::Errc::Unsupported);
+    assert!(error.msg.contains("gemini-3.8-flash"), "{}", error.msg);
+}
+
+#[tokio::test]
+async fn a_configured_effort_without_an_effort_option_is_skipped() {
+    let models = format!("[{}]", select("engine", "model", "g-flash", &[("g-flash", "Gemini 3.8 Flash")]));
+    let (session, fake, _) = start_with(&config_script(&models, &[]), Some("g-flash"), Some("high")).await;
+    session.unwrap().shutdown().await.unwrap();
+    assert!(set_params(&fake).is_empty());
+}
