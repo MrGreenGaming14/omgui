@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use omgui_contracts::harness::{AudioCapabilities, AudioCommand, AudioRequest, AudioResponse, unsupported};
-use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_contracts::harness::{AudioCommand, AudioRequest, AudioResponse, unsupported};
+use omgui_util::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -10,41 +10,23 @@ use super::HARNESS;
 
 const CAPABILITY_TIMEOUT: Duration = Duration::from_secs(2);
 const LIVE_TIMEOUT: Duration = Duration::from_secs(60);
-const DICTATION_TIMEOUT: Duration = Duration::from_secs(600);
-
-pub async fn probe(client: &RpcClient) -> AudioCapabilities {
-    async fn supported(client: &RpcClient, command: Command) -> bool {
-        matches!(tokio::time::timeout(CAPABILITY_TIMEOUT, client.request::<Value>(command)).await, Ok(Ok(_)))
-    }
-
-    // The ready handshake has no audio flags. Both stops are idempotent on a
-    // fresh process and the probe can never start a capture.
-    let (live, dictation) = tokio::join!(supported(client, Command::LiveStop), supported(client, Command::DictationStop));
-    AudioCapabilities { live, dictation }
+pub async fn probe(client: &RpcClient) -> bool {
+    // The ready handshake has no audio flags. Stop is idempotent on a fresh process.
+    matches!(tokio::time::timeout(CAPABILITY_TIMEOUT, client.request::<Value>(Command::LiveStop)).await, Ok(Ok(_)))
 }
 
-pub fn request(client: &RpcClient, capabilities: AudioCapabilities, command: AudioCommand) -> Result<AudioRequest> {
-    let (wire, timeout) = match &command {
-        AudioCommand::StartLive | AudioCommand::StopLive | AudioCommand::MuteLive(_) if !capabilities.live => {
-            return Err(unsupported(HARNESS, "live voice"));
-        }
-        AudioCommand::StartDictation { .. } | AudioCommand::StopDictation if !capabilities.dictation => {
-            return Err(unsupported(HARNESS, "dictation"));
-        }
-        AudioCommand::StartDictation { capture_id } => {
-            if capture_id.trim().is_empty() || capture_id.encode_utf16().count() > 128 {
-                return fail(Errc::InvalidArgument, "omp needs a non-blank dictation ID of at most 128 UTF-16 code units");
-            }
-            (Command::DictationStart { capture_id: capture_id.clone() }, DICTATION_TIMEOUT)
-        }
-        AudioCommand::StopDictation => (Command::DictationStop, DICTATION_TIMEOUT),
-        AudioCommand::StartLive => (Command::LiveStart { voice: None, instructions: None }, LIVE_TIMEOUT),
-        AudioCommand::StopLive => (Command::LiveStop, LIVE_TIMEOUT),
-        AudioCommand::MuteLive(muted) => (Command::LiveMute { muted: Some(*muted) }, LIVE_TIMEOUT),
+pub fn request(client: &RpcClient, supported: bool, command: AudioCommand) -> Result<AudioRequest> {
+    if !supported {
+        return Err(unsupported(HARNESS, "live voice"));
+    }
+    let wire = match &command {
+        AudioCommand::StartLive => Command::LiveStart { voice: None, instructions: None },
+        AudioCommand::StopLive => Command::LiveStop,
+        AudioCommand::MuteLive(muted) => Command::LiveMute { muted: Some(*muted) },
     };
     let pending = client.begin_request_as(client.reserve_id(), wire)?;
     Ok(Box::pin(async move {
-        let value = tokio::time::timeout(timeout, pending).await.map_err(|_| Error::new(Errc::Timeout, "omp timed out responding to the audio command"))??;
+        let value = tokio::time::timeout(LIVE_TIMEOUT, pending).await.map_err(|_| Error::new(Errc::Timeout, "omp timed out responding to the audio command"))??;
         Ok(match command {
             AudioCommand::StartLive => {
                 #[derive(Deserialize)]
@@ -56,12 +38,6 @@ pub fn request(client: &RpcClient, capabilities: AudioCapabilities, command: Aud
                 #[derive(Deserialize)]
                 struct Muted { muted: bool }
                 AudioResponse::LiveMuted { muted: decode::<Muted>(value)?.muted }
-            }
-            AudioCommand::StartDictation { .. } => AudioResponse::DictationStarted,
-            AudioCommand::StopDictation => {
-                #[derive(Deserialize)]
-                struct Stopped { text: String }
-                AudioResponse::DictationStopped { text: decode::<Stopped>(value)?.text }
             }
         })
     }))

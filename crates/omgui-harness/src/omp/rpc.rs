@@ -1,5 +1,5 @@
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
-use omgui_contracts::harness::{AudioEvent, CacheWarming, InterruptMode, QueueMode};
+use omgui_contracts::harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -41,6 +41,8 @@ pub enum Command {
         streaming_behavior: Option<&'static str>,
     },
     Steer { message: String },
+    RemoveQueuedMessage { message: String, queue: QueuedQueue },
+    PromoteQueuedMessage { message: String },
     Abort,
     NewSession,
     AbortAndRestoreQueue,
@@ -115,14 +117,66 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         muted: Option<bool>,
     },
-    DictationStart { capture_id: String },
-    DictationStop,
     GetModelPicker {
         #[serde(skip_serializing_if = "Option::is_none")]
         query: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    DictationStart { capture_id: String },
+    DictationStop,
+    Btw {
+        question: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    BtwCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    GetBtwHistory,
+    PredictWord { text: String, cursor: u32 },
+    PredictWordFeedback { text: String, cursor: u32, suggestion: String, accepted: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueuedQueue {
+    Steering,
+    FollowUp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QueuedMessages {
+    pub steering: Vec<String>,
+    pub follow_up: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RemoveQueuedResult {
+    pub removed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct PromoteQueuedResult {
+    pub promoted: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwResult {
+    pub record: BtwRecord,
+}
+
+#[derive(Deserialize)]
+pub struct BtwCancelResult {
+    pub cancelled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwHistory {
+    #[serde(default)]
+    pub records: Vec<BtwRecord>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -181,9 +235,12 @@ pub struct SessionState {
     pub model: Option<ModelInfo>,
     #[serde(default)]
     pub is_streaming: bool,
+    pub is_settled: Option<bool>,
     pub session_file: Option<String>,
     #[serde(default)]
     pub session_id: String,
+    #[serde(default)]
+    pub queued_messages: Option<QueuedMessages>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -224,6 +281,12 @@ pub struct ClearContextResult {
 pub struct RpcModelPickerResult {
     pub rows: Vec<RpcModelPickerRow>,
     pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WordPrediction {
+    pub suffix: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -357,6 +420,12 @@ pub enum Event {
     SessionInfoUpdate { title: Option<String>, #[serde(default)] session_id: String },
     AdvisorCostChanged,
     GoalUpdated { goal: Option<GoalInfo> },
+    QueueUpdate { #[serde(default)] steering: Vec<String>, #[serde(default)] follow_up: Vec<String> },
+    DictationState { capture_id: String, state: String },
+    DictationTranscript { capture_id: String, text: String },
+    DictationEnd { capture_id: String, text: String, error: Option<String> },
+    BtwRecord { record: BtwRecord },
+    BtwDelta { record_id: String, delta: String },
     #[serde(skip)]
     Unknown(Value),
 }
@@ -466,7 +535,7 @@ impl Incoming {
         if frame["type"] == "extension_ui_request" {
             return UiRequest::deserialize(&frame).map_or_else(|_| Incoming::Event(Event::Unknown(frame)), Incoming::Ui);
         }
-        if frame["type"].as_str().is_some_and(|kind| kind.starts_with("live_") || kind.starts_with("dictation_")) {
+        if frame["type"].as_str().is_some_and(|kind| kind.starts_with("live_")) {
             // Keep malformed and newer audio frames out of the journal too.
             return Incoming::Audio(AudioEvent::deserialize(&frame).ok());
         }
@@ -553,9 +622,10 @@ impl Inbound for OmpInbound {
             "response" => Incoming::Event(Event::Unknown(params)),
             _ => Incoming::from_json(params),
         };
-        if let Incoming::Audio(Some(event)) = &incoming {
+        if let Incoming::Audio(event) = incoming {
             // Publish before a following command response can wake its caller.
-            let _ = self.audio.send(event.clone());
+            if let Some(event) = event { let _ = self.audio.send(event); }
+            return;
         }
         let _ = self.events.send(incoming).await;
     }
@@ -641,6 +711,10 @@ impl RpcClient {
 
     pub async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.request_as(self.reserve_id(), command).await
+    }
+
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.inner.rpc.send(&serde_json::to_value(&command)?)
     }
 
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {

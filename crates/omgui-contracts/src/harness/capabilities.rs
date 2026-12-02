@@ -18,7 +18,6 @@ pub enum Feature {
     RewindInPlace,
     SessionExtras,
     LiveVoice,
-    Dictation,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

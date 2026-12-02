@@ -83,6 +83,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Composing(composing) => {
             app.chat.composing = composing;
+            if composing {
+                composer::drop_ghost(app);
+            }
             Task::none()
         }
     }

@@ -2,12 +2,12 @@ use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient, WordPrediction};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, AudioCapabilities, AudioCommand, AudioEvent, AudioRequest, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -130,6 +130,7 @@ impl OmpAdapter {
 
     async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let mut options = self.config.spawn_options(&config, resume)?;
+        let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::spawn(options.clone()).await {
                 Err(RpcError::Exited { stderr, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
@@ -169,25 +170,25 @@ impl OmpAdapter {
             w.set(root, attr::MODEL, model.selector())?;
         }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
+        let queue = state.queued_messages;
         let mapper = Mutex::new(Mapper::new(root).titled(titled || config.named));
-        let shared = Arc::new(Shared {
-            sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None),
-            client: client.downgrade(),
-        });
+        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events) });
+        if let Some(queue) = queue {
+            shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
+        }
         let reader = shared.clone();
         tokio::spawn(async move {
             while let Some(incoming) = events.recv().await {
                 if let Incoming::Exited { status, stderr } = &incoming {
                     return reader.fail(format!("omp exited ({status:?}): {stderr}"));
                 }
-                if matches!(incoming, Incoming::Audio(_)) { continue }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
                     return reader.fail(error.to_string());
                 }
             }
         });
-        let audio_capabilities = audio::probe(&client).await;
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), audio_capabilities })
+        let live_voice = audio::probe(&client).await;
+        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice })
     }
 }
 
@@ -202,7 +203,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice, Feature::Dictation];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -215,7 +216,7 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        cancel_running_subagents(dom, &*sink);
+        crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
         let session = self.launch(config, Some(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
             let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
@@ -243,15 +244,6 @@ impl Adapter for OmpAdapter {
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
         Ok(std::fs::write(out, native::export_string(dom)?)?)
     }
-}
-
-fn cancel_running_subagents(dom: &Dom, sink: &dyn PatchSink) {
-    let w = DomWriter::new(sink);
-    dom.iter()
-        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
-        .for_each(|n| {
-            let _ = w.set(n.id, attr::STATUS, JobStatus::Cancelled);
-        });
 }
 
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
@@ -303,6 +295,8 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
+const DICTATION_DEADLINE: Duration = Duration::from_secs(600);
+const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
 struct Shared {
@@ -311,10 +305,46 @@ struct Shared {
     state: watch::Sender<SessionState>,
     failure: Mutex<Option<String>>,
     client: WeakRpcClient,
+    events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
 }
 
 impl Shared {
     fn feed(self: &Arc<Self>, input: Input) -> Result<()> {
+        match input {
+            Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) => {
+                self.emit(SessionEvent::QueueUpdate { steering, follow_up });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationState { capture_id, state })) => {
+                self.emit(SessionEvent::DictationState { capture_id, state });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationTranscript { capture_id, text })) => {
+                self.emit(SessionEvent::DictationTranscript { capture_id, text });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationEnd { capture_id, text, error })) => {
+                self.emit(SessionEvent::DictationEnd { capture_id, text, error });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwRecord { record })) => {
+                self.emit(SessionEvent::BtwRecord(record));
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwDelta { record_id, delta })) => {
+                self.emit(SessionEvent::BtwDelta { record_id, delta });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::Notice { message, source, .. })) if source.as_deref() == Some("btw-history") => {
+                self.emit(SessionEvent::Notice(message));
+                return Ok(());
+            }
+            input => self.feed_input(input)?,
+        }
+        Ok(())
+    }
+
+    fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
@@ -352,8 +382,15 @@ impl Shared {
         });
     }
 
+    fn emit(&self, event: SessionEvent) {
+        if let Some(events) = self.events.locked().as_ref() {
+            let _ = events.send(event);
+        }
+    }
+
     fn fail(&self, message: String) {
         let _ = self.update(|mapper, w| mapper.cancel_subagents(w));
+        self.events.locked().take();
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
     }
@@ -374,7 +411,7 @@ pub struct OmpSession {
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
-    audio_capabilities: AudioCapabilities,
+    live_voice: bool,
 }
 
 #[derive(Default)]
@@ -395,6 +432,13 @@ struct SubagentMessages {
 impl OmpSession {
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         Ok(self.client.request(command).await?)
+    }
+
+    async fn dictation<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
+        match tokio::time::timeout(DICTATION_DEADLINE, self.request(command)).await {
+            Ok(result) => result,
+            Err(_) => fail(Errc::Timeout, format!("omp didn't answer dictation within {DICTATION_DEADLINE:?}")),
+        }
     }
 
     fn open(&self) -> Result<()> {
@@ -445,12 +489,20 @@ impl HarnessSession for OmpSession {
         if self.state() == SessionState::Idle {
             return Ok(());
         }
+        let mark = self.shared.mapper.locked().mark();
         let restored = self.request::<RestoredQueue>(Command::AbortAndRestoreQueue).await?;
         let text = restored.steering.into_iter().chain(restored.follow_up).map(|m| m.text).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-        if text.is_empty() {
-            return Ok(());
+        if !text.is_empty() {
+            self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))?;
         }
-        self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))
+        // omp emits no closing event when it was already settled; give in-flight events a moment first
+        let settled = self.request::<rpc::SessionState>(Command::GetState).await.is_ok_and(|s| s.is_settled.unwrap_or(!s.is_streaming));
+        let stuck = settled && tokio::time::timeout(SETTLE_GRACE, self.wait_idle()).await.is_err();
+        if stuck {
+            self.shared.update(|mapper, w| mapper.cancel_turn(w, &mark))?;
+        }
+        tracing::info!(settled, stuck, "omp interrupt");
+        Ok(())
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -510,9 +562,48 @@ impl HarnessSession for OmpSession {
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
     }
 
+    async fn promote_queued(&self, message: String) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<PromoteQueuedResult>(Command::PromoteQueuedMessage { message }).await?.promoted)
+    }
+
+    async fn remove_queued(&self, message: String, queue: QueueKind) -> Result<bool> {
+        self.open()?;
+        let queue = match queue {
+            QueueKind::Steering => QueuedQueue::Steering,
+            QueueKind::FollowUp => QueuedQueue::FollowUp,
+        };
+        Ok(self.request::<RemoveQueuedResult>(Command::RemoveQueuedMessage { message, queue }).await?.removed)
+    }
+
+    async fn btw(&self, question: String, record_id: Option<String>) -> Result<BtwRecord> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwResult>(Command::Btw { question, record_id }).await?.record)
+    }
+
+    async fn btw_cancel(&self, record_id: Option<String>) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwCancelResult>(Command::BtwCancel { record_id }).await?.cancelled)
+    }
+
+    async fn btw_history(&self) -> Result<Vec<BtwRecord>> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwHistory>(Command::GetBtwHistory).await?.records)
+    }
+
     async fn set_option(&self, option: SessionOption) -> Result<()> {
         self.open()?;
         self.request::<Json>(option_command(option)).await.map(drop)
+    }
+
+    async fn predict_word(&self, text: String, cursor: u32) -> Result<Option<String>> {
+        self.open()?;
+        Ok(self.request::<WordPrediction>(Command::PredictWord { text, cursor }).await?.suffix)
+    }
+
+    async fn predict_word_feedback(&self, text: String, cursor: u32, suggestion: String, accepted: bool) -> Result<()> {
+        self.open()?;
+        Ok(self.client.send(Command::PredictWordFeedback { text, cursor, suggestion, accepted })?)
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
@@ -645,8 +736,8 @@ impl HarnessSession for OmpSession {
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
     }
 
-    fn audio_capabilities(&self) -> AudioCapabilities {
-        self.audio_capabilities
+    fn supports_live_voice(&self) -> bool {
+        self.live_voice
     }
 
     fn audio_events(&self) -> Option<broadcast::Receiver<AudioEvent>> {
@@ -655,7 +746,22 @@ impl HarnessSession for OmpSession {
 
     fn audio_request(&self, command: AudioCommand) -> Result<AudioRequest> {
         self.open()?;
-        audio::request(&self.client, self.audio_capabilities, command)
+        audio::request(&self.client, self.live_voice, command)
+    }
+
+    async fn dictation_start(&self, capture_id: String) -> Result<()> {
+        self.open()?;
+        self.dictation::<Json>(Command::DictationStart { capture_id }).await.map(drop)
+    }
+
+    async fn dictation_stop(&self) -> Result<String> {
+        self.open()?;
+        #[derive(Deserialize, Default)]
+        struct Stop {
+            #[serde(default)]
+            text: String,
+        }
+        Ok(self.dictation::<Stop>(Command::DictationStop).await?.text)
     }
 
     fn harness(&self) -> &'static str {
@@ -677,6 +783,7 @@ impl HarnessSession for OmpSession {
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
         let _ = self.shared.update(|mapper, w| mapper.cancel_subagents(w));
+        self.shared.events.locked().take();
         self.shared.state.send_replace(SessionState::Closed);
         Ok(())
     }
@@ -759,10 +866,36 @@ mod tests {
             (Command::Bash { command: "ls".into(), exclude_from_context: None }, json!({"type":"bash","command":"ls"})),
             (Command::Bash { command: "pwd".into(), exclude_from_context: Some(true) }, json!({"type":"bash","command":"pwd","excludeFromContext":true})),
             (Command::AbortBash, json!({"type":"abort_bash"})),
+            (Command::PredictWord { text: "Hello wor".into(), cursor: 9 }, json!({"type":"predict_word","text":"Hello wor","cursor":9})),
+            (Command::PredictWordFeedback { text: "Hello".into(), cursor: 5, suggestion: " world".into(), accepted: false }, json!({"type":"predict_word_feedback","text":"Hello","cursor":5,"suggestion":" world","accepted":false})),
+            (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
+            (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
+            (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),
+            (Command::DictationStart { capture_id: "cap-1".into() }, json!({"type":"dictation_start","captureId":"cap-1"})),
+            (Command::DictationStop, json!({"type":"dictation_stop"})),
+            (Command::Btw { question: "why".into(), record_id: None }, json!({"type":"btw","question":"why"})),
+            (Command::Btw { question: "why".into(), record_id: Some("r1".into()) }, json!({"type":"btw","question":"why","recordId":"r1"})),
+            (Command::BtwCancel { record_id: None }, json!({"type":"btw_cancel"})),
+            (Command::BtwCancel { record_id: Some("r1".into()) }, json!({"type":"btw_cancel","recordId":"r1"})),
+            (Command::GetBtwHistory, json!({"type":"get_btw_history"})),
         ];
         for (cmd, expected) in cases {
             assert_eq!(serde_json::to_value(cmd).unwrap(), *expected);
         }
+        let queue: Event = serde_json::from_value(json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]})).unwrap();
+        assert_eq!(queue, Event::QueueUpdate { steering: vec!["a".into()], follow_up: vec!["b".into(), "c".into()] });
+        let state: Event = serde_json::from_value(json!({"type": "dictation_state", "captureId": "cap-1", "state": "recording"})).unwrap();
+        assert_eq!(state, Event::DictationState { capture_id: "cap-1".into(), state: "recording".into() });
+        let transcript: Event = serde_json::from_value(json!({"type": "dictation_transcript", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(transcript, Event::DictationTranscript { capture_id: "cap-1".into(), text: "hello there".into() });
+        let end: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(end, Event::DictationEnd { capture_id: "cap-1".into(), text: "hello there".into(), error: None });
+        let failed: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "", "error": "stt.enabled is false"})).unwrap();
+        assert_eq!(failed, Event::DictationEnd { capture_id: "cap-1".into(), text: String::new(), error: Some("stt.enabled is false".into()) });
+        let btw: Event = serde_json::from_value(json!({"type": "btw_record", "record": {"id": "r1", "question": "why", "answer": "", "status": "running", "leafId": null}})).unwrap();
+        assert_eq!(btw, Event::BtwRecord { record: BtwRecord { id: "r1".into(), question: "why".into(), answer: String::new(), status: "running".into(), ..BtwRecord::default() } });
+        let delta: Event = serde_json::from_value(json!({"type": "btw_delta", "recordId": "r1", "delta": "Two "})).unwrap();
+        assert_eq!(delta, Event::BtwDelta { record_id: "r1".into(), delta: "Two ".into() });
         let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
         assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
         let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();
