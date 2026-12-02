@@ -134,7 +134,8 @@ impl ClaudeAdapter {
             // A resumed process must wait for the app to send a new prompt.
             command.env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
         }
-        let mapper = mapper.with_endpoint(&config).await;
+        let mut mapper = mapper.with_endpoint(&config).await;
+        mapper.configure_context(&config);
         let shared = Shared::new(config, mapper);
         let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);

@@ -3,7 +3,7 @@ use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
-    PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr,
+    PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
 };
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -20,6 +20,52 @@ pub enum Output {
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
+
+fn proxy_cooldown(message: &str) -> Option<i64> {
+    let (_, suffix) = message.split_once("reset after ")?;
+    let mut text = suffix.trim_start();
+    let mut seconds = None;
+    let mut previous = i64::MAX;
+    loop {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 { return seconds; }
+        let amount = text[..digits].parse::<i64>().ok()?;
+        let tail = &text[digits..];
+        let unit = match tail.as_bytes().first() {
+            Some(b'h') => 3600,
+            Some(b'm') => 60,
+            Some(b's') => 1,
+            _ => return seconds,
+        };
+        if unit >= previous { return None; }
+        seconds = Some(seconds.unwrap_or(0_i64).checked_add(amount.checked_mul(unit)?)?);
+        previous = unit;
+        text = tail[1..].trim_start();
+    }
+}
+
+fn rate_failure(message: &str) -> Option<(&'static str, Option<i64>)> {
+    let lower = message.to_ascii_lowercase();
+    let has_code = |code| lower.split(|c: char| !c.is_ascii_digit()).any(|word| word == code);
+    let cooldown = proxy_cooldown(&lower);
+    if has_code("529") || lower.contains("overloaded") {
+        Some(("overloaded", cooldown))
+    } else if has_code("429") || lower.contains("rate limit") || cooldown.is_some() {
+        Some(("rate_limited", cooldown))
+    } else {
+        None
+    }
+}
+
+fn token_window(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (number, scale) = match value.as_bytes().last() {
+        Some(b'k' | b'K') => (&value[..value.len() - 1], 1_000),
+        Some(b'm' | b'M') => (&value[..value.len() - 1], 1_000_000),
+        _ => (value, 1),
+    };
+    number.parse::<i64>().ok()?.checked_mul(scale).filter(|window| *window >= 100_000)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
@@ -42,10 +88,16 @@ struct Streaming {
     finalized: usize,
 }
 
-#[derive(Clone, Copy)]
 struct Call {
     node: NodeId,
     job: Option<NodeId>,
+    task: Option<TaskProjection>,
+}
+
+enum TaskProjection {
+    Create,
+    Update { id: String, status: Option<TodoState>, subject: Option<String> },
+    ReplaceTodos(Value),
 }
 
 struct Pending {
@@ -105,6 +157,13 @@ pub struct Mapper {
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
     open_compaction: Option<NodeId>,
+    context: Option<NodeId>,
+    context_usage: Value,
+    context_window: Option<(String, i64)>,
+    compact_window: Option<i64>,
+    compact_percent: Option<i64>,
+    todos: Vec<NodeId>,
+    tasks: HashMap<String, NodeId>,
     prompt_uuid: Option<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
@@ -215,7 +274,7 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), tasks: HashMap::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
@@ -311,6 +370,7 @@ impl Mapper {
         self.native.uncompacted.push(node);
         self.mcp_announced.clear();
         self.version_warning = false;
+        self.clear_turn_reporting();
         Ok(node)
     }
 
@@ -406,6 +466,7 @@ impl Mapper {
         self.jobs.retain(|_, node| *node < turn);
         self.calls.clear();
         self.open_compaction = None;
+        self.clear_turn_reporting();
     }
 
     pub(super) fn after_reset(&mut self, id: String) {
@@ -415,6 +476,8 @@ impl Mapper {
         self.pending.clear();
         self.stream = None;
         self.open_compaction = None;
+        self.clear_turn_reporting();
+        self.context_window = None;
         self.session.resume_at = None;
     }
 
@@ -423,6 +486,7 @@ impl Mapper {
             return Ok(());
         }
         self.session.model = Some(model.to_owned());
+        self.context_window = None;
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
@@ -541,6 +605,7 @@ impl Mapper {
             "assistant" => self.on_assistant(&raw),
             "user" => self.on_user(&raw),
             "result" => self.on_result(&raw),
+            "rate_limit_event" => self.record_rate_limit(&raw["rate_limit_info"], None),
             "control_request" => return self.on_control(&raw),
             "control_cancel_request" => raw["request_id"].as_str().map_or(Ok(()), |id| self.on_cancel(id)),
             "stream_event" | "keep_alive" | "tool_progress" => Ok(()),
@@ -665,7 +730,17 @@ impl Mapper {
             ("message_start", _) => {
                 self.current_turn()?;
                 let (message_id, model) = (event["message"]["id"].as_str().unwrap_or_default().to_owned(), event["message"]["model"].as_str().map(str::to_owned));
+                self.context_usage = event["message"]["usage"].as_object().cloned().map_or(Value::Null, Value::Object);
                 self.stream = Some(Streaming { message_id, model, blocks: Vec::new(), finalized: 0 });
+                self.publish_context()?;
+            }
+            ("message_delta", _) if self.stream.is_some() => {
+                if let Some(usage) = event["usage"].as_object() {
+                    for (key, value) in usage {
+                        self.context_usage[key] = value.clone();
+                    }
+                    self.publish_context()?;
+                }
             }
             ("content_block_start", Some(index)) if event.get("content_block").is_some() => {
                 let (Some(turn), Some(stream)) = (self.turn(), &self.stream) else { return Ok(()) };
@@ -728,7 +803,7 @@ impl Mapper {
         let call = self.w().insert(turn, E::Call, attrs, "")?;
         let input = self.w().insert(call, E::Input, [(attr::FORMAT, "json")], input)?;
         self.ledger.open(Key::Call(id.to_owned()), call);
-        self.calls.insert(id.to_owned(), Call { node: call, job: None });
+        self.calls.insert(id.to_owned(), Call { node: call, job: None, task: None });
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
@@ -739,6 +814,18 @@ impl Mapper {
         }
         if let Some(title) = call_title(input) {
             self.w().set(call, attr::TITLE, title)?;
+        }
+        if let Some(entry) = self.calls.get_mut(id) {
+            entry.task = match tool {
+                "TodoWrite" => Some(TaskProjection::ReplaceTodos(input.clone())),
+                "TaskCreate" => Some(TaskProjection::Create),
+                "TaskUpdate" => input["taskId"].as_str().map(|id| TaskProjection::Update {
+                    id: id.to_owned(),
+                    status: input["status"].as_str().map(|status| Self::todo_state(Some(status))),
+                    subject: input["subject"].as_str().map(str::to_owned),
+                }),
+                _ => None,
+            };
         }
         if !SUBAGENT_TOOLS.contains(&tool) || self.jobs.contains_key(id) {
             return Ok(());
@@ -752,6 +839,35 @@ impl Mapper {
             && let Some(entry) = self.calls.get_mut(id)
         {
             entry.job = Some(job);
+        }
+        Ok(())
+    }
+
+    fn todo_state(status: Option<&str>) -> TodoState {
+        match status {
+            Some("completed") => TodoState::Done,
+            Some("in_progress") => TodoState::InProgress,
+            Some("deleted") => TodoState::Cancelled,
+            _ => TodoState::Pending,
+        }
+    }
+
+    fn write_todos(&mut self, turn: NodeId, input: &Value) -> Result<()> {
+        let Some(todos) = input["todos"].as_array() else { return Ok(()) };
+        for (index, item) in todos.iter().enumerate() {
+            let text = item["content"].as_str().unwrap_or_default();
+            let state = Self::todo_state(item["status"].as_str());
+            if let Some(node) = self.todos.get(index).copied() {
+                self.w().set_text(node, text)?;
+                self.w().set(node, attr::STATE, state)?;
+            } else {
+                let node = self.w().insert(turn, E::Todo, [(attr::STATE, state)], text)?;
+                self.todos.push(node);
+            }
+        }
+        let remaining = self.todos.len().min(todos.len());
+        for node in self.todos.split_off(remaining) {
+            self.w().set(node, attr::STATE, TodoState::Cancelled)?;
         }
         Ok(())
     }
@@ -850,7 +966,8 @@ impl Mapper {
 
     fn on_tool_result(&mut self, block: &Value, uuid: Option<&str>) -> Result<()> {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(&Call { node, job }) = self.calls.get(id) else { return self.ext("tool_result", block) };
+        let Some(call) = self.calls.get_mut(id) else { return self.ext("tool_result", block) };
+        let (node, job, task) = (call.node, call.job, call.task.take());
         let content = &block["content"];
         let (text, json) = match content_text(content) {
             _ if content.is_null() => (String::new(), false),
@@ -858,6 +975,23 @@ impl Mapper {
             None => (content.to_string(), true),
         };
         let is_error = block["is_error"] == true;
+        if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
+            match task {
+                TaskProjection::ReplaceTodos(input) => self.write_todos(turn, &input)?,
+                TaskProjection::Create => {
+                    if let Some((id, subject)) = text.strip_prefix("Task #").and_then(|s| s.split_once(" created successfully: ")) {
+                        let todo = self.w().insert(turn, E::Todo, [(attr::ID, V::from(id)), (attr::STATE, TodoState::Pending.into())], subject)?;
+                        self.tasks.insert(id.to_owned(), todo);
+                    }
+                }
+                TaskProjection::Update { id, status, subject } => {
+                    if let Some(node) = self.tasks.get(&id).copied() {
+                        if let Some(status) = status { self.w().set(node, attr::STATE, status)?; }
+                        if let Some(subject) = subject { self.w().set_text(node, subject)?; }
+                    }
+                }
+            }
+        }
         let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
         attrs.extend(json.then(|| (attr::FORMAT, "json".into())));
@@ -868,6 +1002,109 @@ impl Mapper {
             Some(job) => self.w().close(job, if is_error { JobStatus::Error } else { JobStatus::Done }),
             None => Ok(()),
         }
+    }
+
+    fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
+        let window = match info["rateLimitType"].as_str() {
+            Some("five_hour") => "5-hour",
+            Some("seven_day") => "7-day",
+            Some("seven_day_opus") => "7-day Opus",
+            Some("seven_day_sonnet") => "7-day Sonnet",
+            Some("overage") => "overage",
+            Some(other) => other,
+            None => "API",
+        };
+        let status = info["status"].as_str().unwrap_or("rejected");
+        let failure = detail.and_then(rate_failure);
+        let relative_reset = failure.and_then(|(_, delay)| delay).and_then(|delay| now_ms().div_euclid(1_000).checked_add(delay));
+        let reset = ["resetsAt", "overageResetsAt"].iter().filter_map(|key| info[*key].as_i64()).chain(relative_reset).max();
+        let mut attrs = vec![(attr::HARNESS, V::from(HARNESS)), (attr::TYPE, "rate_limit".into()),
+            ("window", window.into()), ("status", status.into())];
+        attrs.extend(reset.map(|time| ("reset_at", time.into())));
+        attrs.extend(failure.map(|(kind, _)| ("failure", kind.into())));
+        let mut text = match failure {
+            Some(("overloaded", _)) => "Claude API is overloaded (529)".to_owned(),
+            Some(("rate_limited", _)) if window == "API" => "Claude API rate limit reached".to_owned(),
+            _ => format!("Claude {window} limit: {}", status.replace('_', " ")),
+        };
+        if let Some(time) = reset {
+            text.push_str(&format!(" (resets at Unix time {time})"));
+        }
+        if let Some(detail) = detail {
+            text.push_str(&format!(" — {detail}"));
+        }
+        let parent = self.turn().unwrap_or(self.ledger.session);
+        self.w().insert(parent, E::Ext, attrs, text)?;
+        Ok(())
+    }
+
+    pub fn configure_context(&mut self, config: &SessionConfig) {
+        let variable = |name: &str| config.env.get(name).cloned().or_else(|| std::env::var(name).ok());
+        self.compact_window = variable("CLAUDE_CODE_AUTO_COMPACT_WINDOW").as_deref().and_then(token_window);
+        self.compact_percent = variable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+            .and_then(|value| value.parse::<i64>().ok()).filter(|value| (1..=100).contains(value));
+    }
+
+    fn context_model(&self) -> Option<&str> {
+        self.stream.as_ref().and_then(|stream| stream.model.as_deref()).or(self.session.model.as_deref())
+    }
+
+    fn result_context_window(&mut self, models: &Value) {
+        let Some(models) = models.as_object() else { return };
+        let measured = self.context_model();
+        let window = measured.and_then(|model| Some((model, models.get(model)?)))
+            .or_else(|| {
+                let streamed_model = self.stream.as_ref().and_then(|stream| stream.model.as_deref());
+                if streamed_model.is_some() || models.len() != 1 { return None }
+                let (key, usage) = models.iter().next()?;
+                Some((measured.unwrap_or(key), usage))
+            });
+        if let Some((model, usage)) = window
+            && let Some(value) = usage["contextWindow"].as_i64().filter(|&value| value > 0)
+        {
+            self.context_window = Some((model.to_owned(), value));
+        }
+    }
+
+    fn clear_turn_reporting(&mut self) {
+        self.todos.clear();
+        self.tasks.clear();
+        self.context = None;
+        self.context_usage = Value::Null;
+    }
+
+    fn publish_context(&mut self) -> Result<()> {
+        let Some(turn) = self.turn().filter(|_| self.context_usage.is_object()) else { return Ok(()) };
+        let usage = &self.context_usage;
+        let used = USAGE.iter().filter_map(|(_, key)| usage[key].as_i64()).fold(0, i64::saturating_add);
+        let model_window = self.context_window.as_ref()
+            .filter(|(model, _)| self.context_model().is_none_or(|name| name == model))
+            .map(|(_, window)| *window);
+        let mut text = match model_window {
+            Some(window) => format!("{used} / {window} context tokens"),
+            None => format!("{used} context tokens"),
+        };
+        for (key, label) in [("ephemeral_5m_input_tokens", "5-minute"), ("ephemeral_1h_input_tokens", "1-hour")] {
+            if let Some(tokens) = usage["cache_creation"][key].as_i64().filter(|&tokens| tokens > 0) {
+                text.push_str(&format!(", {tokens} {label} cache tokens"));
+            }
+        }
+        let window = match (model_window, self.compact_window) {
+            (Some(model), Some(configured)) => Some(model.min(configured)),
+            (model, configured) => model.or(configured),
+        };
+        if let Some((window, percentage)) = window.zip(self.compact_percent) {
+            let target = window.saturating_mul(percentage) / 100;
+            text.push_str(&format!(", configured auto-compact target {target} tokens"));
+        } else if let Some(window) = window.filter(|_| self.compact_window.is_some()) {
+            text.push_str(&format!(", auto-compact window {window} tokens"));
+        }
+        if let Some(node) = self.context {
+            return self.w().set_text(node, text);
+        }
+        self.context = Some(self.w().insert(turn, E::Ext,
+            [(attr::HARNESS, HARNESS), (attr::TYPE, "Context usage")], text)?);
+        Ok(())
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
@@ -883,6 +1120,16 @@ impl Mapper {
                 return Ok(());
             }
         }
+        let info = &raw["rate_limit_info"];
+        let result_error = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
+        let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(result_error.then(|| raw["result"].as_str()).flatten());
+        let detail = errors.into_iter().find(|error| rate_failure(error).is_some());
+        if info.is_object() || detail.is_some() {
+            self.record_rate_limit(info, detail)?;
+        }
+        self.result_context_window(&raw["modelUsage"]);
+        self.publish_context()?;
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
@@ -1071,6 +1318,10 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    fn owner_prompt(text: &str) -> Prompt {
+        Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
+    }
+
     #[test]
     fn startup_retries_preserve_session_state_and_scope_native_history() {
         use super::*;
@@ -1103,7 +1354,123 @@ mod tests {
     }
 
 
+    #[test]
+    fn claude_rate_failure_distinguishes_proxy_cooldown_and_overload() {
+        use super::rate_failure;
+        assert_eq!(rate_failure("429: reset after 2h 15m."), Some(("rate_limited", Some(8_100))));
+        assert_eq!(rate_failure("Reset after 1h2m3s"), Some(("rate_limited", Some(3_723))));
+        assert_eq!(rate_failure("529 overloaded"), Some(("overloaded", None)));
+        assert_eq!(rate_failure("error reference 14290"), None);
+        assert_eq!(rate_failure("429: reset after 5m 2h"), Some(("rate_limited", None)));
+    }
+
     use super::*;
+
+    #[test]
+    fn claude_task_plan_updates_only_when_its_tool_succeeds() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "task-list-fixture".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&owner_prompt("plan"), "turn").unwrap();
+        let use_tool = |mapper: &mut Mapper, id, name, input: Value| {
+            mapper.handle(json!({"type":"assistant","message":{"id":id,"content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}
+            ]}})).unwrap();
+        };
+        let tool_result = |mapper: &mut Mapper, id, text, failed| {
+            mapper.handle(json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":failed}
+            ]}})).unwrap();
+        };
+
+        use_tool(&mut mapper, "create", "TaskCreate", json!({"subject":"Test the plan"}));
+        tool_result(&mut mapper, "create", "Task #1 created successfully: Test the plan", false);
+        use_tool(&mut mapper, "update-rejected", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-rejected", "Denied", true);
+        let state = || sink.dom().iter().find(|node| node.kind == E::Todo)
+            .and_then(|node| node.str_attr(attr::STATE).map(str::to_owned)).unwrap();
+        assert_eq!(state(), TodoState::Pending.as_str());
+
+        use_tool(&mut mapper, "update-accepted", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-accepted", "Task updated", false);
+        assert_eq!(state(), TodoState::Done.as_str());
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"usage","usage":{"input_tokens":17}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","is_error":true,
+            "result":"429 rate limit","modelUsage":{"model":{"contextWindow":200_000}}})).unwrap();
+        assert_eq!(state(), TodoState::Done.as_str());
+        let dom = sink.dom();
+        let usage = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("Context usage")).unwrap();
+        assert_eq!(usage.text, "17 / 200000 context tokens");
+        let notice = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).unwrap();
+        assert_eq!(notice.str_attr("failure"), Some("rate_limited"));
+        assert_eq!(usage.parent, notice.parent);
+    }
+
+    #[test]
+    fn claude_context_usage_honors_the_configured_target_and_clears_between_turns() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig {
+            session_id: "context-fixture".into(),
+            env: [("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "120k".into()),
+                ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "50".into())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.configure_context(&config);
+        mapper.open_turn(&owner_prompt("first"), "turn-one").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"msg-one","usage":{"input_tokens":1_000,"cache_read_input_tokens":2_000}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","modelUsage":{"model":{"contextWindow":200_000}}})).unwrap();
+        let dom = sink.dom();
+        let usage = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("Context usage")).unwrap();
+        assert_eq!(usage.text, "3000 / 200000 context tokens, configured auto-compact target 60000 tokens");
+
+        mapper.open_turn(&owner_prompt("second"), "turn-two").unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        assert_eq!(sink.dom().iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage")).count(), 1);
+    }
+
+    #[test]
+    fn claude_reporting_uses_the_current_stream_and_ignores_an_old_terminal_result() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig {
+            session_id: "replaced-stream".into(), model: Some("configured".into()), ..Default::default()
+        }).unwrap();
+        mapper.open_turn(&owner_prompt("first"), "turn-one").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"first","model":"configured","usage":{"input_tokens":1_000}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":"turn-one",
+            "modelUsage":{"configured":{"contextWindow":200_000}}})).unwrap();
+
+        mapper.open_turn(&owner_prompt("second"), "turn-two").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"tool-use","model":"configured","usage":{"input_tokens":21,
+                "cache_creation":{"ephemeral_5m_input_tokens":10}}}}})).unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"response","model":"actual"}}})).unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":7}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":"turn-one",
+            "is_error":true,"result":"529 overloaded",
+            "modelUsage":{"actual":{"contextWindow":100_000}}})).unwrap();
+
+        let dom = sink.dom();
+        let rows = |dom: &Dom| dom.iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage"))
+            .map(|node| node.text.clone()).collect::<Vec<_>>();
+        assert_eq!(rows(&dom), ["1000 / 200000 context tokens", "7 context tokens"]);
+        assert!(!dom.iter().any(|node| node.str_attr(attr::TYPE) == Some("rate_limit")));
+        assert_eq!(mapper.state(), SessionState::Running);
+
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":"turn-two",
+            "is_error":true,"result":"429 rate limit","modelUsage":{
+                "configured":{"contextWindow":200_000}, "actual":{"contextWindow":1_000_000}
+            }})).unwrap();
+        let dom = sink.dom();
+        assert_eq!(rows(&dom), ["1000 / 200000 context tokens", "7 / 1000000 context tokens"]);
+        let notices: Vec<_> = dom.iter().filter(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].str_attr("failure"), Some("rate_limited"));
+    }
 
     #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {
