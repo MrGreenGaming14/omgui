@@ -372,7 +372,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     async fn availability(&self) -> Availability {
         let found = match self.dialect.probe {
-            Probe::Handshake => Availability::ready(None, None),
+            Probe::Handshake => Availability::ready(omgui_util::exec::which(&self.program), None),
             Probe::Version | Probe::Session => Availability::probe(&self.program, &["--version"]).await,
         };
         if !found.is_ready() || matches!(self.dialect.probe, Probe::Version) {
