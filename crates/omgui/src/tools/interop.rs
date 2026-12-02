@@ -545,7 +545,7 @@ pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: Strin
         let _ = child.writer.commit(Draft::set(child.job, attr::TRUNCATED, true));
     }
     let text = text.trim();
-    if !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, &text)); }
+    if !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, text)); }
     let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
     let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
     child.status.send_replace(result(id, status, text, cut.is_some()));
