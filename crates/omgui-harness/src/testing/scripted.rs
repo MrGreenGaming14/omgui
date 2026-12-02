@@ -23,12 +23,13 @@ pub struct ScriptedAdapter {
     capabilities: Capabilities,
     effort: bool,
     models: Vec<HarnessModel>,
+    prediction: Option<String>,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), seen: Arc::default() }
+        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), prediction: None, seen: Arc::default() }
     }
 
     pub fn capabilities(self, capabilities: Capabilities) -> Self {
@@ -47,6 +48,11 @@ impl ScriptedAdapter {
 
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
+    }
+
+    /// Answers `predict_word` with this suffix.
+    pub fn predict(self, suffix: &str) -> Self {
+        Self { prediction: Some(suffix.to_owned()), ..self }
     }
 
     pub fn seen(&self) -> Seen {
@@ -167,6 +173,10 @@ impl HarnessSession for ScriptedSession {
 
     async fn compact(&self, _: Option<String>) -> Result<()> {
         Ok(())
+    }
+
+    async fn predict_word(&self, _: String, _: u32) -> Result<Option<String>> {
+        Ok(self.adapter.prediction.clone())
     }
 
     fn harness(&self) -> &'static str {
