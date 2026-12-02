@@ -18,6 +18,7 @@ budget omgui-sandbox-stub  250
 budget omgui-surfaces     9000
 budget omgui-trust        1500
 budget omgui-p2p          3300
+budget omgui-net           650
 budget omgui-projects     1700
 budget omgui-updater      2450
 budget omgui            26601
