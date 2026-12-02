@@ -14,7 +14,6 @@ serde.workspace = true
 serde_json.workspace = true
 biscuit-auth = { version = "6.0.0", default-features = false, features = ["datalog-macro"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
-iroh-base = { version = "1.5", default-features = false, features = ["key"] }
 getrandom = "0.4"
 data-encoding = "2"
 zeroize = "1"
