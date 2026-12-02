@@ -17,6 +17,7 @@ pub enum Feature {
     AdvisorRules,
     RewindInPlace,
     SessionExtras,
+    LiveVoice,
     McpAuth,
 }
 

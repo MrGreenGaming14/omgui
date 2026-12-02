@@ -409,6 +409,10 @@ fn start_dictation(app: &mut App, key: &Key) -> Task<AppMessage> {
     if !dictation_live(app, key.as_ref()) {
         return Task::none();
     }
+    if super::audio::mic_busy(app) {
+        app.notify("The microphone is in use by another session");
+        return Task::none();
+    }
     let Some(id) = key.clone() else { return Task::none() };
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
     let Some(harness) = session.harness.clone().filter(|_| session.dictation.is_none()) else { return Task::none() };
@@ -938,7 +942,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
-    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
+    let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
+    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
     let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|session| &session.queue).filter(|queue| !queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));

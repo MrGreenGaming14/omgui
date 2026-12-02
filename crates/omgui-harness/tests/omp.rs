@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, BtwRecord, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -188,12 +188,18 @@ fn failure(command: &str, error: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":false,\"error\":\"{error}\"}}\n")
 }
 
-fn session_script(state: &str) -> String {
+fn session_script(state: &str, audio: bool) -> String {
     let mut script = handshake_v2();
     for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
         script.push_str(&reply(command, "{}"));
     }
-    script + &reply("get_state", state)
+    script.push_str(&reply("get_state", state));
+    if audio {
+        script.push_str(&reply("live_stop", "null"));
+    } else {
+        script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+    }
+    script
 }
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
@@ -202,7 +208,7 @@ fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
 
 #[tokio::test]
 async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
-    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#, false);
     script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
     let update = |event: &str| format!("> {{\"type\":\"message_update\",\"messageId\":\"m1\",\"message\":{{\"role\":\"assistant\"}},\"assistantMessageEvent\":{event}}}\n");
     script.push_str("> {\"type\":\"agent_start\"}\n");
@@ -222,6 +228,8 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let sink = Arc::new(WatchSink::default());
     let start = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), context: Some("Digest".into()), instructions: Some("Role".into()), ..Default::default() };
     let session = adapter(dir.path(), &fake).start(start, sink.clone()).await.unwrap();
+    assert!(!session.supports_live_voice());
+    assert!(matches!(session.audio_request(AudioCommand::StartLive), Err(error) if error.code == Errc::Unsupported));
     session.send(Prompt { text: "Please read".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     let waiting = |dom: &Dom| dom.iter().find(|n| n.kind == ElementKind::Decision).map(|n| n.id);
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
@@ -248,8 +256,58 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn live_voice_events_stay_ephemeral() {
+    let mut script = session_script(r#"{"sessionId":"audio","isStreaming":false}"#, true);
+    script.push_str(&reply("live_start", r#"{"voice":"sol"}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"listening"}
+> {"type":"live_levels","input":0.5,"output":0.25}
+> {"type":"live_transcript","role":"assistant","turn":2,"text":"private live speech","final":true}
+> {"type":"live_transcript","role":"future-role","turn":3,"text":"private unknown audio","final":true}
+"#);
+    script.push_str(&reply("live_mute", r#"{"muted":true}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"muted"}
+< live_stop stop
+> {"type":"live_end"}
+> {"id":"{{stop}}","type":"response","command":"live_stop","success":true}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(MemorySink::new());
+    let config = SessionConfig { session_id: "audio".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    assert!(session.supports_live_voice());
+    let mut events = session.audio_events().unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = Vec::new();
+        assert_eq!(session.audio_request(AudioCommand::StartLive).unwrap().await.unwrap(), AudioResponse::LiveStarted { voice: "sol".into() });
+        assert_eq!(session.audio_request(AudioCommand::MuteLive(true)).unwrap().await.unwrap(), AudioResponse::LiveMuted { muted: true });
+        assert_eq!(session.audio_request(AudioCommand::StopLive).unwrap().await.unwrap(), AudioResponse::LiveStopped);
+
+        loop {
+            let event = events.recv().await.unwrap();
+            let terminal = matches!(&event, AudioEvent::LiveEnd { .. });
+            seen.push(event);
+            if terminal { break }
+        }
+        seen
+    }).await.unwrap();
+    assert_eq!(seen, [
+        AudioEvent::LivePhase { phase: LivePhase::Listening },
+        AudioEvent::LiveLevels { input: 0.5, output: 0.25 },
+        AudioEvent::LiveTranscript { role: LiveRole::Assistant, turn: 2, text: "private live speech".into(), is_final: true },
+        AudioEvent::LivePhase { phase: LivePhase::Muted },
+        AudioEvent::LiveEnd { error: None },
+    ]);
+    session.shutdown().await.unwrap();
+    assert!(sink.dom().iter().all(|node| !node.text.contains("private")));
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["type"] == "live_mute" && frame["muted"] == true));
+    assert!(frames.iter().all(|frame| frame["type"] != "prompt"));
+}
+
+#[tokio::test]
 async fn interrupt_closes_a_turn_that_omp_already_settled() {
-    let mut script = session_script(r#"{"sessionId":"native-2","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-2","isStreaming":false}"#, false);
     script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
     script.push_str("> {\"type\":\"agent_start\"}\n");
     script.push_str(&reply("abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#));
@@ -271,7 +329,7 @@ async fn interrupt_closes_a_turn_that_omp_already_settled() {
 
 #[tokio::test]
 async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
-    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     let header = json!({"type":"session","version":3,"id":"child"});
     let message = json!({"type":"message","id":"5de0cb6e","parentId":null,"timestamp":"2026-11-26T04:18:15.732Z","message":{"role":"user","content":[{"type":"text","text":"PINEAPPLE-307"}]}});
     let second = json!({"type":"message","id":"second","parentId":"5de0cb6e","message":{"role":"user","content":[{"type":"text","text":"SECOND"}]}});
@@ -312,7 +370,7 @@ async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
 
 #[tokio::test]
 async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_omp() {
-    let mut script = session_script(r#"{"sessionId":"native-q","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-q","isStreaming":false}"#, false);
     script.push_str("> {\"type\":\"queue_update\",\"steering\":[\"steer\"],\"followUp\":[\"next\"]}\n");
     script.push_str(&reply("promote_queued_message", r#"{"promoted":true}"#));
     let dir = tempfile::tempdir().unwrap();
@@ -330,7 +388,7 @@ async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_o
 
 #[tokio::test]
 async fn dictation_frames_reach_the_host_and_stop_returns_the_text() {
-    let mut script = session_script(r#"{"sessionId":"native-d","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-d","isStreaming":false}"#, false);
     script.push_str("< dictation_start ds\n");
     script.push_str("> {\"type\":\"dictation_state\",\"captureId\":\"cap-1\",\"state\":\"starting\"}\n");
     script.push_str("> {\"type\":\"dictation_transcript\",\"captureId\":\"cap-1\",\"text\":\"hello there\"}\n");
@@ -361,7 +419,7 @@ async fn dictation_frames_reach_the_host_and_stop_returns_the_text() {
 async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
     let started = r#"{"id":"r1","leafId":null,"question":"why","answer":"","status":"running","updatedAt":1}"#;
     let done = r#"{"id":"r1","leafId":null,"question":"why","answer":"Two ","status":"complete","updatedAt":3}"#;
-    let mut script = session_script(r#"{"sessionId":"native-btw","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-btw","isStreaming":false}"#, false);
     script.push_str("< btw btw\n");
     script.push_str(&format!("> {{\"type\":\"btw_record\",\"record\":{started}}}\n"));
     script.push_str(&format!("> {{\"type\":\"response\",\"id\":\"{{{{btw}}}}\",\"command\":\"btw\",\"success\":true,\"data\":{{\"record\":{started}}}}}\n"));

@@ -156,19 +156,6 @@ struct Core<F> {
     state: Mutex<State>,
 }
 
-// A pending request owns its slot until the waiter returns or is dropped. A response
-// takes only the sender so a completed waiter cannot remove a newly registered slot.
-struct PendingRequest<'a> {
-    state: &'a Mutex<State>,
-    key: String,
-}
-
-impl Drop for PendingRequest<'_> {
-    fn drop(&mut self) {
-        self.state.locked().pending.remove(&self.key);
-    }
-}
-
 const FRAMES: &str = "omgui_harness::frames";
 
 impl<F: Framing> Core<F> {
@@ -250,6 +237,21 @@ impl<F: Framing> Core<F> {
     }
 }
 
+// A pending request owns its slot until the waiter returns or is dropped. A response
+// takes only the sender so a completed waiter cannot remove a newly registered slot.
+struct PendingRequest<F: Framing> {
+    core: std::sync::Weak<Core<F>>,
+    key: String,
+}
+
+impl<F: Framing> Drop for PendingRequest<F> {
+    fn drop(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            core.state.locked().pending.remove(&self.key);
+        }
+    }
+}
+
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
@@ -303,6 +305,10 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
+        self.begin_request_as(id, method, params)?.await
+    }
+
+    pub fn begin_request_as(&self, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
         let key = id_key(&id);
         let (tx, rx) = oneshot::channel();
         {
@@ -315,9 +321,13 @@ impl<F: Framing> StdioRpc<F> {
                 std::collections::hash_map::Entry::Occupied(_) => return Err(RpcError::Protocol("duplicate outgoing request ID".to_owned())),
             }
         }
-        let _pending = PendingRequest { state: &self.core.state, key };
+        let pending = PendingRequest { core: Arc::downgrade(&self.core), key };
         self.core.send(&self.core.framing.request(&id, method, params))?;
-        rx.await.map_err(|_| self.core.gone())?
+        Ok(async move {
+            let result = rx.await.map_err(|_| pending.core.upgrade().map_or(RpcError::Closed, |core| core.gone()))?;
+            drop(pending);
+            result
+        })
     }
 
     pub fn notify(&self, method: &str, params: Json) -> Result<()> {
