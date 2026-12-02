@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use omgui_contracts::harness::SessionConfig;
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_mcp::{HttpHost, ToolServer};
+use omgui_settings::app::ConfigStore;
 use omgui_util::LockExt;
 use serde_json::json;
 
@@ -16,11 +17,11 @@ pub(super) struct Interop {
 }
 
 impl Interop {
-    pub fn server(&self) -> ToolServer {
-        ToolServer::new(vec![self.tool()], "loa")
+    pub fn server(&self, config: ConfigStore) -> ToolServer {
+        ToolServer::new(vec![self.tool(config)], "loa")
     }
 
-    pub fn tool(&self) -> ToolSpec {
+    pub fn tool(&self, config: ConfigStore) -> ToolSpec {
         let callers = Arc::clone(&self.callers);
         ToolSpec {
             name: "session_info".into(),
@@ -29,7 +30,11 @@ impl Interop {
             read_only: true,
             destructive: false,
             run: Arc::new(move |caller, _| {
-                let output = match callers.locked().get(&caller.session_id) {
+                let ctx = callers.locked().get(&caller.session_id).cloned();
+                let output = match ctx {
+                    Some(ref ctx) if !config.load().is_ok_and(|config| {
+                        ctx.harness.as_deref().is_some_and(|harness| config.interop.inject(harness))
+                    }) => ToolOutput::error("interop_disabled"),
                     Some(ctx) => ToolOutput::text(json!({
                         "session": ctx.session_id, "harness": ctx.harness,
                         "approval_mode": ctx.approval_mode, "parent": ctx.parent,

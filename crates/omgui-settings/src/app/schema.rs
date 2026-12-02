@@ -63,12 +63,52 @@ pub struct Config {
     pub projects: BTreeMap<String, ProjectTools>,
     #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
     pub sandbox: SandboxSettings,
+    #[serde(default, skip_serializing_if = "InteropSettings::is_default")]
+    pub interop: InteropSettings,
     #[serde(skip)]
     pub(crate) unknown: Vec<UnknownKey>,
 }
 
 impl Default for Config {
     fn default() -> Self { Table::new().try_into().expect("serde defaults deserialize") }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteropSettings {
+    #[serde(default = "yes", skip_serializing_if = "yes_value")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness: BTreeMap<String, InteropHarness>,
+}
+
+fn yes_value(value: &bool) -> bool { *value }
+
+impl Default for InteropSettings {
+    fn default() -> Self { Self { enabled: true, harness: BTreeMap::new() } }
+}
+
+impl InteropSettings {
+    fn is_default(&self) -> bool { self == &Self::default() }
+
+    pub fn inject(&self, harness: &str) -> bool {
+        self.enabled && harness != "antigravity" && self.harness.get(harness).is_none_or(|policy| policy.inject)
+    }
+
+    pub fn target(&self, harness: &str) -> bool {
+        self.enabled && harness != "antigravity" && self.harness.get(harness).is_none_or(|policy| policy.target)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteropHarness {
+    #[serde(default = "yes")]
+    pub inject: bool,
+    #[serde(default = "yes")]
+    pub target: bool,
+}
+
+impl Default for InteropHarness {
+    fn default() -> Self { Self { inject: true, target: true } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,4 +339,21 @@ impl ProjectTools {
 
 impl Config {
     pub fn project_tools(&self, id: &str) -> ProjectTools { self.projects.get(id).cloned().unwrap_or_default() }
+}
+
+#[cfg(test)]
+mod interop_tests {
+    use super::*;
+
+    #[test]
+    fn interop_controls_injection_and_targeting_independently() {
+        let defaults = Config::default().interop;
+        assert!(defaults.inject("omp") && defaults.target("omp"));
+        assert!(!defaults.inject("antigravity") && !defaults.target("antigravity"));
+        let config: Config = toml::from_str("[interop.harness.omp]\ninject = false\n[interop.harness.antigravity]\ninject = true\ntarget = true").unwrap();
+        assert!(!config.interop.inject("omp") && config.interop.target("omp"));
+        assert!(!config.interop.inject("antigravity") && !config.interop.target("antigravity"));
+        let disabled = InteropSettings { enabled: false, ..defaults };
+        assert!(!disabled.inject("codex") && !disabled.target("codex"));
+    }
 }

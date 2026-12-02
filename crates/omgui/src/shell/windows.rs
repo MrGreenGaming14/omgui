@@ -36,10 +36,10 @@ impl ConfigsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Updates }
+pub enum SettingsTab { General, Peers, Harnesses, Interop, Updates }
 
-const SETTINGS: [(SettingsTab, &str, Option<&str>); 4] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None)];
+const SETTINGS: [(SettingsTab, &str, Option<&str>); 5] =
+    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Updates, "Updates", None)];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocFile {
@@ -117,6 +117,8 @@ pub enum Msg {
     PickDoc(usize),
     ToggleDocFull,
     OpenSettings(SettingsTab),
+    InteropEnabled(bool),
+    InteropHarness { harness: String, injection: bool, enabled: bool },
     CloseOverlay,
     Detach(String),
     Show(String),
@@ -210,10 +212,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 SettingsTab::Harnesses => settings::models::open_signin(app),
                 SettingsTab::Updates => settings::updates::open(app),
                 SettingsTab::Peers => settings::peers::refresh(app),
-                SettingsTab::General => Task::none(),
+                SettingsTab::General | SettingsTab::Interop => Task::none(),
             };
             app.shell.screen = None;
             load
+        }
+        Msg::InteropEnabled(enabled) => {
+            app.edit_config("interop settings", |config| config.interop.enabled = enabled);
+            Task::none()
+        }
+        Msg::InteropHarness { harness, injection, enabled } => {
+            if harness != "antigravity" {
+                app.edit_config("interop settings", |config| {
+                    let policy = config.interop.harness.entry(harness.clone()).or_default();
+                    if injection { policy.inject = enabled } else { policy.target = enabled }
+                    if *policy == Default::default() { config.interop.harness.remove(&harness); }
+                });
+            }
+            Task::none()
         }
         Msg::CloseOverlay => {
             close_overlay(app);
@@ -521,6 +537,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
         SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
         SettingsTab::Harnesses => settings::models::view_signin(app),
         SettingsTab::Updates => settings::updates::view_screen(app),
+        SettingsTab::Interop => interop_settings(app),
     };
     let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
     let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
@@ -539,4 +556,31 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     column![setting, appearance, profiles, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
+}
+
+
+fn interop_settings(app: &App) -> Element<'_, Message> {
+    let Ok(config) = app.services.config.load() else {
+        return label("Interop settings could not be read.", TextRole::Body, Tone::Muted).into();
+    };
+    let enabled = config.interop.enabled;
+    let mut controls = column![
+        iced::widget::checkbox(enabled).label("Enable interop").on_toggle(|value| own(Msg::InteropEnabled(value))),
+        label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
+    ].spacing(sp(SpaceRole::M));
+    for harness in app.services.harnesses.list.iter().filter(|harness| harness.id != "antigravity") {
+        let policy = config.interop.harness.get(&harness.id).cloned().unwrap_or_default();
+        let control = |title, checked, injection| {
+            let id = harness.id.clone();
+            iced::widget::checkbox(checked).label(title).on_toggle_maybe(enabled.then_some(move |enabled| {
+                own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
+            }))
+        };
+        controls = controls.push(row![
+            label(harness.label.clone(), TextRole::Body, Tone::Normal).width(Fill),
+            control("Inject session tools", policy.inject, true),
+            control("Allow delegation target", policy.target, false),
+        ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
+    }
+    scrollable(controls).into()
 }
