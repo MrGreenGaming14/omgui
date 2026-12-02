@@ -34,9 +34,9 @@ jobs:
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
-      - name: Build omgui-netd for P2P tests
+      - name: Build omgui-netd for workspace tests
         run: |
-          go build -C netd -o "$GITHUB_WORKSPACE/target/ci/omgui-netd" ./cmd/omgui-netd
+          go build -C netd -tags omgui_netd_test -o "$GITHUB_WORKSPACE/target/ci/omgui-netd" ./cmd/omgui-netd
           echo "OMGUI_NETD=$GITHUB_WORKSPACE/target/ci/omgui-netd" >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --profile ci
       - run: xvfb-run -a cargo test --workspace --profile ci
@@ -89,11 +89,11 @@ jobs:
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
-      - name: Build omgui-netd for P2P tests
+      - name: Build omgui-netd for workspace tests
         shell: pwsh
         run: |
           $exe = Join-Path $env:GITHUB_WORKSPACE 'target\ci\omgui-netd.exe'
-          go build -C netd -o $exe ./cmd/omgui-netd
+          go build -C netd -tags omgui_netd_test -o $exe ./cmd/omgui-netd
           if ($LASTEXITCODE -ne 0) { throw "go build failed" }
           "OMGUI_NETD=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build workspace test targets

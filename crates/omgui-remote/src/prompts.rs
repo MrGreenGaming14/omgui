@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use tokio::sync::{oneshot, watch};
 
 use crate::audit::Action;
-use crate::known_hosts::KnownKey;
+use crate::netd::KnownKey;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyChange {
