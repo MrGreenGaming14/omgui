@@ -15,6 +15,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(windows)]
+    match omgui::shell::tray::primary() {
+        Ok(true) => {}
+        Ok(false) => return ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Can't start OMGUI: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     let result = iced::daemon(App::boot, App::update, App::view_window)
         .title(App::title)
         .theme(|app: &App, _| app.theme())

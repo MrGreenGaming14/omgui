@@ -5,6 +5,8 @@ pub mod picker;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;
+#[cfg(windows)]
+pub mod tray;
 pub mod workspace;
 
 use iced::keyboard::{self, key::Named};
@@ -373,6 +375,10 @@ pub fn subscription(app: &App) -> Subscription<Message> {
                 _ => None,
             })
         },
+        #[cfg(windows)]
+        tray::subscription(),
+        #[cfg(windows)]
+        iced::window::close_requests().map(|id| Message::Window(id, iced::window::Event::CloseRequested)),
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
         iced::time::every(PROFILE_CHECK).map(|_| Message::Shell(Msg::CheckProfile)),

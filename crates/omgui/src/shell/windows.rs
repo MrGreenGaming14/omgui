@@ -88,7 +88,10 @@ pub fn scan(tab: ConfigsTab, project: &Path, home: Option<&Path>) -> Vec<DocFile
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab), ConfirmScript { run: u64 } }
+pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab), ConfirmScript { run: u64 },
+    #[cfg(windows)]
+    ConfirmQuit,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detached {
@@ -124,6 +127,16 @@ pub enum Msg {
     Remove(String),
     ReattachTab(String),
     Reattach(window::Id),
+    #[cfg(windows)]
+    TrayPoll,
+    #[cfg(windows)]
+    TrayReady(window::Id, Result<(), String>),
+    #[cfg(windows)]
+    SetCloseToTray(bool),
+    #[cfg(windows)]
+    TrayQuit,
+    #[cfg(windows)]
+    QuitConfirmed,
 }
 
 fn settings_for(size: Size) -> window::Settings {
@@ -137,7 +150,7 @@ fn settings_for(size: Size) -> window::Settings {
 }
 
 #[cfg(windows)]
-fn window_icon() -> window::Icon {
+pub(super) fn icon_rgba() -> (Vec<u8>, u32, u32) {
     let image = image::load_from_memory_with_format(
         include_bytes!("../../icons/omp.ico"),
         image::ImageFormat::Ico,
@@ -145,14 +158,23 @@ fn window_icon() -> window::Icon {
     .expect("bundled OMP icon should decode")
     .into_rgba8();
     let (width, height) = image.dimensions();
-    window::icon::from_rgba(image.into_raw(), width, height)
+    (image.into_raw(), width, height)
+}
+
+#[cfg(windows)]
+fn window_icon() -> window::Icon {
+    let (rgba, width, height) = icon_rgba();
+    window::icon::from_rgba(rgba, width, height)
         .expect("bundled OMP icon should have valid RGBA dimensions")
 }
 
 fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
 
 pub fn open_main(app: &mut App) -> Task<Message> {
-    let (id, open) = window::open(settings_for(Size::new(width(LayoutRole::MainWidth), width(LayoutRole::MainHeight))));
+    let settings = settings_for(Size::new(width(LayoutRole::MainWidth), width(LayoutRole::MainHeight)));
+    #[cfg(windows)]
+    let settings = window::Settings { exit_on_close_request: false, ..settings };
+    let (id, open) = window::open(settings);
     (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
     open.discard()
 }
@@ -164,7 +186,7 @@ pub fn main_blurred(app: &App) -> bool {
 
 pub fn background(app: &App) -> bool {
     let w = &app.shell.windows;
-    w.main.is_some() && w.focused.is_none()
+    w.focused.is_none()
 }
 
 pub fn close_overlay(app: &mut App) {
@@ -180,6 +202,33 @@ fn replace_overlay(app: &mut App, overlay: Overlay) {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
+        #[cfg(windows)]
+        Msg::TrayPoll => super::tray::poll(app),
+        #[cfg(windows)]
+        Msg::TrayReady(id, result) => {
+            if app.shell.windows.main != Some(id) { return Task::none() }
+            if let Err(error) = result {
+                app.notify(format!("Can't open the system tray icon: {error}"));
+                return Task::none();
+            }
+            app.shell.windows.main = None;
+            if app.shell.windows.focused == Some(id) { app.shell.windows.focused = None }
+            let first = app.edit_config("system tray settings", |config| !std::mem::replace(&mut config.tray_hint_seen, true)).unwrap_or_default();
+            Task::batch([window::close(id), if first { super::tray::first_close() } else { Task::none() }])
+        }
+        #[cfg(windows)]
+        Msg::SetCloseToTray(keep) => {
+            app.edit_config("window close settings", |config| config.close_to_tray = Some(keep));
+            Task::none()
+        }
+        #[cfg(windows)]
+        Msg::TrayQuit => {
+            if super::tray::active_work(app) == (0, 0) { return iced::exit() }
+            replace_overlay(app, Overlay::ConfirmQuit);
+            super::tray::restore(app)
+        }
+        #[cfg(windows)]
+        Msg::QuitConfirmed => iced::exit(),
         Msg::OpenUsage => {
             replace_overlay(app, Overlay::Usage);
             usage::refresh(app)
@@ -260,6 +309,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
     match event {
+        #[cfg(windows)]
+        window::Event::CloseRequested if app.shell.windows.main == Some(id) => {
+            if close_to_tray(app) { super::tray::prepare(app, id) } else { iced::exit() }
+        }
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
         window::Event::Closed => {
             let (what, closed) = forget(app, id);
@@ -435,6 +488,17 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
         Overlay::Configs(tab) => configs_view(app, tab),
         Overlay::Settings(tab) => settings_view(app, tab),
         Overlay::ConfirmScript { run } => confirm_script_view(app, run),
+        #[cfg(windows)]
+        Overlay::ConfirmQuit => {
+            let (turns, agents) = super::tray::active_work(app);
+            let noun = if agents == 1 { "agent is" } else { "agents are" };
+            let detail = if agents > 0 { format!("{agents} {noun} still running. Quit anyway?") }
+                else if turns == 1 { "A session is still running. Quit anyway?".into() }
+                else { format!("{turns} sessions are still running. Quit anyway?") };
+            dialog_frame(crate::kit::widgets::confirm(&detail, "Quit OMGUI", "Keep running",
+                Some(own(Msg::QuitConfirmed)), own(Msg::CloseOverlay)))
+        }
+
     }
 }
 
@@ -538,5 +602,20 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    column![setting, appearance, profiles, rule::horizontal(1).style(style::rule)].spacing(sp(SpaceRole::M)).into()
+    let settings = column![setting, appearance, profiles];
+    #[cfg(windows)]
+    let settings = settings.push({
+        let keep = close_to_tray(app);
+        let option = |label, value| text_button(label, if keep == value { ButtonKind::Primary } else { ButtonKind::Secondary },
+            Some(own(Msg::SetCloseToTray(value))));
+        row![label("When I close the window", TextRole::Body, Tone::Normal).width(Fill),
+            option("Keep running in the tray", true), option("Quit OMGUI", false)]
+            .spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+    });
+    settings.push(rule::horizontal(1).style(style::rule)).spacing(sp(SpaceRole::M)).into()
+}
+
+#[cfg(windows)]
+fn close_to_tray(app: &App) -> bool {
+    app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
 }
