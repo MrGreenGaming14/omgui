@@ -30,6 +30,19 @@ while IFS= read -r line; do
             *) ok "$(rid "$line")" ;;
           esac
           ;;
+        *'"subtype":"rename_session"'*)
+          title=$(printf '%s' "$line" | sed 's/.*"title":"\([^"]*\)".*/\1/')
+          case "$title" in
+            'Rejected title')
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"rename denied"}}\n' "$(rid "$line")"
+              ;;
+            'App title before native change')
+              printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Newer native title"}'
+              ok "$(rid "$line")"
+              ;;
+            *) ok "$(rid "$line")" ;;
+          esac
+          ;;
         *'"subtype":"interrupt"'*)
           ok "$(rid "$line")"
           printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
@@ -39,6 +52,13 @@ while IFS= read -r line; do
       ;;
     *'"type":"user"'*)
       case "$line" in
+        *'native title fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Claude title"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"another-session","title":"Unrelated title"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":" "}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'
           printf '%s\n' 'warning: not json'

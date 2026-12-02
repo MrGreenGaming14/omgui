@@ -60,6 +60,7 @@ pub struct Mapper {
     sink: Arc<dyn PatchSink>,
     ledger: TurnLedger<Key>,
     native_id: Option<String>,
+    title: Option<String>,
     model: Option<String>,
     mode: Option<SessionMode>,
     stream: Option<Streaming>,
@@ -118,6 +119,7 @@ impl Mapper {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
+        mapper.title = text(attr::TITLE);
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => mapper.uncompacted.push(child.id),
@@ -131,7 +133,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, title: None, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -205,8 +207,16 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn record_title(&self, title: &str) -> Result<()> {
-        self.w().set(self.ledger.session, attr::TITLE, title)
+    pub fn title(&self) -> Option<&str> { self.title.as_deref() }
+
+    pub fn record_title(&mut self, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() || self.title() == Some(title) {
+            return Ok(());
+        }
+        self.w().set(self.ledger.session, attr::TITLE, title)?;
+        self.title = Some(title.to_owned());
+        Ok(())
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
@@ -271,7 +281,14 @@ impl Mapper {
                 }
                 mode.map_or(Ok(()), |m| self.record_mode(m))
             }
-            "session_title_changed" => raw["title"].as_str().map_or(Ok(()), |title| self.record_title(title)),
+            "session_title_changed" => {
+                if let Some(session) = raw["session_id"].as_str()
+                    && self.native_id.as_deref().is_some_and(|active| active != session)
+                {
+                    return Ok(());
+                }
+                raw["title"].as_str().map_or(Ok(()), |title| self.record_title(title))
+            }
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
             "compact_boundary" => {
                 let open = self.turn();

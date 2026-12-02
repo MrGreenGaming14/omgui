@@ -40,7 +40,7 @@ impl ClaudeAdapter {
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None };
+        let mut session = ClaudeSession { shared, rpc, models: None, rename: tokio::sync::Mutex::new(()) };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
@@ -275,6 +275,7 @@ struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<ClaudeControl>,
     models: Option<Vec<HarnessModel>>,
+    rename: tokio::sync::Mutex<()>,
 }
 
 impl ClaudeSession {
@@ -307,10 +308,11 @@ impl HarnessSession for ClaudeSession {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
-        if let Some(title) = prompt.text.strip_prefix("/rename ").map(str::trim).filter(|title| !title.is_empty())
-            && prompt.attachments.is_empty()
+        if prompt.attachments.is_empty()
+            && let Some(title) = prompt.text.trim().strip_prefix("/rename")
+            && (title.is_empty() || title.starts_with(char::is_whitespace))
         {
-            return self.rename(title.to_owned()).await;
+            return self.rename(title.trim().to_owned()).await;
         }
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
@@ -365,8 +367,15 @@ impl HarnessSession for ClaudeSession {
         if title.is_empty() {
             return fail(Errc::Parse, "Enter a Claude session title");
         }
-        self.control("rename_session", json!({"title": title})).await?;
-        self.shared.mapped(|mapper| mapper.record_title(title))
+        let _rename = self.rename.lock().await;
+        let previous = self.shared.mapper.locked().title().map(str::to_owned);
+        self.control("rename_session", json!({"title": title, "source": "host"})).await?;
+        self.shared.mapped(|mapper| {
+            if mapper.title() != previous.as_deref() {
+                return Ok(());
+            }
+            mapper.record_title(title)
+        })
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

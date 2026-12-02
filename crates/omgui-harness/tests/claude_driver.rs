@@ -92,6 +92,37 @@ fn root_attr(sink: &WatchSink, name: &str) -> Option<String> {
 }
 
 #[tokio::test]
+async fn claude_titles_travel_in_both_directions_without_adding_turns() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+
+    session.rename(" App title ".into()).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("App title"));
+    session.send(prompt("/rename\tSlash title")).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Slash title"));
+    assert_eq!(session.send(prompt("/rename ")).await.unwrap_err().code, Errc::Parse);
+    assert_eq!(session.rename("Rejected title".into()).await.unwrap_err().code, Errc::Protocol);
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Slash title"));
+    assert!(find(&sink.inner.dom(), ElementKind::Turn).is_empty());
+
+    session.send(prompt("native title fixture")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Claude title"));
+    session.rename("App title before native change".into()).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Newer native title"));
+    assert_eq!(find(&sink.inner.dom(), ElementKind::Turn).len(), 1);
+
+    session.shutdown().await.unwrap();
+    let stdin = files.stdin();
+    let titles: Vec<_> = stdin.iter().filter(|line| line["request"]["subtype"] == "rename_session").map(|line| {
+        assert_eq!(line["request"]["source"], "host");
+        line["request"]["title"].as_str().unwrap()
+    }).collect();
+    assert_eq!(titles, ["App title", "Slash title", "Rejected title", "App title before native change"]);
+}
+
+#[tokio::test]
 async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     let files = Files::new();
     let calls = Calls::default();
