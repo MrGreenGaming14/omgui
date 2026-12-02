@@ -5,10 +5,10 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
-    ModelSwitch, Prompt, SessionConfig, SessionState,
+    ModelSwitch, Prompt, SessionConfig, SessionState, SubagentTranscript,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{DecisionKind, Dom, ElementKind, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -110,7 +110,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages, Feature::CancelSubagent, Feature::PlanMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -287,6 +287,24 @@ impl ClaudeSession {
     }
 }
 
+fn subagent_path(dir: &Path, id: &str, tool: Option<&str>) -> Result<PathBuf> {
+    let path = dir.join(format!("agent-{id}.jsonl"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    if let Some(tool) = tool {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().filter(|name| name.starts_with("agent-")).and_then(|name| name.strip_suffix(".meta.json")) else { continue };
+            let Some(meta) = std::fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue };
+            if meta["toolUseId"] == tool {
+                return Ok(dir.join(format!("{stem}.jsonl")));
+            }
+        }
+    }
+    fail(Errc::NotFound, "Claude has not written a transcript for this subagent")
+}
+
 fn model(model: &Value) -> Option<HarnessModel> {
     let id = model["value"].as_str()?.to_owned();
     let efforts = model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|level| level.as_str().map(str::to_owned)).collect();
@@ -353,6 +371,39 @@ impl HarnessSession for ClaudeSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
+    }
+
+    async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
+        if !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+            return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
+        }
+        let (session, tool) = {
+            let mapper = self.shared.mapper.locked();
+            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.subagent_tool(id).map(str::to_owned))
+        };
+        let session = session.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the parent session"))?;
+        let config = &self.shared.config;
+        let home = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+            .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)))
+            .ok_or_else(|| Error::new(Errc::NotFound, "Claude configuration directory is unavailable"))?;
+        let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+        let dir = home.join("projects").join(project).join(session.to_string()).join("subagents");
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let path = subagent_path(&dir, &id, tool.as_deref())?;
+            let sink = MemorySink::new();
+            ClaudeNative::import(&path, &sink)?;
+            Ok(SubagentTranscript { dom: sink.dom(), addressable: false })
+        }).await.map_err(|err| Error::new(Errc::Io, err.to_string()))?
+    }
+
+    async fn cancel_subagent(&self, id: &str) -> Result<bool> {
+        if !self.shared.mapper.locked().subagent_running(id) {
+            return Ok(false);
+        }
+        tokio::time::timeout(Duration::from_secs(2), self.control("stop_task", json!({"task_id": id})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))??;
+        Ok(true)
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

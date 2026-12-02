@@ -69,6 +69,7 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    subagents: HashMap<String, (Option<String>, bool)>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +132,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, subagents: HashMap::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -290,7 +291,12 @@ impl Mapper {
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
         let tool_use_id = raw["tool_use_id"].as_str();
+        let shell = raw["task_type"].as_str().is_some_and(|kind| kind.contains("bash") || kind.contains("shell"));
+        if !shell {
+            self.subagents.insert(task.to_owned(), (tool_use_id.map(str::to_owned), true));
+        }
         if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
+            self.w().set(job, attr::ID, task)?;
             self.jobs.insert(task.to_owned(), job);
             return Ok(());
         }
@@ -310,7 +316,18 @@ impl Mapper {
         Ok(())
     }
 
+    pub fn subagent_running(&self, id: &str) -> bool {
+        self.subagents.get(id).is_some_and(|(_, running)| *running)
+    }
+
+    pub fn subagent_tool(&self, id: &str) -> Option<&str> {
+        self.subagents.get(id)?.0.as_deref()
+    }
+
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
+        if let Some((_, running)) = task.and_then(|id| self.subagents.get_mut(id)) {
+            *running = false;
+        }
         let Some(job) = task.and_then(|id| self.jobs.get(id)).copied() else { return Ok(()) };
         if let Some(summary) = summary.filter(|s| !s.is_empty()) {
             self.w().append(job, summary)?;
