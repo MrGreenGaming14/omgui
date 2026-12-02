@@ -71,6 +71,7 @@ pub struct Mapper {
     open_compaction: Option<NodeId>,
     draining: u32,
     cursors: HashMap<String, NodeId>,
+    assistant_cursors: HashMap<String, NodeId>,
     resume_at: Option<String>,
 }
 
@@ -126,9 +127,18 @@ impl Mapper {
             match child.kind {
                 E::Turn => {
                     mapper.uncompacted.push(child.id);
-                    for message in dom.children(child.id).filter(|n| n.kind == E::Message && n.str_attr(attr::ROLE) == Some("user")) {
-                        if let Some(id) = message.str_attr(attr::ID) {
-                            mapper.cursors.insert(id.to_owned(), child.id);
+                    for node in dom.children(child.id) {
+                        match node.kind {
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::User.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) { mapper.cursors.insert(id.to_owned(), child.id); }
+                            }
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) { mapper.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            E::Call => {
+                                if let Some(id) = node.str_attr(UUID_ATTR) { mapper.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -142,7 +152,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, cursors: HashMap::new(), resume_at: None }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, cursors: HashMap::new(), assistant_cursors: HashMap::new(), resume_at: None }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -217,10 +227,10 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn before_rewind(&self, entry: &str) -> Option<String> {
+    pub fn before_rewind(&self, entry: &str) -> Option<(String, NodeId)> {
         let at = self.cursors.get(entry)?;
         self.cursors.iter().filter(|(uuid, node)| *node < at && uuid::Uuid::parse_str(uuid).is_ok())
-            .max_by_key(|(_, node)| *node).map(|(uuid, _)| uuid.clone())
+            .max_by_key(|(_, node)| *node).map(|(uuid, node)| (uuid.clone(), *node))
     }
 
     fn record_resume_at(&mut self, cursor: Option<&str>) -> Result<()> {
@@ -232,9 +242,14 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn after_rewind(&mut self, entry: &str, cursor: &str) -> Result<()> {
+    pub fn after_rewind(&mut self, entry: &str, earlier_user: (&str, NodeId), preceding_assistant: Option<&str>) -> Result<()> {
+        // Claude reports the preceding assistant even when a later, interrupted user turn was retained.
+        let cursor = preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
+            && self.assistant_cursors.get(*uuid).is_none_or(|turn| *turn >= earlier_user.1))
+            .unwrap_or(earlier_user.0);
         if let Some(turn) = self.cursors.get(entry).copied() {
             self.cursors.retain(|_, node| *node < turn);
+            self.assistant_cursors.retain(|_, node| *node < turn);
             self.uncompacted.retain(|node| *node < turn);
             self.jobs.retain(|_, node| *node < turn);
         }
@@ -250,6 +265,7 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
         self.native_id = Some(id.to_owned());
         self.cursors.clear();
+        self.assistant_cursors.clear();
         self.uncompacted.clear();
         self.jobs.clear();
         self.calls.clear();
@@ -511,11 +527,11 @@ impl Mapper {
                 self.finish_message(node)?;
             }
         }
-        if self.resume_at.is_some()
-            && let Some(uuid) = uuid.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok())
-            && self.resume_at.as_deref() != Some(uuid)
-        {
-            self.record_resume_at(Some(uuid))?;
+        if let Some(uuid) = uuid.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()) {
+            self.assistant_cursors.insert(uuid.to_owned(), turn);
+            if self.resume_at.is_some() {
+                self.record_resume_at(Some(uuid))?;
+            }
         }
         Ok(())
     }

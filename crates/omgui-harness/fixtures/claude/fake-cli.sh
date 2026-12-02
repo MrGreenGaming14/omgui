@@ -54,8 +54,12 @@ while IFS= read -r line; do
           ;;
         *'rollback fixture hang'*) ;;
         *'rollback fixture'*)
+          case "$line" in
+            *'rollback fixture first'*) assistant=11111111-2222-4333-8444-555555555555 ;;
+            *) assistant=22222222-2222-4333-8444-555555555555 ;;
+          esac
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-aaaa-4333-8444-555555555555","model":"fake-model"}'
-          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"uuid":"11111111-2222-4333-8444-555555555555","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}'
+          printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-aaaa-4333-8444-555555555555"}'
           ;;
         *'use the tool'*)

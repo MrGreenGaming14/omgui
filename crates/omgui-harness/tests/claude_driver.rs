@@ -206,6 +206,33 @@ async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
 }
 
 #[tokio::test]
+async fn claude_rewind_retains_the_previous_interrupted_user_turn_on_resume() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.send(prompt("rollback fixture hang")).await.unwrap();
+    session.interrupt().await.unwrap();
+    session.send(prompt("rollback fixture target")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let dom = sink.inner.dom();
+    let turns = find(&dom, ElementKind::Turn);
+    assert_eq!(turns[1].str_attr(attr::STATUS), Some("cancelled"));
+    let interrupted = turns[1].str_attr(attr::ID).unwrap();
+    let target = turns[2].str_attr(attr::ID).unwrap();
+    session.shutdown().await.unwrap();
+
+    let resumed = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
+    resumed.rewind_in_place(Some(target), 2, "rollback fixture target").await.unwrap();
+    let rewound = sink.inner.dom();
+    resumed.shutdown().await.unwrap();
+    let reopened = claude().resume(files.config(None), &rewound, sink).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == &format!("--resume-session-at={interrupted}")));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn crashes_and_missing_executables_fail_cleanly() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();

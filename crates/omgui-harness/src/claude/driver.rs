@@ -411,14 +411,13 @@ impl HarnessSession for ClaudeSession {
             self.reset_conversation().await?;
             return Ok(text.to_owned());
         }
-        let earlier_user = self.shared.mapper.locked().before_rewind(entry)
+        let (earlier_user, earlier_turn) = self.shared.mapper.locked().before_rewind(entry)
             .ok_or_else(|| Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"))?;
         let response = self.control("rewind_conversation", json!({"target_message_uuid": entry})).await?;
         if response["rewound"] != true || response["targetMessageUuid"] != entry {
             return fail(Errc::Protocol, "Claude did not confirm the requested rewind");
         }
-        let cursor = response["precedingAssistantUuid"].as_str().filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()).unwrap_or(&earlier_user);
-        self.shared.mapped(|mapper| mapper.after_rewind(entry, cursor))?;
+        self.shared.mapped(|mapper| mapper.after_rewind(entry, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str()))?;
         Ok(text.to_owned())
     }
 
