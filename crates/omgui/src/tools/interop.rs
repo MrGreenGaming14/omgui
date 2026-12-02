@@ -560,7 +560,7 @@ impl Worktree {
         let relative = cwd.strip_prefix(&source).map_err(|error| error.to_string())?;
         let parent = path.parent().ok_or("worktree_unavailable")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let parent = parent.canonicalize().map_err(|error| error.to_string())?;
+        let parent = omgui_util::fs::canonicalize(parent).map_err(|error| error.to_string())?;
         let root = parent.join(path.file_name().ok_or("worktree_unavailable")?);
         let disabled_hooks = tempfile::tempdir_in(&parent).map_err(|error| error.to_string())?;
         let no_hooks = format!("core.hooksPath={}", disabled_hooks.path().display());
