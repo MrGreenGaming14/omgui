@@ -209,7 +209,7 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        cancel_running_subagents(dom, &*sink);
+        crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
         let session = self.launch(config, Some(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
             let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
@@ -237,15 +237,6 @@ impl Adapter for OmpAdapter {
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
         Ok(std::fs::write(out, native::export_string(dom)?)?)
     }
-}
-
-fn cancel_running_subagents(dom: &Dom, sink: &dyn PatchSink) {
-    let w = DomWriter::new(sink);
-    dom.iter()
-        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
-        .for_each(|n| {
-            let _ = w.set(n.id, attr::STATUS, JobStatus::Cancelled);
-        });
 }
 
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
@@ -297,6 +288,7 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
+const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
 struct Shared {
@@ -438,12 +430,20 @@ impl HarnessSession for OmpSession {
         if self.state() == SessionState::Idle {
             return Ok(());
         }
+        let mark = self.shared.mapper.locked().mark();
         let restored = self.request::<RestoredQueue>(Command::AbortAndRestoreQueue).await?;
         let text = restored.steering.into_iter().chain(restored.follow_up).map(|m| m.text).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-        if text.is_empty() {
-            return Ok(());
+        if !text.is_empty() {
+            self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))?;
         }
-        self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))
+        // omp emits no closing event when it was already settled; give in-flight events a moment first
+        let settled = self.request::<rpc::SessionState>(Command::GetState).await.is_ok_and(|s| s.is_settled.unwrap_or(!s.is_streaming));
+        let stuck = settled && tokio::time::timeout(SETTLE_GRACE, self.wait_idle()).await.is_err();
+        if stuck {
+            self.shared.update(|mapper, w| mapper.cancel_turn(w, &mark))?;
+        }
+        tracing::info!(settled, stuck, "omp interrupt");
+        Ok(())
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {

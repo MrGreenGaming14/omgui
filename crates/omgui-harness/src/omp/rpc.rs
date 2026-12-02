@@ -160,6 +160,7 @@ pub struct SessionState {
     pub model: Option<ModelInfo>,
     #[serde(default)]
     pub is_streaming: bool,
+    pub is_settled: Option<bool>,
     pub session_file: Option<String>,
     #[serde(default)]
     pub session_id: String,

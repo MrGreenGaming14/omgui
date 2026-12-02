@@ -181,8 +181,14 @@ impl Mapper {
         let session = self.session();
         match event {
             Event::AgentStart | Event::TurnStart => self.ensure_turn(w).map(drop),
-            Event::SessionSettled => self.finish(w, TurnStatus::Done),
-            Event::PromptResult { id, agent_invoked, status, error } => self.prompt_result(w, id.as_deref(), *agent_invoked, *status, error.as_ref()),
+            Event::SessionSettled => {
+                tracing::info!("omp session settled");
+                self.finish(w, TurnStatus::Done)
+            }
+            Event::PromptResult { id, agent_invoked, status, error } => {
+                tracing::info!(id = id.as_deref().unwrap_or_default(), ?status, agent_invoked, "omp prompt result");
+                self.prompt_result(w, id.as_deref(), *agent_invoked, *status, error.as_ref())
+            }
             Event::MessageStart { message, message_id } => self.message_start(w, message, message_id),
             Event::MessageUpdate { role, event, message_id } if role == "assistant" => self.assistant(w, event, message_id.as_deref()),
             Event::MessageEnd { message, message_id } => self.message_end(w, message, message_id.as_deref()),
@@ -366,7 +372,7 @@ impl Mapper {
                 None => self.ext(w, COMMAND_OUTPUT, raw)?,
             }
         } else {
-            tracing::trace!(kind = %raw["type"], "omp event without an element, ignored");
+            tracing::debug!(kind = %raw["type"], "omp event without an element, ignored");
         }
         Ok(())
     }
@@ -643,6 +649,15 @@ impl Mapper {
             Some(e) => self.ext(w, "prompt_error", &json!({"message":e.message,"provider":e.provider,"model":e.model,"code":e.code,"retryable":e.retryable})),
             None => Ok(()),
         }
+    }
+
+    /// The open turn and the newest send, so a cancel can tell whether anything started since.
+    pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) { (self.turn(), self.queued.back().map(|(id, _)| id.clone())) }
+
+    pub(super) fn cancel_turn(&mut self, w: &DomWriter, mark: &(Option<NodeId>, Option<String>)) -> Result<()> {
+        if mark.0.is_none() || self.mark() != *mark { return Ok(()) }
+        self.queued.clear();
+        self.finish(w, TurnStatus::Cancelled)
     }
 
     fn finish(&mut self, w: &DomWriter, status: TurnStatus) -> Result<()> {
