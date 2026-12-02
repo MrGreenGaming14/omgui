@@ -161,6 +161,11 @@ impl Queue {
         self.next_id += 1;
     }
 
+    pub fn push_front(&mut self, text: String) {
+        self.items.push_front(QueuedMessage { id: self.next_id, text });
+        self.next_id += 1;
+    }
+
     pub fn edit(&mut self, id: u64, text: Option<String>) {
         let Some(at) = self.items.iter().position(|m| m.id == id) else { return };
         match text {
@@ -178,6 +183,7 @@ pub(crate) struct KeyContext {
     pub composing: bool,
     pub busy: bool,
     pub selection: bool,
+    pub ghost: bool,
 }
 
 pub(crate) fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> crate::app::Message) -> Option<Binding<crate::app::Message>> {
@@ -208,9 +214,11 @@ pub(crate) fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> cr
         Some(Named::Enter) if ctx.popup_open => Message::PopupAccept(None),
         Some(Named::Enter) => Message::Submit,
         Some(Named::Tab) if ctx.popup_open && !m.shift() => Message::PopupAccept(None),
+        Some(Named::Tab) if ctx.ghost && m.is_empty() => Message::GhostAccept,
         Some(Named::ArrowUp) if ctx.popup_open => Message::PopupStep(-1),
         Some(Named::ArrowDown) if ctx.popup_open => Message::PopupStep(1),
         Some(Named::Escape) if ctx.popup_open => Message::PopupClose,
+        Some(Named::Escape) if ctx.ghost => Message::GhostDismiss,
         Some(Named::Escape) if ctx.busy => Message::Interrupt,
         Some(Named::Backspace | Named::Delete) if ctx.selection && (m.jump() || m.macos_command()) => {
             return Some(if named == Some(Named::Backspace) { Binding::Backspace } else { Binding::Delete });
