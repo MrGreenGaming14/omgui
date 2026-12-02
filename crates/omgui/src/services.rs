@@ -170,6 +170,7 @@ pub struct Services {
     pub home: PathBuf,
     pub opener: Arc<dyn UrlOpener>,
     pub peer: omgui_p2p::NodeSlot,
+    pub netd: omgui_p2p::NetdSlot,
 }
 
 pub struct Parts {
@@ -218,10 +219,11 @@ impl Services {
     pub fn assemble(node: NodeServices, dirs: Dirs, workspace: PathBuf, parts: Parts) -> Result<Self, String> {
         let store = Store::new(&dirs.sessions, JournalOptions::default()).map_err(|error| format!("Can't open the session store {}: {error}", dirs.sessions.display()))?;
         let peer = omgui_p2p::NodeSlot::default();
+        let netd = omgui_p2p::NetdSlot::default();
         let library = Arc::new(Library::new(store, node.bus_key(), Arc::new(peer.authorizer()) as Arc<dyn Authorize>));
         let Parts { harnesses, models, summarizer, home, opener } = parts;
         let config = ConfigStore::in_dir(&dirs.data);
-        Ok(Self { node, dirs, config, workspace, library, harnesses, models: Backend::new(models), summarizer, home, opener, peer })
+        Ok(Self { node, dirs, config, workspace, library, harnesses, models: Backend::new(models), summarizer, home, opener, peer, netd })
     }
 }
 

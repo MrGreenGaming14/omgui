@@ -1,32 +1,28 @@
-mod tcp;
-
-use crate::NodeId;
+use crate::discovery::{Availability, NearbyPeer, NearbySource};
+use crate::wire;
+use crate::{NodeId, protocol};
+use data_encoding::{BASE64, HEXLOWER, HEXLOWER_PERMISSIVE};
 use futures::future::BoxFuture;
-use iroh::endpoint as quic;
-use iroh::{EndpointAddr, RelayMode, SecretKey};
+use omgui_net::NetdClient;
 use omgui_util::error::{Errc, Error, OrCode, Result, fail};
+use omgui_util::LockExt;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
-const QUIC_TIMEOUT: Duration = Duration::from_millis(400);
 const CLOSE_NO_HANDLER: u32 = 0x404;
+const INBOUND_QUEUE: usize = 64;
+const MAX_CLOSED: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransportKind {
     Quic,
-    Relay,
     Tcp,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum RelayConfig {
-    #[default]
-    Off,
-    SelfHosted(String),
 }
 
 pub(crate) type SendHalf = Box<dyn AsyncWrite + Send + Unpin>;
@@ -37,61 +33,125 @@ pub struct Stream {
     pub recv: RecvHalf,
 }
 
+pub(crate) enum Discovery {
+    Nearby(NearbyPeer),
+    Mdns(Availability),
+}
+
+pub(crate) type OnDiscovery = Arc<dyn Fn(Discovery) + Send + Sync>;
+
+pub(crate) struct Bound {
+    pub udp: Vec<SocketAddr>,
+    pub tcp: SocketAddr,
+    pub mdns: Availability,
+}
+
 #[derive(Clone)]
-pub(crate) enum Connection {
-    Quic(quic::Connection),
-    Tcp(Arc<tcp::TcpConnection>),
+pub(crate) struct Connection {
+    inner: Arc<ConnectionInner>,
+}
+
+struct ConnectionInner {
+    netd: Arc<NetdClient>,
+    conn_id: u64,
+    peer: NodeId,
+    alpn: Vec<u8>,
+    kind: TransportKind,
+    inbound: tokio::sync::Mutex<mpsc::Receiver<Stream>>,
+    done: watch::Sender<Option<String>>,
+}
+
+#[derive(Clone)]
+struct Link {
+    streams: mpsc::Sender<Stream>,
+    done: watch::Sender<Option<String>>,
 }
 
 impl Connection {
-    pub fn remote(&self) -> NodeId {
-        match self {
-            Self::Quic(c) => c.remote_id(),
-            Self::Tcp(c) => c.peer,
+    fn open(
+        netd: Arc<NetdClient>,
+        conn_id: u64,
+        peer: NodeId,
+        alpn: Vec<u8>,
+        kind: TransportKind,
+        conns: &Arc<Mutex<BTreeMap<u64, Link>>>,
+        closed_ids: &Arc<Mutex<BTreeMap<u64, String>>>,
+    ) -> Self {
+        let (streams, inbound) = mpsc::channel(INBOUND_QUEUE);
+        let (done, _) = watch::channel(None);
+        let reason = closed_ids.locked().remove(&conn_id);
+        if let Some(reason) = reason {
+            done.send_replace(Some(reason));
+        } else {
+            conns.locked().insert(conn_id, Link { streams, done: done.clone() });
         }
+        Self { inner: Arc::new(ConnectionInner { netd, conn_id, peer, alpn, kind, inbound: tokio::sync::Mutex::new(inbound), done }) }
     }
 
-    pub fn alpn(&self) -> &[u8] {
-        match self {
-            Self::Quic(c) => c.alpn(),
-            Self::Tcp(c) => &c.alpn,
-        }
-    }
+    pub fn remote(&self) -> NodeId { self.inner.peer }
 
-    pub fn kind(&self) -> TransportKind {
-        match self {
-            Self::Quic(c) if c.paths().iter().any(|path| path.is_selected() && path.is_relay()) => TransportKind::Relay,
-            Self::Quic(_) => TransportKind::Quic,
-            Self::Tcp(_) => TransportKind::Tcp,
-        }
-    }
+    pub fn alpn(&self) -> &[u8] { &self.inner.alpn }
+
+    pub fn kind(&self) -> TransportKind { self.inner.kind }
 
     pub async fn open_stream(&self) -> Result<Stream> {
-        match self {
-            Self::Quic(c) => c.open_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).or_code(Errc::Io),
-            Self::Tcp(c) => c.open_stream().await,
-        }
+        let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))
+            .await.map_err(|e| Error::new(e.code, format!("opening a stream on {}: {}", self.inner.peer, e.msg)))?;
+        let token = hex16(resp.get("stream_token").and_then(Value::as_str).ok_or_else(|| protocol("p2p.open_stream returned no stream_token"))?)?;
+        let (recv, send) = self.inner.netd.open_data_stream(token).await.map_err(|e| Error::new(e.code, format!("connecting the stream pipe: {}", e.msg)))?;
+        Ok(Stream { send, recv })
     }
 
     pub async fn accept_stream(&self) -> Result<Stream> {
-        match self {
-            Self::Quic(c) => c.accept_bi().await.map(|(send, recv)| Stream { send: Box::new(send), recv: Box::new(recv) }).or_code(Errc::Io),
-            Self::Tcp(c) => c.accept_stream().await,
+        let mut inbound = self.inner.inbound.lock().await;
+        let mut done = self.inner.done.subscribe();
+        loop {
+            tokio::select! {
+                stream = inbound.recv() => match stream {
+                    Some(stream) => return Ok(stream),
+                    None => return Err(closed()),
+                },
+                changed = done.changed() => {
+                    if changed.is_err() || done.borrow_and_update().is_some() {
+                        return Err(closed());
+                    }
+                }
+            }
         }
     }
 
     pub fn close(&self, code: u32, reason: &[u8]) {
-        match self {
-            Self::Quic(c) => c.close(code.into(), reason),
-            Self::Tcp(c) => c.close(code, reason),
-        }
+        let reason = String::from_utf8_lossy(reason);
+        self.inner.done.send_replace(Some(format!("{code}: {reason}")));
+        let netd = self.inner.netd.clone();
+        let conn_id = self.inner.conn_id;
+        let reason = reason.into_owned();
+        spawn_best_effort(async move {
+            if let Err(error) = netd.call::<_, Value>("p2p.close_conn", &json!({ "conn_id": conn_id, "code": code, "reason": reason })).await {
+                tracing::debug!(%error, "closing connection {} failed", conn_id);
+            }
+        });
     }
 
-    pub async fn closed(&self) -> String {
-        match self {
-            Self::Quic(c) => c.closed().await.to_string(),
-            Self::Tcp(c) => c.closed().await,
+}
+
+impl Drop for ConnectionInner {
+    fn drop(&mut self) {
+        if self.done.borrow().is_none() {
+            let netd = self.netd.clone();
+            let conn_id = self.conn_id;
+            spawn_best_effort(async move {
+                if let Err(error) = netd.call::<_, Value>("p2p.close_conn", &json!({ "conn_id": conn_id, "code": 0, "reason": "connection handles dropped" })).await {
+                    tracing::debug!(%error, "closing connection {} failed", conn_id);
+                }
+            });
         }
+    }
+}
+
+fn spawn_best_effort(future: impl Future<Output = ()> + Send + 'static) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(future);
     }
 }
 
@@ -111,83 +171,222 @@ impl Router {
     }
 }
 
-fn check_alpn(peer: NodeId, asked: &[u8], got: Option<&[u8]>) -> Result<()> {
-    match got {
-        Some(got) if got == asked => Ok(()),
-        _ => fail(Errc::Io, format!("connecting to {peer}: the peer doesn't serve {}", String::from_utf8_lossy(asked))),
+fn alpn_text(label: &[u8]) -> Result<String> {
+    String::from_utf8(label.to_vec()).or_code(Errc::InvalidArgument)
+}
+
+fn availability(state: &str, reason: &str) -> Availability {
+    match state {
+        "off" => Availability::Off("turned off".into()),
+        "active" => Availability::Active("announcing and browsing on the LAN".into()),
+        "failed" => Availability::Failed(reason.to_owned()),
+        _ => Availability::Failed(format!("unknown mDNS state {state:?}")),
+    }
+}
+
+fn parse_peer(value: &Value) -> Option<NearbyPeer> {
+    let key = value.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok())?;
+    let addresses = value.get("addresses").and_then(Value::as_array)?
+        .iter().filter_map(|addr| addr.as_str().and_then(|text| text.parse().ok())).collect();
+    let source = match value.get("source").and_then(Value::as_str) {
+        Some("tailscale") => NearbySource::Tailscale,
+        _ => NearbySource::Mdns,
+    };
+    let name = value.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_owned);
+    Some(NearbyPeer::new(key, source, name, addresses))
+}
+
+fn parse_addr(value: Option<&Value>) -> Result<SocketAddr> {
+    let text = value.and_then(Value::as_str).ok_or_else(|| protocol("missing address"))?;
+    text.parse().map_err(|e| Error::new(Errc::Protocol, format!("invalid address {text:?}: {e}")))
+}
+
+fn parse_addrs(value: Option<&Value>) -> Result<Vec<SocketAddr>> {
+    let array = value.and_then(Value::as_array).ok_or_else(|| protocol("missing address list"))?;
+    array.iter().map(|value| parse_addr(Some(value))).collect()
+}
+
+fn hex16(text: &str) -> Result<[u8; 16]> {
+    let bytes = HEXLOWER_PERMISSIVE.decode(text.as_bytes()).map_err(|e| Error::new(Errc::Protocol, format!("invalid hex {text:?}: {e}")))?;
+    bytes.try_into().map_err(|_| Error::new(Errc::Protocol, format!("expected 32 hex characters, got {}", text.len())))
+}
+
+fn closed() -> Error {
+    Error::new(Errc::Closed, "the connection ended")
+}
+
+async fn run_events(
+    netd: Arc<NetdClient>,
+    mut events: broadcast::Receiver<omgui_net::Event>,
+    router: Router,
+    on_discovery: OnDiscovery,
+    conns: Arc<Mutex<BTreeMap<u64, Link>>>,
+    closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
+) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::warn!(skipped, "dropped netd events");
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
+        match event.name.as_str() {
+            "p2p.inbound_conn" => {
+                let Some(conn_id) = event.data.get("conn_id").and_then(Value::as_u64) else { continue };
+                let Some(peer) = event.data.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()) else { continue };
+                let kind = match event.data.get("transport_kind").and_then(Value::as_str) {
+                    Some("quic") => TransportKind::Quic,
+                    Some("tcp") => TransportKind::Tcp,
+                    _ => continue,
+                };
+                let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
+                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, &conns, &closed_ids);
+                let router = router.clone();
+                tokio::spawn(async move { router.dispatch(conn).await });
+            }
+            "p2p.inbound_stream" => {
+                let Some(conn_id) = event.data.get("conn_id").and_then(Value::as_u64) else { continue };
+                let Some(token) = event.data.get("stream_token").and_then(Value::as_str).and_then(|hex| hex16(hex).ok()) else { continue };
+                let Some(link) = conns.locked().get(&conn_id).cloned() else { continue };
+                let netd = netd.clone();
+                tokio::spawn(async move {
+                    match netd.open_data_stream(token).await {
+                        Ok((recv, send)) => {
+                            let _ = link.streams.send(Stream { send, recv }).await;
+                        }
+                        Err(error) => tracing::debug!(%error, "inbound stream pipe failed"),
+                    }
+                });
+            }
+            "p2p.conn_closed" => {
+                let Some(conn_id) = event.data.get("conn_id").and_then(Value::as_u64) else { continue };
+                let reason = event.data.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let link = conns.locked().remove(&conn_id);
+                match link {
+                    Some(link) => _ = link.done.send_replace(Some(reason)),
+                    None => {
+                        let mut closed = closed_ids.locked();
+                        if !closed.contains_key(&conn_id) && closed.len() >= MAX_CLOSED {
+                            if let Some(&oldest) = closed.keys().next() {
+                                closed.remove(&oldest);
+                            }
+                        }
+                        _ = closed.insert(conn_id, reason);
+                    }
+                }
+            }
+            "p2p.nearby_peer" => match parse_peer(&event.data) {
+                Some(peer) => on_discovery(Discovery::Nearby(peer)),
+                None => tracing::debug!(data = %event.data, "unparsable nearby peer"),
+            },
+            "p2p.mdns_status" => {
+                let state = event.data.get("state").and_then(Value::as_str).unwrap_or_default();
+                let reason = event.data.get("reason").and_then(Value::as_str).unwrap_or_default();
+                on_discovery(Discovery::Mdns(availability(state, reason)));
+            }
+            _ => {}
+        }
     }
 }
 
 pub(crate) struct Net {
-    endpoint: quic::Endpoint,
-    accept: JoinHandle<()>,
-    tcp: tcp::Tcp,
+    netd: Arc<NetdClient>,
+    conns: Arc<Mutex<BTreeMap<u64, Link>>>,
+    closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
+    events: JoinHandle<()>,
 }
 
 impl Drop for Net {
-    fn drop(&mut self) { self.accept.abort(); }
+    fn drop(&mut self) {
+        self.events.abort();
+        let netd = self.netd.clone();
+        spawn_best_effort(async move {
+            if let Err(error) = netd.call::<_, Value>("p2p.stop", &json!({})).await {
+                tracing::debug!(%error, "stopping p2p failed");
+            }
+        });
+    }
 }
 
 impl Net {
-    pub async fn bind(seed: [u8; 32], bind: SocketAddr, relay: RelayConfig, router: Router) -> Result<Self> {
-        let relay = match relay {
-            RelayConfig::Off => RelayMode::Disabled,
-            RelayConfig::SelfHosted(url) => {
-                RelayMode::custom([url.parse::<iroh::RelayUrl>().map_err(|e| Error::new(Errc::InvalidArgument, format!("invalid relay {url:?}: {e}")))?])
-            }
-        };
-        let endpoint = quic::Builder::empty()
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .clear_ip_transports()
-            .bind_addr(bind)
-            .or_code(Errc::Io)?
-            .secret_key(SecretKey::from_bytes(&seed))
-            .relay_mode(relay)
-            .alpns(router.alpns())
-            .bind()
-            .await
-            .or_code(Errc::Io)?;
-        let tcp = tcp::Tcp::bind(seed, bind, router.clone()).await?;
-        let listening = endpoint.clone();
-        let accept = tokio::spawn(async move {
-            while let Some(incoming) = listening.accept().await {
-                let router = router.clone();
-                tokio::spawn(async move {
-                    match incoming.await {
-                        Ok(conn) => router.dispatch(Connection::Quic(conn)).await,
-                        Err(err) => tracing::debug!(%err, "QUIC handshake failed"),
-                    }
-                });
-            }
-        });
-        Ok(Self { endpoint, accept, tcp })
+    pub async fn bind(
+        netd: Arc<NetdClient>,
+        identity: &omgui_trust::NodeIdentity,
+        bind: SocketAddr,
+        mdns: bool,
+        name: &str,
+        router: Router,
+        on_discovery: OnDiscovery,
+    ) -> Result<(Self, Bound)> {
+        let cert = BASE64.encode(&identity.self_signed_tls_cert_der());
+        let alpns = router.alpns().into_iter().map(|label| alpn_text(&label)).collect::<Result<Vec<_>>>()?;
+        let events = netd.subscribe_events();
+        let resp: Value = netd.call("p2p.bind", &json!({
+            "bind_addr": bind.to_string(),
+            "pubkey_hex": HEXLOWER.encode(identity.public_key().as_bytes()),
+            "cert_der_b64": cert,
+            "alpns": alpns,
+            "mdns": mdns,
+            "name": name,
+        })).await?;
+        let udp = parse_addrs(resp.get("udp"))?;
+        let tcp = parse_addr(resp.get("tcp"))?;
+        let status = resp.get("mdns_status").ok_or_else(|| protocol("p2p.bind returned no mdns_status"))?;
+        let mdns = availability(
+            status.get("state").and_then(Value::as_str).unwrap_or_default(),
+            status.get("reason").and_then(Value::as_str).unwrap_or_default(),
+        );
+        let conns = Arc::new(Mutex::new(BTreeMap::new()));
+        let closed_ids = Arc::new(Mutex::new(BTreeMap::new()));
+        let events = tokio::spawn(run_events(netd.clone(), events, router, on_discovery, conns.clone(), closed_ids.clone()));
+        Ok((Self { netd, conns, closed_ids, events }, Bound { udp, tcp, mdns }))
     }
-
-    pub fn local_addrs(&self) -> (Vec<SocketAddr>, SocketAddr) { (self.endpoint.bound_sockets(), self.tcp.addr) }
 
     pub async fn dial(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
-        if let Ok(Ok(conn)) = tokio::time::timeout(QUIC_TIMEOUT, self.dial_quic(peer, hints, alpn)).await {
-            return Ok(conn);
-        }
-        self.tcp.dial(peer, hints, alpn).await
+        let hint_strs: Vec<String> = hints.iter().map(|addr| addr.to_string()).collect();
+        let label = alpn_text(alpn)?;
+        let resp: Value = self.netd.call("p2p.dial", &json!({
+            "peer_hex": HEXLOWER.encode(peer.as_bytes()),
+            "hints": hint_strs,
+            "alpn": label,
+        })).await.map_err(|e| Error::new(e.code, format!("connecting to {peer}: {}", e.msg)))?;
+        let conn_id = resp.get("conn_id").and_then(Value::as_u64).ok_or_else(|| protocol("p2p.dial returned no conn_id"))?;
+        let got = resp.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()).ok_or_else(|| protocol("p2p.dial returned no peer"))?;
+        let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
+        let kind = match resp.get("transport_kind").and_then(Value::as_str) {
+            Some("quic") => TransportKind::Quic,
+            Some("tcp") => TransportKind::Tcp,
+            _ => return fail(Errc::Protocol, "p2p.dial returned an unknown transport kind"),
+        };
+        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, &self.conns, &self.closed_ids))
     }
 
-    async fn dial_quic(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
-        let addr = hints.iter().fold(EndpointAddr::new(peer), |addr, hint| addr.with_ip_addr(*hint));
-        let conn = self.endpoint.connect(addr, alpn).await.map_err(|e| Error::new(Errc::Io, format!("connecting to {peer}: {e}")))?;
-        if conn.remote_id() != peer {
-            conn.close(0x403u32.into(), b"wrong node identity");
-            return fail(Errc::Auth, format!("expected node {peer}, the peer proved {}", conn.remote_id()));
+    pub async fn scan_tailscale(&self, cli: &Path, port: u16) -> Result<Vec<NearbyPeer>> {
+        let peers: Value = self.netd.call("p2p.scan_tailscale", &json!({
+            "cli_path": cli.to_string_lossy(),
+            "port": port,
+            "alpn": String::from_utf8_lossy(wire::CONTROL),
+        })).await?;
+        let array = peers.as_array().ok_or_else(|| protocol("p2p.scan_tailscale returned no list"))?;
+        let mut found = Vec::with_capacity(array.len());
+        for peer in array {
+            if let Some(peer) = parse_peer(peer) {
+                found.push(peer);
+            }
         }
-        check_alpn(peer, alpn, Some(conn.alpn()))?;
-        Ok(Connection::Quic(conn))
+        Ok(found)
     }
-
-    pub async fn dial_any(&self, addr: SocketAddr, alpn: &[u8]) -> Result<Connection> { self.tcp.connect(None, addr, alpn).await }
 
     pub async fn close(&self) {
-        self.endpoint.close().await;
-        self.accept.abort();
-        self.tcp.listener.abort();
+        if let Err(error) = self.netd.call::<_, Value>("p2p.stop", &json!({})).await {
+            tracing::debug!(%error, "stopping p2p failed");
+        }
+        let links = std::mem::take(&mut *self.conns.locked());
+        for (_, link) in links {
+            link.done.send_replace(Some("stopped".to_owned()));
+        }
+        self.events.abort();
     }
 }
