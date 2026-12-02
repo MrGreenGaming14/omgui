@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 
 const EXIT_GRACE: Duration = Duration::from_secs(10);
@@ -43,6 +44,7 @@ impl ClaudeAdapter {
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
+        tokio::spawn(tail_shell_tasks(Arc::downgrade(&session.shared)));
         Ok(Box::new(session))
     }
 }
@@ -267,6 +269,65 @@ impl Inbound for Shared {
         }
         if let Err(err) = self.mapped(Mapper::exited) {
             tracing::warn!(%err, "recording the claude exit failed");
+        }
+    }
+}
+
+fn safe_component(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn task_directory(config: &SessionConfig, session: &str) -> Option<PathBuf> {
+    if !safe_component(session) {
+        return None;
+    }
+    let env = |key| config.env.get(key).map(PathBuf::from).or_else(|| std::env::var_os(key).map(PathBuf::from));
+    let base = env("CLAUDE_CODE_TMPDIR").or_else(|| env("TMPDIR")).unwrap_or_else(std::env::temp_dir);
+    #[cfg(unix)]
+    let base = {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").or_else(|_| std::fs::metadata(&config.cwd)).ok()?.uid();
+        base.join(format!("claude-{uid}"))
+    };
+    let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+    Some(base.join(project).join(session).join("tasks"))
+}
+
+async fn read_task_tail(path: &Path) -> std::io::Result<String> {
+    const LIMIT: u64 = 256 * 1024;
+    let mut file = tokio::fs::File::open(path).await?;
+    let length = file.metadata().await?.len();
+    let start = length.saturating_sub(LIMIT);
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes).await?;
+    let first = if start > 0 {
+        bytes.iter().position(|byte| byte & 0b1100_0000 != 0b1000_0000).unwrap_or(bytes.len())
+    } else {
+        0
+    };
+    Ok(String::from_utf8_lossy(&bytes[first..]).into_owned())
+}
+
+async fn tail_shell_tasks(shared: Weak<Shared>) {
+    let mut ticks = tokio::time::interval(Duration::from_millis(250));
+    loop {
+        ticks.tick().await;
+        let Some(shared) = shared.upgrade() else { return };
+        let (session, tasks) = {
+            let mapper = shared.mapper.locked();
+            if mapper.state() == SessionState::Closed {
+                return;
+            }
+            (mapper.native_id().map(str::to_owned), mapper.shell_tasks())
+        };
+        let Some(directory) = session.as_deref().and_then(|id| task_directory(&shared.config, id)) else { continue };
+        for task in tasks.into_iter().filter(|id| safe_component(id)) {
+            if let Ok(text) = read_task_tail(&directory.join(format!("{task}.output"))).await
+                && let Err(err) = shared.mapped(|mapper| mapper.shell_output(&task, text))
+            {
+                tracing::warn!(%err, "could not record Claude background output");
+            }
         }
     }
 }

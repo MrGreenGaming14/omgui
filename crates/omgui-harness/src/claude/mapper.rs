@@ -69,6 +69,7 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    shell_tasks: HashMap<String, (NodeId, String)>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +132,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, shell_tasks: HashMap::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -304,13 +305,35 @@ impl Mapper {
         attrs.extend(call.map(|call| (attr::CALL, V::from(call))));
         let job = self.w().insert(call.or(self.turn()).unwrap_or(self.ledger.session), E::Job, attrs, "")?;
         self.jobs.insert(task.to_owned(), job);
+        if kind == JobKind::Shell {
+            self.shell_tasks.insert(task.to_owned(), (job, String::new()));
+        }
         if let Some(id) = tool_use_id {
             self.jobs.insert(id.to_owned(), job);
         }
         Ok(())
     }
 
+    pub fn shell_tasks(&self) -> Vec<String> {
+        self.shell_tasks.keys().cloned().collect()
+    }
+
+    pub fn shell_output(&mut self, task: &str, text: String) -> Result<()> {
+        let Some((node, previous)) = self.shell_tasks.get(task) else { return Ok(()) };
+        if *previous == text {
+            return Ok(());
+        }
+        self.w().set_text(*node, text.clone())?;
+        if let Some((_, previous)) = self.shell_tasks.get_mut(task) {
+            *previous = text;
+        }
+        Ok(())
+    }
+
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
+        if let Some(id) = task {
+            self.shell_tasks.remove(id);
+        }
         let Some(job) = task.and_then(|id| self.jobs.get(id)).copied() else { return Ok(()) };
         if let Some(summary) = summary.filter(|s| !s.is_empty()) {
             self.w().append(job, summary)?;
