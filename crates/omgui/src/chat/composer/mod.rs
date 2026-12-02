@@ -541,7 +541,7 @@ fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
             && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
             && node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))?;
         let name = crate::panels::agents::job_label(job);
-        Some(match job.str_attr(attr::TOOL).filter(|tool| !tool.is_empty()) {
+        Some(match job.str_attr(omgui_harness::omp::mapper::SUBAGENT_TOOL).filter(|tool| !tool.is_empty()) {
             Some(tool) => format!("{name} · {tool}"),
             None => format!("{name} working…"),
         })

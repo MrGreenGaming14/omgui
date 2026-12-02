@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
+pub const SUBAGENT_TOOL: &str = "x-omp-current-tool";
 pub const COMMANDS: &str = "available_commands_update";
 const COMMAND_OUTPUT: &str = "command_output";
 pub const RENAME: &str = "/rename";
@@ -458,7 +459,7 @@ impl Mapper {
         let Some(id) = update.progress["id"].as_str() else { return Ok(()) };
         let Some(node) = self.open.subagents.get(id).copied().filter(|node| !self.open.closed.contains(node)) else { return Ok(()) };
         match update.progress.get("currentTool") {
-            Some(tool) => w.set(node, attr::TOOL, tool.as_str().unwrap_or_default()),
+            Some(tool) => w.set(node, SUBAGENT_TOOL, tool.as_str().unwrap_or_default()),
             None => Ok(()),
         }
     }

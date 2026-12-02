@@ -84,7 +84,7 @@ fn background_subagent_progress_updates_the_original_job() {
     ];
     let (_, dom) = feed(Mapper::new, &frames);
     let original = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
-    assert_eq!(original.str_attr(attr::TOOL), Some("grep"));
+    assert_eq!(original.str_attr(omgui_harness::omp::mapper::SUBAGENT_TOOL), Some("grep"));
 
     frames.extend([lifecycle("completed"), json!({"type": "session_settled"})]);
     let (_, dom) = feed(Mapper::new, &frames);
