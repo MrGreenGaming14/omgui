@@ -6334,6 +6334,7 @@ dependencies = [
  "tokio",
  "toml",
  "yaml-rust2",
+ "zip 9.7.2",
 ]
 
 [[package]]

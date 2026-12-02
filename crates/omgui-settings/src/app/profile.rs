@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use toml::Table;
+use toml::{Table, Value};
+
+mod archive;
 
 /// The file name of a profile's serialized state inside its directory.
 pub const PROFILE_FILE: &str = "profile.toml";
@@ -28,6 +30,33 @@ pub enum Place {
     Composer,
     Tile,
 }
+/// Slash-based serde for `Button.file`: profile files stay portable across
+/// platforms even though `PathBuf` uses platform-native separators.
+mod slash_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::{Path, PathBuf};
+
+    pub fn serialize<S>(file: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        file.as_deref().map(slash).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<String>::deserialize(deserializer).map(|s| s.map(|s| PathBuf::from(s.replace('\\', "/"))))
+    }
+
+    fn slash(path: &Path) -> String {
+        path.components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Button {
@@ -45,7 +74,7 @@ pub struct Button {
     pub steps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "slash_path")]
     pub file: Option<PathBuf>,
 }
 
@@ -179,13 +208,28 @@ impl ProfileStore {
     }
 
     pub fn load(&self, slug: &str) -> Result<Profile> {
+        self.load_with_warnings(slug).map(|(profile, _)| profile)
+    }
+
+    /// Like [`Self::load`], but also returns warnings for malformed control
+    /// entries (`bars`/`buttons`) that were skipped during decoding.
+    pub fn load_with_warnings(&self, slug: &str) -> Result<(Profile, Vec<String>)> {
         Self::check_slug(slug)?;
         let path = self.path(slug);
         let Some(bytes) = omgui_util::fs::read_optional(&path).with_context(|| format!("can't read {}", path.display()))? else {
             return fail(Errc::NotFound, format!("no profile `{slug}`"));
         };
-        let text = String::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
-        let doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
+        Self::decode(&bytes)
+    }
+
+    /// Parses `profile.toml` bytes (or an archive's `profile.toml` entry) into
+    /// a [`Profile`], validating the version and unknown/type errors. A raw
+    /// `bars`/`buttons` entry that fails to deserialize (bad types or enum
+    /// values) is skipped with a warning while its siblings survive; errors in
+    /// unrelated fields still fail the whole parse.
+    fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
+        let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
+        let mut doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
         if let Some(value) = doc.get("version") {
             match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
                 None => return Err(invalid("version", format!("must be a non-negative integer, found {value}"))),
@@ -195,10 +239,16 @@ impl ProfileStore {
                 Some(_) => {}
             }
         }
-        serde_path_to_error::deserialize(doc).map_err(|e| {
+        let mut warnings = Vec::new();
+        let buttons = decode_controls::<Button>(&mut doc, "buttons", "Button", &mut warnings)?;
+        let bars = decode_controls::<Bar>(&mut doc, "bars", "Bar", &mut warnings)?;
+        let mut profile: Profile = serde_path_to_error::deserialize(doc).map_err(|e| {
             let key = e.path().to_string();
             invalid(if key == "." { "(top level)".to_owned() } else { key }, e.into_inner().message().to_owned())
-        })
+        })?;
+        profile.buttons = buttons;
+        profile.bars = bars;
+        Ok((profile, warnings))
     }
 
     fn encode(profile: &Profile) -> Result<String> {
@@ -324,11 +374,39 @@ impl ProfileStore {
         fail(Errc::Io, format!("can't find a free recovery file name in {}", dir.display()))
     }
 
+    /// Writes a portable `.omgui-profile` zip of `slug` to `dest`: the profile
+    /// TOML, its `scripts/*.rhai` and `fonts/*.{ttf,otf,ttc}` trees, and the
+    /// user theme it references when it names one. Missing referenced scripts
+    /// and a missing theme are skipped and reported as notice strings.
+    pub fn export(&self, slug: &str, dest: &Path) -> Result<Vec<String>> {
+        Self::check_slug(slug)?;
+        let profile = self.load(slug)?;
+        archive::export(self, slug, &profile, dest)
+    }
+
+    /// Like [`Self::export`], but archives `profile` as it is live in memory
+    /// instead of reloading the stored file; the assets still come from `slug`.
+    pub fn export_snapshot(&self, slug: &str, profile: &Profile, dest: &Path) -> Result<Vec<String>> {
+        Self::check_slug(slug)?;
+        archive::export(self, slug, profile, dest)
+    }
+
+    /// Imports a `.omgui-profile` zip: `profile.toml` is required and parsed
+    /// before anything is written, assets land in a staging directory that is
+    /// renamed to a free slug, and the referenced user theme is copied beside
+    /// the profiles root — renamed with `-<slug>` when an identically named
+    /// theme with different bytes already exists, and the profile's `theme`
+    /// reference is rewritten to match. Returns `(slug, notices)`.
+    pub fn import(&self, src: &Path) -> Result<(String, Vec<String>)> {
+        archive::import(self, src)
+    }
+
     fn free_slug(&self, base: &str) -> String {
-        // `new` is owned by the exact palette command `profile.new`, so a
-        // fresh profile is never allocated that slug; one created externally
-        // keeps its slug and stays readable/switchable.
-        if base != "new" && !self.has_slug(base) {
+        // `new`, `import` and `export` are owned by palette commands
+        // (`profile.new`, `profile.import`, `profile.export`), so fresh
+        // profiles are never allocated those slugs; ones created externally
+        // keep them and stay readable/switchable.
+        if !matches!(base, "new" | "import" | "export") && !self.has_slug(base) {
             return base.to_owned();
         }
         (2u32..).find_map(|n| {
@@ -344,10 +422,45 @@ impl ProfileStore {
         let lower = slug.to_ascii_lowercase();
         std::fs::read_dir(&self.root).is_ok_and(|entries| {
             entries.flatten().any(|e| {
-                e.path().is_dir() && e.file_name().to_str().is_some_and(|n| n.to_ascii_lowercase() == lower)
+                e.file_name().to_str().is_some_and(|n| n.to_ascii_lowercase() == lower)
             })
         })
     }
+}
+/// Decodes one `buttons`/`bars` array out of `doc`, skipping individual
+/// malformed entries with a warning each while keeping the survivors, so one
+/// bad control does not break the whole load. A missing or null field yields
+/// an empty list (the struct default); a non-array field is a strict
+/// structural error.
+fn decode_controls<T: serde::de::DeserializeOwned>(
+    doc: &mut Table,
+    key: &str,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<T>> {
+    let Some(value) = doc.remove(key) else {
+        return Ok(Vec::new());
+    };
+    let entries = match value {
+        Value::Array(entries) => entries,
+        value => return Err(invalid(key, format!("must be an array, found {value}"))),
+    };
+    let mut kept = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let id = entry.as_table().and_then(|table| table.get("id")).and_then(Value::as_str)
+            .map(str::to_owned);
+        match serde_path_to_error::deserialize::<_, T>(entry) {
+            Ok(control) => kept.push(control),
+            Err(error) => {
+                let path = error.path().to_string();
+                let message = error.into_inner().message().to_owned();
+                let detail = if path == "." { message } else { format!("{path}: {message}") };
+                let id = id.map(|id| format!(" `{id}`")).unwrap_or_default();
+                warnings.push(format!("{label} #{index}{id} skipped: {detail}"));
+            }
+        }
+    }
+    Ok(kept)
 }
 
 fn profile_file_stamp(path: &Path) -> Option<ProfileStamp> {
@@ -512,5 +625,47 @@ impl Default for Layout {
             hidden: Vec::new(),
             windows: Vec::new(),
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_skips_malformed_controls_with_warnings_and_keeps_the_rest() {
+        let text = r#"version = 1
+name = "X"
+[[buttons]]
+id = "ok"
+label = "OK"
+steps = ["notify: hi"]
+[[buttons]]
+id = "bad"
+label = "Bad"
+steps = "notify"
+[[bars]]
+id = "main"
+place = "topbar"
+buttons = ["ok"]
+[[bars]]
+id = "weird"
+place = "sideways"
+buttons = ["ok"]
+"#;
+        let (profile, warnings) = ProfileStore::decode(text.as_bytes()).unwrap();
+        assert_eq!(profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
+        assert!(warnings.iter().any(|w| w.contains("Button #1 `bad` skipped")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("Bar #1 `weird` skipped")), "{warnings:?}");
+    }
+
+    #[test]
+    fn decode_stays_strict_outside_controls_and_for_version() {
+        let err = ProfileStore::decode(b"version = 1\nname = 7\n").unwrap_err();
+        assert!(err.to_string().contains("name"), "{err}");
+        let err = ProfileStore::decode(b"version = \"high\"\n").unwrap_err();
+        assert!(err.to_string().contains("version"), "{err}");
+        let err = ProfileStore::decode(b"version = 1\nname = \"X\"\nbuttons = \"oops\"\n").unwrap_err();
+        assert!(err.to_string().contains("buttons"), "{err}");
     }
 }
