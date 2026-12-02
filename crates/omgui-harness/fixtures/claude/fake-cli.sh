@@ -2,6 +2,7 @@
 printf '%s\n' "$@" > "$ARGS_FILE"
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
+mcp_status=needs-auth
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG_FILE"
   case "$line" in
@@ -21,6 +22,22 @@ while IFS= read -r line; do
       case "$line" in
         *'"subtype":"initialize"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+          ;;
+        *'"subtype":"mcp_status"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"browser","status":"%s"},{"name":"other","status":"failed"}]}}}\n' "$(rid "$line")" "$mcp_status"
+          ;;
+        *'"subtype":"mcp_authenticate"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"authUrl":"https://example.test/oauth?state=sample","callbackExpected":true,"requiresUserAction":true}}}\n' "$(rid "$line")"
+          ;;
+        *'"subtype":"mcp_oauth_callback_url"'*)
+          case "$line" in
+            *'code=valid-test-code'*) callback_accepted=yes; ok "$(rid "$line")" ;;
+            *) printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"unexpected code=wrong-test-code"}}\n' "$(rid "$line")" ;;
+          esac
+          ;;
+        *'"subtype":"mcp_reconnect"'*)
+          if [ "$callback_accepted" = yes ]; then mcp_status=connected; fi
+          ok "$(rid "$line")"
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
@@ -49,6 +66,10 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'test mcp auth'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","mcp_servers":[{"name":"browser","status":"needs-auth"}]}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

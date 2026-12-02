@@ -354,6 +354,7 @@ pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
 pub(super) fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
     session.restart_for_access = false;
+    session.mcp_auth = Default::default();
     session.events = None;
     session.queue = super::Queue::default();
     session.dictation = None;
@@ -535,6 +536,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
     session.harness = Some(harness);
+    session.mcp_auth = Default::default();
     session.events = events;
     session.queue = super::Queue::default();
     session.hooks = hooks.or(session.hooks.take());

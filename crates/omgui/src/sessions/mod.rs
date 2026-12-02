@@ -1,6 +1,7 @@
 pub mod branch;
 pub mod feed;
 mod hooks;
+pub(crate) mod mcp_auth;
 mod ops;
 pub mod plan;
 pub mod remote;
@@ -60,6 +61,7 @@ pub enum Msg {
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
     ConfigLocated(Result<PathBuf, String>),
+    McpAuth(mcp_auth::Msg),
     RoleSet { session: SessionId, result: Result<(String, omgui_session::RoleSelected), String> },
     Advised { session: SessionId, turn: NodeId, result: Result<Option<String>, String> },
     Plan(plan::Msg),
@@ -131,6 +133,7 @@ pub struct Session {
     pub writer: Option<Arc<SessionWriter>>,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
+    mcp_auth: mcp_auth::State,
     pub events: Option<Events>,
     pub queue: Queue,
     pub dictation: Option<Dictation>,
@@ -160,7 +163,7 @@ impl Session {
         Self {
             source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None, btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
-            stats: None,
+            stats: None, mcp_auth: mcp_auth::State::default(),
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
@@ -323,6 +326,7 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     if let Change::Activated(Some(_)) = change { app.shell.screen = None }
     Task::batch([
         changed(app, change),
+        mcp_auth::changed(app, change),
         chat::changed(app, change),
         panels::agents::changed(app, change),
         panels::subagents::changed(app, change),
@@ -489,6 +493,7 @@ pub fn boot(app: &mut App) -> Task<Message> { Task::batch([roles::locate(app), o
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::ConfigLocated(result) => roles::located(app, result),
+        Msg::McpAuth(msg) => mcp_auth::update(app, msg),
         Msg::RoleSet { session, result } => roles::set(app, session, result),
         Msg::Advised { session, turn, result } => hooks::advised(app, &session, turn, result),
         Msg::Plan(msg) => plan::update(app, msg),
@@ -553,7 +558,9 @@ const SMALL_MODEL: &str = "@smol";
 
 fn small_model_available() -> bool { !cfg!(test) && omgui_util::exec::which("omp").is_some() }
 
-pub fn subscription(app: &App) -> Subscription<Message> { Subscription::batch([feed::subscription(app), feed::events(app)]) }
+pub fn subscription(app: &App) -> Subscription<Message> {
+    Subscription::batch([feed::subscription(app), feed::events(app), mcp_auth::subscription(app)])
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.model", "", "", |app, model| {

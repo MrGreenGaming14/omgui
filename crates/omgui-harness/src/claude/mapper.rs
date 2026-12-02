@@ -1,4 +1,4 @@
-use crate::claude::{HARNESS, USAGE, call_title};
+use crate::claude::{HARNESS, MCP_AUTH_NOTICE_ATTR, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
 use omgui_core::{
@@ -8,7 +8,7 @@ use omgui_core::{
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
@@ -69,6 +69,23 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    retry: Option<NodeId>,
+    stopping: Option<NodeId>,
+    mcp_auth_required: BTreeSet<String>,
+    mcp_announced: BTreeSet<String>,
+}
+
+fn foreground_response(kind: &str, raw: &Value) -> bool {
+    if !raw["parent_tool_use_id"].is_null() || !raw["error"].is_null() {
+        return false;
+    }
+    match kind {
+        "assistant" => raw["message"]["content"].is_array() && raw["message"]["model"] != "<synthetic>",
+        "stream_event" => matches!(raw["event"]["type"].as_str(), Some(
+            "message_start" | "message_delta" | "message_stop" | "content_block_start" | "content_block_delta" | "content_block_stop"
+        )),
+        _ => false,
+    }
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +148,8 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, retry: None, stopping: None,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -150,17 +168,21 @@ impl Mapper {
         self.ledger.turn().is_some()
     }
 
-    fn turn(&self) -> Option<NodeId> {
+    pub(super) fn turn(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
     }
 
     pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
+        if self.state() == SessionState::Closed {
+            return fail(Errc::Closed, "the session is closed");
+        }
         if self.turn_open() {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
+        self.announce_mcp_auth()?;
         Ok(turn)
     }
 
@@ -171,7 +193,28 @@ impl Mapper {
             self.w().set(node, attr::ID, id)?;
         }
         self.uncompacted.push(node);
+        self.mcp_announced.clear();
         Ok(node)
+    }
+
+    pub fn record_mcp_status(&mut self, servers: &Value) -> Result<()> {
+        if servers.is_array() {
+            self.mcp_auth_required = super::servers_with_status(servers, "needs-auth");
+            self.announce_mcp_auth()?;
+        }
+        Ok(())
+    }
+
+    fn announce_mcp_auth(&mut self) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let pending: Vec<_> = self.mcp_auth_required.difference(&self.mcp_announced).cloned().collect();
+        for server in pending {
+            let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into()), (attr::STATUS, MessageStatus::Done.into()),
+                (MCP_AUTH_NOTICE_ATTR, V::Bool(true))];
+            self.w().insert(turn, E::Message, attrs, format!("MCP server {server} needs sign-in"))?;
+            self.mcp_announced.insert(server);
+        }
+        Ok(())
     }
 
     fn current_turn(&mut self) -> Result<Option<NodeId>> {
@@ -200,6 +243,8 @@ impl Mapper {
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
         }
+        self.stopping = None;
+        self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
         self.pending.clear();
         self.stream = None;
         Ok(())
@@ -229,14 +274,73 @@ impl Mapper {
         self.end_turn(TurnStatus::Cancelled)
     }
 
-    pub fn exited(&mut self) -> Result<()> {
-        self.draining = 0;
-        self.end_turn(TurnStatus::Error)?;
-        self.ledger.close();
+    pub(super) fn stopping(&self) -> bool { self.stopping.is_some() }
+
+    pub(super) fn begin_stop(&mut self) -> Option<NodeId> {
+        let turn = self.turn().filter(|_| !self.stopping())?;
+        self.stopping = Some(turn);
+        Some(turn)
+    }
+
+    pub(super) fn finish_stop(&mut self, turn: NodeId, acknowledged: bool) -> Result<()> {
+        if self.stopping != Some(turn) {
+            return Ok(());
+        }
+        self.stopping = None;
+        if acknowledged {
+            self.interrupt()?;
+        }
         Ok(())
     }
 
+    pub(super) fn finish_unacknowledged_stop(&mut self, turn: NodeId, message: &str) -> Result<bool> {
+        if self.stopping != Some(turn) {
+            return Ok(false);
+        }
+        self.timeout(message)?;
+        Ok(true)
+    }
+
+    pub(super) fn retry(&self) -> Option<NodeId> { self.retry }
+
+    pub(super) fn timeout(&mut self, message: &str) -> Result<()> {
+        let note = self.turn().map_or(Ok(()), |turn| self.w().ext(turn, HARNESS, "error", message).map(drop));
+        note.and(self.exited())
+    }
+
+    pub fn exited(&mut self) -> Result<()> {
+        self.draining = 0;
+        let result = self.end_turn(TurnStatus::Error);
+        self.ledger.close();
+        result
+    }
+
+    pub(super) fn is_turn_progress(&self, kind: &str, raw: &Value) -> bool {
+        let active_call = |id: &Value| id.as_str().is_some_and(|id| self.ledger.get(&Key::Call(id.to_owned())).is_some());
+        match kind {
+            "assistant" | "stream_event" => foreground_response(kind, raw),
+            "user" => raw["parent_tool_use_id"].is_null() && raw["isReplay"] != true
+                && (raw["message"]["content"].is_array() || raw["message"]["content"].is_string()),
+            "tool_progress" => active_call(&raw["tool_use_id"]) || active_call(&raw["parent_tool_use_id"]),
+            "system" => match raw["subtype"].as_str() {
+                Some("init") => self.native_id.is_none() && raw["session_id"].is_string(),
+                Some("api_retry" | "compact_boundary") => true,
+                Some("task_started" | "task_progress" | "task_updated" | "task_notification") => active_call(&raw["tool_use_id"]),
+                _ => false,
+            },
+            "control_request" => raw["request"]["subtype"] == "mcp_message"
+                && raw["request"]["message"]["method"] == "tools/call",
+            _ => false,
+        }
+    }
+
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
+        if self.state() == SessionState::Closed {
+            return Ok(None);
+        }
+        if self.draining == 0 && foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
+            self.finish_retry("completed")?;
+        }
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
@@ -265,6 +369,7 @@ impl Mapper {
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
+                self.record_mcp_status(&raw["mcp_servers"])?;
                 mode.map_or(Ok(()), |m| self.record_mode(m))
             }
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
@@ -283,9 +388,32 @@ impl Mapper {
                 Some(status) => self.end_task(task, status, None),
                 None => Ok(()),
             },
+            "api_retry" => self.on_retry(raw),
             "task_progress" => Ok(()),
             _ => self.ext("system", raw),
         }
+    }
+
+    fn on_retry(&mut self, raw: &Value) -> Result<()> {
+        let Some(turn) = self.turn().filter(|_| self.draining == 0) else { return Ok(()) };
+        let attempt = raw["attempt"].as_u64().unwrap_or_default();
+        let max = raw["maxAttempts"].as_u64().unwrap_or_default();
+        let delay = raw["retryDelayMs"].as_u64().unwrap_or_default();
+        let text = format!("Claude API retry {attempt}/{max}, waiting {} seconds", delay as f64 / 1000.0);
+        if let Some(retry) = self.retry {
+            return self.w().set_text(retry, text);
+        }
+        self.retry = Some(self.w().insert(turn, E::Ext, [
+            (attr::HARNESS, HARNESS), (attr::TYPE, "API retry"), (attr::STATUS, "running"),
+        ], text)?);
+        Ok(())
+    }
+
+    fn finish_retry(&mut self, status: &str) -> Result<()> {
+        if let Some(retry) = self.retry.take() {
+            self.w().set(retry, attr::STATUS, status)?;
+        }
+        Ok(())
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
