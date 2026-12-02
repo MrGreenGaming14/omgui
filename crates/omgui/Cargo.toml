@@ -29,6 +29,7 @@ futures.workspace = true
 tempfile.workspace = true
 semver = "1"
 sha2 = "0.11"
+zeroize = "1"
 rhai = { version = "1", features = ["no_module"] }
 omgui-sandbox = { path = "../omgui-sandbox" }
 serde.workspace = true
