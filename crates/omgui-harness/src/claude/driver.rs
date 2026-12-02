@@ -27,32 +27,135 @@ const MCP_VERSION: &str = "2025-06-18";
 const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 
+const BOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
+const MCP_BOOT_LIMIT: Duration = Duration::from_secs(90);
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
     executable: PathBuf,
+    boot_limit: Duration,
+    mcp_limit: Duration,
+}
+
+enum StartupRetry {
+    Fresh(Mapper),
+    Legacy(Mapper),
 }
 
 impl ClaudeAdapter {
     pub fn with_executable(executable: impl Into<PathBuf>) -> Self {
-        Self { executable: executable.into() }
+        Self { executable: executable.into(), boot_limit: BOOT_LIMIT, mcp_limit: MCP_BOOT_LIMIT }
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+        let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
+        let (error, retry) = match self.launch_once(config, mapper, resume, false).await {
+            Ok(session) => return Ok(session),
+            Err(error) => error,
+        };
+        let Some(config) = retry_config else { return Err(error) };
+        let (mapper, resume, legacy) = match retry {
+            Some(StartupRetry::Fresh(mapper)) => (mapper, &[][..], false),
+            Some(StartupRetry::Legacy(mapper)) => (mapper, resume, true),
+            None => return Err(error),
+        };
+        self.launch_once(config, mapper, resume, legacy).await.map_err(|(error, _)| error)
+    }
+
+    async fn launch_once(&self, config: SessionConfig, mapper: Mapper, resume: &[String], legacy: bool)
+        -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<StartupRetry>)>
+    {
+        let servers = mcp_servers(&config);
+        let mut launch_servers = if legacy { servers.clone() } else { Map::new() };
+        if !config.host_tools.is_empty() {
+            launch_servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
+        }
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
-        command.args(command_args(&config, resume));
+        command.args(command_args(&config, resume, &launch_servers));
         command.env_remove("CLAUDECODE");
+        let mapper = mapper.with_endpoint(&config).await;
         let shared = Shared::new(config, mapper);
-        let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl::default(), shared.clone())?);
+        let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
+            .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
-        let init = session.control("initialize", json!({"hooks": null})).await?;
+        let init = match tokio::time::timeout(self.boot_limit, session.request("initialize", json!({"hooks": null}))).await {
+            Ok(Ok(init)) => init,
+            Ok(Err(error)) => {
+                let error = session.startup_error(error, !resume.is_empty());
+                session.abort_startup().await;
+                return Err((error, None));
+            }
+            Err(_) => {
+                session.abort_startup().await;
+                let error = Error::new(Errc::Timeout, "Claude did not start within five minutes. Check the executable and run claude doctor.");
+                return Err((error, None));
+            }
+        };
+        if !legacy && !servers.is_empty() {
+            match tokio::time::timeout(self.mcp_limit, session.request("mcp_set_servers", json!({"servers": servers}))).await {
+                Ok(Ok(reply)) => {
+                    if let Some(errors) = reply["errors"].as_object().filter(|errors| !errors.is_empty()) {
+                        tracing::warn!(failed = errors.len(), "Claude could not start some configured MCP servers");
+                    }
+                }
+                Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: mcp_set_servers") => {
+                    let next = session.shared.mapper.locked().retry_start(false);
+                    session.abort_startup().await;
+                    let error = Error::new(Errc::Unsupported, "Claude Code requires MCP configuration at launch.");
+                    return Err((error, Some(StartupRetry::Legacy(next))));
+                }
+                Ok(Err(error)) => {
+                    let error = session.startup_error(error, !resume.is_empty());
+                    session.abort_startup().await;
+                    return Err((Error::new(error.code, format!("Could not register Claude MCP servers. {error}")), None));
+                }
+                Err(_) => {
+                    let next = session.shared.mapper.locked().retry_start(true);
+                    session.abort_startup().await;
+                    let error = Error::new(Errc::Timeout, "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints.");
+                    return Err((error, Some(StartupRetry::Fresh(next))));
+                }
+            }
+        }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         Ok(Box::new(session))
     }
 }
 
-fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
+fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Error {
+    let diagnostic = match &error {
+        RpcError::Exited { stderr, .. } => stderr.as_str(),
+        RpcError::Command { message, .. } | RpcError::Protocol(message) => message.as_str(),
+        _ => "",
+    };
+    if let Some(guidance) = super::version::guidance(endpoint, diagnostic) {
+        return Error::new(Errc::Protocol, guidance);
+    }
+    let diagnostic = diagnostic.to_ascii_lowercase();
+    if diagnostic.contains("root") && (diagnostic.contains("bypass") || diagnostic.contains("dangerously-skip-permissions")) {
+        return Error::new(Errc::PermissionDenied, "Claude Code refuses bypass permissions as root. Run the app as a regular user or select default Claude permissions.");
+    }
+    if resumed && (diagnostic.contains("no conversation found") || diagnostic.contains("session not found")) {
+        return Error::new(Errc::NotFound, "The Claude conversation was not found. Check the project and Claude configuration directories, or start a new session.");
+    }
+    if diagnostic.contains("not logged in") || diagnostic.contains("run /login") {
+        return Error::new(Errc::Auth, "Claude Code requires sign-in. Sign in under Settings → Harnesses or run claude auth login.");
+    }
+    let hint = "Run claude doctor in the project directory and verify the account and executable settings.";
+    match error {
+        RpcError::NotFound(_) => Error::new(Errc::NotFound, "Claude Code's executable was not found. Install Claude Code or select its executable in Harness settings."),
+        RpcError::Exited { status, .. } => {
+            let exit = status.map_or_else(|| "unknown exit status".to_owned(), |status| status.to_string());
+            Error::new(Errc::Closed, format!("Claude Code exited during startup ({exit}). {hint}"))
+        }
+        RpcError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied =>
+            Error::new(Errc::PermissionDenied, "Claude Code could not start because access was denied. Verify the executable and project directory permissions."),
+        other => Error::new(Error::from(other).code, format!("Claude Code did not complete startup. {hint}")),
+    }
+}
+
+fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
     let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
@@ -65,22 +168,21 @@ fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
             flag(name, value);
         }
     }
-    let mut servers = Map::new();
-    for server in &config.mcp_servers {
+    if !launch_servers.is_empty() {
+        flag("--mcp-config", &json!({ "mcpServers": launch_servers }).to_string());
+    }
+    args.extend(resume.iter().cloned());
+    args
+}
+
+fn mcp_servers(config: &SessionConfig) -> Map<String, Value> {
+    config.mcp_servers.iter().filter(|server| config.host_tools.is_empty() || server.name != HOST_SERVER).map(|server| {
         let entry = match &server.transport {
             McpTransport::Stdio { command, args, env } => json!({"type": "stdio", "command": command, "args": args, "env": env}),
             McpTransport::Http { url, headers } => json!({"type": "http", "url": url, "headers": headers}),
         };
-        servers.insert(server.name.clone(), entry);
-    }
-    if !config.host_tools.is_empty() {
-        servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
-    }
-    if !servers.is_empty() {
-        flag("--mcp-config", &json!({ "mcpServers": servers }).to_string());
-    }
-    args.extend(resume.iter().cloned());
-    args
+        (server.name.clone(), entry)
+    }).collect()
 }
 
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
@@ -351,10 +453,8 @@ impl Inbound for Shared {
         }
     }
 
-    async fn on_closed(&self, _status: Option<ExitStatus>, stderr: &str) {
-        if !stderr.is_empty() {
-            tracing::debug!(target: "claude", "{stderr}");
-        }
+    async fn on_closed(&self, status: Option<ExitStatus>, _stderr: &str) {
+        tracing::debug!(target: "claude", ?status, "Claude Code exited");
         if let Err(err) = self.mapped(Mapper::exited) {
             tracing::warn!(%err, "recording the claude exit failed");
         }
@@ -394,12 +494,31 @@ async fn watch_activity(
 }
 
 impl ClaudeSession {
-    async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
+    async fn request(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
         let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
-        self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
-            RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
-            other => other.into(),
+        self.rpc.request_as(id, subtype, request).await
+    }
+
+    async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
+        self.request(subtype, request).await.map_err(|error| {
+            let mut error = match error {
+                RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+                other => other.into(),
+            };
+            if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.msg) {
+                error.msg = detail;
+            }
+            error
         })
+    }
+
+    fn startup_error(&self, error: RpcError, resumed: bool) -> Error {
+        startup_error(error, resumed, self.shared.mapper.locked().endpoint())
+    }
+
+    async fn abort_startup(&self) {
+        self.rpc.kill();
+        self.rpc.shutdown(EXIT_GRACE).await;
     }
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
@@ -703,5 +822,68 @@ mod tests {
             control.exit_stderr("late callback containing oauth-secret".into()),
             "Claude stderr was withheld because this process handled MCP authentication",
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod startup_tests {
+    use super::*;
+    use omgui_contracts::harness::McpServerSpec;
+    use omgui_core::MemorySink;
+
+    #[tokio::test]
+    async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() {
+        for (kind, attempts, message) in [
+            ("boot-timeout", 1, Some("did not start within five minutes")),
+            ("mcp-timeout", 2, None),
+            ("mcp-repeat", 2, Some("MCP registration within 90 seconds")),
+            ("mcp-legacy", 2, None),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("fixture");
+            omgui_util::exec::write_executable(&path, include_str!("../../fixtures/claude/fake-cli.sh")).unwrap();
+            let adapter = ClaudeAdapter {
+                executable: path,
+                boot_limit: Duration::from_millis(500),
+                mcp_limit: Duration::from_millis(300),
+            };
+            let path = |name| directory.path().join(name);
+            let env = [
+                ("ARGS_FILE", path("argv").display().to_string()),
+                ("LOG_FILE", path("requests").display().to_string()),
+                ("STARTUP_ATTEMPTS", path("attempts").display().to_string()),
+                ("STARTUP_KIND", kind.to_owned()),
+            ].into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+            let config = SessionConfig {
+                session_id: "startup-fixture".into(),
+                node: "fixture-node".into(),
+                cwd: directory.path().into(),
+                env,
+                mcp_servers: vec![McpServerSpec {
+                    name: "fixture-mcp".into(),
+                    transport: McpTransport::Http { url: "http://127.0.0.1:9/mcp".into(), headers: Default::default() },
+                }],
+                ..SessionConfig::default()
+            };
+            let mapper = Mapper::create(Arc::new(MemorySink::new()), &config).unwrap();
+            let result = adapter.launch(config, mapper, &["--resume=native-fixture".to_owned()]).await;
+            if let Some(message) = message {
+                let error = result.err().expect("startup should time out");
+                assert_eq!(error.code, Errc::Timeout);
+                assert!(error.msg.contains(message), "{error}");
+            } else {
+                result.expect("MCP retry should succeed").shutdown().await.unwrap();
+            }
+            let launches = std::fs::read_to_string(path("attempts")).unwrap();
+            let launches: Vec<_> = launches.lines().collect();
+            assert_eq!(launches.len(), attempts, "{kind}");
+            assert!(launches[0].contains("--resume=native-fixture"));
+            if kind == "mcp-legacy" {
+                assert!(launches[1].contains("--resume=native-fixture"));
+                assert!(launches[1].contains("--mcp-config") && launches[1].contains("fixture-mcp"));
+            } else {
+                assert!(launches.iter().skip(1).all(|argv| !argv.contains("--resume=")));
+            }
+        }
     }
 }

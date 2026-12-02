@@ -85,6 +85,8 @@ pub struct Mapper {
     stopping: Option<PendingStop>,
     mcp_auth_required: BTreeSet<String>,
     mcp_announced: BTreeSet<String>,
+    endpoint: Option<String>,
+    version_warning: bool,
 }
 
 fn foreground_response(kind: &str, raw: &Value) -> bool {
@@ -161,11 +163,31 @@ impl Mapper {
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
         Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
+    }
+
+    pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
+        self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn endpoint(&self) -> Option<&str> {
+        self.endpoint.as_deref()
+    }
+
+    pub(super) fn version_guidance(&self, error: &str) -> Option<String> {
+        super::version::guidance(Some(self.endpoint()?), error)
     }
 
     fn w(&self) -> DomWriter<'_> {
         DomWriter::new(&*self.sink)
+    }
+
+    pub fn retry_start(&self, fresh: bool) -> Self {
+        let native_id = if fresh { None } else { self.native_id.clone() };
+        let mut mapper = Self::new(self.sink.clone(), self.ledger.session, native_id, self.model.clone(), self.mode);
+        if !fresh { mapper.uncompacted = self.uncompacted.clone(); }
+        mapper
     }
 
     pub fn native_id(&self) -> Option<&str> {
@@ -207,6 +229,7 @@ impl Mapper {
         self.prompt_uuid = (!id.is_empty()).then(|| id.to_owned());
         self.uncompacted.push(node);
         self.mcp_announced.clear();
+        self.version_warning = false;
         Ok(node)
     }
 
@@ -593,9 +616,15 @@ impl Mapper {
                 continue;
             }
             let text = if kind == "tool_use" { block["input"].to_string() } else { block[kind].as_str().unwrap_or_default().to_owned() };
+            let guidance = (kind == "text" && (raw["error"].is_string() || body["model"] == "<synthetic>"))
+                .then(|| self.version_guidance(&text))
+                .flatten();
+            let rewritten = guidance.is_some();
+            let text = guidance.unwrap_or(text);
+            self.version_warning |= rewritten;
             let node = match self.next_streamed(message_id, kind) {
                 Some(streamed) => {
-                    if !streamed.streamed && !text.is_empty() {
+                    if rewritten || (!streamed.streamed && !text.is_empty()) {
                         self.w().set_text(streamed.target, text)?;
                     }
                     streamed.node
@@ -693,12 +722,21 @@ impl Mapper {
         if !attrs.is_empty() {
             self.w().insert(turn, E::Usage, attrs, "")?;
         }
+        let failed = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success");
         let status = if raw["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted")) {
             TurnStatus::Cancelled
-        } else if raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success") {
-            TurnStatus::Error
         } else {
-            TurnStatus::Done
+            let mut version_warning = self.version_warning;
+            if !version_warning && (failed || raw["terminal_reason"] == "api_error") {
+                let errors = raw["errors"].as_array().into_iter().flatten();
+                let guidance = std::iter::once(&raw["result"]).chain(errors).filter_map(Value::as_str).find_map(|error| self.version_guidance(error));
+                if let Some(guidance) = guidance {
+                    let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into())];
+                    self.w().insert(turn, E::Message, attrs, guidance)?;
+                    version_warning = true;
+                }
+            }
+            if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
         if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
             stop.phase = StopPhase::Result(status);
