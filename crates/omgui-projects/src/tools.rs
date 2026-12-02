@@ -206,14 +206,18 @@ fn read(sessions: &LiveSessions, caller: &str, args: ReadArgs) -> Result<ToolOut
     if !dom.contains(node) {
         return fail(Errc::NotFound, format!("node {node} not found in session {}", args.session));
     }
-    let rendered = render_subtree(&dom, node);
-    let (range, next) = page(&rendered, args.offset, args.max_bytes.unwrap_or(0));
+    Ok(transcript_page(&dom, node, &args.session, PROJECT_READ, args.offset, args.max_bytes))
+}
+
+pub fn transcript_page(dom: &Dom, node: NodeId, session: &str, tool: &str, offset: usize, max_bytes: Option<usize>) -> ToolOutput {
+    let rendered = render_subtree(dom, node);
+    let (range, next) = page(&rendered, offset, max_bytes.unwrap_or(0));
     let (start, end) = (range.start, range.end);
-    let mut out = format!("session {} node {node} (bytes {start}..{end} of {})\n{}", args.session, rendered.len(), &rendered[range]);
+    let mut out = format!("session {session} node {node} (bytes {start}..{end} of {})\n{}", rendered.len(), &rendered[range]);
     if let Some(next) = next {
-        out += &format!("\n[more: call project_read with offset={next}]\n");
+        out += &format!("\n[more: call {tool} with offset={next}]\n");
     }
-    Ok(ToolOutput::text(out))
+    ToolOutput::text(out)
 }
 
 pub(crate) fn page_size(max: usize) -> usize {

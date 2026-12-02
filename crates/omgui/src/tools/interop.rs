@@ -1,3 +1,5 @@
+mod session_tools;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -47,12 +49,12 @@ struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Wake(String, Arc<Mutex<Delivery>>) }
+enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
 
 type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
 #[derive(Clone, Debug)]
-enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>) }
+enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery { Waiting, Wake, Acknowledged }
@@ -95,12 +97,13 @@ pub(super) struct Interop {
     recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>,
     live: HashMap<String, Child>,
     pending: HashMap<String, VecDeque<PendingResult>>,
+    session_tools: session_tools::State,
 }
 
 impl Default for Interop {
     fn default() -> Self {
         let (send, recv) = mpsc::channel(32);
-        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), pending: HashMap::new() }
+        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), pending: HashMap::new(), session_tools: Default::default() }
     }
 }
 
@@ -212,7 +215,9 @@ impl Interop {
                 _ => problem("interop_busy"),
             }) }
         }).destructive();
-        vec![info, caps, delegate, status, cancel]
+        let mut tools = vec![info, caps, delegate, status, cancel];
+        tools.extend(session_tools::specs(&self.send));
+        tools
     }
 
     pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
@@ -265,19 +270,22 @@ fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     }
 }
 
+fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
+    let caller = app.tools.interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
+    let session = app.sessions.get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
+    let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
+    if !config.is_some_and(|config| config.interop.inject(harness)) { return Err("interop_disabled"); }
+    Ok(session.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom)))
+}
+
 pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
     if let Operation::Wake(id, delivery) = &request.operation {
         return queue_result(app, &request.session, id, delivery.clone());
     }
-    let caller = app.tools.interop.callers.locked().get(&request.session).cloned();
     let config = app.services.config.load().ok();
     let result = (|| {
-        let caller = caller.ok_or("parent_not_active")?;
-        let parent = app.sessions.get(&request.session).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
-        let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
+        let access = caller_access(app, &request.session, config.as_ref())?;
         let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
-        if !policy.inject(harness) { return Err("interop_disabled"); }
-        let access = parent.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom));
         match &request.operation {
             Operation::Capabilities => {
                 let targets: Vec<_> = app.services.harnesses.list.iter().filter(|h| h.available && policy.target(&h.id)).filter_map(|target| {
@@ -292,6 +300,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
             Operation::Delegate(args) => start(app, &request.session, args, policy, access),
             Operation::Status(id) => task_status(app, &request.session, id).map(|status| (Reply::Status(Ok(status)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
+            Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
             Operation::Wake(..) => unreachable!(),
         }
     })();
@@ -307,6 +316,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
+                Operation::Session(_) => Reply::Session(Err(code)),
                 Operation::Wake(..) => unreachable!(),
             });
             Task::none()
@@ -549,6 +559,7 @@ pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: Strin
     let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
     let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
     child.status.send_replace(result(id, status, text, cut.is_some()));
+    app.tools.interop.session_tools.notify();
     queue_result(app, &child.parent, id, child.delivery)
 }
 
@@ -586,6 +597,8 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
     Task::none()
 }
 
+pub(super) fn release_session_prompts(app: &mut App, id: &SessionId) -> Task<Message> { session_tools::release(app, id) }
+
 fn task_status(app: &mut App, parent: &str, id: &str) -> Result<Json, &'static str> {
     let writer = app.sessions.get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
     let (job, status, acknowledged) = writer.with_dom(|dom| {
@@ -612,6 +625,10 @@ fn task_status(app: &mut App, parent: &str, id: &str) -> Result<Json, &'static s
 }
 
 pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    if matches!(change, Change::Loaded(_) | Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_)
+        | Change::DecisionWaiting { .. } | Change::DecisionAnswered { .. }) {
+        app.tools.interop.session_tools.notify();
+    }
     let id = match change {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return Task::none(),
@@ -637,6 +654,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
 
 pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
     app.tools.interop.pending.remove(id);
+    app.tools.interop.session_tools.close(id);
     let children = active_children(app, id);
     let mut tasks = vec![finish(app, id, JobStatus::Cancelled, String::new())];
     for child in children {
@@ -716,7 +734,7 @@ mod tests {
     }
 
     fn target(app: &mut App) -> ScriptedAdapter {
-        let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().queue_mid_turn().build())
             .with_delegation_access(&[AccessLevel::ReadOnly]);
         app.services.harnesses.add_adapter(Arc::new(target.clone()), "omp", true, None, None);
         target
@@ -764,7 +782,7 @@ mod tests {
         assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
         assert!(seen.configs[0].mcp_servers.is_empty());
         let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel"]);
+        assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt"]);
         assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
         let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
         test.run(completion);
@@ -885,6 +903,67 @@ mod tests {
         assert!(test.app.sessions.get(&child).is_none());
         assert!(test.app.sessions.get(&grandchild).is_none());
         assert_eq!(target.seen().interrupts, 2);
+    }
+
+    #[test]
+    fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
+        use session_tools::{Answer, Operation as Session};
+
+        let mut test = App::test("claude");
+        let target = target(&mut test.app);
+        let parent = test.session("Private parent prompt");
+        let launch = |test: &mut crate::app::tests::TestApp, owner: &str, text: &str| {
+            let writer = test.app.sessions.get(owner).unwrap().writer.clone().unwrap();
+            let args = json!({"harness":"omp","task":text});
+            call(&writer, &args);
+            let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
+            test.send(message);
+            let Reply::Delegate(Ok((id, _, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
+            id
+        };
+        let child = launch(&mut test, &parent, "first child");
+        let sibling = launch(&mut test, &parent, "second child");
+        let grandchild = launch(&mut test, &child, "grandchild transcript");
+        let session_request = |test: &mut crate::app::tests::TestApp, caller: &str, operation: Session| {
+            let (message, mut recv) = request(caller, Operation::Session(operation));
+            test.send(message);
+            let Reply::Session(result) = recv.try_recv().unwrap() else { panic!("expected a session reply") };
+            result
+        };
+        let read = |id: &str| Session::Read(serde_json::from_value(json!({"id":id})).unwrap());
+        let send = |id: &str, mode: &str, text: &str| Session::Send(serde_json::from_value(json!({"id":id,"mode":mode,"text":text})).unwrap());
+        for denied in [&parent, &sibling, &child] {
+            for operation in [read(denied), send(denied, "steer", "Forbidden"), Session::Wait(vec![grandchild.clone(), denied.clone()]), Session::Interrupt(denied.clone())] {
+                assert!(matches!(session_request(&mut test, &child, operation), Err("session_not_found")));
+            }
+        }
+        let Answer::Output(list) = session_request(&mut test, &child, Session::List).unwrap() else { panic!("expected a list") };
+        let list: Json = serde_json::from_str(&list.joined_text()).unwrap();
+        assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(list["sessions"][0]["id"], grandchild);
+        let Answer::Output(read) = session_request(&mut test, &parent, read(&grandchild)).unwrap() else { panic!("expected a transcript") };
+        assert!(read.joined_text().contains("grandchild transcript"));
+
+        let writer = test.app.sessions.get(&grandchild).unwrap().writer.clone().unwrap();
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+        let Answer::Wait(states, _) = session_request(&mut test, &parent, Session::Wait(vec![grandchild.clone()])).unwrap() else { panic!("expected a status") };
+        assert_eq!(states[0]["status"], "working");
+        let Answer::Output(output) = session_request(&mut test, &parent, send(&grandchild, "queue", "Follow up")).unwrap() else { panic!("expected a queued prompt") };
+        assert!(output.joined_text().contains("queued"));
+        assert!(!target.seen().prompts.iter().any(|prompt| prompt == "Follow up"));
+        session_request(&mut test, &parent, send(&grandchild, "steer", "Adjust your work")).unwrap();
+        assert!(target.seen().prompts.iter().any(|prompt| prompt == "Adjust your work"));
+        writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        test.until("the queued prompt is delivered after the running turn", |_| target.seen().prompts.iter().any(|prompt| prompt == "Follow up"));
+
+        writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, AccessLevel::Full.as_str())).unwrap();
+        assert!(matches!(session_request(&mut test, &parent, send(&grandchild, "queue", "Forbidden")), Err("access_escalation_denied")));
+        assert!(matches!(session_request(&mut test, &parent, Session::Interrupt(child.clone())), Err("access_escalation_denied")));
+        writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str())).unwrap();
+        session_request(&mut test, &parent, Session::Interrupt(grandchild.clone())).unwrap();
+        assert_eq!(target.seen().interrupts, 1);
+        assert!(test.app.sessions.get(&grandchild).is_some());
     }
 
     #[test]
