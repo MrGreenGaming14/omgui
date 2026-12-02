@@ -3,6 +3,7 @@ use crate::claude::{HARNESS, native::ClaudeNative};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
+use base64::Engine as _;
 use omgui_contracts::harness::{
     Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
     ModelSwitch, Prompt, SessionConfig, SessionState,
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
 const EXIT_GRACE: Duration = Duration::from_secs(10);
@@ -37,7 +39,7 @@ impl ClaudeAdapter {
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
-        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
+        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config, pdf_bytes: Mutex::new(0) });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
@@ -216,6 +218,7 @@ struct Shared {
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
     config: SessionConfig,
+    pdf_bytes: Mutex<usize>,
 }
 
 impl Shared {
@@ -294,11 +297,56 @@ fn model(model: &Value) -> Option<HarnessModel> {
     Some(HarnessModel { name, id, provider: "anthropic".to_owned(), efforts })
 }
 
-async fn attachment_block(attachment: &Attachment) -> Result<Value> {
-    match crate::kit::image_base64(attachment).await? {
-        Some((media_type, data)) => Ok(json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})),
-        None => Ok(json!({"type": "text", "text": format!("Attached file: {}", attachment.path.display())})),
+const PDF_FILE_LIMIT: usize = 20_000_000;
+const PDF_SESSION_LIMIT: usize = 28_000_000;
+
+fn attachment_type(header: &[u8]) -> Option<(&'static str, &'static str)> {
+    let mime = if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if header.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else if header.starts_with(b"%PDF-") {
+        return Some(("document", "application/pdf"));
+    } else {
+        return None;
+    };
+    Some(("image", mime))
+}
+
+fn estimated_pages(bytes: &[u8]) -> usize {
+    bytes.split(|&byte| byte == b'/').skip(1).filter(|token| {
+        token.strip_prefix(b"Type").is_some_and(|rest| rest.iter().all(u8::is_ascii_whitespace))
+    }).count().min(bytes.split(|&byte| byte == b'/').skip(1).filter(|token| {
+        token.strip_prefix(b"Page").is_some_and(|rest| rest.first().is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'>'))
+    }).count())
+}
+
+async fn attachment_block(attachment: &Attachment, pdf_bytes: &mut usize) -> Result<Value> {
+    let mut file = tokio::fs::File::open(&attachment.path).await?;
+    let mut header = Vec::new();
+    (&mut file).take(12).read_to_end(&mut header).await?;
+    let Some((kind, mime)) = attachment_type(&header) else {
+        return Ok(json!({"type": "text", "text": format!("Attached file: {}", attachment.path.display())}));
+    };
+    if kind == "document" {
+        let remaining = PDF_FILE_LIMIT + 1 - header.len();
+        file.take(remaining as u64).read_to_end(&mut header).await?;
+        if header.len() > PDF_FILE_LIMIT || estimated_pages(&header) > 100 {
+            return fail(Errc::Parse, "Claude PDF attachments are limited to 20 MB and 100 pages per file");
+        }
+        *pdf_bytes += header.len();
+        if *pdf_bytes > PDF_SESSION_LIMIT {
+            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
+        }
+    } else {
+        file.read_to_end(&mut header).await?;
     }
+    let data = base64::engine::general_purpose::STANDARD.encode(header);
+    Ok(json!({"type": kind, "source": {"type": "base64", "media_type": mime, "data": data}}))
 }
 
 #[async_trait]
@@ -307,11 +355,12 @@ impl HarnessSession for ClaudeSession {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
+        let mut pdf_bytes = 0;
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
             for attachment in &prompt.attachments {
-                blocks.push(attachment_block(attachment).await?);
+                blocks.push(attachment_block(attachment, &mut pdf_bytes).await?);
             }
             content = Value::Array(blocks);
         }
@@ -319,8 +368,14 @@ impl HarnessSession for ClaudeSession {
         let session_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
         let message = json!({"role": "user", "content": content});
         let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
+        let mut sent_bytes = self.shared.pdf_bytes.locked();
+        if *sent_bytes + pdf_bytes > PDF_SESSION_LIMIT {
+            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
+        }
         self.shared.mapped(|m| m.open_turn(&prompt.text, &prompt.by, &uuid))?;
-        self.shared.write(&line)
+        self.shared.write(&line)?;
+        *sent_bytes += pdf_bytes;
+        Ok(())
     }
 
     async fn interrupt(&self) -> Result<()> {
