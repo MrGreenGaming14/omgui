@@ -288,6 +288,9 @@ fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     };
     let failed = status == Status::Error;
     let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
+    if status == Status::Running && let Some(tool) = node.str_attr(attr::TOOL).filter(|tool| !tool.is_empty()) {
+        parts.push(muted(tool).into());
+    }
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }

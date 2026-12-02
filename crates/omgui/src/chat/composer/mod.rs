@@ -533,11 +533,24 @@ fn activity(app: &App, key: Option<&SessionId>) -> Activity {
 
 fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
     let status = || key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let background = || {
+        use omgui_core::{ElementKind, JobKind, JobStatus, attr};
+        let session = key.and_then(|id| app.sessions.get(id.as_str()))?;
+        session.harness.as_ref()?;
+        let job = session.dom.iter().find(|node| node.kind == ElementKind::Job
+            && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
+            && node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))?;
+        let name = crate::panels::agents::job_label(job);
+        Some(match job.str_attr(attr::TOOL).filter(|tool| !tool.is_empty()) {
+            Some(tool) => format!("{name} · {tool}"),
+            None => format!("{name} working…"),
+        })
+    };
     match (sessions::busy(app, key), activity(app, key)) {
-        (false, _) => status(),
+        (false, _) => background().or_else(status),
         (_, Activity::Waiting) => None,
         (_, Activity::Working { label, .. }) if label != working::WORKING => Some(label),
-        (_, Activity::Working { .. }) => status().or_else(|| Some(working::WORKING.to_owned())),
+        (_, Activity::Working { .. }) => background().or_else(status).or_else(|| Some(working::WORKING.to_owned())),
         (true, Activity::Idle) if sessions::running(app, key) => status().or_else(|| Some(working::WORKING.to_owned())),
         (true, Activity::Idle) => Some(working::STARTING.to_owned()),
     }

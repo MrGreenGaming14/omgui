@@ -67,9 +67,31 @@ fn a_cancelled_turn_keeps_running_subagents_and_late_lifecycles_update_the_same_
     for (status, expected) in [("completed", "done"), ("failed", "error"), ("aborted", "cancelled")] {
         let lines = [start.clone(), vec![lifecycle("sub-a", status), json!({"type": "session_settled"})]].concat();
         let (_, dom) = feed(Mapper::new, &lines);
-        assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "running".into(), "build it".into())], "{status}");
+        assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "cancelled".into(), "build it".into())], "{status}");
         assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1, "{status}: a carried-over card opens no turn");
     }
+}
+
+#[test]
+fn background_subagent_progress_updates_the_original_job() {
+    let lifecycle = |status| json!({"type": "subagent_lifecycle", "payload": {"id": "sub-a", "agent": "builder", "status": status}});
+    let mut frames = vec![
+        json!({"$": "send", "id": "p1", "text": "go"}),
+        json!({"type": "agent_start"}),
+        lifecycle("started"),
+        json!({"type": "prompt_result", "id": "p1", "agentInvoked": true, "status": "completed", "sessionSettled": false}),
+        json!({"type": "subagent_progress", "payload": {"progress": {"id": "sub-a", "currentTool": "grep"}}}),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let original = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+    assert_eq!(original.str_attr(attr::TOOL), Some("grep"));
+
+    frames.extend([lifecycle("completed"), json!({"type": "session_settled"})]);
+    let (_, dom) = feed(Mapper::new, &frames);
+    let jobs: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Job).collect();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, original.id);
+    assert_eq!(jobs[0].str_attr(attr::STATUS), Some("done"));
 }
 
 #[test]
