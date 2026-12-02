@@ -13,3 +13,9 @@ Tailscale mode defaults to `off`, which leaves account-free LAN connections avai
 | `omp/surface/1` | Surface frames and input |
 
 A breaking protocol change adds a new version such as `omp/session/2`.
+
+## Dependency audit
+
+Relative to the `5fc79a5c` baseline, moving transport and remote SSH into netd removes 181 external package versions from `Cargo.lock`. The lockfile contains no iroh, noq, Rust mDNS, yamux, rcgen, wmi, russh, or ssh-key packages. Biscuit still depends on `ed25519-dalek 2.2.0`, tungstenite on `sha1 0.10.7`, and RFC 6979 signing on `hmac 0.12.1`.
+
+CI builds the daemon with the `omgui_netd_test` tag to enable local mock SSH endpoints. Release archives use an untagged daemon alongside the app and sandbox stub.
