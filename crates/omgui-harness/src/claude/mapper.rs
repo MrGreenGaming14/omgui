@@ -20,6 +20,42 @@ pub enum Output {
 pub const UUID_ATTR: &str = "x-claude-uuid";
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
+fn proxy_cooldown(message: &str) -> Option<i64> {
+    let (_, suffix) = message.split_once("reset after ")?;
+    let mut text = suffix.trim_start();
+    let mut seconds = None;
+    let mut previous = i64::MAX;
+    loop {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 { return seconds; }
+        let amount = text[..digits].parse::<i64>().ok()?;
+        let tail = &text[digits..];
+        let unit = match tail.as_bytes().first() {
+            Some(b'h') => 3600,
+            Some(b'm') => 60,
+            Some(b's') => 1,
+            _ => return seconds,
+        };
+        if unit >= previous { return None; }
+        seconds = Some(seconds.unwrap_or(0_i64).checked_add(amount.checked_mul(unit)?)?);
+        previous = unit;
+        text = tail[1..].trim_start();
+    }
+}
+
+fn rate_failure(message: &str) -> Option<(&'static str, Option<i64>)> {
+    let lower = message.to_ascii_lowercase();
+    let has_code = |code| lower.split(|c: char| !c.is_ascii_digit()).any(|word| word == code);
+    let cooldown = proxy_cooldown(&lower);
+    if has_code("529") || lower.contains("overloaded") {
+        Some(("overloaded", cooldown))
+    } else if has_code("429") || lower.contains("rate limit") || cooldown.is_some() {
+        Some(("rate_limited", cooldown))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Message(NodeId),
@@ -528,11 +564,18 @@ impl Mapper {
             None => "API",
         };
         let status = info["status"].as_str().unwrap_or("rejected");
-        let reset = ["resetsAt", "overageResetsAt"].iter().filter_map(|key| info[*key].as_i64()).max();
+        let failure = detail.and_then(rate_failure);
+        let relative_reset = failure.and_then(|(_, delay)| delay).and_then(|delay| now_ms().div_euclid(1_000).checked_add(delay));
+        let reset = ["resetsAt", "overageResetsAt"].iter().filter_map(|key| info[*key].as_i64()).chain(relative_reset).max();
         let mut attrs = vec![(attr::HARNESS, V::from(HARNESS)), (attr::TYPE, "rate_limit".into()),
             ("window", window.into()), ("status", status.into())];
         attrs.extend(reset.map(|time| ("reset_at", time.into())));
-        let mut text = format!("Claude {window} limit: {}", status.replace('_', " "));
+        attrs.extend(failure.map(|(kind, _)| ("failure", kind.into())));
+        let mut text = match failure {
+            Some(("overloaded", _)) => "Claude API is overloaded (529)".to_owned(),
+            Some(("rate_limited", _)) if window == "API" => "Claude API rate limit reached".to_owned(),
+            _ => format!("Claude {window} limit: {}", status.replace('_', " ")),
+        };
         if let Some(time) = reset {
             text.push_str(&format!(" (resets at Unix time {time})"));
         }
@@ -551,11 +594,10 @@ impl Mapper {
         }
         let Some(turn) = self.turn() else { return Ok(()) };
         let info = &raw["rate_limit_info"];
-        let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(raw["result"].as_str());
-        let detail = errors.into_iter().find(|error| {
-            let lower = error.to_ascii_lowercase();
-            ["429", "529", "overloaded", "rate limit", "reset after"].iter().any(|marker| lower.contains(marker))
-        });
+        let result_error = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
+        let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(result_error.then(|| raw["result"].as_str()).flatten());
+        let detail = errors.into_iter().find(|error| rate_failure(error).is_some());
         if info.is_object() || detail.is_some() {
             self.record_rate_limit(info, detail)?;
         }
@@ -728,6 +770,16 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_rate_failure_distinguishes_proxy_cooldown_and_overload() {
+        use super::rate_failure;
+        assert_eq!(rate_failure("429: reset after 2h 15m."), Some(("rate_limited", Some(8_100))));
+        assert_eq!(rate_failure("Reset after 1h2m3s"), Some(("rate_limited", Some(3_723))));
+        assert_eq!(rate_failure("529 overloaded"), Some(("overloaded", None)));
+        assert_eq!(rate_failure("error reference 14290"), None);
+        assert_eq!(rate_failure("429: reset after 5m 2h"), Some(("rate_limited", None)));
+    }
+
     use super::*;
 
     #[test]
