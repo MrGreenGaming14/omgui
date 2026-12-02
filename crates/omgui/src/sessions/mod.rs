@@ -25,6 +25,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
+pub(crate) use ops::resume;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
 
 #[derive(Clone, Debug)]

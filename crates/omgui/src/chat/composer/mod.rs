@@ -369,7 +369,18 @@ pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage
     }
 }
 
+pub(super) fn append_dictation(app: &mut App, id: &SessionId, text: &str) {
+    let text = text.trim();
+    if text.is_empty() { return }
+    let Some(state) = composer(app, &Some(id.clone())) else { return };
+    let mut draft = state.content.text();
+    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) { draft.push(' '); }
+    draft.push_str(text);
+    state.set_text(&draft);
+}
+
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if super::audio::dictating(app, key.as_ref()) { return Task::none() }
     let Some(state) = composer(app, key) else { return Task::none() };
     let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
     state.content = Content::new();
@@ -563,7 +574,12 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase }, highlight::format);
-    let (glyph, size, on_press, label) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
+    let (glyph, size, on_press, label) = if is_busy && local {
+        (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL)
+    } else {
+        let can_send = state.can_send() && !super::audio::dictating(app, key);
+        (Icon::ArrowUp, ts(T::Heading), can_send.then(|| own(Message::Send)), SEND_LABEL)
+    };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
     let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
@@ -587,7 +603,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
-    let frame = container(column![slot(working), slot(images), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
+    let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
+    let frame = container(column![slot(working), slot(images), slot(audio), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
     let queue = (!state.queue.items.is_empty()).then(|| queue_view(state, &own));
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {

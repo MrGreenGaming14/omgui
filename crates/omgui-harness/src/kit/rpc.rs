@@ -229,6 +229,19 @@ impl<F: Framing> Core<F> {
     }
 }
 
+struct PendingRequest<F: Framing> {
+    core: std::sync::Weak<Core<F>>,
+    key: String,
+}
+
+impl<F: Framing> Drop for PendingRequest<F> {
+    fn drop(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            core.state.locked().pending.remove(&self.key);
+        }
+    }
+}
+
 pub struct StdioRpc<F: Framing> {
     core: Arc<Core<F>>,
     next: AtomicU64,
@@ -281,6 +294,10 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
+        self.begin_request_as(id, method, params)?.await
+    }
+
+    pub fn begin_request_as(&self, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
         let key = id_key(&id);
         let (tx, rx) = oneshot::channel();
         {
@@ -294,7 +311,12 @@ impl<F: Framing> StdioRpc<F> {
             self.core.state.locked().pending.remove(&key);
             return Err(err);
         }
-        rx.await.map_err(|_| self.core.gone())?
+        let pending = PendingRequest { core: Arc::downgrade(&self.core), key };
+        Ok(async move {
+            let result = rx.await.map_err(|_| pending.core.upgrade().map_or(RpcError::Closed, |core| core.gone()))?;
+            drop(pending);
+            result
+        })
     }
 
     pub fn notify(&self, method: &str, params: Json) -> Result<()> {

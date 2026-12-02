@@ -19,6 +19,8 @@ flowchart LR
 - Right panel for diffs, files, terminal, subagents, the session tree and surfaces
 - Escape to interrupt, queue messages mid turn, inline approvals, **Rewind** on user messages, command palette
 - Drag within a transcript message to select text, then press Ctrl+C (Cmd+C on macOS). **Copy message** copies the original message, including Markdown; **Copy code block** copies just the code with its indentation.
+- In a local omp session, **Dictate** starts draft-only speech input. **Stop dictating** inserts the transcription into that session's draft for editing and sending. Enable `stt.enabled` in omp to use it.
+- **Live voice** starts a microphone and speaker conversation that can delegate work into the session. Use **Mute** or **End live voice** in the composer. Switching sessions stops either type of capture.
 - Fenced code blocks show syntax highlighting, a language label (`text` when unspecified), and a fixed line-number gutter beside horizontally scrollable code. Code remains selectable; the label and line numbers are not selectable and are excluded from copied code. Highlighting must never change the displayed or selected code.
 - Agents panel showing subagents and background jobs live, including anything omp's `wait` is blocked on
 

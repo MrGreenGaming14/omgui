@@ -1,11 +1,13 @@
 mod account;
 mod availability;
+mod audio;
 mod capabilities;
 
 pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
     SignInMethod, SignInState, UrlOpener,
 };
+pub use audio::{AudioCapabilities, AudioCommand, AudioEvent, AudioResponse, AudioRequest, DictationState, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
@@ -262,6 +264,15 @@ pub trait HarnessSession: Send + Sync {
 
     async fn export_html(&self, _output_path: Option<String>) -> Result<String> {
         Err(unsupported(self.harness(), "HTML export"))
+    }
+
+    fn audio_capabilities(&self) -> AudioCapabilities { AudioCapabilities::default() }
+
+    fn audio_events(&self) -> Option<tokio::sync::broadcast::Receiver<AudioEvent>> { None }
+
+    /// Queues the command immediately, preserving order when a stop follows a pending start.
+    fn audio_request(&self, _command: AudioCommand) -> Result<AudioRequest> {
+        Err(unsupported(self.harness(), "audio capture"))
     }
 
     fn harness(&self) -> &'static str;

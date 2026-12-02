@@ -1,3 +1,4 @@
+use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
@@ -6,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, AudioCapabilities, AudioCommand, AudioEvent, AudioRequest, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MemoryMode {
@@ -169,19 +170,24 @@ impl OmpAdapter {
         }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let mapper = Mutex::new(Mapper::new(root).titled(titled || config.named));
-        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade() });
+        let shared = Arc::new(Shared {
+            sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None),
+            client: client.downgrade(),
+        });
         let reader = shared.clone();
         tokio::spawn(async move {
             while let Some(incoming) = events.recv().await {
                 if let Incoming::Exited { status, stderr } = &incoming {
                     return reader.fail(format!("omp exited ({status:?}): {stderr}"));
                 }
+                if matches!(incoming, Incoming::Audio(_)) { continue }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
                     return reader.fail(error.to_string());
                 }
             }
         });
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0) })
+        let audio_capabilities = audio::probe(&client).await;
+        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), audio_capabilities })
     }
 }
 
@@ -196,7 +202,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice, Feature::Dictation];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -368,6 +374,7 @@ pub struct OmpSession {
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
+    audio_capabilities: AudioCapabilities,
 }
 
 #[derive(Default)]
@@ -636,6 +643,19 @@ impl HarnessSession for OmpSession {
         self.open()?;
         let res: Json = self.request(Command::ExportHtml { output_path }).await?;
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+    }
+
+    fn audio_capabilities(&self) -> AudioCapabilities {
+        self.audio_capabilities
+    }
+
+    fn audio_events(&self) -> Option<broadcast::Receiver<AudioEvent>> {
+        Some(self.client.audio_events())
+    }
+
+    fn audio_request(&self, command: AudioCommand) -> Result<AudioRequest> {
+        self.open()?;
+        audio::request(&self.client, self.audio_capabilities, command)
     }
 
     fn harness(&self) -> &'static str {

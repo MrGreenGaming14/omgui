@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, AudioCapabilities, AudioCommand, AudioEvent, AudioResponse, DictationState, LivePhase, LiveRole, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -188,12 +188,20 @@ fn failure(command: &str, error: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":false,\"error\":\"{error}\"}}\n")
 }
 
-fn session_script(state: &str) -> String {
+fn session_script(state: &str, audio: bool) -> String {
     let mut script = handshake_v2();
     for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
         script.push_str(&reply(command, "{}"));
     }
-    script + &reply("get_state", state)
+    script.push_str(&reply("get_state", state));
+    if audio {
+        script.push_str(&reply("live_stop", "null"));
+        script.push_str(&reply("dictation_stop", r#"{"text":""}"#));
+    } else {
+        script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+        script.push_str(&failure("dictation_stop", "Unknown command: dictation_stop"));
+    }
+    script
 }
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
@@ -202,7 +210,7 @@ fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
 
 #[tokio::test]
 async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
-    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#, false);
     script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
     let update = |event: &str| format!("> {{\"type\":\"message_update\",\"messageId\":\"m1\",\"message\":{{\"role\":\"assistant\"}},\"assistantMessageEvent\":{event}}}\n");
     script.push_str("> {\"type\":\"agent_start\"}\n");
@@ -222,6 +230,9 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let sink = Arc::new(WatchSink::default());
     let start = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), context: Some("Digest".into()), instructions: Some("Role".into()), ..Default::default() };
     let session = adapter(dir.path(), &fake).start(start, sink.clone()).await.unwrap();
+    assert_eq!(session.audio_capabilities(), AudioCapabilities::default());
+    assert!(matches!(session.audio_request(AudioCommand::StartLive), Err(error) if error.code == Errc::Unsupported));
+    assert!(matches!(session.audio_request(AudioCommand::StartDictation { capture_id: "would-record".into() }), Err(error) if error.code == Errc::Unsupported));
     session.send(Prompt { text: "Please read".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     let waiting = |dom: &Dom| dom.iter().find(|n| n.kind == ElementKind::Decision).map(|n| n.id);
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
@@ -248,8 +259,75 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn audio_events_stay_ephemeral_and_pending_dictation_can_be_stopped() {
+    let mut script = session_script(r#"{"sessionId":"audio","isStreaming":false}"#, true);
+    script.push_str(&reply("live_start", r#"{"voice":"sol"}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"listening"}
+> {"type":"live_levels","input":0.5,"output":0.25}
+> {"type":"live_transcript","role":"assistant","turn":2,"text":"private live speech","final":true}
+> {"type":"live_transcript","role":"future-role","turn":3,"text":"private unknown audio","final":true}
+"#);
+    script.push_str(&reply("live_mute", r#"{"muted":true}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"muted"}
+< live_stop stop
+> {"type":"live_end"}
+> {"id":"{{stop}}","type":"response","command":"live_stop","success":true}
+< dictation_start start
+> {"type":"dictation_state","captureId":"capture","state":"starting"}
+< dictation_stop flush
+> {"type":"dictation_transcript","captureId":"capture","text":"private draft"}
+> {"type":"dictation_end","captureId":"capture","text":"private draft"}
+> {"id":"{{flush}}","type":"response","command":"dictation_stop","success":true,"data":{"text":"private draft"}}
+> {"id":"{{start}}","type":"response","command":"dictation_start","success":false,"error":"cancelled pending start"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(MemorySink::new());
+    let config = SessionConfig { session_id: "audio".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    assert_eq!(session.audio_capabilities(), AudioCapabilities { live: true, dictation: true });
+    assert!(matches!(session.audio_request(AudioCommand::StartDictation { capture_id: "🎤".repeat(65) }), Err(e) if e.code == Errc::InvalidArgument));
+    let mut events = session.audio_events().unwrap();
+    let (seen, text) = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = Vec::new();
+        assert_eq!(session.audio_request(AudioCommand::StartLive).unwrap().await.unwrap(), AudioResponse::LiveStarted { voice: "sol".into() });
+        assert_eq!(session.audio_request(AudioCommand::MuteLive(true)).unwrap().await.unwrap(), AudioResponse::LiveMuted { muted: true });
+        assert_eq!(session.audio_request(AudioCommand::StopLive).unwrap().await.unwrap(), AudioResponse::LiveStopped);
+
+        let pending = session.audio_request(AudioCommand::StartDictation { capture_id: "capture".into() }).unwrap();
+        let stop = session.audio_request(AudioCommand::StopDictation).unwrap();
+        let text = stop.await.unwrap();
+        assert!(pending.await.unwrap_err().msg.contains("cancelled pending start"));
+        loop {
+            let event = events.recv().await.unwrap();
+            let terminal = matches!(&event, AudioEvent::DictationEnd { .. });
+            seen.push(event);
+            if terminal { break }
+        }
+        (seen, text)
+    }).await.unwrap();
+    assert_eq!(text, AudioResponse::DictationStopped { text: "private draft".into() });
+    assert_eq!(seen, [
+        AudioEvent::LivePhase { phase: LivePhase::Listening },
+        AudioEvent::LiveLevels { input: 0.5, output: 0.25 },
+        AudioEvent::LiveTranscript { role: LiveRole::Assistant, turn: 2, text: "private live speech".into(), is_final: true },
+        AudioEvent::LivePhase { phase: LivePhase::Muted },
+        AudioEvent::LiveEnd { error: None },
+        AudioEvent::DictationState { capture_id: "capture".into(), state: DictationState::Starting },
+        AudioEvent::DictationTranscript { capture_id: "capture".into(), text: "private draft".into() },
+        AudioEvent::DictationEnd { capture_id: "capture".into(), text: "private draft".into(), error: None },
+    ]);
+    session.shutdown().await.unwrap();
+    assert!(sink.dom().iter().all(|node| !node.text.contains("private")));
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["type"] == "live_mute" && frame["muted"] == true));
+    assert!(frames.iter().any(|frame| frame["type"] == "dictation_start" && frame["captureId"] == "capture"));
+    assert!(frames.iter().all(|frame| frame["type"] != "prompt"));
+}
+
+#[tokio::test]
 async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
-    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     let header = json!({"type":"session","version":3,"id":"child"});
     let message = json!({"type":"message","id":"5de0cb6e","parentId":null,"timestamp":"2026-11-26T04:18:15.732Z","message":{"role":"user","content":[{"type":"text","text":"PINEAPPLE-307"}]}});
     let second = json!({"type":"message","id":"second","parentId":"5de0cb6e","message":{"role":"user","content":[{"type":"text","text":"SECOND"}]}});

@@ -223,7 +223,7 @@ pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
 pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
     session.sent = true;
-    let Some(harness) = session.harness.clone() else { return resume(app, id, prompt) };
+    let Some(harness) = session.harness.clone() else { return resume(app, id, Some(prompt)) };
     if app.services.harnesses.has(harness.harness(), Feature::Shell)
         && let Some((cmd, exclude)) = parse_shell_command(prompt.text.trim())
     {
@@ -235,26 +235,29 @@ pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Mes
     Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), text.clone(), r)))
 }
 
-fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
+pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
     if app.sessions.starting.is_some() {
         unsend(app, &id);
-        return refuse(app, Some(&id), "A session is already starting".to_owned(), Some(prompt));
+        return refuse(app, Some(&id), "A session is already starting".to_owned(), prompt);
     }
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     let harness = session.harness_id().map(str::to_owned);
     let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| app.services.harnesses.runnable(h))) else {
-        app.notify("This session's harness isn't available here; continuing in a new session");
-        return start(app, Some(prompt));
+        if let Some(prompt) = prompt {
+            app.notify("This session's harness isn't available here; continuing in a new session");
+            return start(app, Some(prompt));
+        }
+        return refuse(app, Some(&id), "This session's harness isn't available here".to_owned(), None);
     };
     let Some(sink) = session.writer.clone() else {
         unsend(app, &id);
-        return refuse(app, Some(&id), "The session can't be resumed without its journal".to_owned(), Some(prompt));
+        return refuse(app, Some(&id), "The session can't be resumed without its journal".to_owned(), prompt);
     };
     let dom = session.dom.clone();
     app.harness.default = Some(harness.clone());
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let (config, prompt) = (session_config(app, &id, &harness, true, Some(&dom)), Some(prompt));
+    let config = session_config(app, &id, &harness, true, Some(&dom));
     Task::perform(async move { adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), result })
     })
@@ -463,6 +466,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
 }
 
 fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
+    chat::audio_start_failed(app, &id);
     match how {
         How::New => {
             app.sessions.open.remove(id.as_str());
@@ -479,7 +483,10 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
         }
         How::Resumed => {
             unsend(app, &id);
-            let Some(prompt) = prompt else { return Task::none() };
+            let Some(prompt) = prompt else {
+                app.notify(error.msg);
+                return Task::none();
+            };
             let continued = match error.code {
                 Errc::Unsupported | Errc::Parse => format!("Can't resume this session ({error}); continuing in a new session"),
                 Errc::NotFound => "This session's harness history is gone; continuing in a new session".to_owned(),

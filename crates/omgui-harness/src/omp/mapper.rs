@@ -81,7 +81,7 @@ impl Mapper {
                 Some(response) => Some(Reply { response, steer: None }),
                 None => self.ui(w, &request).map(|()| None)?,
             },
-            Input::Frame(Incoming::Exited { .. }) => None,
+            Input::Frame(Incoming::Audio(_) | Incoming::Exited { .. }) => None,
         };
         Ok(reply.into_iter().collect())
     }

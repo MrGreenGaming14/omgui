@@ -1,3 +1,4 @@
+pub(crate) mod audio;
 pub mod composer;
 pub mod transcript;
 
@@ -25,6 +26,7 @@ pub type Key = Option<SessionId>;
 pub enum Msg {
     Transcript(Key, transcript::Message),
     Composer(Key, composer::Message),
+    Audio(audio::Msg),
     Shimmer(i64),
     Composing(bool),
 }
@@ -45,6 +47,7 @@ pub struct State {
     shimmer: u8,
     now: i64,
     bar_width: Cell<f32>,
+    audio: audio::State,
 }
 
 pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
@@ -52,6 +55,7 @@ pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Composer(key, msg) => composer::update(app, key, msg),
+        Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
@@ -170,6 +174,15 @@ fn shown(app: &mut App, key: &Key) -> Task<Message> {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    let chat = changed_composer(app, change);
+    if matches!(change, Change::Activated(_) | Change::Loaded(_) | Change::Closed(_)) {
+        Task::batch([chat, audio::changed(app, change)])
+    } else {
+        chat
+    }
+}
+
+fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(key) => return shown(app, key),
         Change::Loaded(id) => {
@@ -215,6 +228,8 @@ pub fn started(app: &mut App, id: &SessionId) {
     }
     if let Some(draft) = app.chat.carried.take() { hand_over(app, &key, draft) }
 }
+
+pub fn audio_start_failed(app: &mut App, id: &SessionId) { audio::start_failed(app, id) }
 
 pub fn start_failed(app: &mut App) {
     app.chat.pending = false;
