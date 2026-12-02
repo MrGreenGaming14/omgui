@@ -198,23 +198,26 @@ fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>) -> Audit {
     audit
 }
 
-fn classify(row: &Value) -> Option<Row> {
-    let message = &row["message"];
-    let content = &message["content"];
-    let stop = |text| match text {
+fn stop_kind(text: &str) -> Option<Row> {
+    match text {
         STOP => Some(Row::Stop),
         TOOL_STOP => Some(Row::ToolStop),
         _ => None,
-    };
+    }
+}
+
+fn classify(row: &Value) -> Option<Row> {
+    let message = &row["message"];
+    let content = &message["content"];
     match row["type"].as_str()? {
         "assistant" if message["model"] == "<synthetic>" => Some(Row::FailedReply),
         "assistant" if !content.is_null() => Some(Row::Message),
-        "user" if content.is_string() => Some(content.as_str().and_then(stop).unwrap_or(Row::Message)),
+        "user" if content.is_string() => Some(content.as_str().and_then(stop_kind).unwrap_or(Row::Message)),
         "user" => {
             let blocks = content.as_array()?;
             let stop_block = |block: &Value| {
                 if block["type"] == "text" {
-                    block["text"].as_str().and_then(stop)
+                    block["text"].as_str().and_then(stop_kind)
                 } else {
                     None
                 }
