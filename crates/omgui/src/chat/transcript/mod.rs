@@ -36,6 +36,7 @@ pub enum Message {
     Scrolled(ScrollMetrics),
     Measured { key: NodeId, height: f32 },
     Toggle(NodeId),
+    ToggleActivityEntry(NodeId),
     Rewind(NodeId),
     Link(markdown::Uri),
     Copy(String),
@@ -43,14 +44,14 @@ pub enum Message {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ItemKind { User, Assistant, Thinking, System, Calls, Decision, Job, Todo, Surface, Compaction, Ext }
+enum ItemKind { User, Assistant, Thinking, System, Activity, Decision, Todo, Surface, Compaction, Ext }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Item {
     key: NodeId,
     top: NodeId,
     kind: ItemKind,
-    calls: Vec<NodeId>,
+    entries: Vec<NodeId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +70,7 @@ pub struct State {
     measured: HashMap<NodeId, f32>,
     streamed: HashMap<NodeId, OnceCell<Streamed>>,
     expanded: HashSet<NodeId>,
+    expanded_entries: HashSet<NodeId>,
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
@@ -90,6 +92,7 @@ impl Default for State {
             measured: HashMap::new(),
             streamed: HashMap::new(),
             expanded: HashSet::new(),
+            expanded_entries: HashSet::new(),
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
@@ -141,6 +144,7 @@ impl State {
         self.measured.clear();
         self.streamed.clear();
         self.expanded.clear();
+        self.expanded_entries.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
         let Some(session) = self.session else { return };
@@ -182,6 +186,12 @@ impl State {
                 }
                 Task::none()
             }
+            Message::ToggleActivityEntry(key) => {
+                if !self.expanded_entries.remove(&key) {
+                    self.expanded_entries.insert(key);
+                }
+                Task::none()
+            }
             Message::Rewind(_) | Message::Link(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
@@ -195,7 +205,7 @@ impl State {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
         let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind })
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, expanded_entries: &self.expanded_entries })
     }
 
     pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
@@ -277,6 +287,15 @@ impl State {
     }
 
     fn inserted(&mut self, dom: &Dom, id: NodeId) {
+        let Some(node) = dom.get(id) else { return };
+        if matches!(node.kind, ElementKind::Input | ElementKind::Result | ElementKind::Usage)
+            && dom.get(node.parent).is_some_and(|parent| parent.kind == ElementKind::Call)
+            && let Some(&key) = self.owner.get(&node.parent)
+        {
+            self.owner.insert(id, key);
+            self.reestimate(dom, id);
+            return;
+        }
         let Some(top) = top_of(dom, id) else { return };
         if self.appends_at_end(dom, id, top) { self.append_rows(dom, id, top) } else { self.restructure(dom, top) }
     }
@@ -305,7 +324,7 @@ impl State {
         let Some(node) = dom.get(node) else { return };
         let kind = match node.kind {
             ElementKind::Turn => return dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out)),
-            ElementKind::Call => return self.emit_call(dom, top, node, out),
+            ElementKind::Call | ElementKind::Job => return self.emit_activity(dom, top, node, out),
             ElementKind::Message => match node.str_attr(attr::ROLE).and_then(Role::parse) {
                 Some(Role::User) => ItemKind::User,
                 Some(Role::System) => ItemKind::System,
@@ -313,34 +332,32 @@ impl State {
                 _ => ItemKind::Assistant,
             },
             ElementKind::Decision => ItemKind::Decision,
-            ElementKind::Job => ItemKind::Job,
             ElementKind::Todo => ItemKind::Todo,
             ElementKind::Surface => ItemKind::Surface,
             ElementKind::Compaction => ItemKind::Compaction,
             ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
             _ => return,
         };
-        out.push(Item { key: node.id, top, kind, calls: Vec::new() });
+        out.push(Item { key: node.id, top, kind, entries: Vec::new() });
         self.owner.insert(node.id, node.id);
         dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
     }
 
-    fn emit_call(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
-        let tool = node.str_attr(attr::TOOL);
+    fn emit_activity(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
         let key = match out.last_mut() {
-            Some(last) if last.kind == ItemKind::Calls && last.top == top && dom.get(last.calls[0]).and_then(|f| f.str_attr(attr::TOOL)) == tool => {
-                last.calls.push(node.id);
+            Some(last) if last.kind == ItemKind::Activity && last.top == top => {
+                last.entries.push(node.id);
                 last.key
             }
             _ => {
-                out.push(Item { key: node.id, top, kind: ItemKind::Calls, calls: vec![node.id] });
+                out.push(Item { key: node.id, top, kind: ItemKind::Activity, entries: vec![node.id] });
                 node.id
             }
         };
         self.owner.insert(node.id, key);
         for child in dom.children(node.id) {
             match child.kind {
-                ElementKind::Input | ElementKind::Result | ElementKind::Usage => dom.descendants(child.id).for_each(|part| { self.owner.insert(part.id, key); }),
+                ElementKind::Input | ElementKind::Result | ElementKind::Usage if node.kind == ElementKind::Call => dom.descendants(child.id).for_each(|part| { self.owner.insert(part.id, key); }),
                 _ => self.emit(dom, top, child.id, out),
             }
         }
@@ -348,11 +365,11 @@ impl State {
 
     fn append_rows(&mut self, dom: &Dom, id: NodeId, top: NodeId) {
         let start = self.items.len();
-        let last_calls = self.items.last().map_or(0, |last| last.calls.len());
+        let last_entries = self.items.last().map_or(0, |last| last.entries.len());
         let mut items = std::mem::take(&mut self.items);
         self.emit(dom, top, id, &mut items);
         self.items = items;
-        if start > 0 && self.items[start - 1].calls.len() != last_calls {
+        if start > 0 && self.items[start - 1].entries.len() != last_entries {
             self.reestimate(dom, self.items[start - 1].key);
         }
         for index in start..self.items.len() {
@@ -387,6 +404,11 @@ impl State {
         self.emit(dom, top, top, &mut fresh);
         let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
         for old in &self.items[range.clone()] {
+            for id in &old.entries {
+                if !dom.contains(*id) {
+                    self.expanded_entries.remove(id);
+                }
+            }
             if !kept.contains(&old.key) {
                 self.pos.remove(&old.key);
                 self.measured.remove(&old.key);
@@ -419,7 +441,7 @@ impl State {
 
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
-        if matches!((node.kind, name), (ElementKind::Call, attr::TOOL) | (ElementKind::Message, attr::ROLE | attr::KIND)) {
+        if matches!((node.kind, name), (ElementKind::Message, attr::ROLE | attr::KIND)) {
             if let Some(top) = top_of(dom, id) {
                 self.restructure(dom, top);
             }
@@ -466,6 +488,90 @@ mod tests {
     use crate::sessions::Change;
     use crate::settings::models::{Msg as ModelsMsg, Page};
     use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
+
+    #[test]
+    fn activity_groups_stream_and_split_at_visible_boundaries() {
+        use omgui_core::{Attrs, DecisionKind, Draft, IntoAttrs, JobKind, JobStatus, Value};
+
+        let mut dom = Dom::new();
+        let mut state = State::default();
+        let mut apply = |state: &mut State, draft| {
+            let patch = dom.commit(draft, 0).unwrap();
+            state.apply(&patch, &dom);
+            patch.node
+        };
+        let session = apply(&mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("test")),
+            (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()),
+            (attr::CREATED, 0i64.into()),
+        ], ""));
+        let turn = apply(&mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+        let call = |parent, tool: &'static str| Draft::insert(parent, ElementKind::Call, [(attr::TOOL, tool)], "");
+        let read = apply(&mut state, call(turn, "read"));
+        let bash = apply(&mut state, Draft::insert(turn, ElementKind::Call, [
+            (attr::TOOL, "bash"), (attr::CALL_ID, "command"), (attr::TITLE, "printf output"),
+        ], ""));
+        let result = apply(&mut state, Draft::insert(bash, ElementKind::Result, [(attr::IS_ERROR, true)], "command output"));
+        let job = apply(&mut state, Draft::insert(turn, ElementKind::Job, [
+            (attr::KIND, Value::from(JobKind::Shell)), (attr::ID, "command".into()),
+            (attr::STATUS, JobStatus::Error.into()),
+        ], ""));
+        let _ = state.update(Message::Toggle(read));
+        let _ = state.update(Message::ToggleActivityEntry(read));
+        let grep = apply(&mut state, call(turn, "grep"));
+        assert_eq!(state.items.len(), 1);
+        assert_eq!(state.items[0].entries, [read, bash, job, grep]);
+        assert_eq!(state.owner[&result], read);
+        assert!(state.expanded.contains(&read));
+        assert!(state.expanded_entries.contains(&read));
+        let _ = state.update(Message::Toggle(read));
+        assert!(!state.expanded.contains(&read));
+        assert!(state.expanded_entries.contains(&read));
+
+        let decision = apply(&mut state, Draft::Insert {
+            parent: turn, index: Some(3), kind: ElementKind::Decision,
+            attrs: [(attr::KIND, DecisionKind::Approval)].into_attrs(), text: String::new(),
+        });
+        assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [read, decision, grep]);
+        assert_eq!(state.items[0].entries, [read, bash, job]);
+
+        apply(&mut state, Draft::remove(decision));
+        assert_eq!(state.items[0].entries, [read, bash, job, grep]);
+        assert_eq!(state.owner[&grep], read);
+        let message = apply(&mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Update"));
+        let after_message = apply(&mut state, call(turn, "grep"));
+        let next_turn = apply(&mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+        let next_read = apply(&mut state, call(next_turn, "read"));
+        assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [read, message, after_message, next_read]);
+
+        let mut reloaded = State::default();
+        reloaded.load(&dom);
+        assert_eq!(reloaded.items, state.items);
+        assert!(reloaded.expanded_entries.is_empty());
+
+        fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
+            let item = &state.items[0];
+            let cx = state.cx(dom, item, false, false).unwrap();
+            rows::view(item, &cx)
+        }
+        let summary = "Read 1 file · Ran 1 command · Searched 1 pattern";
+        let mut ui = iced_test::simulator(render(&reloaded, &dom));
+        assert!(ui.find("running…").is_ok());
+        assert!(ui.find("1 failed").is_ok());
+        assert!(ui.find("Ran printf output").is_err());
+        ui.click(summary).unwrap();
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Toggle(read)]);
+        let _ = reloaded.update(Message::Toggle(read));
+
+        let mut ui = iced_test::simulator(render(&reloaded, &dom));
+        assert!(ui.find("command output").is_err());
+        ui.click("Ran printf output").unwrap();
+        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::ToggleActivityEntry(bash)]);
+        let _ = reloaded.update(Message::ToggleActivityEntry(bash));
+        let mut ui = iced_test::simulator(render(&reloaded, &dom));
+        assert!(ui.find("command output").is_ok());
+    }
 
     #[test]
     fn scroll_position_survives_screen_close_and_session_switch() {
