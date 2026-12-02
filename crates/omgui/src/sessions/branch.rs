@@ -10,7 +10,7 @@ use omgui_session::library::Library;
 
 use crate::app::{App, Message, fallible};
 use crate::commands::Command;
-use super::{Spawn, SpawnStart};
+use super::{Spawn, SpawnStart, Target};
 
 pub enum Branching { Tree, Compacts(SessionId) }
 
@@ -210,7 +210,11 @@ fn fork_rewind(app: &mut App, id: &str, node: NodeId) -> Task<Message> {
 }
 
 pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message> {
-    if let Some(open) = app.sessions.get(session.as_str())
+    let Some(open) = app.sessions.get(session.as_str()) else { return fork_rewind(app, session.as_str(), node) };
+    if open.harness_id() == Some(omgui_harness::claude::HARNESS) {
+        return rewind_claude(app, session, node);
+    }
+    if let Some(writer) = open.writer.clone()
         && let Some(running) = open.harness.clone()
         && app.services.harnesses.has(running.harness(), Feature::RewindInPlace)
     {
@@ -219,21 +223,72 @@ pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message>
             let session = session.clone();
             return Task::perform(
                 async move { running.rewind_in_place(entry.as_deref(), index, &text).await.map_err(|e| e.msg) },
-                move |result| Message::Sessions(super::Msg::Rewound { session: session.clone(), node, result }),
+                move |result| Message::Sessions(super::Msg::Rewound { session: session.clone(), node, claude: false, writer: Arc::clone(&writer), result }),
             );
         }
     }
     fork_rewind(app, session.as_str(), node)
 }
 
-pub(super) fn rewound(app: &mut App, session: SessionId, node: NodeId, result: Result<String, String>) -> Task<Message> {
+fn rewind_claude(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message> {
+    let Some(open) = app.sessions.get(session.as_str()) else { return Task::none() };
+    let harness = omgui_harness::claude::HARNESS;
+    let running = open.live_harness().cloned();
+    if open.rewinding || open.busy() || app.sessions.starting.as_ref() == Some(session)
+        || running.as_ref().is_some_and(|h| h.state() != omgui_contracts::harness::SessionState::Idle)
+    {
+        return notice(app, "Wait for the Claude turn or rewind to finish".to_owned());
+    }
+    let Some(writer) = open.writer.clone() else { return notice(app, "Claude rewind requires the local journal".to_owned()) };
+    let Some((node, entry, index, text)) = writer.with_dom(|dom| {
+        let turn = turn_of(dom, node)?;
+        let is_user = |n: &&omgui_core::Node| n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == Some("user");
+        let user = dom.get(node).filter(is_user).or_else(|| dom.descendants(turn).find(is_user))?;
+        let (index, text) = user_msg_pos(dom, user.id)?;
+        let entry = user.str_attr(attr::ID)?.to_owned();
+        Some((user.id, entry, index, text))
+    }) else { return notice(app, "The rewind point lacks a native Claude message id".to_owned()) };
+    let resume = if running.is_none() {
+        let Some(adapter) = app.services.harnesses.runnable(harness) else {
+            return notice(app, "Claude Code is unavailable".to_owned());
+        };
+        let dom = writer.with_dom(Dom::clone);
+        let config = super::config(app, &Target { session, harness, capabilities: adapter.capabilities(), resume: true }, Some(&dom));
+        Some((adapter, config, dom, Arc::clone(&writer)))
+    } else {
+        None
+    };
+    let Some(open) = app.sessions.get_mut(session.as_str()) else { return Task::none() };
+    open.rewinding = true;
+    let session = session.clone();
+    Task::perform(async move {
+        let result = if let Some(running) = running {
+            running.rewind_in_place(Some(&entry), index, &text).await
+        } else if let Some((adapter, config, dom, sink)) = resume {
+            let resumed = adapter.resume(config, &dom, sink).await.map_err(|error| error.msg)?;
+            let result = resumed.rewind_in_place(Some(&entry), index, &text).await;
+            let _ = resumed.shutdown().await;
+            result
+        } else {
+            return Err("Claude Code is unavailable".to_owned());
+        };
+        result.map_err(|error| error.msg)
+    }, move |result| Message::Sessions(super::Msg::Rewound { session: session.clone(), node, claude: true, writer: Arc::clone(&writer), result }))
+}
+
+pub(super) fn rewound(app: &mut App, session: SessionId, node: NodeId, claude: bool, writer: Arc<SessionWriter>, result: Result<String, String>) -> Task<Message> {
+    let Some(open) = app.sessions.get_mut(session.as_str()).filter(|open| open.writer.as_ref().is_some_and(|current| Arc::ptr_eq(current, &writer))) else {
+        return Task::none();
+    };
+    open.rewinding = false;
     let editor_text = match result {
         Ok(text) => text,
+        Err(error) if claude => return notice(app, format!("Can't rewind Claude: {error}")),
         Err(_) => return fork_rewind(app, session.as_str(), node),
     };
-    if let Some(open) = app.sessions.get(session.as_str()) {
-        for target in truncate_from(&open.dom, node).into_iter().rev() {
-            let _ = open.commit(Draft::remove(target));
+    for target in writer.with_dom(|dom| truncate_from(dom, node)).into_iter().rev() {
+        if let Err(error) = writer.commit(Draft::remove(target)) {
+            return notice(app, format!("Can't save the rewound transcript: {error}"));
         }
     }
     if !editor_text.is_empty() {

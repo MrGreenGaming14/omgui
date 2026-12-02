@@ -18,6 +18,7 @@ pub enum Output {
 }
 
 pub const UUID_ATTR: &str = "x-claude-uuid";
+pub(super) const RESUME_AT_ATTR: &str = "x-claude-resume-at";
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -79,12 +80,16 @@ pub(super) enum StartupRetry {
 struct SessionProjection {
     model: Option<String>,
     mode: Option<SessionMode>,
+    // The journal still holds this cursor until the fresh process confirms its native ID.
+    resume_at: Option<String>,
 }
 
 #[derive(Clone, Default)]
 struct NativeHistory {
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
+    cursors: HashMap<String, NodeId>,
+    assistant_cursors: HashMap<String, NodeId>,
 }
 
 pub struct Mapper {
@@ -166,9 +171,26 @@ impl Mapper {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
+        mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         for child in dom.children(root.id) {
             match child.kind {
-                E::Turn => mapper.native.uncompacted.push(child.id),
+                E::Turn => {
+                    mapper.native.uncompacted.push(child.id);
+                    for node in dom.children(child.id) {
+                        match node.kind {
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::User.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) { mapper.native.cursors.insert(id.to_owned(), child.id); }
+                            }
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            E::Call => {
+                                if let Some(id) = node.str_attr(UUID_ATTR) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 E::Compaction => mapper.native.uncompacted.clear(),
                 _ => {}
             }
@@ -178,7 +200,7 @@ impl Mapper {
     }
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
-        let session_state = SessionProjection { model, mode };
+        let session_state = SessionProjection { model, mode, ..Default::default() };
         let native = NativeHistory { native_id, ..Default::default() };
         Self::new_attempt(sink, session, session_state, native)
     }
@@ -187,7 +209,7 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, resume_at: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
@@ -213,6 +235,11 @@ impl Mapper {
             StartupRetry::LegacyMcp => self.native.clone(),
         };
         Self::new_attempt(self.sink.clone(), self.ledger.session, self.session.clone(), native)
+    }
+
+    pub fn resume_notice(&self, message: &str) -> Result<()> {
+        self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Resume")], message)?;
+        Ok(())
     }
 
     pub fn native_id(&self) -> Option<&str> {
@@ -241,6 +268,7 @@ impl Mapper {
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
+        self.native.cursors.insert(uuid.to_owned(), turn);
         self.announce_mcp_auth()?;
         Ok(turn)
     }
@@ -308,6 +336,52 @@ impl Mapper {
         self.pending.clear();
         self.stream = None;
         Ok(())
+    }
+
+    pub fn before_rewind(&self, entry: &str) -> Option<(String, NodeId)> {
+        let at = self.native.cursors.get(entry)?;
+        self.native.cursors.iter().filter(|(uuid, node)| *node < at && uuid::Uuid::parse_str(uuid).is_ok())
+            .max_by_key(|(_, node)| *node).map(|(uuid, node)| (uuid.clone(), *node))
+    }
+
+    fn record_resume_at(&mut self, cursor: Option<&str>) -> Result<()> {
+        if self.session.resume_at.as_deref() == cursor {
+            return Ok(());
+        }
+        self.w().set(self.ledger.session, RESUME_AT_ATTR, cursor.unwrap_or_default())?;
+        self.session.resume_at = cursor.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn after_rewind(&mut self, entry: &str, earlier_user: (&str, NodeId), preceding_assistant: Option<&str>) -> Result<()> {
+        // Claude reports the preceding assistant even when a later, interrupted user turn was retained.
+        let turn = self.native.cursors.get(entry).copied()
+            .ok_or_else(|| Error::new(Errc::NotFound, "The Claude rewind point no longer exists"))?;
+        let cursor = preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
+            && self.native.assistant_cursors.get(*uuid).is_some_and(|owner| *owner >= earlier_user.1 && *owner < turn))
+            .unwrap_or(earlier_user.0);
+        self.record_resume_at(Some(cursor))?;
+        self.native.cursors.retain(|_, node| *node < turn);
+        self.native.assistant_cursors.retain(|_, node| *node < turn);
+        self.native.uncompacted.retain(|node| *node < turn);
+        self.jobs.retain(|_, node| *node < turn);
+        self.calls.clear();
+        self.open_compaction = None;
+        Ok(())
+    }
+
+    pub fn after_reset(&mut self, id: &str) -> Result<()> {
+        self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+        self.native.native_id = Some(id.to_owned());
+        self.native.cursors.clear();
+        self.native.assistant_cursors.clear();
+        self.native.uncompacted.clear();
+        self.jobs.clear();
+        self.calls.clear();
+        self.pending.clear();
+        self.stream = None;
+        self.open_compaction = None;
+        self.record_resume_at(None)
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
@@ -441,6 +515,7 @@ impl Mapper {
                 if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
                     self.native.native_id = Some(id.to_owned());
                     self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+                    self.record_resume_at(None)?;
                 }
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
@@ -666,6 +741,12 @@ impl Mapper {
                 self.finish_message(node)?;
             }
         }
+        if let Some(uuid) = uuid.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()) {
+            self.native.assistant_cursors.insert(uuid.to_owned(), turn);
+            if self.session.resume_at.is_some() {
+                self.record_resume_at(Some(uuid))?;
+            }
+        }
         Ok(())
     }
 
@@ -763,6 +844,11 @@ impl Mapper {
             }
             if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
+        if self.session.resume_at.is_some() && !self.native.assistant_cursors.values().any(|&owner| owner == turn)
+            && let Some(prompt) = self.prompt_uuid.clone().filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok())
+        {
+            self.record_resume_at(Some(&prompt))?;
+        }
         if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
             stop.phase = StopPhase::Result(status);
             return Ok(());

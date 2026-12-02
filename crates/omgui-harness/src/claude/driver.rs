@@ -1,5 +1,5 @@
-use crate::claude::mapper::{Mapper, Output, StartupRetry, UUID_ATTR, control_response};
-use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative};
+use crate::claude::mapper::{Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, control_response};
+use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
@@ -17,7 +17,7 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
@@ -73,12 +73,17 @@ impl ClaudeAdapter {
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume, &launch_servers));
         command.env_remove("CLAUDECODE");
+        if !resume.is_empty() {
+            command.env("CLAUDE_CODE_RESUME_REASON", "user_resume");
+            // A resumed process must wait for the app to send a new prompt.
+            command.env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
+        }
         let mapper = mapper.with_endpoint(&config).await;
         let shared = Shared::new(config, mapper);
         let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None };
+        let mut session = ClaudeSession { shared, rpc, models: None, changes: tokio::sync::Mutex::new(()) };
         let init = match tokio::time::timeout(self.boot_limit, session.request("initialize", json!({"hooks": null}))).await {
             Ok(Ok(init)) => init,
             Ok(Err(error)) => {
@@ -202,8 +207,14 @@ fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
         let at = dom.iter().filter_map(|n| Some((n.id, uuid(n)?))).max_by_key(|(id, _)| *id);
         args.push("--fork-session".to_owned());
         args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
+    } else if let Some(cursor) = resume_cursor(dom) {
+        args.push(format!("--resume-session-at={cursor}"));
     }
     Ok(args)
+}
+
+fn resume_cursor(dom: &Dom) -> Option<&str> {
+    dom.root()?.str_attr(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok())
 }
 
 #[async_trait]
@@ -218,7 +229,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::McpAuth]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::McpAuth]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -230,7 +241,17 @@ impl Adapter for ClaudeAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let resume = resume_args(dom, false)?;
-        self.launch(config, Mapper::attach(sink, dom)?, &resume).await
+        let audit = resume::audit(&config, dom, resume_cursor(dom)).await;
+        let mapper = Mapper::attach(sink, dom)?;
+        if audit.unseen {
+            mapper.resume_notice("Claude’s transcript contains messages this app did not receive before reconnecting.")?;
+        }
+        if audit.failed_reply {
+            mapper.resume_notice("Claude recorded a failed reply in the previous request.")?;
+        } else if audit.interrupted {
+            mapper.resume_notice("Claude resumed from a recorded interruption.")?;
+        }
+        self.launch(config, mapper, &resume).await
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -353,10 +374,17 @@ struct Shared {
     mapper: Mutex<Mapper>,
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
+    reset: Mutex<Option<Reset>>,
     config: SessionConfig,
     pdf_bytes: Mutex<usize>,
     activity: Mutex<Activity>,
     deadline: watch::Sender<Option<Deadline>>,
+}
+
+struct Reset {
+    command: String,
+    previous: String,
+    completion: oneshot::Sender<Result<()>>,
 }
 
 impl Shared {
@@ -364,7 +392,7 @@ impl Shared {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
             me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config,
-            pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
+            reset: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
 
@@ -420,7 +448,22 @@ impl Inbound for Shared {
         Err(RpcError::Protocol(format!("unsupported control request `{method}`")))
     }
 
-    async fn on_notification(&self, kind: &str, msg: Value) {
+    async fn on_notification(&self, kind: &str, mut msg: Value) {
+        if msg["type"] == "result"
+            && let Some(reset) = self.reset.locked().take_if(|reset| msg["user_message_uuid"] == reset.command.as_str())
+        {
+            let result = msg["session_id"].as_str()
+                .filter(|id| *id != reset.previous.as_str() && uuid::Uuid::parse_str(id).is_ok()
+                    && msg["local_command"] == "clear" && msg["subtype"] == "success" && msg["is_error"] == false)
+                .ok_or_else(|| Error::new(Errc::Protocol, "Claude did not confirm the conversation reset"))
+                .and_then(|id| self.mapped(|mapper| mapper.after_reset(id)));
+            let _ = reset.completion.send(result);
+            return;
+        }
+        if kind == "system" && msg["subtype"] == "init" && self.reset.locked().is_some() {
+            // Only the correlated /clear result can replace the native session ID.
+            msg["session_id"] = Value::Null;
+        }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
             let progress = mapper.is_turn_progress(kind, &msg);
@@ -466,6 +509,7 @@ struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: Arc<StdioRpc<ClaudeControl>>,
     models: Option<Vec<HarnessModel>>,
+    changes: tokio::sync::Mutex<()>,
 }
 
 async fn watch_activity(
@@ -524,6 +568,31 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
+    async fn reset_conversation(&self) -> Result<()> {
+        let command = uuid::Uuid::new_v4().to_string();
+        let native_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
+        let (completion, response) = oneshot::channel();
+        let line = json!({"type": "user", "session_id": native_id, "uuid": command, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "/clear"}});
+        *self.shared.reset.locked() = Some(Reset { command, previous: native_id, completion });
+        let result = async {
+            self.shared.write(&line)?;
+            tokio::select! {
+                ack = response => ack.map_err(|_| Error::new(Errc::Closed, "The Claude session closed during reset"))?,
+                error = self.rpc.closed() => Err(error.into()),
+                _ = tokio::time::sleep(EXIT_GRACE) => fail(Errc::Protocol, "Claude did not acknowledge the conversation reset"),
+            }
+        }.await;
+        if result.is_err() {
+            self.rpc.kill();
+            let _ = self.rpc.closed().await;
+        } else {
+            *self.shared.pdf_bytes.locked() = 0;
+        }
+        self.shared.reset.locked().take();
+        result
+    }
+
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
         let id = Value::from(format!("{PRIVATE_REQUEST}{}", self.rpc.next_id()));
         tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.rpc.request_as(id, subtype, request)).await
@@ -561,6 +630,7 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -700,6 +770,37 @@ impl HarnessSession for ClaudeSession {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
     }
 
+    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
+        let _change = self.changes.lock().await;
+        match self.state() {
+            SessionState::Idle => {}
+            SessionState::Closed => return fail(Errc::Closed, "The Claude session is closed"),
+            _ => return fail(Errc::Busy, "Wait for the Claude turn to finish before rewinding"),
+        }
+        let entry = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"))?;
+        if user_index == 0 {
+            self.reset_conversation().await?;
+            return Ok(text.to_owned());
+        }
+        let (earlier_user, earlier_turn) = self.shared.mapper.locked().before_rewind(entry)
+            .ok_or_else(|| Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"))?;
+        let request = self.control("rewind_conversation", json!({"target_message_uuid": entry}));
+        let response = match tokio::time::timeout(EXIT_GRACE, request).await {
+            Ok(response) => response?,
+            Err(_) => {
+                self.rpc.kill();
+                let _ = self.rpc.closed().await;
+                return fail(Errc::Timeout, "Claude did not acknowledge the requested rewind");
+            }
+        };
+        if response["rewound"] != true || response["targetMessageUuid"] != entry {
+            return fail(Errc::Protocol, "Claude did not confirm the requested rewind");
+        }
+        self.shared.mapped(|mapper| mapper.after_rewind(entry, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str()))?;
+        Ok(text.to_owned())
+    }
+
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
         let text = instructions.map_or_else(|| "/compact".to_owned(), |i| format!("/compact {i}"));
         self.send(Prompt { text, attachments: Vec::new(), by: String::new() }).await
@@ -832,7 +933,7 @@ mod tests {
 mod startup_tests {
     use super::*;
     use omgui_contracts::harness::McpServerSpec;
-    use omgui_core::MemorySink;
+    use omgui_core::{DomWriter, MemorySink};
 
     #[tokio::test]
     async fn boot_and_mcp_timeouts_distinguish_stages_and_retry_only_registration() {
@@ -868,8 +969,16 @@ mod startup_tests {
                 }],
                 ..SessionConfig::default()
             };
-            let mapper = Mapper::create(Arc::new(MemorySink::new()), &config).unwrap();
-            let result = adapter.launch(config, mapper, &["--resume=native-fixture".to_owned()]).await;
+            const CURSOR: &str = "11111111-2222-4333-8444-555555555555";
+            let sink = Arc::new(MemorySink::new());
+            Mapper::create(sink.clone(), &config).unwrap();
+            let root = sink.dom().root().unwrap().id;
+            let writer = DomWriter::new(&*sink);
+            writer.set(root, attr::NATIVE_ID, "native-fixture").unwrap();
+            writer.set(root, RESUME_AT_ATTR, CURSOR).unwrap();
+            let dom = sink.dom();
+            let mapper = Mapper::attach(sink.clone(), &dom).unwrap();
+            let result = adapter.launch(config, mapper, &resume_args(&dom, false).unwrap()).await;
             if let Some(message) = message {
                 let error = result.err().expect("startup should time out");
                 assert_eq!(error.code, Errc::Timeout);
@@ -881,11 +990,21 @@ mod startup_tests {
             let launches: Vec<_> = launches.lines().collect();
             assert_eq!(launches.len(), attempts, "{kind}");
             assert!(launches[0].contains("--resume=native-fixture"));
+            let cutoff = format!("--resume-session-at={CURSOR}");
+            assert!(launches[0].contains(&cutoff));
+            let stored = sink.dom();
+            let root = stored.root().unwrap();
             if kind == "mcp-legacy" {
                 assert!(launches[1].contains("--resume=native-fixture"));
+                assert!(launches[1].contains(&cutoff));
                 assert!(launches[1].contains("--mcp-config") && launches[1].contains("fixture-mcp"));
+                assert_eq!(root.str_attr(RESUME_AT_ATTR), Some(CURSOR));
             } else {
-                assert!(launches.iter().skip(1).all(|argv| !argv.contains("--resume=")));
+                assert!(launches.iter().skip(1).all(|argv| !argv.contains("--resume=") && !argv.contains(&cutoff)));
+            }
+            if kind == "mcp-timeout" {
+                assert_eq!(root.str_attr(attr::NATIVE_ID), Some("fresh-after-timeout"));
+                assert_eq!(resume_cursor(&stored), None);
             }
         }
     }

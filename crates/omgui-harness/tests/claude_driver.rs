@@ -1,7 +1,7 @@
 use futures::FutureExt;
 use omgui_contracts::harness::{Adapter, Answer, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{Dom, ElementKind, MemorySink, Node, SessionMode, answer, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
 use omgui_util::error::Errc;
@@ -76,6 +76,7 @@ impl Files {
             }];
         }
         config.env.insert("ARGS_FILE".into(), self.dir.path().join("args").display().to_string());
+        config.env.insert("ENV_FILE".into(), self.dir.path().join("env").display().to_string());
         config.env.insert("LOG_FILE".into(), self.dir.path().join("stdin").display().to_string());
         config
     }
@@ -320,6 +321,100 @@ async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
 }
 
 #[tokio::test]
+async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    for text in ["rollback fixture first", "rollback fixture second"] {
+        session.send(prompt(text)).await.unwrap();
+        session.wait_idle().await.unwrap();
+    }
+    let turn_ids: Vec<_> = find(&sink.inner.dom(), ElementKind::Turn).iter().map(|turn| turn.str_attr(attr::ID).unwrap().to_owned()).collect();
+    let old = root_attr(&sink, attr::NATIVE_ID).unwrap();
+    session.send(prompt("rollback fixture hang")).await.unwrap();
+    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap_err().code, Errc::Busy);
+    session.interrupt().await.unwrap();
+
+    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap(), "second");
+    assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()), "rollback keeps the current native session");
+    assert!(files.stdin().iter().any(|line| line["request"] == json!({"subtype":"rewind_conversation","target_message_uuid":turn_ids[1]})));
+    let dom = sink.inner.dom();
+    session.shutdown().await.unwrap();
+    let resumed = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
+    let args = files.args();
+    assert!(args.iter().any(|arg| arg == &format!("--resume={old}")));
+    assert!(args.iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
+    assert!(!args.iter().any(|arg| arg == "--fork-session"));
+
+    assert_eq!(resumed.rewind_in_place(Some(&turn_ids[0]), 0, "first").await.unwrap(), "first");
+    assert_ne!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()));
+    assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some("99999999-2222-4333-8444-555555555555"));
+    let dom = sink.inner.dom();
+    resumed.shutdown().await.unwrap();
+    let reset = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == "--resume=99999999-2222-4333-8444-555555555555"));
+    assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
+    reset.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn claude_rewind_audits_only_retained_history_and_does_not_replay_an_interrupted_turn() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.send(prompt("rollback fixture hang")).await.unwrap();
+    session.interrupt().await.unwrap();
+    session.send(prompt("rollback fixture target")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let dom = sink.inner.dom();
+    let turns = find(&dom, ElementKind::Turn);
+    assert_eq!(turns[1].str_attr(attr::STATUS), Some("cancelled"));
+    let interrupted = turns[1].str_attr(attr::ID).unwrap();
+    let target = turns[2].str_attr(attr::ID).unwrap();
+    session.shutdown().await.unwrap();
+
+    let mut legacy = files.config(None);
+    legacy.env.insert("STARTUP_KIND".into(), "mcp-legacy".into());
+    let resumed = claude().resume(legacy, &dom, sink.clone()).await.unwrap();
+    resumed.rewind_in_place(Some(target), 2, "rollback fixture target").await.unwrap();
+    let target_turn = turns[2].id;
+    resumed.shutdown().await.unwrap();
+    DomWriter::new(&sink.inner).remove(target_turn).unwrap();
+    let rewound = sink.inner.dom();
+
+    let native = rewound.root().unwrap().str_attr(attr::NATIVE_ID).unwrap();
+    let mut config = files.config(None);
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "fixture-config".into());
+    config.env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+    let dir = files.dir.path().join("fixture-config/projects/another-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{native}.jsonl"));
+    let first = turns[0].str_attr(attr::ID).unwrap();
+    let transcript = [
+        json!({"type":"user", "uuid":first, "sessionId":native, "message":{"content":"first"}}),
+        json!({"type":"user", "uuid":interrupted, "sessionId":native, "message":{"content":"interrupted"}}),
+        json!({"type":"user", "uuid":"stop", "sessionId":native, "message":{"content":"[Request interrupted by user]"}}),
+        json!({"type":"user", "uuid":target, "sessionId":native, "message":{"content":"discarded prompt"}}),
+        json!({"type":"assistant", "uuid":"discarded", "sessionId":native, "message":{"content":"discarded reply"}}),
+        json!({"type":"assistant", "uuid":"failed", "sessionId":native, "message":{"model":"<synthetic>", "content":[]}}),
+    ].into_iter().map(|row| format!("{row}\n")).collect::<String>();
+    std::fs::write(&path, &transcript).unwrap();
+    let reopened = claude().resume(config, &rewound, sink.clone()).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == &format!("--resume-session-at={interrupted}")));
+    assert_eq!(std::fs::read_to_string(files.dir.path().join("env")).unwrap(), "user_resume\n\n");
+    assert_eq!(reopened.state(), SessionState::Idle);
+    sink.inner.with_dom(|dom| {
+        assert_eq!(find(dom, ElementKind::Turn).len(), 2);
+        assert_eq!(find(dom, ElementKind::Turn)[1].str_attr(attr::STATUS), Some("cancelled"));
+        assert!(!find(dom, ElementKind::Ext).iter().any(|node| node.str_attr(attr::TYPE) == Some("Resume")));
+    });
+    reopened.shutdown().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
+}
+
+#[tokio::test]
 async fn crashes_and_missing_executables_fail_cleanly() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -442,4 +537,60 @@ async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns
     std::fs::remove_file(settings_dir.join("settings.json")).unwrap();
     let error = claude().start(rejected, Arc::<WatchSink>::default()).await.err().unwrap();
     assert!(error.msg.contains("claude update"));
+}
+
+#[tokio::test]
+async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed_request() {
+    const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("use the tool")).await.unwrap();
+    sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
+    session.shutdown().await.unwrap();
+    let root = sink.inner.with_dom(|dom| dom.root().unwrap().id);
+    DomWriter::new(&sink.inner).set(root, attr::NATIVE_ID, SESSION).unwrap();
+    let dom = sink.inner.dom();
+
+    let mut config = files.config(None);
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "fixture-config".into());
+    config.env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+    let dir = files.dir.path().join("fixture-config/projects/another-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{SESSION}.jsonl"));
+    let row = |kind, uuid, message: Value| json!({"type":kind,"uuid":uuid,"sessionId":SESSION,"message":message});
+    let known = row("assistant", "a-1b", json!({"content": [{"type":"tool_use","id":"toolu_1"}]}));
+    let external = row("user", "terminal", json!({"content": "A terminal prompt"}));
+    let denial = row("user", "denial", json!({"content": [{
+        "type":"tool_result", "is_error":true, "content":"The user doesn't want to proceed with this tool use."
+    }]}));
+    let stop = row("user", "stop", json!({"content": "[Request interrupted by user for tool use]"}));
+    let synthetic = row("assistant", "failed", json!({"model":"<synthetic>", "content":[]}));
+
+    for (rows, expected) in [
+        (vec![&known, &denial, &stop], vec!["Claude resumed from a recorded interruption."]),
+        (vec![&known, &external, &synthetic], vec![
+            "Claude’s transcript contains messages this app did not receive before reconnecting.",
+            "Claude recorded a failed reply in the previous request.",
+        ]),
+        (vec![&external, &known], vec![]),
+    ] {
+        let mut transcript = String::new();
+        for row in rows {
+            transcript.push_str(&row.to_string());
+            transcript.push('\n');
+        }
+        std::fs::write(&path, &transcript).unwrap();
+        let resumed_sink = Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() });
+        let resumed = claude().resume(config.clone(), &dom, resumed_sink.clone()).await.unwrap();
+        assert!(files.args().contains(&format!("--resume={SESSION}")));
+        assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
+        assert_eq!(std::fs::read_to_string(files.dir.path().join("env")).unwrap(), "user_resume\n\n");
+        let notices = resumed_sink.inner.with_dom(|dom| dom.iter()
+            .filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some("Resume"))
+            .map(|node| node.text.clone()).collect::<Vec<_>>());
+        assert_eq!(notices, expected);
+        resumed.shutdown().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
+    }
 }

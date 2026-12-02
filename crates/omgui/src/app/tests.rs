@@ -444,6 +444,92 @@ fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
 }
 
 #[test]
+fn reopening_a_crashed_session_journals_the_cancelled_turn() {
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+    let mut test = App::test("fake");
+    let id = "crashed-session";
+    let library = &test.app.services.library;
+    let live = library.create(id).unwrap();
+    let writer = DomWriter::new(&*live.writer);
+    let root = writer.insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, omgui_core::Value::from(id)),
+        (attr::HARNESS, "fake".into()),
+        (attr::NODE, test.app.services.node.key.as_str().into()),
+        (attr::CREATED, omgui_util::time::now_ms().into()),
+    ], "").unwrap();
+    let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Waiting.as_str())], "").unwrap();
+    drop(live);
+    library.close(id).unwrap();
+
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.into())));
+    let dom = test.app.services.library.live(id).unwrap().journal.load().unwrap();
+    let turn = dom.get(turn).unwrap();
+    assert_eq!(turn.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
+    assert!(turn.int_attr(attr::ENDED).is_some());
+}
+
+#[test]
+fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores_the_draft() {
+    use omgui_core::{TurnStatus, attr};
+    use omgui_harness::claude::{ClaudeAdapter, HARNESS};
+
+    let mut test = App::test(HARNESS);
+    let executable = test.dir.path().join("claude");
+    let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=/dev/null\n",
+        1,
+    );
+    omgui_util::exec::write_executable(&executable, &fixture).unwrap();
+    test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
+
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    test.prompt("rollback fixture hang");
+    test.until("Claude is running", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
+    test.command("session.interrupt");
+    test.until("the interrupted turn is settled", |app| app.sessions.active().is_some_and(|session| !session.busy()));
+    let target_text = "rollback fixture target";
+    test.prompt(target_text);
+    test.until("the target turn is settled", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 3 && !session.busy()
+    }));
+
+    let close = sessions::close(&mut test.app, id.as_str(), false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    let session = test.app.sessions.active().unwrap();
+    assert!(session.harness.is_none());
+    let native = session.dom.root().unwrap().str_attr(attr::NATIVE_ID).unwrap().to_owned();
+    let target_turn = sessions::turns(&session.dom).nth(2).unwrap().id;
+    let rewind = sessions::rewind(&mut test.app, &id, target_turn);
+    assert!(sessions::can_send(&test.app, Some(&id)).is_err());
+    test.run(rewind);
+    test.until("the acknowledged rewind reaches the feed", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 2
+    }));
+    assert_eq!(test.active(), Some(id.as_str()));
+    assert_eq!(test.composer(), target_text);
+
+    let live = test.app.services.library.live(id.as_str()).unwrap();
+    let persisted = live.journal.load().unwrap();
+    assert_eq!(persisted.root().unwrap().str_attr(attr::NATIVE_ID), Some(native.as_str()));
+    assert!(persisted.get(target_turn).is_none());
+    let retained = sessions::turns(&persisted).nth(1).unwrap();
+    assert_eq!(retained.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
+    assert_eq!(persisted.root().unwrap().str_attr("x-claude-resume-at"), retained.str_attr(attr::ID));
+}
+
+#[test]
+fn a_child_without_a_live_feed_is_read_only() {
+    let mut test = App::test("fake");
+    let parent = omgui_bus::SessionId::from(test.session("hello"));
+    let child = omgui_bus::SessionId::from(format!("subagent:{parent}:disconnected"));
+    let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
+    test.run(load);
+    assert!(crate::sessions::can_send(&test.app, Some(&child)).is_err());
+}
+
+#[test]
 fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
     let mut test = App::test("fake");
     let id = test.session("hello");

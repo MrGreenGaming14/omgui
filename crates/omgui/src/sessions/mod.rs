@@ -68,7 +68,7 @@ pub enum Msg {
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
-    Rewound { session: SessionId, node: NodeId, result: Result<String, String> },
+    Rewound { session: SessionId, node: NodeId, claude: bool, writer: Arc<SessionWriter>, result: Result<String, String> },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
     StopSubagents(SessionId),
     Notify(Result<String, String>),
@@ -144,6 +144,7 @@ pub struct Session {
     pub restart_for_access: bool,
     pub sent: bool,
     pub stop: bool,
+    rewinding: bool,
     summary: Option<SessionSummary>,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
@@ -162,7 +163,9 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None, btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
+            btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
+            sent: false, stop: false, rewinding: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -424,6 +427,7 @@ pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
     let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return Ok(()) };
     match &session.source {
+        Source::Local if session.rewinding => Err("Wait for the rewind to finish".to_owned()),
         Source::Local => Ok(()),
         Source::Remote(remote) => remote.can_send(),
         Source::Child { .. } => key.map_or(Ok(()), |key| panels::subagents::can_send(app, key)),
@@ -506,7 +510,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
-        Msg::Rewound { session, node, result } => branch::rewound(app, session, node, result),
+        Msg::Rewound { session, node, claude, writer, result } => branch::rewound(app, session, node, claude, writer, result),
         Msg::StatsLoaded { session, result } => {
             if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
                 open.stats = Some(stats);

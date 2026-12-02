@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -116,8 +116,19 @@ pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
 
 fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     if app.sessions.get(id.as_str()).is_some_and(Session::is_local) { return Ok(()) }
-    let live = app.services.library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?;
-    let dom = live.writer.with_dom(Dom::clone);
+    let library = &app.services.library;
+    let (live, recover) = match library.live(id.as_str()) {
+        Some(live) => (live, false),
+        None => (library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?, true),
+    };
+    let mut dom = live.writer.with_dom(Dom::clone);
+    if recover {
+        if let Err(error) = omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer)) {
+            let _ = library.close(id.as_str());
+            return Err(format!("Can't repair session {id}: {error}"));
+        }
+        dom = live.writer.with_dom(Dom::clone);
+    }
     app.sessions.open.insert(id.clone(), Session::new(Source::Local, Some(live.writer), dom));
     Ok(())
 }
@@ -250,6 +261,9 @@ pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
 
 pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
+    if session.rewinding {
+        return refuse(app, Some(&id), "Wait for the rewind to finish".to_owned(), Some(prompt));
+    }
     session.sent = true;
     let Some(harness) = session.live_harness().cloned() else { return resume(app, id, Some(prompt)) };
     let binding = Arc::downgrade(&harness);
@@ -265,6 +279,9 @@ pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Mes
 }
 
 pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
+    if app.sessions.get(id.as_str()).is_some_and(|session| session.rewinding) {
+        return refuse(app, Some(&id), "Wait for the rewind to finish".to_owned(), prompt);
+    }
     if app.sessions.starting.is_some() {
         unsend(app, &id);
         return refuse(app, Some(&id), "A session is already starting".to_owned(), prompt);
@@ -342,6 +359,9 @@ pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for
 pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bool) -> Task<Message> { close_for(app, id, delete, Some(successor)) }
 
 fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<SessionId>>) -> Task<Message> {
+    if app.sessions.get(id).is_some_and(|session| session.rewinding) {
+        return refuse(app, None, "Wait for the rewind to finish".to_owned(), None);
+    }
     let id = SessionId::from(id);
     if app.sessions.starting.take_if(|starting| *starting == id).is_some() {
         crate::script::session_cancelled(app);
@@ -408,6 +428,7 @@ pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
 
 pub(super) fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
+    if session.rewinding { return Task::none() }
     let dictated = session.dictation.is_some();
     let Some(harness) = detach_harness(session) else { return Task::none() };
     if dictated { chat::audio::dictation_closing(app, &harness) }
