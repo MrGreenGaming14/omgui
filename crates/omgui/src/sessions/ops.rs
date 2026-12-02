@@ -35,16 +35,17 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
     (config, events)
 }
 
-async fn launch_config<'a>(
-    installation: Option<&'a (omgui_updater::Updater, String)>,
-    config: &mut SessionConfig,
-) -> omgui_util::error::Result<Option<tokio::sync::RwLockReadGuard<'a, ()>>> {
-    let Some((updater, product)) = installation else { return Ok(None) };
-    let (lease, executable) = updater.launch(product).await?;
-    if let Some(executable) = executable {
-        config.executable = Some(executable);
+async fn launch_session<T, F: Future<Output = omgui_util::error::Result<T>>>(
+    installation: Option<(omgui_updater::Updater, String)>,
+    mut config: SessionConfig,
+    start: impl FnOnce(SessionConfig) -> F,
+) -> omgui_util::error::Result<T> {
+    let Some((updater, product)) = installation else { return start(config).await };
+    let lease = updater.launch(&product).await?;
+    if let Some(executable) = lease.executable() {
+        config.executable = Some(executable.to_owned());
     }
-    Ok(Some(lease))
+    start(config).await
 }
 
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
@@ -72,12 +73,11 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     app.shell.notice = None;
-    let (mut config, events) = session_config(app, &id, &harness, false, None);
+    let (config, events) = session_config(app, &id, &harness, false, None);
     let updater = crate::settings::updates::installation(app, &harness);
-    Task::perform(async move {
-        let _installation = launch_config(updater.as_ref(), &mut config).await?;
+    Task::perform(launch_session(updater, config, async move |config| {
         adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from)
-    }, move |result| {
+    }), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), result })
     })
 }
@@ -90,12 +90,11 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     let Spawn { id, harness, start, prompt } = spawn;
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let (mut config, events) = session_config(app, &id, &harness, false, None);
+    let (config, events) = session_config(app, &id, &harness, false, None);
     let updater = crate::settings::updates::installation(app, &harness);
-    Task::perform(async move {
-        let _installation = launch_config(updater.as_ref(), &mut config).await?;
+    Task::perform(launch_session(updater, config, async move |config| {
         start(config).await.map_err(|e| Error::new(Errc::Io, e))
-    }, move |result| {
+    }), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Spawned, prompt: prompt.clone(), events: events.clone(), result })
     })
 }
@@ -295,12 +294,11 @@ pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Ta
     app.harness.default = Some(harness.clone());
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let (mut config, events) = session_config(app, &id, &harness, true, Some(&dom));
+    let (config, events) = session_config(app, &id, &harness, true, Some(&dom));
     let updater = crate::settings::updates::installation(app, &harness);
-    let resumed = Task::perform(async move {
-        let _installation = launch_config(updater.as_ref(), &mut config).await?;
+    let resumed = Task::perform(launch_session(updater, config, async move |config| {
         adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from)
-    }, move |result| {
+    }), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), result })
     });
     Task::batch([retire, resumed])

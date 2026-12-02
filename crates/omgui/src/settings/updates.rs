@@ -69,7 +69,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     });
     let mut products = default_products(version());
     for p in &mut products {
-        if let Some(path) = app.services.harnesses.get(harness_of(&p.id)).and_then(|h| h.configured.clone()) {
+        if let Some(path) = p.harness_id().and_then(|id| app.services.harnesses.get(id)).and_then(|h| h.configured.clone()) {
             p.installed = omgui_updater::Installed::Executable(path);
         }
     }
@@ -215,11 +215,10 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 
 pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> {
     let updater = app.updates.updater.as_ref().ok()?;
-    let product = updater.config().products.iter().find(|p| harness_of(&p.id) == harness && p.kind != ProductKind::App)?;
+    let product = updater.config().products.iter().find(|p| p.harness_id() == Some(harness))?;
     Some((updater.clone(), product.id.clone()))
 }
 
-fn harness_of(product: &str) -> &str { if product == "claude" { omgui_harness::claude::HARNESS } else { product } }
 
 pub fn subscription(app: &App) -> Subscription<Message> { iced::time::every(app.updates.interval).map(|_| own(Msg::CheckAll)) }
 

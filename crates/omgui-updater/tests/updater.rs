@@ -144,6 +144,15 @@ async fn check_stage_gate_swap_rollback() {
     assert!(status.report.is_some_and(|r| r.is_clean()) && status.last_check_unix.is_some());
 }
 
+#[test]
+fn catalog_maps_installations_to_harness_ids() {
+    let products = omgui_updater::default_products(v("1.0.0"));
+    let id = |product| products.iter().find(|p| p.id == product).unwrap().harness_id();
+    assert_eq!(id("claude"), Some(omgui_harness::claude::HARNESS));
+    assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
+    assert_eq!(id("app"), None);
+}
+
 #[tokio::test]
 async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_executable() {
     let dir = tempfile::tempdir().unwrap();
@@ -164,8 +173,8 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
     updater.stage("managed").await.unwrap();
     updater.gate("managed").await.unwrap();
 
-    let (first_launch, path) = updater.launch("managed").await.unwrap();
-    assert!(path.is_none());
+    let first_launch = updater.launch("managed").await.unwrap();
+    assert!(first_launch.executable().is_none());
     let turns = TurnGate::default();
     let mut update = std::pin::pin!(updater.swap("managed", &turns));
     assert!(futures::poll!(&mut update).is_pending());
@@ -176,8 +185,8 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
     assert!(matches!(futures::poll!(std::pin::pin!(updater.launch("other"))), std::task::Poll::Ready(Ok(_))));
     drop(first_launch);
     assert!(matches!(update.await.unwrap(), SwapOutcome::Swapped { .. }));
-    let (_lease, path) = next_launch.await.unwrap();
-    assert_eq!(path.unwrap(), updater.executable("managed").unwrap());
+    let lease = next_launch.await.unwrap();
+    assert_eq!(lease.executable().unwrap(), updater.executable("managed").unwrap());
 }
 
 #[cfg(target_os = "linux")]
@@ -229,9 +238,9 @@ done
     let startup = tokio::spawn({
         let updater = updater.clone();
         async move {
-            let (_lease, executable) = updater.launch("claude").await.unwrap();
+            let lease = updater.launch("claude").await.unwrap();
             let config = SessionConfig {
-                executable,
+                executable: lease.executable().map(Path::to_owned),
                 cwd,
                 session_id: "lifecycle".into(),
                 mcp_servers: vec![McpServerSpec {
@@ -277,7 +286,7 @@ done
     session.shutdown().await.unwrap();
 
     assert_eq!(update.await.unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
-    let (_lease, executable) = next_launch.await.unwrap();
-    assert_ne!(executable.as_ref(), Some(&old_path));
-    assert_eq!(executable, updater.executable("claude"));
+    let lease = next_launch.await.unwrap();
+    assert_ne!(lease.executable(), Some(old_path.as_path()));
+    assert_eq!(lease.executable(), updater.executable("claude").as_deref());
 }

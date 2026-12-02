@@ -1,4 +1,4 @@
-use crate::claude::mapper::{Mapper, Output, UUID_ATTR, control_response};
+use crate::claude::mapper::{Mapper, Output, StartupRetry, UUID_ATTR, control_response};
 use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
@@ -36,9 +36,10 @@ pub struct ClaudeAdapter {
     mcp_limit: Duration,
 }
 
-enum StartupRetry {
-    Fresh(Mapper),
-    Legacy(Mapper),
+impl StartupRetry {
+    fn prepare(self, mapper: &Mapper) -> (Self, Mapper) {
+        (self, mapper.for_retry(self))
+    }
 }
 
 impl ClaudeAdapter {
@@ -54,15 +55,15 @@ impl ClaudeAdapter {
         };
         let Some(config) = retry_config else { return Err(error) };
         let (mapper, resume, legacy) = match retry {
-            Some(StartupRetry::Fresh(mapper)) => (mapper, &[][..], false),
-            Some(StartupRetry::Legacy(mapper)) => (mapper, resume, true),
+            Some((StartupRetry::FreshSession, mapper)) => (mapper, &[][..], false),
+            Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
             None => return Err(error),
         };
         self.launch_once(config, mapper, resume, legacy).await.map_err(|(error, _)| error)
     }
 
     async fn launch_once(&self, config: SessionConfig, mapper: Mapper, resume: &[String], legacy: bool)
-        -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<StartupRetry>)>
+        -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<(StartupRetry, Mapper)>)>
     {
         let servers = mcp_servers(&config);
         let mut launch_servers = if legacy { servers.clone() } else { Map::new() };
@@ -99,10 +100,10 @@ impl ClaudeAdapter {
                     }
                 }
                 Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: mcp_set_servers") => {
-                    let next = session.shared.mapper.locked().retry_start(false);
+                    let retry = StartupRetry::LegacyMcp.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
                     let error = Error::new(Errc::Unsupported, "Claude Code requires MCP configuration at launch.");
-                    return Err((error, Some(StartupRetry::Legacy(next))));
+                    return Err((error, Some(retry)));
                 }
                 Ok(Err(error)) => {
                     let error = session.startup_error(error, !resume.is_empty());
@@ -110,10 +111,10 @@ impl ClaudeAdapter {
                     return Err((Error::new(error.code, format!("Could not register Claude MCP servers. {error}")), None));
                 }
                 Err(_) => {
-                    let next = session.shared.mapper.locked().retry_start(true);
+                    let retry = StartupRetry::FreshSession.prepare(&session.shared.mapper.locked());
                     session.abort_startup().await;
                     let error = Error::new(Errc::Timeout, "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints.");
-                    return Err((error, Some(StartupRetry::Fresh(next))));
+                    return Err((error, Some(retry)));
                 }
             }
         }
