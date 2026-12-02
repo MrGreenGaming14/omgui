@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use iced::Font;
@@ -16,8 +17,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    log_to_file();
-    let result = iced::daemon(App::boot, App::update, App::view_window)
+    let result = iced::daemon(
+        || {
+            let boot = App::boot();
+            log_to_file(&boot.0.services.dirs.data);
+            boot
+        },
+        App::update,
+        App::view_window,
+    )
         .title(App::title)
         .theme(|app: &App, _| app.theme())
         .subscription(App::subscription)
@@ -32,8 +40,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn log_to_file() {
-    let Some(dir) = omgui_util::fs::data_dir("omgui").map(|dir| dir.join("logs")) else { return };
+fn log_to_file(data: &Path) {
+    let dir = data.join("logs");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
