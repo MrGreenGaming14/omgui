@@ -46,6 +46,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("agents", "Agents", Some(Icon::Bot), |app| panels::agents::view_tab(app, "agents").unwrap()),
     ("jobs", "Background Jobs", Some(Icon::Terminal), |app| panels::agents::view_tab(app, "jobs").unwrap()),
     ("session", "Session tree", Some(Icon::GitFork), |app| panels::tree::view_tab(app, "session").unwrap()),
+    ("btw", "Side questions", Some(Icon::CircleDot), panels::btw::view),
     ("tools", "Tools", Some(Icon::Wrench), |app| tools::view_tab(app, "tools").unwrap()),
     ("remote-shell", "Remote shell", Some(Icon::Terminal), |app| terminal::view_tab(app, "remote-shell").unwrap()),
     ("surfaces", "Surfaces", Some(Icon::Globe), |app| surfaces::view_tab(app, "surfaces").unwrap()),

@@ -6,7 +6,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -307,10 +307,29 @@ struct Shared {
 
 impl Shared {
     fn feed(self: &Arc<Self>, input: Input) -> Result<()> {
-        if let Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) = input {
-            self.emit(SessionEvent::QueueUpdate { steering, follow_up });
-            return Ok(());
+        match input {
+            Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) => {
+                self.emit(SessionEvent::QueueUpdate { steering, follow_up });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwRecord { record })) => {
+                self.emit(SessionEvent::BtwRecord(record));
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwDelta { record_id, delta })) => {
+                self.emit(SessionEvent::BtwDelta { record_id, delta });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::Notice { message, source, .. })) if source.as_deref() == Some("btw-history") => {
+                self.emit(SessionEvent::Notice(message));
+                return Ok(());
+            }
+            input => self.feed_input(input)?,
         }
+        Ok(())
+    }
+
+    fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
@@ -532,6 +551,21 @@ impl HarnessSession for OmpSession {
             QueueKind::FollowUp => QueuedQueue::FollowUp,
         };
         Ok(self.request::<RemoveQueuedResult>(Command::RemoveQueuedMessage { message, queue }).await?.removed)
+    }
+
+    async fn btw(&self, question: String, record_id: Option<String>) -> Result<BtwRecord> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwResult>(Command::Btw { question, record_id }).await?.record)
+    }
+
+    async fn btw_cancel(&self, record_id: Option<String>) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwCancelResult>(Command::BtwCancel { record_id }).await?.cancelled)
+    }
+
+    async fn btw_history(&self) -> Result<Vec<BtwRecord>> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwHistory>(Command::GetBtwHistory).await?.records)
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {
@@ -786,12 +820,21 @@ mod tests {
             (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
             (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
             (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),
+            (Command::Btw { question: "why".into(), record_id: None }, json!({"type":"btw","question":"why"})),
+            (Command::Btw { question: "why".into(), record_id: Some("r1".into()) }, json!({"type":"btw","question":"why","recordId":"r1"})),
+            (Command::BtwCancel { record_id: None }, json!({"type":"btw_cancel"})),
+            (Command::BtwCancel { record_id: Some("r1".into()) }, json!({"type":"btw_cancel","recordId":"r1"})),
+            (Command::GetBtwHistory, json!({"type":"get_btw_history"})),
         ];
         for (cmd, expected) in cases {
             assert_eq!(serde_json::to_value(cmd).unwrap(), *expected);
         }
         let queue: Event = serde_json::from_value(json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]})).unwrap();
         assert_eq!(queue, Event::QueueUpdate { steering: vec!["a".into()], follow_up: vec!["b".into(), "c".into()] });
+        let btw: Event = serde_json::from_value(json!({"type": "btw_record", "record": {"id": "r1", "question": "why", "answer": "", "status": "running", "leafId": null}})).unwrap();
+        assert_eq!(btw, Event::BtwRecord { record: BtwRecord { id: "r1".into(), question: "why".into(), answer: String::new(), status: "running".into(), ..BtwRecord::default() } });
+        let delta: Event = serde_json::from_value(json!({"type": "btw_delta", "recordId": "r1", "delta": "Two "})).unwrap();
+        assert_eq!(delta, Event::BtwDelta { record_id: "r1".into(), delta: "Two ".into() });
         let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
         assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
         let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();

@@ -345,16 +345,20 @@ fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
 }
 
 pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
-    let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(Session::turn_busy);
-    app.sessions.restart_for_access = busy == Some(true);
+    let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(|session| session.turn_busy() || session.btw_running());
+    let deferred = busy == Some(true);
+    if let Some(session) = app.sessions.active_mut() { session.restart_for_access = deferred }
     if busy == Some(false) { (true, restart(app)) } else { (busy.is_none(), Task::none()) }
 }
 
-fn restart(app: &mut App) -> Task<Message> {
-    app.sessions.restart_for_access = false;
+pub(super) fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
+    session.restart_for_access = false;
     session.events = None;
     session.queue = super::Queue::default();
+    session.btw_draft.clear();
+    session.btw_target = None;
+    session.interrupt_btw();
     session.harness.take().map_or_else(Task::none, release)
 }
 
@@ -367,10 +371,41 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::BtwHistory { token, session: id, result } => {
+            let current = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)).is_some();
+            if current {
+                match result {
+                    Ok(records) => {
+                        if let Some(session) = app.sessions.get_mut(id.as_str()) { session.merge_btw(records) }
+                    }
+                    Err(error) => app.notify(format!("Can't read side questions: {error}")),
+                }
+            }
+            Task::none()
+        }
+        Msg::Event(token, id, SessionEvent::BtwRecord(record)) => {
+            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
+                session.apply_btw(record);
+            } else {
+                return Task::none();
+            }
+            super::maybe_restart(app, &id)
+        }
+        Msg::Event(token, id, SessionEvent::Notice(text)) => {
+            if app.sessions.get(id.as_str()).is_some_and(|session| session.events_id() == Some(token)) { app.notify(text) }
+            Task::none()
+        }
+        Msg::Event(token, id, SessionEvent::BtwDelta { record_id, delta }) => {
+            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
+                session.btw_delta(&record_id, &delta);
+            }
+            Task::none()
+        }
         Msg::QueueEnded(token, id) => {
             if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
                 session.events = None;
                 session.queue = super::Queue::default();
+                session.interrupt_btw();
             }
             Task::none()
         }
@@ -445,13 +480,14 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
         }
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::batch(tasks) };
+    let pending_restart = session.restart_for_access;
     if was_busy && !session.turn_busy() {
         session.sent = false;
         if app.sessions.is_active(id.as_str()) {
-            if app.sessions.restart_for_access { tasks.push(restart(app)) }
+            tasks.push(super::maybe_restart(app, &id));
             tasks.push(panels::diff::refresh(app));
         }
-        tasks.push(super::turn_ended(app, &id));
+        if !pending_restart { tasks.push(super::turn_ended(app, &id)) }
     }
     Task::batch(tasks)
 }
@@ -479,6 +515,13 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     session.events = events;
     session.queue = super::Queue::default();
     session.hooks = hooks.or(session.hooks.take());
+    session.btw.clear();
+    session.btw_draft.clear();
+    session.btw_target = None;
+    let history = session.harness.clone().filter(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras)).map(|harness| {
+        let (session, token) = (id.clone(), session.events_id().unwrap_or_default());
+        Task::perform(async move { harness.btw_history().await.map_err(|error| error.msg) }, move |result| own(Msg::BtwHistory { token, session: session.clone(), result }))
+    });
     session.dom = session.with_journal(Dom::clone);
     let mut tasks = vec![if app.sessions.is_active(id.as_str()) { react(app, &Change::Loaded(id.clone())) } else { activate(app, Some(id.clone())) }];
     if how == How::Resumed
@@ -490,6 +533,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         tasks.extend([panels::files::refresh(app), panels::diff::refresh(app)]);
     }
     tasks.extend(prompt.map(|prompt| send(app, id, prompt)));
+    tasks.extend(history);
     (Task::batch(tasks), Ok(()))
 }
 

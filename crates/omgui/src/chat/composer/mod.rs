@@ -401,7 +401,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
     let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
     let rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
-            let mut rows: Vec<(String, String)> = crate::commands::slash_rows().map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
+            let mut rows: Vec<(String, String)> = crate::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
             let dom = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|s| &s.dom);
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
                 if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
@@ -424,7 +424,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
 
 pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
     let Some(next) = composer(app, key).and_then(|s| s.queue.pop_sendable()) else { return Task::none() };
-    send_text(app, key, next.text.trim())
+    dispatch_text(app, key, next.text.trim(), true)
 }
 
 pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
@@ -437,12 +437,21 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    dispatch_text(app, key, text, false)
+}
+
+fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<AppMessage> {
+    if crate::panels::btw::blocked_start(app, key.as_ref(), text) {
+        if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
+        return Task::none();
+    }
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
-    if let Some((command, args)) = crate::commands::find_slash(text) {
+    if let Some((command, args)) = crate::commands::find_slash(app, text) {
         let task = (command.run)(app, args);
-        return Task::batch([task, release(app, key)]);
+        // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
+        return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
     let files = crate::panels::files::paths(app);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
@@ -458,20 +467,25 @@ pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage
 }
 
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
-    let Some(state) = composer(app, key) else { return Task::none() };
-    let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
-    state.content = Content::new();
-    state.reset_editing();
+    let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
+    let Some(message) = message else { return Task::none() };
+    if crate::panels::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
+    if let Some(state) = composer(app, key) {
+        state.content = Content::new();
+        state.reset_editing();
+    }
     script_prompt(app, key, &message)
 }
 
 pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let text = text.trim();
     if text.is_empty() { return Task::none() }
+    if crate::panels::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
     let busy = sessions::busy(app, key.as_ref());
     let steer = busy && sessions::steerable(app, key.as_ref());
     let plain = !text.starts_with(['!', '/']);
-    if busy && (!steer || !plain) {
+    let immediate = crate::commands::find_slash(app, text).is_some_and(|(command, _)| command.when.is_some());
+    if busy && (!steer || !plain) && !immediate {
         if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
         return Task::none();
     }
