@@ -138,6 +138,10 @@ impl Mapper {
         DomWriter::new(&*self.sink)
     }
 
+    pub fn retry_start(&self) -> Self {
+        Self::new(self.sink.clone(), self.ledger.session, None, self.model.clone(), self.mode)
+    }
+
     pub fn native_id(&self) -> Option<&str> {
         self.native_id.as_deref()
     }

@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
+const BOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
+const MCP_BOOT_LIMIT: Duration = Duration::from_secs(90);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
@@ -33,18 +35,63 @@ impl ClaudeAdapter {
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+        let retry_config = (!config.host_tools.is_empty() || !config.mcp_servers.is_empty()).then(|| config.clone());
+        let (error, retry_mapper) = match self.launch_once(config, mapper, resume).await {
+            Ok(session) => return Ok(session),
+            Err(error) => error,
+        };
+        if error.code == Errc::Timeout
+            && let (Some(config), Some(mapper)) = (retry_config, retry_mapper)
+        {
+            return self.launch_once(config, mapper, &[]).await.map_err(|(error, _)| error);
+        }
+        Err(error)
+    }
+
+    async fn launch_once(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> std::result::Result<Box<dyn HarnessSession>, (Error, Option<Mapper>)> {
+        let has_mcp = !config.mcp_servers.is_empty() || !config.host_tools.is_empty();
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
-        let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
+        let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())
+            .map_err(|error| (startup_error(error.into(), !resume.is_empty()), None))?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
-        let init = session.control("initialize", json!({"hooks": null})).await?;
+        let timeout = if has_mcp { MCP_BOOT_LIMIT } else { BOOT_LIMIT };
+        let init = match tokio::time::timeout(timeout, session.control("initialize", json!({"hooks": null}))).await {
+            Ok(Ok(init)) => init,
+            Ok(Err(error)) => return Err((startup_error(error, !resume.is_empty()), None)),
+            Err(_) => {
+                let error = Error::new(Errc::Timeout, if has_mcp {
+                    "Claude did not finish MCP registration within 90 seconds. Check the configured MCP server commands and endpoints."
+                } else {
+                    "Claude did not start within five minutes. Check the executable and run claude doctor."
+                });
+                let next = has_mcp.then(|| session.shared.mapper.locked().retry_start());
+                session.rpc.kill();
+                session.rpc.shutdown(EXIT_GRACE).await;
+                return Err((error, next));
+            }
+        };
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
     }
+}
+
+fn startup_error(error: Error, resumed: bool) -> Error {
+    let lower = error.msg.to_ascii_lowercase();
+    let guidance = if lower.contains("root") && (lower.contains("bypass") || lower.contains("dangerously-skip-permissions")) {
+        "Run the app as a regular user or select default Claude permissions."
+    } else if resumed && (lower.contains("no conversation found") || lower.contains("session not found")) {
+        "The Claude transcript could not be found. Check the project directory and Claude configuration directory, or start a new session."
+    } else if error.code == Errc::NotFound {
+        "Install Claude Code or select its executable in Harness settings."
+    } else {
+        "Run claude doctor in the project directory and verify the account and executable settings."
+    };
+    Error::new(error.code, format!("Claude Code startup failed. {} {guidance}", error.msg))
 }
 
 fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
