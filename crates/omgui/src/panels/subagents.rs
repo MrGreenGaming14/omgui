@@ -67,8 +67,12 @@ fn capability(app: &App, parent: &str, feature: Feature) -> Option<Arc<dyn Harne
     app.services.harnesses.has(harness.harness(), feature).then_some(harness)
 }
 
+fn transcript_harness(app: &App, parent: &str) -> Option<Arc<dyn HarnessSession>> {
+    capability(app, parent, Feature::SubagentTranscripts).or_else(|| capability(app, parent, Feature::SubagentMessages))
+}
+
 fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    let Some(harness) = capability(app, parent, Feature::SubagentMessages) else { return Task::none() };
+    let Some(harness) = transcript_harness(app, parent) else { return Task::none() };
     let Some(tab) = child(app, parent, id) else { return Task::none() };
     if tab.loading {
         tab.refetch = true;
@@ -238,7 +242,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let poll = active(app).is_some_and(|p| capability(app, &p, Feature::SubagentMessages).is_some() && selected(app, &p).is_some_and(Child::live));
+    let poll = active(app).is_some_and(|p| transcript_harness(app, &p).is_some() && selected(app, &p).is_some_and(Child::live));
     if poll { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Poll)) } else { Subscription::none() }
 }
 
@@ -270,14 +274,15 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
 }
 
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
-    let messaging = capability(app, parent_id, Feature::SubagentMessages).is_some();
+    let readable = transcript_harness(app, parent_id).is_some();
+    let member = parent.dom.iter().any(|job| job.str_attr(attr::ID) == Some(c.id.as_str()) && job.bool_attr(omgui_harness::claude::WORKFLOW_MEMBER_ATTR) == Some(true));
     let tone = match c.status {
         Some(JobStatus::Done) => Tone::Ok,
         Some(JobStatus::Error) => Tone::Danger,
         _ => Tone::Muted,
     };
-    let syncing = (messaging && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
-    let stop = (c.live() && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
+    let syncing = (readable && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
+    let stop = (!member && c.live() && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
         button(label("Stop", T::Caption, Tone::Danger)).on_press(own(Msg::Cancel(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::S)])
     });
     let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing, stop];
@@ -286,8 +291,8 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
         container(card(column![label(title, T::Label, Tone::Normal), label(body, T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)))).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).into()
     };
     let explanation = if parent.harness.is_none() {
-        Some(note("Parent session is not running", "This conversation isn't running, so its subagents can't be reached. Resume it to message live subagents.".to_owned()))
-    } else if !messaging {
+        Some(note("Parent session is paused", "Resume the parent session to refresh its subagent transcripts.".to_owned()))
+    } else if !readable {
         let harness = app.services.harnesses.label(parent.harness_id().unwrap_or_default());
         Some(note("Subagent messaging not supported", format!("{harness} doesn't let Oh My GUI message its subagents. Use Transcript in the Agents tab to read a copy.")))
     } else {
@@ -298,7 +303,7 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     let key = app.sessions.open.get_key_value(key(parent_id, &c.id).as_str()).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
         Some(key) => crate::chat::view(app, Some(key)),
-        None if messaging => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
+        None if readable => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };
     let line = || rule::horizontal(1).style(style::rule);

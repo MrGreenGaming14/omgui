@@ -118,6 +118,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Message> {
     let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
     let running = status == JobStatus::Running;
+    let workflow_member = job.bool_attr(omgui_harness::claude::WORKFLOW_MEMBER_ATTR) == Some(true);
     let tone = [Tone::Muted, Tone::Ok, Tone::Danger, Tone::Muted][status as usize];
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
     let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
@@ -135,7 +136,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
         space().width(Fill),
         can_open.then(|| action("Open", Msg::Open(n))),
         (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Detach(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
-        running.then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
+        (running && !workflow_member).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
     let output = job.text.as_str();

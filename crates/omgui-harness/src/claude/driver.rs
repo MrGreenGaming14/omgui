@@ -1,5 +1,5 @@
 use crate::claude::mapper::{Mapper, Output, UUID_ATTR, control_response};
-use crate::claude::{HARNESS, native::ClaudeNative};
+use crate::claude::{HARNESS, native::ClaudeNative, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
@@ -8,7 +8,7 @@ use omgui_contracts::harness::{
     ModelSwitch, Prompt, SessionConfig, SessionState, SubagentTranscript,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, ElementKind, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{DecisionKind, Dom, ElementKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -110,7 +110,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages, Feature::CancelSubagent, Feature::PlanMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -374,23 +374,32 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
-        if !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+        let (session, tool, member) = {
+            let mapper = self.shared.mapper.locked();
+            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.subagent_tool(id).map(str::to_owned), mapper.workflow_member(id))
+        };
+        if member.is_none() && !workflow::safe_id(id) {
             return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
         }
-        let (session, tool) = {
-            let mapper = self.shared.mapper.locked();
-            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.subagent_tool(id).map(str::to_owned))
-        };
-        let session = session.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the parent session"))?;
         let config = &self.shared.config;
         let home = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
-            .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)))
-            .ok_or_else(|| Error::new(Errc::NotFound, "Claude configuration directory is unavailable"))?;
-        let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
-        let dir = home.join("projects").join(project).join(session.to_string()).join("subagents");
+            .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)));
+        let dir = home.zip(session).map(|(home, session)| {
+            let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+            home.join("projects").join(project).join(session.to_string()).join("subagents")
+        });
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            let path = subagent_path(&dir, &id, tool.as_deref())?;
+            let path = match member {
+                Some(member) => match dir.as_deref().and_then(|dir| member.transcript_path(dir)) {
+                    Some(path) => path,
+                    None => return member.preview(id),
+                },
+                None => {
+                    let dir = dir.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the native transcript folder"))?;
+                    subagent_path(&dir, &id, tool.as_deref())?
+                }
+            };
             let sink = MemorySink::new();
             ClaudeNative::import(&path, &sink)?;
             Ok(SubagentTranscript { dom: sink.dom(), addressable: false })
@@ -398,12 +407,32 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
-        if !self.shared.mapper.locked().subagent_running(id) {
+        let mut changes = self.shared.state.subscribe();
+        if self.shared.mapper.locked().subagent_status(id) != Some(JobStatus::Running) {
             return Ok(false);
         }
-        tokio::time::timeout(Duration::from_secs(2), self.control("stop_task", json!({"task_id": id})))
-            .await.map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))??;
-        Ok(true)
+        let stop = async {
+            self.control("stop_task", json!({"task_id": id})).await?;
+            loop {
+                let (state, status) = {
+                    let mapper = self.shared.mapper.locked();
+                    (mapper.state(), mapper.subagent_status(id))
+                };
+                if state == SessionState::Closed {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+                match status {
+                    Some(JobStatus::Cancelled) => return Ok(true),
+                    Some(JobStatus::Running) => {},
+                    _ => return Ok(false),
+                }
+                if changes.changed().await.is_err() {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), stop).await
+            .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

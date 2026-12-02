@@ -1,6 +1,8 @@
 pub mod account;
 mod driver;
 mod mapper;
+mod workflow;
+pub use workflow::WORKFLOW_MEMBER_ATTR;
 pub mod native;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;

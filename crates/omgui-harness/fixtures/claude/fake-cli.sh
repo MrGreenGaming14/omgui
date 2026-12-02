@@ -30,6 +30,17 @@ while IFS= read -r line; do
             *) ok "$(rid "$line")" ;;
           esac
           ;;
+        *'"subtype":"stop_task"'*)
+          ok "$(rid "$line")"
+          case "$line" in
+            *'"task_id":"wf-demo"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"wf-demo","status":"stopped","summary":"Workflow stopped"}'
+              ;;
+            *'"task_id":"agent-other"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","patch":{"status":"killed"}}'
+              ;;
+          esac
+          ;;
         *'"subtype":"interrupt"'*)
           ok "$(rid "$line")"
           printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
@@ -49,6 +60,15 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'test workflow'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","model":"fake-model","permissionMode":"default","tools":["Workflow"]}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"wf-call-message","content":[{"type":"tool_use","id":"wf-call","name":"Workflow","input":{}}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"wf-demo","task_type":"local_workflow","description":"Review work","workflow_name":"Review","tool_use_id":"wf-call"}'
+          printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"status":"async_launched","taskId":"wf-demo","taskType":"local_workflow","runId":"run-demo","transcriptDir":"/ignored/outside"},"message":{"content":[{"type":"tool_result","tool_use_id":"wf-call","content":"Workflow launched"}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_progress","task_id":"wf-demo","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Review"},{"type":"workflow_agent","index":1,"label":"Reader","state":"start","agentId":"agent_read","startedAt":1780000000000,"promptPreview":"Read the guide"},{"type":"workflow_agent","index":2,"label":"Writer","state":"done","agentId":"writer","promptPreview":"Summarize findings","resultPreview":"Summary ready"}]}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"agent-other","task_type":"local_agent","description":"Separate agent"}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-2222-4333-8444-555555555555"}'
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

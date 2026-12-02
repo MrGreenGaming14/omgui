@@ -1,4 +1,4 @@
-use crate::claude::{HARNESS, USAGE, call_title};
+use crate::claude::{HARNESS, USAGE, call_title, workflow::{self, Workflow}};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
 use omgui_core::{
@@ -69,7 +69,8 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
-    subagents: HashMap<String, (Option<String>, bool)>,
+    subagents: HashMap<String, (Option<String>, JobStatus)>,
+    workflows: HashMap<String, Workflow>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -132,7 +133,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, subagents: HashMap::new() }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, subagents: HashMap::new(), workflows: HashMap::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -232,6 +233,8 @@ impl Mapper {
 
     pub fn exited(&mut self) -> Result<()> {
         self.draining = 0;
+        let live: Vec<_> = self.subagents.iter().filter(|(_, (_, status))| *status == JobStatus::Running).map(|(id, _)| id.clone()).collect();
+        for id in live { self.end_task(Some(&id), JobStatus::Cancelled, None)?; }
         self.end_turn(TurnStatus::Error)?;
         self.ledger.close();
         Ok(())
@@ -279,21 +282,28 @@ impl Mapper {
                 Ok(())
             }
             "task_started" if task.is_some() => self.on_task_started(task.unwrap_or_default(), raw),
-            "task_notification" => self.end_task(task, job_status(raw["status"].as_str()).unwrap_or(JobStatus::Cancelled), raw["summary"].as_str()),
+            "task_notification" => {
+                if let Some(task) = task { self.on_workflow_progress(task, raw)?; }
+                self.end_task(task, job_status(raw["status"].as_str()).unwrap_or(JobStatus::Cancelled), raw["summary"].as_str())
+            }
             "task_updated" => match job_status(raw["patch"]["status"].as_str()) {
                 Some(status) => self.end_task(task, status, None),
                 None => Ok(()),
             },
-            "task_progress" => Ok(()),
+            "task_progress" => task.map_or(Ok(()), |task| self.on_workflow_progress(task, raw)),
             _ => self.ext("system", raw),
         }
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
         let tool_use_id = raw["tool_use_id"].as_str();
+        let scope = tool_use_id.and_then(|id| self.calls.get(id)).map(|call| call.node).or(self.turn()).unwrap_or(self.ledger.session);
+        if raw["task_type"] == workflow::TASK_TYPE && workflow::safe_id(task) {
+            self.workflows.entry(task.to_owned()).or_insert_with(|| Workflow::new(scope, raw));
+        }
         let shell = raw["task_type"].as_str().is_some_and(|kind| kind.contains("bash") || kind.contains("shell"));
         if !shell {
-            self.subagents.insert(task.to_owned(), (tool_use_id.map(str::to_owned), true));
+            self.subagents.insert(task.to_owned(), (tool_use_id.map(str::to_owned), JobStatus::Running));
         }
         if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
             self.w().set(job, attr::ID, task)?;
@@ -308,7 +318,7 @@ impl Mapper {
         let mut attrs = vec![(attr::KIND, V::from(kind)), (attr::STATUS, JobStatus::Running.into()), (attr::ID, task.into()), (attr::STARTED, V::Int(now_ms()))];
         attrs.extend(raw["description"].as_str().map(|d| (attr::TITLE, d.into())));
         attrs.extend(call.map(|call| (attr::CALL, V::from(call))));
-        let job = self.w().insert(call.or(self.turn()).unwrap_or(self.ledger.session), E::Job, attrs, "")?;
+        let job = self.w().insert(scope, E::Job, attrs, "")?;
         self.jobs.insert(task.to_owned(), job);
         if let Some(id) = tool_use_id {
             self.jobs.insert(id.to_owned(), job);
@@ -316,8 +326,32 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn subagent_running(&self, id: &str) -> bool {
-        self.subagents.get(id).is_some_and(|(_, running)| *running)
+    pub fn subagent_status(&self, id: &str) -> Option<JobStatus> {
+        self.subagents.get(id).map(|(_, status)| *status)
+    }
+
+    pub fn workflow_member(&self, id: &str) -> Option<workflow::Snapshot> {
+        let (task, index) = id.split_once('#')?;
+        self.workflows.get(task)?.member(index.parse().ok()?)
+    }
+
+    fn on_workflow_progress(&mut self, task: &str, raw: &Value) -> Result<()> {
+        if let Some(workflow) = self.workflows.get_mut(task) {
+            workflow.progress(&DomWriter::new(&*self.sink), task, raw)?;
+        }
+        Ok(())
+    }
+
+    fn workflow_launch(&mut self, raw: &Value, blocks: &[Value]) {
+        let output = &raw["tool_use_result"];
+        if output["taskType"] != workflow::TASK_TYPE { return }
+        let (Some(task), Some(run)) = (output["taskId"].as_str(), output["runId"].as_str().filter(|run| workflow::safe_id(run))) else { return };
+        let Some(workflow) = self.workflows.get_mut(task) else { return };
+        if let Some(tool) = workflow.tool.as_deref() && blocks.iter().any(|block| {
+            block["type"] == "tool_result" && block["tool_use_id"] == tool && block["is_error"] != true
+        }) {
+            workflow.run = Some(run.to_owned());
+        }
     }
 
     pub fn subagent_tool(&self, id: &str) -> Option<&str> {
@@ -325,8 +359,11 @@ impl Mapper {
     }
 
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
-        if let Some((_, running)) = task.and_then(|id| self.subagents.get_mut(id)) {
-            *running = false;
+        if let Some((_, current)) = task.and_then(|id| self.subagents.get_mut(id)) {
+            *current = status;
+        }
+        if let Some(workflow) = task.and_then(|id| self.workflows.get_mut(id)) {
+            workflow.close(&DomWriter::new(&*self.sink), status)?;
         }
         let Some(job) = task.and_then(|id| self.jobs.get(id)).copied() else { return Ok(()) };
         if let Some(summary) = summary.filter(|s| !s.is_empty()) {
@@ -496,6 +533,7 @@ impl Mapper {
         }
         let Some(blocks) = content.as_array() else { return self.ext("user", raw) };
         let mut rest = Vec::new();
+        self.workflow_launch(raw, blocks);
         for block in blocks {
             if block["type"] == "tool_result" {
                 self.on_tool_result(block, raw["uuid"].as_str())?;
