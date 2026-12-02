@@ -69,6 +69,9 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    context: Option<NodeId>,
+    context_usage: Value,
+    context_window: Option<i64>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +134,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, context: None, context_usage: Value::Null, context_window: None }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -171,6 +174,7 @@ impl Mapper {
             self.w().set(node, attr::ID, id)?;
         }
         self.uncompacted.push(node);
+        self.context = None;
         Ok(node)
     }
 
@@ -210,6 +214,7 @@ impl Mapper {
             return Ok(());
         }
         self.model = Some(model.to_owned());
+        self.context_window = None;
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
@@ -323,7 +328,19 @@ impl Mapper {
         match (event["type"].as_str().unwrap_or_default(), index) {
             ("message_start", _) if self.current_turn()?.is_some() => {
                 let (message_id, model) = (event["message"]["id"].as_str().unwrap_or_default().to_owned(), event["message"]["model"].as_str().map(str::to_owned));
+                if !event["message"]["usage"].is_null() {
+                    self.context_usage = event["message"]["usage"].clone();
+                    self.publish_context()?;
+                }
                 self.stream = Some(Streaming { message_id, model, blocks: Vec::new(), finalized: 0 });
+            }
+            ("message_delta", _) if self.stream.is_some() => {
+                if let Some(usage) = event["usage"].as_object() {
+                    for (key, value) in usage {
+                        self.context_usage[key] = value.clone();
+                    }
+                    self.publish_context()?;
+                }
             }
             ("content_block_start", Some(index)) if event.get("content_block").is_some() => {
                 let (Some(turn), Some(stream)) = (self.turn(), &self.stream) else { return Ok(()) };
@@ -516,12 +533,43 @@ impl Mapper {
         }
     }
 
+    fn publish_context(&mut self) -> Result<()> {
+        let Some(turn) = self.turn().filter(|_| self.context_usage.is_object()) else { return Ok(()) };
+        let usage = &self.context_usage;
+        let used = USAGE.iter().filter_map(|(_, key)| usage[key].as_i64()).fold(0, i64::saturating_add);
+        let mut text = match self.context_window {
+            Some(window) => format!("{used} / {window} context tokens"),
+            None => format!("{used} context tokens"),
+        };
+        for (key, label) in [("ephemeral_5m_input_tokens", "5-minute"), ("ephemeral_1h_input_tokens", "1-hour")] {
+            if let Some(tokens) = usage["cache_creation"][key].as_i64().filter(|&tokens| tokens > 0) {
+                text.push_str(&format!(", {tokens} {label} cache tokens"));
+            }
+        }
+        if let Some(node) = self.context {
+            return self.w().set_text(node, text);
+        }
+        self.context = Some(self.w().insert(turn, E::Ext,
+            [(attr::HARNESS, HARNESS), (attr::TYPE, "Context usage")], text)?);
+        Ok(())
+    }
+
     fn on_result(&mut self, raw: &Value) -> Result<()> {
         if self.draining > 0 {
             self.draining -= 1;
             return Ok(());
         }
         let Some(turn) = self.turn() else { return Ok(()) };
+        if let Some(model) = self.model.as_deref() {
+            self.context_window = raw["modelUsage"][model]["contextWindow"].as_i64().or(self.context_window);
+        }
+        if self.context_window.is_none() {
+            let mut models = raw["modelUsage"].as_object().into_iter().flat_map(|models| models.values());
+            if let Some(model) = models.next().filter(|_| models.next().is_none()) {
+                self.context_window = model["contextWindow"].as_i64();
+            }
+        }
+        self.publish_context()?;
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
