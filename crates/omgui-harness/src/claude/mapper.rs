@@ -229,6 +229,14 @@ impl Mapper {
         self.end_turn(TurnStatus::Cancelled)
     }
 
+    pub fn fail_stalled(&mut self, minutes: u64) -> Result<()> {
+        if let Some(turn) = self.turn() {
+            self.w().insert(turn, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Claude stalled")],
+                format!("Claude sent nothing for {minutes} minutes"))?;
+        }
+        self.exited()
+    }
+
     pub fn exited(&mut self) -> Result<()> {
         self.draining = 0;
         self.end_turn(TurnStatus::Error)?;

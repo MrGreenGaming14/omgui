@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
 
+const STALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
@@ -37,12 +38,13 @@ impl ClaudeAdapter {
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
-        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
-        let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
+        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), activity: Mutex::new(tokio::time::Instant::now()), config });
+        let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl, shared.clone())?);
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
+        tokio::spawn(watch_stall(Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         Ok(Box::new(session))
     }
 }
@@ -216,13 +218,17 @@ struct Shared {
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
     config: SessionConfig,
+    activity: Mutex<tokio::time::Instant>,
 }
 
 impl Shared {
     fn mapped<T>(&self, f: impl FnOnce(&mut Mapper) -> T) -> T {
         let mut mapper = self.mapper.locked();
         let out = f(&mut mapper);
-        self.state.send_replace(mapper.state());
+        let previous = self.state.send_replace(mapper.state());
+        if previous != mapper.state() {
+            *self.activity.locked() = tokio::time::Instant::now();
+        }
         out
     }
 
@@ -237,7 +243,10 @@ impl Inbound for Shared {
         Err(RpcError::Protocol(format!("unsupported control request `{method}`")))
     }
 
-    async fn on_notification(&self, _kind: &str, msg: Value) {
+    async fn on_notification(&self, kind: &str, msg: Value) {
+        if kind != "keep_alive" {
+            *self.activity.locked() = tokio::time::Instant::now();
+        }
         match self.mapped(|m| m.handle(msg)) {
             Ok(Some(Output::Write(line))) => {
                 if let Err(err) = self.write(&line) {
@@ -273,8 +282,32 @@ impl Inbound for Shared {
 
 struct ClaudeSession {
     shared: Arc<Shared>,
-    rpc: StdioRpc<ClaudeControl>,
+    rpc: Arc<StdioRpc<ClaudeControl>>,
     models: Option<Vec<HarnessModel>>,
+}
+
+async fn watch_stall(shared: Weak<Shared>, rpc: Weak<StdioRpc<ClaudeControl>>) {
+    let mut checks = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        checks.tick().await;
+        let (Some(shared), Some(rpc)) = (shared.upgrade(), rpc.upgrade()) else { return };
+        let timed_out = shared.mapped(|mapper| {
+            if mapper.state() == SessionState::Running && shared.activity.locked().elapsed() >= STALL_LIMIT {
+                return mapper.fail_stalled(STALL_LIMIT.as_secs() / 60).map(|()| true);
+            }
+            Ok(false)
+        });
+        match timed_out {
+            Ok(true) => {
+                let id = Value::from(format!("omgui_{}", rpc.next_id()));
+                let _ = tokio::time::timeout(Duration::from_secs(5), rpc.request_as(id, "interrupt", json!({}))).await;
+                rpc.kill();
+                return;
+            }
+            Ok(false) => {}
+            Err(err) => tracing::warn!(%err, "could not record a stalled Claude turn"),
+        }
+    }
 }
 
 impl ClaudeSession {
