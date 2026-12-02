@@ -68,11 +68,17 @@ pub fn find(id: &str) -> Option<(&'static Command, &str)> {
     all().find(|c| c.id == id).map(|c| (c, "")).or_else(|| all().find_map(|c| c.matches(id).map(|arg| (c, arg))))
 }
 
-pub fn find_slash<'a>(app: &App, text: &'a str) -> Option<(&'static Command, &'a str)> {
+fn find_slash_where(text: &str, available: impl Fn(&Command) -> bool) -> Option<(&'static Command, &str)> {
     let rest = text.trim().strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    all().find(|c| c.slash.is_some_and(|(slash, _)| slash == name) && c.when.is_none_or(|when| when(app))).map(|c| (c, args.trim()))
+    all().find(|c| c.slash.is_some_and(|(slash, _)| slash == name) && available(c)).map(|c| (c, args.trim()))
 }
+
+pub fn find_slash<'a>(app: &App, text: &'a str) -> Option<(&'static Command, &'a str)> {
+    find_slash_where(text, |c| c.when.is_none_or(|when| when(app)))
+}
+
+pub fn is_slash(text: &str) -> bool { find_slash_where(text, |_| true).is_some() }
 
 pub fn run(app: &mut App, id: &str) -> Task<Message> {
     match find(id) {

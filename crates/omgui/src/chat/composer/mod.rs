@@ -501,7 +501,14 @@ fn refresh_popup(app: &mut App, key: &Key) {
 }
 
 pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
-    let Some(next) = composer(app, key).and_then(|s| s.queue.pop_sendable()) else { return Task::none() };
+    let active = key == &app.sessions.active;
+    let Some(state) = composer(app, key) else { return Task::none() };
+    if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
+        .is_some_and(|item| crate::commands::is_slash(&item.text))
+    {
+        return Task::none();
+    }
+    let Some(next) = state.queue.pop_sendable() else { return Task::none() };
     dispatch_text(app, key, next.text.trim(), true)
 }
 
