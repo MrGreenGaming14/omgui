@@ -182,8 +182,11 @@ pub struct NetworkSettings {
 #[serde(rename_all = "lowercase")]
 pub enum Relay {
     #[default]
+    /// Uses direct connections. Set a relay URL to enable relaying.
     Default,
+    /// Explicitly disables relaying.
     Off,
+    /// URL of a self-hosted relay.
     #[serde(untagged)]
     Url(String),
 }

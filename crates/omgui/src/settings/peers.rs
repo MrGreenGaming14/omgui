@@ -120,15 +120,28 @@ fn node_config(app: &mut App) -> NodeConfig {
     let network = app.read_config("network settings, using the defaults").unwrap_or_default().network;
     let mut config = NodeConfig::new(omgui_p2p::data_dir(&app.services.dirs.data), app.services.node.label.clone(), env!("CARGO_PKG_VERSION"));
     config.bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
-    config.relay = match &network.relay {
-        Relay::Url(url) => RelayConfig::SelfHosted(url.clone()),
-        Relay::Default | Relay::Off => RelayConfig::Off,
-    };
+    config.relay = relay_config(network.relay);
     config.mdns = network.discovery.mdns;
     if !network.discovery.tailscale {
         config.tailscale = None;
     }
     config
+}
+
+fn relay_config(relay: Relay) -> RelayConfig {
+    match relay {
+        Relay::Default | Relay::Off => RelayConfig::Off,
+        Relay::Url(url) => RelayConfig::SelfHosted(url),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_relays_require_an_explicit_url() {
+    assert_eq!(relay_config(Relay::Default), RelayConfig::Off);
+    assert_eq!(relay_config(Relay::Off), RelayConfig::Off);
+    let url = "https://relay.example.test".to_owned();
+    assert_eq!(relay_config(Relay::Url(url.clone())), RelayConfig::SelfHosted(url));
 }
 
 fn open_node(app: &mut App) -> Task<Message> {
