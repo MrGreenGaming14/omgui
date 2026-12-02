@@ -225,6 +225,14 @@ fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
         McpTransport::Http { url, headers } if agent["mcpCapabilities"]["http"] == true => {
             Ok(json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }))
         }
+        McpTransport::Http { url, headers } if server.name == "loa" => {
+            let exe = std::env::current_exe()?;
+            let authorization = headers.get("Authorization").ok_or_else(|| Error::new(Errc::InvalidArgument, "loa needs a session token"))?;
+            Ok(json!({
+                "name": server.name, "command": exe, "args": ["mcp-bridge"],
+                "env": [{"name":"OMGUI_LOA_URL","value":url},{"name":"OMGUI_LOA_AUTH","value":authorization}]
+            }))
+        }
         McpTransport::Http { .. } => Err(unsupported(HARNESS, "HTTP MCP servers")),
     };
     config.mcp_servers.iter().map(server).collect()

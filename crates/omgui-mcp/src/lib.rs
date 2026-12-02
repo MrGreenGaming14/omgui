@@ -1,6 +1,8 @@
 pub mod bridge;
 pub mod import;
 mod manager;
+mod loa_bridge;
+pub use loa_bridge::run_loa_bridge;
 mod registry;
 mod serve;
 mod spec;

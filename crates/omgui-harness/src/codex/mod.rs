@@ -228,6 +228,7 @@ fn mcp_overrides(config: &SessionConfig) -> Vec<String> {
     for server in &config.mcp_servers {
         let name: String = server.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
         let key = format!("mcp_servers.{name}");
+        if server.name == "loa" { args.push(format!("{key}.tool_timeout_sec=90")); }
         match &server.transport {
             McpTransport::Stdio { command, args: command_args, env } => {
                 args.push(format!("{key}.command={}", Json::from(command.as_str())));
