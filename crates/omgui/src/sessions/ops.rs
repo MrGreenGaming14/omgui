@@ -356,6 +356,7 @@ pub(super) fn restart(app: &mut App) -> Task<Message> {
     session.restart_for_access = false;
     session.events = None;
     session.queue = super::Queue::default();
+    session.dictation = None;
     session.btw_draft.clear();
     session.btw_target = None;
     session.interrupt_btw();
@@ -365,11 +366,50 @@ pub(super) fn restart(app: &mut App) -> Task<Message> {
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
-        Msg::Event(token, id, SessionEvent::QueueUpdate { steering, follow_up }) => {
-            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
-                session.queue = super::Queue { steering, follow_up };
+        Msg::Event(token, id, event) => {
+            let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) else { return Task::none() };
+            match event {
+                SessionEvent::QueueUpdate { steering, follow_up } => {
+                    session.queue = super::Queue { steering, follow_up };
+                    Task::none()
+                }
+                SessionEvent::DictationState { capture_id, state } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        (dictation.state, dictation.confirmed) = (state, true);
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationTranscript { capture_id, text } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        dictation.preview = text;
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationEnd { capture_id, text, error } => {
+                    let Some(dictation) = session.dictation.take_if(|d| d.capture == capture_id) else { return Task::none() };
+                    let key = Some(id.clone());
+                    let mut tasks = Vec::new();
+                    if !text.is_empty() {
+                        tasks.push(chat::composer::script_insert(app, &key, &text));
+                    }
+                    if let Some(error) = error.filter(|_| !dictation.cancelled) {
+                        app.notify(error);
+                    }
+                    Task::batch(tasks)
+                }
+                SessionEvent::BtwRecord(record) => {
+                    session.apply_btw(record);
+                    super::maybe_restart(app, &id)
+                }
+                SessionEvent::BtwDelta { record_id, delta } => {
+                    session.btw_delta(&record_id, &delta);
+                    Task::none()
+                }
+                SessionEvent::Notice(text) => {
+                    app.notify(text);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Msg::BtwHistory { token, session: id, result } => {
             let current = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)).is_some();
@@ -383,28 +423,11 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
-        Msg::Event(token, id, SessionEvent::BtwRecord(record)) => {
-            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
-                session.apply_btw(record);
-            } else {
-                return Task::none();
-            }
-            super::maybe_restart(app, &id)
-        }
-        Msg::Event(token, id, SessionEvent::Notice(text)) => {
-            if app.sessions.get(id.as_str()).is_some_and(|session| session.events_id() == Some(token)) { app.notify(text) }
-            Task::none()
-        }
-        Msg::Event(token, id, SessionEvent::BtwDelta { record_id, delta }) => {
-            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
-                session.btw_delta(&record_id, &delta);
-            }
-            Task::none()
-        }
         Msg::QueueEnded(token, id) => {
             if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
                 session.events = None;
                 session.queue = super::Queue::default();
+                session.dictation = None;
                 session.interrupt_btw();
             }
             Task::none()

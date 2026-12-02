@@ -329,6 +329,35 @@ async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_o
 }
 
 #[tokio::test]
+async fn dictation_frames_reach_the_host_and_stop_returns_the_text() {
+    let mut script = session_script(r#"{"sessionId":"native-d","isStreaming":false}"#);
+    script.push_str("< dictation_start ds\n");
+    script.push_str("> {\"type\":\"dictation_state\",\"captureId\":\"cap-1\",\"state\":\"starting\"}\n");
+    script.push_str("> {\"type\":\"dictation_transcript\",\"captureId\":\"cap-1\",\"text\":\"hello there\"}\n");
+    script.push_str("> {\"type\":\"dictation_end\",\"captureId\":\"cap-1\",\"text\":\"hello there\"}\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{ds}}\",\"command\":\"dictation_start\",\"success\":true,\"data\":{}}\n");
+    script.push_str("< dictation_stop stop\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{stop}}\",\"command\":\"dictation_stop\",\"success\":true,\"data\":{\"text\":\"hello there\"}}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-d".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, Arc::new(MemorySink::new())).await.unwrap();
+    session.dictation_start("cap-1".into()).await.unwrap();
+    let state = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(state, SessionEvent::DictationState { capture_id: "cap-1".into(), state: "starting".into() });
+    let transcript = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(transcript, SessionEvent::DictationTranscript { capture_id: "cap-1".into(), text: "hello there".into() });
+    let end = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(end, SessionEvent::DictationEnd { capture_id: "cap-1".into(), text: "hello there".into(), error: None });
+    assert_eq!(session.dictation_stop().await.unwrap(), "hello there");
+    session.shutdown().await.unwrap();
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["type"] == "dictation_start" && frame["captureId"] == "cap-1"));
+    assert!(frames.iter().any(|frame| frame["type"] == "dictation_stop"));
+}
+
+#[tokio::test]
 async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
     let started = r#"{"id":"r1","leafId":null,"question":"why","answer":"","status":"running","updatedAt":1}"#;
     let done = r#"{"id":"r1","leafId":null,"question":"why","answer":"Two ","status":"complete","updatedAt":3}"#;
