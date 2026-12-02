@@ -223,6 +223,11 @@ impl Mapper {
         std::mem::take(&mut self.restore_plan)
     }
 
+    pub fn record_permission_mode(&mut self, mode: &str) -> Result<()> {
+        self.w().set(self.ledger.session, "x-claude-permission-mode", mode)?;
+        self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })
+    }
+
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
         if self.mode == Some(mode) {
             return Ok(());
@@ -264,11 +269,9 @@ impl Mapper {
     }
 
     fn on_system(&mut self, raw: &Value) -> Result<()> {
-        let mode = raw["permissionMode"].as_str().filter(|mode| super::PERMISSION_MODES.contains(mode));
-        if let Some(mode) = mode {
-            self.w().set(self.ledger.session, "x-claude-permission-mode", mode)?;
+        if let Some(mode) = raw["permissionMode"].as_str().filter(|mode| super::PERMISSION_MODES.contains(mode)) {
+            self.record_permission_mode(mode)?;
         }
-        let mode = mode.map(|mode| if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal });
         let task = raw["task_id"].as_str();
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
@@ -279,9 +282,9 @@ impl Mapper {
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
-                mode.map_or(Ok(()), |m| self.record_mode(m))
+                Ok(())
             }
-            "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
+            "status" => Ok(()),
             "compact_boundary" => {
                 let open = self.turn();
                 let covers = self.uncompacted.iter().filter(|t| Some(**t) != open).map(|t| V::from(*t)).collect();
@@ -573,8 +576,13 @@ impl Mapper {
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         };
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
-        if request["decision_reason"].as_str().is_some_and(|reason| reason.to_ascii_lowercase().contains("dangerous rm")) {
-            let deny = json!({"behavior": "deny", "message": "Claude marked this command as dangerous rm."});
+        if tool == "Bash" && request["decision_reason"].as_str().is_some_and(|reason| {
+            let reason = reason.to_ascii_lowercase();
+            reason.contains("dangerous rm") || reason.contains("dangerous removal")
+                || reason == "this shell -c script runs rm and could not be checked"
+                || reason == "a permission rule denies a command in this shell -c script"
+        }) {
+            let deny = json!({"behavior": "deny", "message": "Claude’s removal safety check denied this command."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         }
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);

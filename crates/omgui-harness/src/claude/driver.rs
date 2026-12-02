@@ -21,6 +21,7 @@ use tokio::sync::watch;
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
+const SETTINGS_REQUEST_PREFIX: &str = "omgui_settings_";
 
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
@@ -33,66 +34,81 @@ impl ClaudeAdapter {
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
-        let permission = permission_mode(&config);
-        if let Some(reason) = permission.fallback {
-            mapper.permission_notice(&reason)?;
-        }
+        let requested = requested_mode(&config).map(str::to_owned);
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
-        command.args(command_args(&config, resume, permission.mode));
+        command.args(command_args(&config, resume, requested.as_deref()));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
-        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
+        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), mode_switch: tokio::sync::Mutex::new(()), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
+        if let Some(effective) = native_mode(&init["current_permission_mode"]) {
+            session.shared.mapped(|mapper| mapper.record_permission_mode(effective))?;
+            if let Some(requested) = requested.as_deref().filter(|requested| *requested != effective) {
+                session.notify_permission_fallback(requested, effective, None).await?;
+            }
+        }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
     }
 }
 
-struct PermissionMode<'a> {
-    mode: Option<&'a str>,
-    fallback: Option<String>,
-}
-
-fn permission_mode(config: &SessionConfig) -> PermissionMode<'_> {
-    let mode = if config.mode == Some(SessionMode::Plan) {
+fn requested_mode(config: &SessionConfig) -> Option<&str> {
+    if config.mode == Some(SessionMode::Plan) {
         Some("plan")
     } else {
         config.approval_mode.as_deref().filter(|mode| super::PERMISSION_MODES.contains(mode))
-    };
-    permission_allowed(config, mode)
+    }
 }
 
-fn permission_allowed<'a>(config: &SessionConfig, mode: Option<&'a str>) -> PermissionMode<'a> {
-    let path = match mode {
-        Some("bypassPermissions") => "/permissions/disableBypassPermissionsMode",
-        Some("auto") => "/disableAutoMode",
-        _ => return PermissionMode { mode, fallback: None },
+fn native_mode(value: &Value) -> Option<&str> {
+    value.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode))
+}
+
+fn mode_name(mode: &str) -> &str {
+    match mode {
+        "default" => "Default",
+        "plan" => "Plan",
+        "dontAsk" => "Approved tools only",
+        "acceptEdits" => "Accept edits",
+        "bypassPermissions" => "Bypass permissions",
+        "auto" => "Automatic",
+        _ => mode,
+    }
+}
+
+fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
+    let disables = |settings: &Value| match mode {
+        "bypassPermissions" => settings.pointer("/permissions/disableBypassPermissionsMode").is_some_and(|value| value == "disable"),
+        "auto" => settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable",
+        _ => false,
     };
-    let mut settings = vec![config.cwd.join(".claude/settings.json"), config.cwd.join(".claude/settings.local.json")];
-    if let Some(home) = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
-        .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)))
-    {
-        settings.push(home.join("settings.json"));
+    if !disables(&reply["effective"]) {
+        return None;
     }
-    #[cfg(target_os = "linux")]
-    settings.push("/etc/claude-code/managed-settings.json".into());
-    #[cfg(target_os = "macos")]
-    settings.push("/Library/Application Support/ClaudeCode/managed-settings.json".into());
-    #[cfg(windows)]
-    settings.push(r"C:\Program Files\ClaudeCode\managed-settings.json".into());
-    for file in settings {
-        let Some(json) = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else { continue };
-        if json.pointer(path).is_some_and(|value| *value == true || *value == "disable") {
-            return PermissionMode {
-                mode: Some("default"),
-                fallback: Some(format!("Claude permission mode {} is disabled by {}. Using default permissions.", mode.unwrap_or_default(), file.display())),
-            };
-        }
+    let sources = reply["sources"].as_array()?;
+    [
+        ("policySettings", "Managed Claude settings"),
+        ("userSettings", "Your Claude settings"),
+        ("localSettings", "Your local project settings"),
+        ("projectSettings", "This project's Claude settings"),
+    ].into_iter().find_map(|(key, label)| {
+        sources.iter().any(|source| source["source"] == key && disables(&source["settings"])).then_some(label)
+    })
+}
+
+fn permission_unavailable(code: Option<&str>) -> Option<&'static str> {
+    match code? {
+        "auto_mode_settings" | "bypass_disabled" => Some("Claude settings disable this mode."),
+        "bypass_restricted" => Some("This Claude session restricts permission bypass."),
+        "bypass_not_launched" => Some("This Claude session did not start with permission bypass available."),
+        "auto_mode_fast_mode" => Some("Automatic mode is unavailable in Fast mode."),
+        "auto_mode_model" => Some("The current model does not support Automatic mode."),
+        "auto_mode_circuit_breaker" | "auto_mode_unavailable" => Some("Claude reports that Automatic mode is unavailable."),
+        _ => None,
     }
-    PermissionMode { mode, fallback: None }
 }
 
 fn command_args(config: &SessionConfig, resume: &[String], permission: Option<&str>) -> Vec<String> {
@@ -102,7 +118,7 @@ fn command_args(config: &SessionConfig, resume: &[String], permission: Option<&s
 
     let context = config.context.as_deref().filter(|c| !c.is_empty());
     let mut disabled = config.disabled_tools.clone();
-    if permission == Some("bypassPermissions") {
+    if permission == Some("bypassPermissions") || config.approval_mode.as_deref() == Some("bypassPermissions") {
         disabled.extend(["Bash(rm -rf /)", "Bash(rm -fr /)", "Bash(rm -rf /*)", "Bash(rm -fr /*)"].map(str::to_owned));
     }
     let disabled = (!disabled.is_empty()).then(|| disabled.join(","));
@@ -125,6 +141,9 @@ fn command_args(config: &SessionConfig, resume: &[String], permission: Option<&s
     }
     if !servers.is_empty() {
         flag("--mcp-config", &json!({ "mcpServers": servers }).to_string());
+    }
+    if permission == Some("plan") && config.approval_mode.as_deref() == Some("bypassPermissions") {
+        args.push("--allow-dangerously-skip-permissions".to_owned());
     }
     args.extend(resume.iter().cloned());
     args
@@ -212,6 +231,11 @@ impl Framing for ClaudeControl {
         control_response(id.as_str().unwrap_or_default(), result)
     }
 
+    fn sensitive(&self, frame: &Value) -> bool {
+        frame["request_id"].as_str().or_else(|| frame["response"]["request_id"].as_str())
+            .is_some_and(|id| id.starts_with(SETTINGS_REQUEST_PREFIX))
+    }
+
     fn classify(&self, mut msg: Value) -> Option<Incoming> {
         if msg["type"] != "control_response" {
             let method = msg["type"].as_str().unwrap_or_default().to_owned();
@@ -222,7 +246,8 @@ impl Framing for ClaudeControl {
         let result = match response["subtype"].as_str() {
             Some("error") => {
                 let message = response["error"].as_str().unwrap_or("control request failed").to_owned();
-                Err(RpcError::Command { command: "control".to_owned(), message, code: None })
+                let code = response["error_code"].as_str().map(str::to_owned);
+                Err(RpcError::Command { command: "control".to_owned(), message, code })
             }
             _ => Ok(response["response"].take()),
         };
@@ -267,6 +292,7 @@ struct Shared {
     mapper: Mutex<Mapper>,
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
+    mode_switch: tokio::sync::Mutex<()>,
     config: SessionConfig,
 }
 
@@ -330,12 +356,55 @@ struct ClaudeSession {
 }
 
 impl ClaudeSession {
+    async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
+        let prefix = if subtype == "get_settings" { SETTINGS_REQUEST_PREFIX } else { "omgui_" };
+        let id = Value::from(format!("{prefix}{}", self.rpc.next_id()));
+        self.rpc.request_as(id, subtype, request).await
+    }
+
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
-        let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
-        self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
-            RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
-            other => other.into(),
-        })
+        self.request_control(subtype, request).await.map_err(control_error)
+    }
+
+    async fn notify_permission_fallback(&self, requested: &str, effective: &str, code: Option<&str>) -> Result<()> {
+        let source = if matches!(requested, "auto" | "bypassPermissions")
+            && matches!(code, None | Some("auto_mode_settings" | "bypass_disabled"))
+        {
+            tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+                .await.ok().and_then(|result| result.ok()).and_then(|settings| policy_source(&settings, requested))
+        } else {
+            None
+        };
+        let reason = source.map(|source| format!("{source} disable {} mode.", mode_name(requested)))
+            .or_else(|| permission_unavailable(code).map(str::to_owned))
+            .unwrap_or_else(|| format!("Claude reports that {} mode is unavailable.", mode_name(requested)));
+        let notice = format!("Using {} mode. {reason}", mode_name(effective));
+        self.shared.mapped(|mapper| mapper.permission_notice(&notice))
+    }
+
+    async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
+        let _switch = self.shared.mode_switch.lock().await;
+        let response = self.request_control("set_permission_mode", json!({ "mode": requested })).await;
+        let (applied, rejected) = match response {
+            Ok(response) => (native_mode(&response["mode"]).unwrap_or(requested).to_owned(), None),
+            Err(RpcError::Command { code, .. }) if permission_unavailable(code.as_deref()).is_some() => {
+                let response = self.control("set_permission_mode", json!({ "mode": "default" })).await?;
+                (native_mode(&response["mode"]).unwrap_or("default").to_owned(), code)
+            }
+            Err(error) => return Err(control_error(error)),
+        };
+        self.shared.mapped(|mapper| mapper.record_permission_mode(&applied))?;
+        if applied != requested {
+            self.notify_permission_fallback(requested, &applied, rejected.as_deref()).await?;
+        }
+        Ok(())
+    }
+}
+
+fn control_error(err: RpcError) -> Error {
+    match err {
+        RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+        other => other.into(),
     }
 }
 
@@ -409,12 +478,7 @@ impl HarnessSession for ClaudeSession {
         let requested = if mode == SessionMode::Plan { "plan" } else {
             self.shared.config.approval_mode.as_deref().filter(|mode| *mode != "plan" && super::PERMISSION_MODES.contains(mode)).unwrap_or("default")
         };
-        let permission = permission_allowed(&self.shared.config, Some(requested));
-        if let Some(reason) = permission.fallback {
-            self.shared.mapped(|mapper| mapper.permission_notice(&reason))?;
-        }
-        self.control("set_permission_mode", json!({"mode": permission.mode})).await?;
-        self.shared.mapper.locked().record_mode(mode)
+        self.switch_permission_mode(requested).await
     }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {

@@ -1,5 +1,16 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+mode=default
+previous=
+for arg do
+  if [ "$previous" = --permission-mode ]; then mode=$arg; fi
+  previous=$arg
+done
+denied_mode() {
+  [ -n "${FAKE_CLAUDE_POLICY_SOURCE:-}" ] && { [ "$1" = auto ] || [ "$1" = bypassPermissions ]; }
+}
+if denied_mode "$mode"; then mode=default; fi
+
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
 while IFS= read -r line; do
@@ -7,6 +18,12 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"control_response"'*)
       case "$line" in
+        *'"request_id":"exit-plan"'*)
+          printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"default"}'
+          ;;
+        *'"request_id":"rm-1"'*)
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
         *'"mcp_response"'*)
           printf '%s\n' '{"type":"user","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"u-2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"file-a\nfile-b","is_error":false}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-2","message":{"id":"msg_2","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Done."}]}}'
@@ -20,7 +37,23 @@ while IFS= read -r line; do
     *'"type":"control_request"'*)
       case "$line" in
         *'"subtype":"initialize"'*)
-          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"%s","commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")" "$mode"
+          ;;
+        *'"subtype":"get_settings"'*)
+          policies='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}'
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"effective":%s,"sources":[{"source":"%s","settings":%s}]}}}\n' "$(rid "$line")" "$policies" "$FAKE_CLAUDE_POLICY_SOURCE" "$policies"
+          ;;
+        *'"subtype":"set_permission_mode"'*)
+          requested=$(printf '%s' "$line" | sed 's/.*"mode":"\([^"]*\)".*/\1/')
+          if denied_mode "$requested"; then
+            code=auto_mode_settings
+            if [ "$requested" = bypassPermissions ]; then code=bypass_disabled; fi
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"mode disabled","error_code":"%s"}}\n' "$(rid "$line")" "$code"
+          else
+            mode=$requested
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$(rid "$line")" "$mode"
+            printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode"
+          fi
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
@@ -39,6 +72,12 @@ while IFS= read -r line; do
       ;;
     *'"type":"user"'*)
       case "$line" in
+        *'review the plan'*)
+          printf '%s\n' '{"type":"control_request","request_id":"exit-plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"fixture plan"}}}'
+          ;;
+        *'request unsafe removal'*)
+          printf '%s\n' '{"type":"control_request","request_id":"rm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"fixture command"},"decision_reason":"Dangerous rm operation on system root"}}'
+          ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'
           printf '%s\n' 'warning: not json'

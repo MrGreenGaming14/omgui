@@ -213,3 +213,77 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     }
     forked.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn permission_modes_follow_claude_startup_and_runtime_policy() {
+    const NATIVE_MODE: &str = "x-claude-permission-mode";
+    for mode in ["default", "plan", "dontAsk", "acceptEdits", "bypassPermissions", "auto"] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some(mode.into());
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some(mode));
+        assert!(files.args().windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == mode));
+        session.shutdown().await.unwrap();
+    }
+
+    for (source, scope) in [
+        ("policySettings", "Managed Claude settings"),
+        ("userSettings", "Your Claude settings"),
+        ("projectSettings", "This project's Claude settings"),
+    ] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some("auto".into());
+        config.env.insert("FAKE_CLAUDE_POLICY_SOURCE".into(), source.into());
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("default"));
+        sink.inner.with_dom(|dom| assert!(find(dom, ElementKind::Ext).iter().any(|node| node.text.contains(scope))));
+        session.shutdown().await.unwrap();
+    }
+
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.approval_mode = Some("bypassPermissions".into());
+    config.mode = Some(SessionMode::Plan);
+    config.env.insert("FAKE_CLAUDE_POLICY_SOURCE".into(), "policySettings".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("plan"));
+    assert!(files.args().contains(&"--allow-dangerously-skip-permissions".to_owned()));
+    session.set_mode(SessionMode::Normal).await.unwrap();
+    assert_eq!(root_attr(&sink, NATIVE_MODE).as_deref(), Some("default"));
+    let stdin = files.stdin();
+    let modes = stdin.iter().filter(|frame| frame["request"]["subtype"] == "set_permission_mode")
+        .filter_map(|frame| frame["request"]["mode"].as_str()).collect::<Vec<_>>();
+    assert_eq!(modes, ["bypassPermissions", "default"]);
+    sink.inner.with_dom(|dom| assert!(find(dom, ElementKind::Ext).iter().any(|node| node.text.contains("Managed Claude settings"))));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn permission_denials_protect_bypass_and_restore_plan_mode() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.approval_mode = Some("bypassPermissions".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("request unsafe removal")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert!(sink.inner.with_dom(|dom| find(dom, ElementKind::Decision).is_empty()));
+    assert!(files.stdin().iter().any(|frame| frame["response"]["request_id"] == "rm-1" && frame["response"]["response"]["behavior"] == "deny"));
+
+    session.set_mode(SessionMode::Plan).await.unwrap();
+    session.send(prompt("review the plan")).await.unwrap();
+    sink.until("the plan approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
+    let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
+    session.answer(decision, Answer { values: vec![answer::DENY.into()], reason: None, by: "alice".into() }).await.unwrap();
+    assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some("plan"));
+    let stdin = files.stdin();
+    let denied = stdin.iter().position(|frame| frame["response"]["request_id"] == "exit-plan" && frame["response"]["response"]["behavior"] == "deny").unwrap();
+    assert_eq!(stdin[denied + 1]["request"]["subtype"], "set_permission_mode");
+    assert_eq!(stdin[denied + 1]["request"]["mode"], "plan");
+    session.shutdown().await.unwrap();
+}
