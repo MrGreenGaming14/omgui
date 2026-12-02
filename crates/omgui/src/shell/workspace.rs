@@ -12,7 +12,7 @@ use crate::kit::icons::{Icon, icon, tinted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Tab, tab_strip, width_responsive};
+use crate::kit::widgets::{Tab, label, plain, tab_strip, width_responsive};
 use crate::{panels, sessions, settings, terminal};
 
 const CHIP_ID: &str = "omgui-composer-workspace";
@@ -52,9 +52,9 @@ pub fn chip(app: &App) -> Element<'_, Message> {
         let font = tokens().font(T::Label);
         let size = ts(T::Label);
         let (path, branch) = fit_folder_parts(&current, available, size, font);
-        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), text(path).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
+        let mut chip = row![icon(Icon::Folder, ts(T::Body)).style(kit::tint(Tone::Muted)), plain(path, T::Label).size(size).font(font).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
         if let Some(branch) = branch {
-            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(text(branch).size(size).font(font).style(kit::text(Tone::Faint)).wrapping(text::Wrapping::None));
+            chip = chip.push(icon(Icon::GitFork, size).style(kit::tint(Tone::Faint))).push(label(branch, T::Label, Tone::Faint).size(size).font(font).wrapping(text::Wrapping::None));
         }
         let folders = std::iter::once(cwd.clone()).chain(app.shell.workspace.recent.iter().filter(|f| **f != cwd).cloned());
         let mut choices: Vec<Choice> = folders.map(|folder| {
@@ -103,53 +103,8 @@ pub fn git_branch(dir: &Path) -> Option<String> {
     }
 }
 
-#[cfg(windows)]
-pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
-    const SCRIPT: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'Choose a folder'
-$dialog.SelectedPath = $env:OMGUI_FOLDER_START
-$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
-if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }";
-    use omgui_util::exec::NoWindow;
-    let output = tokio::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
-        .env("OMGUI_FOLDER_START", start)
-        .no_window()
-        .output()
-        .await
-        .map_err(|error| format!("The folder dialog failed: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("The folder dialog failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)))
-}
-
-#[cfg(not(windows))]
-pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
-    let start = format!("{}/", start.display());
-    let dialogs: [(&str, Vec<&str>); 2] = [
-        ("zenity", vec!["--file-selection", "--directory", "--title=Choose a folder", "--filename", start.as_str()]),
-        ("kdialog", vec!["--getexistingdirectory", start.as_str(), "--title", "Choose a folder"]),
-    ];
-    for (program, args) in dialogs {
-        match tokio::process::Command::new(program).args(&args).output().await {
-            Ok(output) if output.status.success() => {
-                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                return Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)));
-            }
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("The folder dialog failed: {error}")),
-        }
-    }
-    Err("No folder dialog found: install zenity or kdialog, or pick a recent folder".to_owned())
-}
-
 pub fn browse(app: &App) -> Task<Message> {
-    crate::app::task(pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
+    crate::app::task(crate::kit::dialogs::pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
 }
 
 pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
@@ -167,7 +122,10 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
 }
 
 pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
-    app.shell.workspace.cwd = path.clone();
+    if app.shell.workspace.cwd != path {
+        app.shell.workspace.cwd = path.clone();
+        crate::script::context_changed(app);
+    }
     remember(app, &path);
     app.notify(format!("Working in {}", describe(&path).path));
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path)])
@@ -188,6 +146,7 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
     }
     app.shell.workspace.project = Some(project.clone());
     app.shell.workspace.cwd = cwd.clone();
+    crate::script::context_changed(app);
     remember(app, &cwd);
     crate::tools::project_activated(app, &project);
     let saved = omgui_settings::app::ActiveProject { name: project, cwd: cwd.clone() };
@@ -196,7 +155,9 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
 }
 
 pub fn clear_project(app: &mut App) {
-    app.shell.workspace.project = None;
+    if app.shell.workspace.project.take().is_some() {
+        crate::script::context_changed(app);
+    }
     app.edit_config("settings", |config| config.active_project = None);
 }
 
@@ -247,11 +208,13 @@ pub fn sync_project_tabs(app: &mut App) {
 
 pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
     if !app.shell.workspace.project_tabs {
+        crate::script::transition_failed(app, "Project tabs are off; turn them on from the palette");
         app.notify("Project tabs are off; turn them on from the palette");
         return Task::none();
     }
     let tabs = &app.shell.workspace.open_projects;
     let Some(last) = tabs.len().checked_sub(1) else {
+        crate::script::transition_failed(app, "No project tabs are open");
         app.notify("No project tabs are open");
         return Task::none();
     };

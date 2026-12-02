@@ -50,7 +50,7 @@ pub type Turns = Vec<(NodeId, u64, String)>;
 #[derive(Clone)]
 pub enum Msg {
     Feed(SessionId, Feed),
-    Started { id: SessionId, how: How, prompt: Option<Prompt>, result: Started },
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, result: Started },
     Sent(SessionId, String, Result<(), String>),
     ShellDone(SessionId, String, Result<(), String>),
     Interrupted(SessionId, Result<(), String>),

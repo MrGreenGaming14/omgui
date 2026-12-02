@@ -20,7 +20,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, action, badge, field, label, row_button, section, tab_scroll, tab_strip};
+use crate::kit::widgets::{Tab, action, badge, field, label, plain, row_button, section, tab_scroll, tab_strip};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
 use crate::tools::Shared;
@@ -502,7 +502,7 @@ fn warning<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> { label(s, Text
 fn icon<'a>(icon: Icon) -> Svg<'a, Theme> { tinted(icon, TextRole::Body, Tone::Muted) }
 fn field_padding() -> Padding { Padding::from([sp(Sp::Xs), sp(Sp::S)]) }
 fn choice(s: &str, selected: bool, on: Option<Message>) -> Button<'_, Message> {
-    button(text(s).size(text_size(TextRole::Caption))).on_press_maybe(on).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected }))
+    button(plain(s, TextRole::Caption)).on_press_maybe(on).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected }))
 }
 
 fn document_palette() -> DocPalette {

@@ -1,14 +1,16 @@
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
+use iced::widget::pane_grid;
 use iced::{Element, Subscription, Task, Theme, window};
 use omgui_util::error::Result;
 
 use crate::commands::{Command, unknown};
 use crate::services::Services;
 use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
-use crate::{chat, decisions, panels, sandbox, sessions, settings, surfaces, terminal, tools, usage};
+use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -26,6 +28,10 @@ pub enum Message {
     Projects(settings::projects::Msg),
     Peers(settings::peers::Msg),
     Updates(settings::updates::Msg),
+    Appearance(settings::appearance::Msg),
+    Profiles(settings::profiles::Msg),
+    Buttons(settings::buttons::Msg),
+    Script(script::Msg),
     Tools(tools::Msg),
     Sandbox(sandbox::Msg),
     Surfaces(surfaces::Msg),
@@ -56,6 +62,11 @@ pub struct App {
     pub projects: settings::projects::State,
     pub peers: settings::peers::State,
     pub updates: settings::updates::State,
+    pub appearance: settings::appearance::State,
+    pub(crate) profiles: profiles::State,
+    pub(crate) profile_ui: settings::profiles::State,
+    pub buttons: settings::buttons::State,
+    pub(crate) script: script::State,
     pub tools: tools::State,
     pub sandbox: sandbox::State,
     pub surfaces: surfaces::State,
@@ -79,11 +90,11 @@ pub fn sync_config(app: &mut App) {
     if stamp == app.config_stamp { return }
     app.config_stamp = stamp;
     let Some(config) = app.read_config("settings") else { return };
-    let problems: Vec<_> = app.shell.apply(&config).iter().map(|e| format!("Theme: {e}")).collect();
-    if !problems.is_empty() { app.notify(problems.join("; ")) }
+    app.shell.apply_config(&config);
     shell::sidebar::reorder(app);
     app.harness.access = config.harness.approval_mode;
     app.decisions.policy = config.unattended;
+    profiles::configured(app, &config.profile);
 }
 
 impl App {
@@ -91,22 +102,36 @@ impl App {
         let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
         let (mut app, task) = Self::build(services);
         if !warnings.is_empty() {
-            app.notify(warnings.join("; "));
+            let mut notices = warnings;
+            notices.extend(app.shell.notice.take());
+            app.notify(notices.join("; "));
         }
         let open = shell::windows::open_main(&mut app);
         (app, Task::batch([open, task]))
     }
 
     pub fn build(services: Services) -> (Self, Task<Message>) {
-        let saved = services.config.load().unwrap_or_default();
+        let config_stamp = services.config.stamp();
+        let (saved, config_error) = match services.config.load() {
+            Ok(config) => (config, None),
+            Err(error) => (Default::default(), Some(error)),
+        };
+        let themes = services.dirs.data.join("themes");
+        let theme_notices = crate::kit::theme::scan_themes(&themes);
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
+        let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
         let (mut shell, setup) = Shell::new(&saved);
+        shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
         let harness = settings::harness::State::new(services.harnesses.default_id());
         let mut app = Self {
             services,
             shell,
+            profiles,
+            profile_ui: Default::default(),
+            buttons: Default::default(),
+            script: Default::default(),
             sessions: sessions::State::default(),
             chat: chat::State::default(),
             jobs: Default::default(),
@@ -127,8 +152,13 @@ impl App {
             files: Default::default(),
             diff: Default::default(),
             usage: Default::default(),
-            config_stamp: None,
+            appearance: Default::default(),
+            config_stamp,
         };
+        app.harness.access = saved.harness.approval_mode;
+        app.decisions.policy = saved.unattended;
+        if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
+        if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")) }
         chat::boot(&mut app);
         let boots = [
             settings::harness::boot(&mut app),
@@ -147,9 +177,17 @@ impl App {
             panels::files::boot(&mut app),
             panels::diff::boot(&mut app),
             usage::boot(&mut app),
-            shell::boot(&mut app),
+            profiles::boot(&mut app),
         ];
-        sync_config(&mut app);
+        shell::boot(&mut app);
+        shell::sidebar::reorder(&mut app);
+        if let Some(notice) = profile_notice {
+            if let Some(previous) = app.shell.notice.take() {
+                app.notify(format!("{previous}; {notice}"));
+            } else {
+                app.notify(notice);
+            }
+        }
         (app, Task::batch(boots.into_iter().chain([setup])))
     }
 
@@ -196,6 +234,10 @@ impl App {
             Message::Projects(msg) => settings::projects::update(self, msg),
             Message::Peers(msg) => settings::peers::update(self, msg),
             Message::Updates(msg) => settings::updates::update(self, msg),
+            Message::Appearance(msg) => settings::appearance::update(self, msg),
+            Message::Profiles(msg) => settings::profiles::update(self, msg),
+            Message::Buttons(msg) => settings::buttons::update(self, msg),
+            Message::Script(msg) => script::update(self, msg),
             Message::Tools(msg) => tools::update(self, msg),
             Message::Sandbox(msg) => sandbox::update(self, msg),
             Message::Surfaces(msg) => surfaces::update(self, msg),
@@ -212,6 +254,7 @@ impl App {
                 Task::none()
             }
         };
+        profiles::observe_layout(self);
         if was_hidden && !shell::chat_hidden(self) { Task::batch([task, chat::restore_scroll(self)]) } else { task }
     }
 
@@ -244,27 +287,56 @@ impl App {
 const NONE: Modifiers = Modifiers::empty();
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const CTRL: Modifiers = Modifiers::CTRL;
+const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
+
+fn tile_menu(app: &mut App, axis: Option<pane_grid::Axis>) -> Task<Message> {
+    let Some(pane) = app.shell.tiles.focus else { return Task::none() };
+    tiles::update(app, tiles::Msg::Menu(pane, axis))
+}
+
+fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
+    let Some(pane) = app.shell.tiles.focus.and_then(|pane| app.shell.tiles.grid.adjacent(pane, direction)) else { return Task::none() };
+    tiles::update(app, tiles::Msg::Focus(pane))
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
-    Command::new("panel.toggle", "Toggle right panel", "Commands", |app, _| {
-        app.shell.set_panel_open(!app.shell.panel_open);
-        Task::none()
-    })
-    .keys(&[(C('b'), PRIMARY)]),
+    Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
+    Command::new("tile.close", "Close active tile", "Commands", |app, _| {
+        let Some(pane) = app.shell.tiles.focus.filter(|&pane| app.shell.tiles.can_close(pane)) else { return Task::none() };
+        let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
+        let active = stack.active;
+        tiles::update(app, tiles::Msg::Close(pane, active))
+    }),
+    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Vertical))),
+    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Horizontal))),
+    Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
+    Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
+        let Some(pane) = app.shell.tiles.focus else { return Task::none() };
+        tiles::update(app, tiles::Msg::Maximize(pane))
+    }),
+    Command::new("tile.focus.left", "Focus pane to the left", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Left)).keys(&[(N(Named::ArrowLeft), FOCUS_MODS)]),
+    Command::new("tile.focus.right", "Focus pane to the right", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Right)).keys(&[(N(Named::ArrowRight), FOCUS_MODS)]),
+    Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
+    Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
+    Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, tiles::Msg::Reset)),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|_| shell::all_tabs().into_iter().filter(|tab| tab.id != "agents").map(|tab| (tab.id.clone(), format!("Open {} tab", tab.title))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| id.as_ref() != "agents").map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
-        if !crate::kit::theme::THEMES.iter().any(|(key, ..)| *key == theme) {
+        if !crate::kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);
         }
         shell::update(app, shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
     })
-    .each(|_| crate::kit::theme::THEMES.iter().map(|(key, label, _)| ((*key).to_owned(), format!("Theme: {label}"))).collect()),
+    .each(|_| crate::kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
+    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| settings::appearance::open(app)),
+    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| settings::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
+    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| settings::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
+    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| settings::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),
     Command::new("session.next", "Next session", "Commands", |app, _| shell::sidebar::step(app, true)).keys(&[(N(Named::Tab), CTRL)]),
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
@@ -301,10 +373,10 @@ pub const COMMANDS: &[Command] = &[
         pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
     }),
     Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {
-        Ok(index) => match app.shell.tabs.get(index.wrapping_sub(1)).map(|tab| tab.id.clone()) {
+        Ok(index) => match app.shell.tiles.dock_tabs().get(index.wrapping_sub(1)).cloned() {
             Some(tab) => shell::open_tab(app, &tab),
             None => {
-                app.notify(format!("There is no panel tab {n}"));
+                app.notify(format!("There is no dock tab {n}"));
                 Task::none()
             }
         },

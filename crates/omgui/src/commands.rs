@@ -1,9 +1,13 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use iced::Task;
 use iced::keyboard::{Modifiers, key::Named};
 
+use omgui_settings::app::Button;
 use crate::app::{App, Message};
-use crate::shell::keymap::{Chord, ChordKey, Key, Keymap, PRIMARY, Platform};
+use crate::shell::keymap::{Chord, ChordKey, Key, Keymap, PRIMARY, Platform, parse_key_with};
 use crate::shell::palette::{self, CommandId};
+
 
 pub type Section = &'static str;
 
@@ -48,6 +52,7 @@ pub const ALL: &[&[Command]] = &[
     crate::settings::workflows::COMMANDS,
     crate::settings::projects::COMMANDS,
     crate::settings::peers::COMMANDS,
+    crate::settings::profiles::COMMANDS,
     crate::settings::updates::COMMANDS,
     crate::tools::COMMANDS,
     crate::sandbox::COMMANDS,
@@ -79,13 +84,15 @@ pub fn unknown(app: &mut App, prefix: &str, arg: &str) -> Task<Message> {
 }
 
 pub fn slash_rows() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let mut seen = Vec::new();
-    all().filter_map(|c| c.slash).filter(move |(name, _)| (!seen.contains(name)).then(|| seen.push(*name)).is_some())
+    let mut seen = BTreeSet::new();
+    all().filter_map(move |c| c.slash.filter(|(name, _)| seen.insert(*name)))
 }
 
 const KEYS_SECTION: &str = "Keyboard shortcuts";
 
 pub fn palette(app: &App) -> Vec<palette::Command> {
+    let keymap = &app.shell.keymap;
+    let mut seen = HashSet::new();
     let mut rows: Vec<palette::Command> = Vec::new();
     for c in all() {
         let listed: Vec<(CommandId, String)> = match c.each {
@@ -94,15 +101,14 @@ pub fn palette(app: &App) -> Vec<palette::Command> {
             None => Vec::new(),
         };
         for (id, title) in listed {
-            if !rows.iter().any(|row| row.id == id) {
+            if seen.insert(id.clone()) {
                 rows.push(palette::Command::new(id, title, c.section));
             }
         }
     }
-    let keymap = &app.shell.keymap;
     for row in &mut rows {
         let bound = match row.id.as_str().strip_prefix(crate::shell::TAB_COMMAND) {
-            Some(tab) => app.shell.tabs.iter().position(|shown| shown.id == tab).map(|i| CommandId::new(format!("panel.tab.{}", i + 1))),
+            Some(tab) => app.shell.tiles.dock_tabs().iter().position(|shown| shown == tab).map(|i| CommandId::new(format!("panel.tab.{}", i + 1))),
             None => Some(row.id.clone()),
         };
         row.keys = bound.and_then(|id| keymap.chord_for(&id)).map(|chord| chord.label(keymap.platform()));
@@ -131,12 +137,37 @@ fn reference_keys(keymap: &Keymap) -> Vec<palette::Command> {
         ("composer.popup", "Composer: move in the / and @ lists, accept", format!("{up} {down} {tab}")),
         ("palette", "Palette: move, run, close", format!("{up} {down} {enter} {escape}")),
         ("session.goto", "Go to session 1 to 9 in the sidebar", range(primary)),
-        ("panel.tab", "Show right panel tab 1 to 9", range(primary | Modifiers::ALT)),
+        ("panel.tab", "Show dock tab 1 to 9", range(primary | Modifiers::ALT)),
     ];
     rows.into_iter().map(|(id, title, keys)| palette::Command::new(CommandId::new(format!("keys.{id}")), title, KEYS_SECTION).keys(keys).enabled(false)).collect()
 }
 
-pub fn keymap(platform: Platform) -> Keymap {
+/// The built-in keymap plus per-profile button bindings (#489). Built-ins win
+/// over buttons; among buttons the first duplicate wins. Returns the keymap
+/// and notices for invalid shortcuts and clashes.
+pub fn keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<String>) {
+    let mut map = Keymap::new(platform, base_bindings());
+    let mut titles: HashMap<Chord, String> = map.bindings().map(|(chord, id)| (*chord, command_title(id))).collect();
+    let mut reports = Vec::new();
+    for button in buttons {
+        let Some(keys) = button.keys.as_deref() else { continue };
+        let Some(key) = parse_key_with(keys, platform.primary()) else {
+            reports.push(format!("Button `{}`: {keys} is not a valid shortcut", button.id));
+            continue;
+        };
+        let chord = Chord::new(key.0, key.1);
+        if let Some(title) = titles.get(&chord) {
+            reports.push(format!("Button `{}`: {keys} is already {title}", button.id));
+            continue;
+        }
+        let id = CommandId::new(format!("button.{}", button.id));
+        titles.insert(chord, format!("Button: {}", button.label));
+        map.bind_raw(chord, id);
+    }
+    (map, reports)
+}
+
+fn base_bindings() -> impl Iterator<Item = (CommandId, Key)> {
     let rows = all().flat_map(|c| c.keys.iter().map(|key| (CommandId::from_static(c.id), *key)));
     let digits = (1..=9u8).flat_map(|n| {
         let digit = ChordKey::Char(char::from(b'0' + n));
@@ -145,5 +176,65 @@ pub fn keymap(platform: Platform) -> Keymap {
             (CommandId::new(format!("panel.tab.{n}")), (digit, PRIMARY | Modifiers::ALT)),
         ]
     });
-    Keymap::new(platform, rows.chain(digits))
+    rows.chain(digits)
+}
+
+fn command_title(id: &CommandId) -> String {
+    find(id.as_str()).map_or_else(|| id.as_str().to_owned(), |(command, _)| command.title.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::keyboard;
+    use iced::keyboard::Key as K;
+    use iced::keyboard::key::{Code, Physical};
+    use omgui_settings::app::Button;
+
+
+    fn press(key: K, code: Code, modifiers: Modifiers) -> keyboard::Event {
+        keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key: Physical::Code(code), location: keyboard::Location::Standard, modifiers, text: None, repeat: false }
+    }
+    fn ch(c: &str, code: Code, m: Modifiers) -> keyboard::Event { press(K::Character(c.into()), code, m) }
+    fn button(id: &str, keys: &str) -> Button {
+        Button { id: id.to_owned(), label: id.to_owned(), icon: None, tooltip: None, keys: Some(keys.to_owned()), icon_only: false, steps: Vec::new(), script: None, file: None }
+    }
+    fn id(map: &Keymap, event: &keyboard::Event) -> Option<String> { map.resolve(event).map(|id| id.as_str().to_owned()) }
+
+    #[test]
+    fn keymap_resolves_primary_per_platform_and_cmd_stays_logo() {
+        let buttons = [button("review", "primary+r"), button("hotkey", "cmd+t")];
+        let (linux, reports) = keymap(Platform::Other, &buttons);
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(id(&linux, &ch("r", Code::KeyR, Modifiers::CTRL)), Some("button.review".into()));
+        assert_eq!(id(&linux, &ch("r", Code::KeyR, Modifiers::LOGO)), None);
+        assert_eq!(id(&linux, &ch("t", Code::KeyT, Modifiers::LOGO)), Some("button.hotkey".into()));
+        let (mac, _) = keymap(Platform::MacOs, &buttons);
+        assert_eq!(id(&mac, &ch("r", Code::KeyR, Modifiers::LOGO)), Some("button.review".into()));
+        assert_eq!(id(&mac, &ch("t", Code::KeyT, Modifiers::LOGO)), Some("button.hotkey".into()));
+        let buttons = [button("review", "ctrl+shift+r")];
+        let (map, reports) = keymap(Platform::Other, &buttons);
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL | Modifiers::SHIFT)), Some("button.review".into()));
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL)), None);
+    }
+
+    #[test]
+    fn keymap_builtin_wins_and_reports_clashes_and_invalid_shortcuts() {
+        let (map, reports) = keymap(Platform::Other, &[button("clash", "ctrl+k")]);
+        assert!(reports.iter().any(|r| r.contains("Button `clash`") && r.contains("already Command palette")), "{reports:?}");
+        assert_eq!(id(&map, &ch("k", Code::KeyK, Modifiers::CTRL)), Some("palette.toggle".into()));
+        let (map, reports) = keymap(Platform::Other, &[button("first", "shift+f1"), button("second", "shift+f1"), button("bad", "bogus")]);
+        assert!(reports.iter().any(|r| r.contains("Button `second`") && r.contains("already Button: first")), "{reports:?}");
+        assert!(reports.iter().any(|r| r.contains("Button `bad`") && r.contains("not a valid shortcut")), "{reports:?}");
+        let event = press(K::Named(Named::F1), Code::F1, Modifiers::SHIFT);
+        assert_eq!(id(&map, &event), Some("button.first".into()));
+    }
+
+    #[test]
+    fn exact_ids_win_over_prefix_commands() {
+        for c in all().filter(|c| !c.id.ends_with('.')) {
+            assert_eq!(find(c.id).map(|(found, arg)| (found.id, arg)), Some((c.id, "")), "{}", c.id);
+        }
+    }
 }

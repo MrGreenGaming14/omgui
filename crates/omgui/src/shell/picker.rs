@@ -8,7 +8,7 @@ use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::popover;
+use crate::kit::widgets::{popover, label, plain};
 
 pub struct Choice {
     pub label: String,
@@ -26,7 +26,7 @@ pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: Icon, label: Strin
     let size = if compact { ts(T::Caption) } else { ts(T::Body) };
     let (label_size, font) = (if compact { ts(T::Caption) } else { ts(T::Label) }, tokens().font(if compact { T::Caption } else { T::Label }));
     let label = if id == "project" { ellipsize_text(&label, crate::chat::bar_width(app) / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
-    let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), text(label).size(label_size).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
+    let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), plain(label, T::Body).size(label_size).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
     toggle(app, id, content.into(), compact, menu)
 }
 
@@ -50,9 +50,9 @@ pub fn toggle<'a>(app: &'a App, id: &'static str, content: Element<'a, Message>,
     popover(button, open.then_some(menu)).own_width().on_dismiss(Message::Shell(Msg::PickerClosed)).into()
 }
 
-fn option_row<'a>(label: String, detail: Option<String>, current: bool, two_line: bool, pick: Option<Message>) -> Element<'a, Message> {
-    let detail = detail.map(|d| text(d).size(ts(T::Caption)).style(kit::text(Tone::Muted)));
-    let label = text(label).size(ts(T::Body));
+fn option_row<'a>(title: String, detail: Option<String>, current: bool, two_line: bool, pick: Option<Message>) -> Element<'a, Message> {
+    let detail = detail.map(|d| label(d, T::Caption, Tone::Muted));
+    let label = plain(title, T::Body);
     let content = if two_line { row![column![label].push(detail).spacing(sp(Sp::Xs)).width(Length::Fill)] } else { row![label].push(detail).push(space::horizontal()) };
     let content = content.push(current.then(|| icon(Icon::Check, ts(T::Body)))).spacing(sp(Sp::S)).align_y(Center);
     button(content).padding(sp(Sp::S)).width(Length::Fill).style(kit::button(ButtonKind::Row { selected: false })).on_press_maybe(pick).into()

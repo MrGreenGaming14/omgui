@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use iced::font::{self, Font};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Center, Element, Fill, Task};
@@ -10,8 +9,8 @@ use omgui_core::{NodeId, attr};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use crate::kit::widgets::{icon_button, label, text_button};
+use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use crate::kit::widgets::{icon_button, label, plain, text_button};
 use crate::sessions::{self, Change};
 
 #[derive(Clone, Debug)]
@@ -220,10 +219,10 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
                     (true, true) => icon_button(Icon::ChevronRight, "Expand", Some(own(Msg::Toggle(i)))),
                     (true, false) => icon_button(Icon::ChevronDown, "Collapse", Some(own(Msg::Toggle(i)))),
                 };
-                let mut name = text(if info.title.is_empty() { &info.id } else { &info.title });
-                if current { name = name.font(Font { weight: font::Weight::Bold, ..Font::DEFAULT }) }
+                let mut name = plain(if info.title.is_empty() { &info.id } else { &info.title }, T::Body);
+                if current { name = name.font(iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Body) }) }
                 if t.on_path[s] {
-                    name = name.style(kit::text(Tone::Accent));
+                    name = name.color(tokens().color(C::Accent));
                 }
                 row![lead, chevron, pick(name), (!current).then(|| action("Open", Msg::Open(i)))].spacing(sp(Sp::Xs)).align_y(Center).into()
             }
@@ -232,7 +231,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
                 row![lead, muted(Icon::GitCompare, ts(T::Caption)), container(label(line, T::Label, Tone::Muted).wrapping(Wrapping::None)).width(Fill).clip(true)].spacing(sp(Sp::S)).align_y(Center).into()
             }
             Slot::Turn { session, turn } => {
-                row![lead, pick(text(&t.family[session].turns[turn].2)), action("Rewind", Msg::Rewind(i)), action("Fork", Msg::Fork(i))].spacing(sp(Sp::Xs)).align_y(Center).into()
+                row![lead, pick(plain(&t.family[session].turns[turn].2, T::Body)), action("Rewind", Msg::Rewind(i)), action("Fork", Msg::Fork(i))].spacing(sp(Sp::Xs)).align_y(Center).into()
             }
         };
         container(content).align_y(Center).into()

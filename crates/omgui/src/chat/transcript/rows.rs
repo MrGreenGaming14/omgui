@@ -8,7 +8,8 @@ use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, 
 use crate::kit::icons::{self, Icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
+use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use crate::kit::widgets::{code, label, plain};
 
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
@@ -36,7 +37,7 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
             } else {
                 Tone::Muted
             };
-            text(node.text.as_str()).size(ts(T::Label)).style(kit::text(tone)).into()
+            label(node.text.as_str(), T::Label, tone).into()
         }
         ItemKind::Thinking => {
             let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
@@ -70,11 +71,11 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
                 TodoState::Cancelled => ("☒", true),
             };
             let tone = if done { Tone::Muted } else { Tone::Normal };
-            inline([text(mark).size(ts(T::Body)).style(kit::text(tone)).into(), text(node.text.as_str()).size(ts(T::Body)).style(kit::text(tone)).into()])
+            inline([label(mark, T::Body, tone).into(), label(node.text.as_str(), T::Body, tone).into()])
         }
         ItemKind::Surface => {
             let name = node.str_attr(attr::NAME).or_else(|| node.str_attr(attr::URI)).unwrap_or_default();
-            inline([muted("Surface").into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(node.str_attr(attr::MODE).unwrap_or_default()).into()])
+            inline([muted("Surface").into(), code(name, T::Label).into(), muted(node.str_attr(attr::MODE).unwrap_or_default()).into()])
         }
         ItemKind::Ext => {
             let parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into(), muted(node.str_attr(attr::TYPE).unwrap_or("event")).into()];
@@ -180,11 +181,11 @@ fn trailing(text: &str) -> (&str, usize) {
 }
 
 pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
-    button(text(label).size(ts(T::Caption))).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
+    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
 }
 
-fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { text(content).size(ts(T::Body)).style(kit::text(Tone::Muted)) }
-fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { text(content).size(ts(T::Body)).style(text::danger).into() }
+fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { label(content, T::Body, Tone::Muted) }
+fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { label(content, T::Body, Tone::Danger).into() }
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
 fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> { row(parts).spacing(sp(Sp::S)).padding(pad_x(Sp::M)).align_y(Vertical::Center).into() }
 
@@ -198,7 +199,7 @@ fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Elem
 }
 
 fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
-    let body = text(body).font(Font::MONOSPACE).size(ts(T::Mono));
+    let body = code(body, T::Mono);
     let mut col = column![if error { body.style(text::danger) } else { body }].spacing(sp(Sp::Xs));
     if left_out > 0 {
         col = col.push(muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
@@ -208,10 +209,10 @@ fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
 
 fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
-    let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT);
+    let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body));
     let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
     let actions = row![
-        cx.rewind.then(|| button(text("Rewind").size(ts(T::Caption))).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
+        cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
     ].spacing(sp(Sp::Xs));
     let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
@@ -223,15 +224,15 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
         Some(streamed) => prose::view(streamed, value, cx.look),
-        None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), Font::DEFAULT),
+        None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body)),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
     let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
-    col.push((status == Some(MessageStatus::Error)).then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
+    col.push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
 fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
-    let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..Font::DEFAULT };
+    let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..tokens().font(T::Label) };
     let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
     foldable(vec![muted(label).font(font).into()], cx.node.id, body)
 }
@@ -257,19 +258,19 @@ fn calls<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
 fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
     let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
-    let mut col = column![text(line).size(ts(T::Label))].spacing(sp(Sp::Xs));
+    let mut col = column![plain(line, T::Label)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
         let error = part.bool_attr(attr::IS_ERROR) == Some(true);
         let label = match part.kind {
             ElementKind::Input => muted("Input"),
-            _ if error => text("Error").style(text::danger),
+            _ if error => label("Error", T::Body, Tone::Danger),
             _ => muted("Result"),
         };
         let (shown, left_out) = leading(&part.text);
         col = col.push(label.size(ts(T::Caption))).push(block(shown, left_out, error));
     }
     let silent = call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
-    col.push(silent.then(|| text("Failed").size(ts(T::Label)).style(text::danger))).into()
+    col.push(silent.then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
 fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
@@ -286,7 +287,7 @@ fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
         JobStatus::Cancelled => Status::Cancelled,
     };
     let failed = status == Status::Error;
-    let mut parts = vec![glyph(icon, failed), muted(noun).into(), text(name).font(Font::MONOSPACE).size(ts(T::Label)).into(), muted(status.word()).into()];
+    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }

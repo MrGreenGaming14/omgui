@@ -17,7 +17,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::text::format_bytes;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, width};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{card, icon_button, label, text_button};
 use crate::sessions::{self, Change};
 use crate::shell;
@@ -235,8 +235,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
         Outcome::Folder { peer, folder, entries, can_write } => {
             let peer_name = name(app, &peer);
             app.peers.folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
-            task = sessions::remote::close(app);
-            shell::show_screen(app, SCREEN);
+            task = Task::batch([sessions::remote::close(app), shell::show_screen(app, SCREEN)]);
         }
     }
     sync(app);
@@ -265,19 +264,12 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 fn restart(app: &mut App) -> Task<Message> {
     app.peers.folder = None;
     let closed = sessions::remote::close(app);
-    close_screen(app);
     let stopped = match app.services.peer.get() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
         None => Task::done(own(Msg::Stopped)),
     };
     app.services.peer.set(None);
-    Task::batch([closed, stopped])
-}
-
-fn close_screen(app: &mut App) {
-    if app.shell.screen == Some(SCREEN) {
-        app.shell.screen = None;
-    }
+    Task::batch([closed, shell::close_screen(app, SCREEN), stopped])
 }
 
 fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
@@ -286,9 +278,9 @@ fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
 
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
     let Some((peer, session)) = sessions::remote::split(&id) else { return Task::none() };
-    if sessions::remote::show(app, &id) {
+    if let Some(task) = sessions::remote::show(app, &id) {
         app.peers.folder = None;
-        return Task::none();
+        return task;
     }
     open_remote(app, peer.to_owned(), session.to_owned())
 }
@@ -458,7 +450,7 @@ fn folder_update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::CloseFile => b.file = None,
         Msg::CloseFolder => {
             app.peers.folder = None;
-            close_screen(app);
+            return shell::close_screen(app, SCREEN);
         }
         _ => {}
     }
@@ -528,7 +520,7 @@ fn browser_view(b: &Browser) -> Element<'_, Msg> {
             let bar = row![tinted(Icon::FileText, TextRole::Body, Tone::Muted), label(file.path.as_str(), TextRole::Label, Tone::Normal).width(Fill), state, icon_button(Icon::X, "Close file", Some(Msg::CloseFile))];
             let body: Element<'_, Msg> = match &file.preview {
                 Preview::Text(content) => {
-                    let editor = text_editor(content).size(ts(TextRole::Label)).font(iced::Font::MONOSPACE).height(Fill).padding(sp(SpaceRole::S));
+                    let editor = text_editor(content).size(ts(TextRole::Label)).font(tokens().font(TextRole::Mono)).height(Fill).padding(sp(SpaceRole::S));
                     if editable { editor.on_action(Msg::EditFile).into() } else { editor.into() }
                 }
                 Preview::Binary(size) => container(label(format!("Binary file, {}; no text preview", format_bytes(*size as u64)), TextRole::Label, Tone::Muted)).center(Fill).into(),

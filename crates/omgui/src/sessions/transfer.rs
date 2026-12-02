@@ -35,8 +35,7 @@ pub const COMMANDS: &[Command] = &[
 fn show(app: &mut App) -> Task<Message> {
     app.sessions.transfer.found = native::discover(&app.services.home);
     app.sessions.transfer.status = None;
-    crate::shell::show_screen(app, "sessions");
-    Task::none()
+    crate::shell::show_screen(app, "sessions")
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -45,7 +44,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Path(path) => state.path = path,
         Msg::ExportPath(path) => state.export_path = path,
         Msg::Refresh => state.found = native::discover(&app.services.home),
-        Msg::Close => app.shell.screen = None,
+        Msg::Close => return crate::shell::close_screen(app, "sessions"),
         Msg::ImportPath => {
             let path = PathBuf::from(state.path.trim());
             return import(app, &path);

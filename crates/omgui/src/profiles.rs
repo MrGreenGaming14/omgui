@@ -1,0 +1,401 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use iced::Task;
+use omgui_settings::app::{Button, Config, Profile, ProfileStamp, ProfileStore, valid_slug};
+
+use crate::app::{App, Message, sync_config};
+use crate::shell::{keymap::Platform, windows};
+use crate::{commands, script};
+
+mod assets;
+#[cfg(test)]
+mod tests;
+
+const DEBOUNCE: Duration = Duration::from_millis(500);
+
+pub(crate) struct State {
+    pub(crate) slug: String,
+    pub(crate) store: ProfileStore,
+    pub(crate) profile: Profile,
+    pub(crate) rows: Vec<(String, String)>,
+    pub(crate) discard_target: Option<String>,
+    pub(crate) dirty: Option<Instant>,
+    pub(crate) broken: bool,
+    pub(crate) programs: BTreeMap<String, Result<script::Program, String>>,
+    stamp: Option<ProfileStamp>,
+    layout_revision: u64,
+    configured_slug: String,
+    requested_slug: Option<String>,
+    assets: assets::State,
+}
+
+impl State {
+    pub(crate) fn load(data: &Path, saved: &Config) -> (Self, Option<String>) {
+        let root = data.join("profiles");
+        let store = ProfileStore::new(root.clone());
+        let default = store.dir("default");
+        let seed_error = (|| {
+            if std::fs::symlink_metadata(&default).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+                match std::fs::create_dir(&default) {
+                    Ok(()) => store.save("default", &Profile {
+                        appearance: saved.legacy_theme.clone().unwrap_or_default(),
+                        ..Profile::default()
+                    }).map_err(|e| e.to_string()),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                Ok(())
+            }
+        })().err().map(|e| format!("Can't seed {}: {e}", store.path("default").display()));
+        let slug = saved.profile.clone();
+        let stamp = store.profile_stamp(&slug);
+        let (profile, warnings, load_error) = match read(&store, &slug) {
+            Ok((profile, warnings)) => (profile, warnings, None),
+            Err(error) => (Profile::default(), Vec::new(), Some(error)),
+        };
+        let state = Self {
+            configured_slug: slug.clone(),
+            slug,
+            store,
+            profile,
+            rows: Vec::new(),
+            discard_target: None,
+            dirty: None,
+            broken: load_error.is_some(),
+            programs: BTreeMap::new(),
+            stamp,
+            layout_revision: 0,
+            requested_slug: None,
+            assets: assets::State::default(),
+        };
+        let notices: Vec<_> = seed_error.into_iter().chain(load_error).chain(warnings).collect();
+        (state, (!notices.is_empty()).then(|| notices.join("; ")))
+    }
+}
+
+fn read(store: &ProfileStore, slug: &str) -> Result<(Profile, Vec<String>), String> {
+    if !valid_slug(slug) {
+        return Err(format!("Invalid profile slug {slug:?}"));
+    }
+    store.load_with_warnings(slug).map_err(|error| format!("Can't load {}: {error}", store.path(slug).display()))
+}
+
+pub(crate) fn refresh_rows(app: &mut App) {
+    let state = &mut app.profiles;
+    state.rows = state.store.list();
+    match state.rows.binary_search_by(|(slug, _)| slug.cmp(&state.slug)) {
+        Ok(i) => state.rows[i].1.clone_from(&state.profile.name),
+        Err(i) if valid_slug(&state.slug) => state.rows.insert(i, (state.slug.clone(), state.profile.name.clone())),
+        Err(_) => {}
+    }
+}
+
+pub(crate) fn boot(app: &mut App) -> Task<Message> {
+    let profile = std::mem::take(&mut app.profiles.profile);
+    apply(app, profile, Vec::new())
+}
+
+pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) -> Task<Message> {
+    let mut profile = profile;
+    let mut notices = structural;
+    notices.extend(profile.validate_controls());
+    if profile.buttons != app.profiles.profile.buttons || profile.bars != app.profiles.profile.bars {
+        app.buttons = Default::default();
+    }
+    app.shell.appearance.clone_from(&profile.appearance);
+    app.appearance = Default::default();
+    app.shell.screen = None;
+    notices.extend(theme_errors(app));
+    let layout = windows::apply_layout(app, &profile.layout);
+    let duplicates = app.shell.tiles.take_duplicates();
+    if !duplicates.is_empty() { notices.push(format!("Duplicate tiles removed: {}", duplicates.join(", "))); }
+    app.profiles.layout_revision = app.shell.tiles.layout_revision();
+    app.profiles.dirty = None;
+    app.profiles.discard_target = None;
+    let (keymap, key_errors) = commands::keymap(Platform::current(), &profile.buttons);
+    app.shell.keymap = keymap;
+    notices.extend(key_errors);
+    app.profiles.profile = profile;
+    script::program_replaced(app, None);
+    refresh_rows(app);
+    let state = &app.profiles;
+    let fonts = assets::refresh(app, state.store.stamps(&state.slug), true, &mut notices);
+    notify(app, &mut notices);
+    Task::batch([layout, fonts])
+}
+
+fn theme_errors(app: &mut App) -> Vec<String> {
+    app.shell.refresh_theme().into_iter().map(|error| format!("Theme: {error}")).collect()
+}
+
+fn notify(app: &mut App, notices: &mut Vec<String>) {
+    if !notices.is_empty() { app.notify(notices.join("; ")) }
+}
+
+pub(crate) fn fonts_loaded(app: &mut App, warning: Option<String>) -> Task<Message> {
+    crate::kit::fonts::rescan();
+    let mut notices = theme_errors(app);
+    notices.extend(warning);
+    if !notices.is_empty() {
+        if let Some(previous) = app.shell.notice.take() { notices.insert(0, previous); }
+        app.notify(notices.join("; "));
+    }
+    Task::none()
+}
+
+pub(crate) fn observe_layout(app: &mut App) {
+    let revision = app.shell.tiles.layout_revision();
+    if app.profiles.layout_revision != revision {
+        app.profiles.layout_revision = revision;
+        mark_dirty(app);
+    }
+}
+
+pub(crate) fn mark_dirty(app: &mut App) {
+    app.profiles.dirty = Some(Instant::now());
+}
+
+fn sync_keymap(app: &mut App) {
+    let (keymap, mut notices) = commands::keymap(Platform::current(), &app.profiles.profile.buttons);
+    app.shell.keymap = keymap;
+    mark_dirty(app);
+    notify(app, &mut notices);
+}
+
+/// Adds or replaces a button (`previous` is the id being renamed). Validates before mutating, then recompiles
+/// this button, rebuilds the keymap and marks the profile dirty; replacing an existing program drops its approval.
+pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button, bars: &[String]) -> Result<(), String> {
+    button.validate()?;
+    let index = match previous {
+        Some(prev) => app.profiles.profile.buttons.iter().position(|existing| existing.id == prev)
+            .ok_or_else(|| format!("Button `{prev}` does not exist"))?,
+        None => app.profiles.profile.buttons.len(),
+    };
+    if app.profiles.profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
+        return Err(format!("duplicate button id `{}`", button.id));
+    }
+    for bar in bars {
+        if !app.profiles.profile.bars.iter().any(|existing| &existing.id == bar) {
+            return Err(format!("no such bar `{bar}`"));
+        }
+    }
+    if let Some(prev) = previous { script::program_replaced(app, Some(prev)); }
+    let state = &mut app.profiles;
+    let dir = state.store.dir(&state.slug);
+    if let Some(prev) = previous {
+        for bar in &mut state.profile.bars {
+            for slot in &mut bar.buttons {
+                if slot == prev { *slot = button.id.clone(); }
+            }
+            if prev != button.id.as_str() {
+                let mut seen = false;
+                bar.buttons.retain(|id| {
+                    if id == &button.id && seen { return false; }
+                    if id == &button.id { seen = true; }
+                    true
+                });
+            }
+        }
+        state.profile.buttons[index] = button.clone();
+    } else {
+        state.profile.buttons.push(button.clone());
+    }
+    for bar in &mut state.profile.bars {
+        if bars.iter().any(|id| id == &bar.id) {
+            if !bar.buttons.contains(&button.id) { bar.buttons.push(button.id.clone()); }
+        } else {
+            bar.buttons.retain(|id| id != &button.id);
+        }
+    }
+    if let Some(prev) = previous {
+        if prev != button.id { state.programs.remove(prev); }
+    }
+    state.programs.insert(button.id.clone(), script::compile(&button, &dir));
+    sync_keymap(app);
+    Ok(())
+}
+
+/// Removes a button from the profile, bars, compiled programs and keymap; a missing id is a no-op and any
+/// pending trust approval for it is dropped.
+pub(crate) fn remove_button(app: &mut App, id: &str) {
+    if app.profiles.profile.buttons.iter().all(|button| button.id != id) { return }
+    script::program_replaced(app, Some(id));
+    let state = &mut app.profiles;
+    state.profile.buttons.retain(|button| button.id != id);
+    for bar in &mut state.profile.bars {
+        bar.buttons.retain(|button| button != id);
+    }
+    state.programs.remove(id);
+    sync_keymap(app);
+}
+pub(crate) fn rename_active(app: &mut App, name: &str) {
+    if app.profiles.profile.name == name { return }
+    app.profiles.profile.name = name.to_owned();
+    refresh_rows(app);
+    mark_dirty(app);
+}
+
+pub(crate) fn snapshot(app: &App) -> Profile {
+    let profile = &app.profiles.profile;
+    Profile {
+        version: profile.version,
+        name: profile.name.clone(),
+        origin: profile.origin.clone(),
+        appearance: app.shell.appearance.clone(),
+        layout: app.shell.tiles.to_layout(),
+        bars: profile.bars.clone(),
+        buttons: profile.buttons.clone(),
+    }
+}
+
+// Only the tick consumes config switches; unrelated edits must not retry a failed one.
+pub(crate) fn configured(app: &mut App, slug: &str) {
+    let state = &mut app.profiles;
+    if state.configured_slug == slug { return }
+    state.configured_slug = slug.to_owned();
+    state.requested_slug = (state.slug != slug).then(|| slug.to_owned());
+}
+
+pub(crate) fn check(app: &mut App) -> Task<Message> {
+    observe_layout(app);
+    sync_config(app);
+    if let Some(slug) = app.profiles.requested_slug.take() { return switch(app, &slug, false); }
+    let state = &app.profiles;
+    let due = state.dirty.is_some_and(|at| at.elapsed() >= DEBOUNCE);
+    let mut flushed = None;
+    if due && !state.broken {
+        match flush(app) {
+            Ok(Some(update)) => return accept(app, update),
+            result => flushed = Some(result),
+        }
+    }
+    let mut stamps = app.profiles.store.stamps(&app.profiles.slug);
+    let result = match flushed {
+        Some(result) => result,
+        None => external(app, stamps.profile.take()),
+    };
+    match result {
+        Ok(Some(update)) => accept(app, update),
+        result => {
+            let mut notices: Vec<_> = result.err().into_iter().collect();
+            let task = assets::refresh(app, stamps, false, &mut notices);
+            notify(app, &mut notices);
+            task
+        }
+    }
+}
+
+struct External {
+    profile: Profile,
+    recovered: Option<String>,
+    warnings: Vec<String>,
+}
+
+type Reconcile = Result<Option<External>, String>;
+
+fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
+    let state = &app.profiles;
+    if stamp == state.stamp { return Ok(None) }
+    let (profile, warnings) = match read(&state.store, &state.slug) {
+        Ok(profile) => profile,
+        Err(error) => {
+            app.profiles.stamp = stamp;
+            app.profiles.broken = true;
+            return Err(error);
+        }
+    };
+    let recovered = if state.dirty.is_some() {
+        let copy = state.store.recover(&state.slug, &snapshot(app)).map_err(|error| format!("Can't recover unsaved profile edits: {error}"))?;
+        Some(format!("Profile changed on disk. Unsaved edits were recovered to {}", copy.display()))
+    } else {
+        None
+    };
+    app.profiles.stamp = stamp;
+    app.profiles.broken = false;
+    Ok(Some(External { profile, recovered, warnings }))
+}
+
+fn accept(app: &mut App, update: External) -> Task<Message> {
+    apply_recovered(app, update.profile, update.warnings, update.recovered)
+}
+fn prepend_notice(app: &mut App, prefix: String) {
+    let notice = match app.shell.notice.take() {
+        Some(notice) => format!("{prefix}; {notice}"),
+        None => prefix,
+    };
+    app.notify(notice);
+}
+
+fn apply_recovered(app: &mut App, profile: Profile, warnings: Vec<String>, recovered: Option<String>) -> Task<Message> {
+    if recovered.is_some() { app.shell.notice = None; }
+    let task = apply(app, profile, warnings);
+    if let Some(notice) = recovered { prepend_notice(app, notice) }
+    task
+}
+
+fn flush(app: &mut App) -> Reconcile {
+    observe_layout(app);
+    let state = &app.profiles;
+    if state.dirty.is_none() { return Ok(None) }
+    let profile = snapshot(app);
+    let stamp = state.store.profile_stamp(&state.slug);
+    if let Some(update) = external(app, stamp)? { return Ok(Some(update)) }
+    let state = &mut app.profiles;
+    if state.broken {
+        return Err(format!("{} is broken. Repair it, save as a new profile, or discard your edits to switch", state.store.path(&state.slug).display()));
+    }
+    state.store.save(&state.slug, &profile).map_err(|error| format!("Can't save profile: {error}"))?;
+    let stamp = state.store.profile_stamp(&state.slug);
+    // Do not acknowledge a different write that landed after ours.
+    if stamp.is_some() && state.store.load(&state.slug).is_ok_and(|saved| saved == profile) {
+        state.stamp = stamp;
+    }
+    state.dirty = None;
+    state.discard_target = None;
+    Ok(None)
+}
+
+pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> {
+    if slug == app.profiles.slug { return Task::none() }
+    app.profiles.discard_target = None;
+    let stamp = app.profiles.store.profile_stamp(slug);
+    let (incoming, warnings) = match read(&app.profiles.store, slug) {
+        Ok(profile) => profile,
+        Err(error) => {
+            app.notify(error);
+            return Task::none();
+        }
+    };
+    let displaced = if discard {
+        None
+    } else {
+        match flush(app) {
+            Ok(update) => update,
+            Err(error) => {
+                app.notify(error);
+                app.profiles.discard_target = Some(slug.to_owned());
+                return Task::none();
+            }
+        }
+    };
+    if app.edit_config("active profile", |config| config.profile = slug.to_owned()).is_none() {
+        let failure = app.shell.notice.take();
+        let task = displaced.map_or_else(Task::none, |update| accept(app, update));
+        if let Some(failure) = failure { prepend_notice(app, failure) }
+        return task;
+    }
+    let state = &mut app.profiles;
+    state.slug = slug.to_owned();
+    state.configured_slug.clone_from(&state.slug);
+    state.requested_slug = None;
+    state.broken = false;
+    state.stamp = stamp;
+    app.buttons = Default::default();
+    script::context_changed(app);
+    let recovered = displaced.and_then(|update| update.recovered);
+    apply_recovered(app, incoming, warnings, recovered)
+}

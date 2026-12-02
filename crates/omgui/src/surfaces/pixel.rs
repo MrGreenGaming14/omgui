@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn keys_map_to_text_or_w3c_keys() {
         let ch = |c: &str| Key::Character(c.into());
-        let text = |t: &str| Some(Input::Text { text: t.into() });
+        let typed = |t: &str| Some(Input::Text { text: t.into() });
         let w3c = |key: &str, code: &str, pressed, ctrl| Some(Input::Key { key: key.into(), code: code.into(), pressed, modifiers: Modifiers { ctrl, ..Modifiers::default() } });
         let event = |key: Key, code, text: Option<&str>, modifiers, pressed| {
             let (modified_key, physical_key, location) = (key.clone(), key::Physical::Code(code), keyboard::Location::Standard);
@@ -269,7 +269,7 @@ mod tests {
         };
         let mut held = Vec::new();
         let cases = [
-            (ch("A"), Code::KeyA, Some("A"), M::SHIFT, true, text("A")),
+            (ch("A"), Code::KeyA, Some("A"), M::SHIFT, true, typed("A")),
             (ch("A"), Code::KeyA, None, M::empty(), false, None),
             (Key::Named(Named::Enter), Code::Enter, Some("\r"), M::empty(), true, w3c("Enter", "Enter", true, false)),
             (ch("c"), Code::KeyC, Some("c"), M::CTRL, true, w3c("c", "KeyC", true, true)),

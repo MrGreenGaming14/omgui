@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use iced::event::{self, Event};
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack, text};
+use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{HarnessModel, LoginUpdate, ModelSelection, SessionConfig};
@@ -254,7 +254,7 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
     let track = text_size(TextRole::Heading) + sp(SpaceRole::S);
     let knob = track / 2.0 + sp(SpaceRole::Xs) / 2.0;
     let dot = sp(SpaceRole::Xs) + 2.0;
-    let mut heading = column![text(title).size(text_size(TextRole::Heading)).style(style::text(Tone::Accent))].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
+    let mut heading = column![label(title, TextRole::Heading, Tone::Accent)].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
     let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), crate::kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
     let toggle = shell::picker::toggle_message("model");
     heading = heading.push(button(name).padding(pad_x(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press(toggle));
@@ -365,11 +365,10 @@ fn refresh_models(app: &mut App) -> Task<Message> {
 
 fn show(app: &mut App, page: Page) -> Task<Message> {
     if page == Page::Workflows {
-        return if app.shell.screen == Some("workflows") { Task::none() } else { super::workflows::open(app) };
+        return if shell::screen_is(app, "workflows") { Task::none() } else { super::workflows::open(app) };
     }
     app.models.page = page;
-    shell::show_screen(app, "models");
-    load(app, page)
+    Task::batch([shell::show_screen(app, "models"), load(app, page)])
 }
 
 fn load(app: &mut App, page: Page) -> Task<Message> {
@@ -509,10 +508,7 @@ impl Picker {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Show(page) => show(app, page),
-        Msg::Close => {
-            app.shell.screen = None;
-            Task::none()
-        }
+        Msg::Close => shell::close_screen(app, "models"),
         Msg::PendingRole { session, harness, role, model, effort } => {
             pending(app, session.as_deref(), |p| *p = Some(Pending { harness, model: Some((model, Some(role))), effort }));
             Task::none()
@@ -635,11 +631,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Submit | Msg::Pick(_) => {
             let Load::Ready(p) = &app.models.picker.1 else { return Task::none() };
             let Some(picked) = p.pick(if let Msg::Pick(i) = msg { i } else { p.selected }) else { return Task::none() };
-            app.shell.screen = None;
-            match picked {
+            Task::batch([shell::close_screen(app, "models"), match picked {
                 Err(role) => pick_role(app, role),
                 Ok(model) => choose(app, model, None),
-            }
+            }])
         }
         Msg::SettingsLoaded(result) => {
             app.models.settings = match result {
@@ -696,7 +691,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let picking = app.shell.screen == Some("models") && app.models.page == Page::Model && matches!(app.models.picker.1, Load::Ready(_));
+    let picking = shell::screen_is(app, "models") && app.models.page == Page::Model && matches!(app.models.picker.1, Load::Ready(_));
     if !picking {
         return Subscription::none();
     }

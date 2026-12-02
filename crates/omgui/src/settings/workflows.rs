@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, radio, row, scrollable, text, text_editor, tooltip};
+use iced::widget::{button, column, container, radio, row, scrollable, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts::harness::SessionConfig;
 use omgui_settings::models::selector::Selector;
@@ -6,7 +6,7 @@ use omgui_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBl
 use omgui_util::error::{Errc, Error, Result};
 
 use super::models::{self, Page, frame};
-use crate::kit::widgets::{action, confirm, editor, errors, field, label, move_item, reorder, status, tip, two_line_row};
+use crate::kit::widgets::{action, confirm, editor, errors, field, label, move_item, plain, reorder, status, tip, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::Icon;
@@ -81,11 +81,11 @@ fn read(app: &App, load: Load) -> Task<Message> {
 pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::Open) }
 
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
-    crate::shell::show_screen(app, "workflows");
+    let screen = crate::shell::show_screen(app, "workflows");
     if app.workflows.busy.is_some() {
-        return Task::none();
+        return screen;
     }
-    reload(app, load)
+    Task::batch([screen, reload(app, load)])
 }
 
 fn reload(app: &mut App, load: Load) -> Task<Message> {
@@ -109,7 +109,7 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     let current = models::current(app).role;
     let shown = app.workflows.workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
     if !is_omp(app) {
-        let content = row![crate::kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), text(shown).size(text_size(TextRole::Label))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+        let content = row![crate::kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), plain(shown, TextRole::Label)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY, tooltip::Position::Top));
     }
     let choices = app.workflows.workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
@@ -141,10 +141,11 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    let new_screen = matches!(&msg, Msg::New) && crate::shell::screen_is(app, "workflows");
     let s = &mut app.workflows;
     match msg {
         Msg::Open => open_for(app, Load::Open),
-        Msg::New if s.busy.is_none() && app.shell.screen == Some("workflows") => {
+        Msg::New if s.busy.is_none() && new_screen => {
             s.new_workflow();
             Task::none()
         }

@@ -3,12 +3,12 @@ mod prose;
 mod rows;
 mod selection;
 
-use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack, text};
+use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Heights, VirtualList};
+use crate::kit::widgets::{Heights, VirtualList, plain};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
 use std::cell::OnceCell;
@@ -216,7 +216,7 @@ impl State {
         if self.follow {
             return root.into();
         }
-        let jump = button(text("Jump to latest ↓").size(ts(T::Label))).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
+        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
         let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
         root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
     }
@@ -446,7 +446,7 @@ mod tests {
     use crate::app::{App, Message as AppMsg};
     use crate::chat;
     use crate::sessions::Change;
-    use crate::shell;
+    use crate::settings::models::{Msg as ModelsMsg, Page};
     use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
 
     #[test]
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
 
-        shell::show_screen(&mut test.app, "models");
+        test.send(AppMsg::Models(ModelsMsg::Show(Page::Model)));
         let esc = keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             modified_key: Key::Named(Named::Escape),
@@ -474,8 +474,8 @@ mod tests {
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via Escape issues a scroll restore task");
 
-        shell::show_screen(&mut test.app, "models");
-        let task = test.app.update(AppMsg::Models(crate::settings::models::Msg::Close));
+        test.send(AppMsg::Models(ModelsMsg::Show(Page::Model)));
+        let task = test.app.update(AppMsg::Models(ModelsMsg::Close));
         assert!(test.app.shell.screen.is_none());
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "closing a screen via screen message issues a scroll restore task");

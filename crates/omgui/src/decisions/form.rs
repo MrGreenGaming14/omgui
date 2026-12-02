@@ -28,8 +28,8 @@ impl Form {
         for (name, prop) in properties {
             let ty = field_type(name, prop)?;
             form.values.push(initial_value(&ty, prop.get("default")));
-            let text = |key| prop.get(key).and_then(Json::as_str).map(str::to_owned);
-            form.fields.push(Field { name: name.clone(), label: text("title").unwrap_or_else(|| name.clone()), description: text("description"), ty, required: required.contains(&name.as_str()) });
+            let attr_text = |key| prop.get(key).and_then(Json::as_str).map(str::to_owned);
+            form.fields.push(Field { name: name.clone(), label: attr_text("title").unwrap_or_else(|| name.clone()), description: attr_text("description"), ty, required: required.contains(&name.as_str()) });
         }
         Ok(form)
     }

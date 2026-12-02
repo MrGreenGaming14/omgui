@@ -218,9 +218,9 @@ pub fn count(app: &App) -> usize {
 }
 
 pub fn open(app: &mut App) -> Task<Message> {
-    crate::shell::show_screen(app, "updates");
+    let task = crate::shell::show_screen(app, "updates");
     refresh(app);
-    Task::none()
+    task
 }
 
 pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {

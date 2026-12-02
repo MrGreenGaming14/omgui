@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use omgui_util::error::Result;
-use std::path::PathBuf;
+use omgui_util::error::{Errc, Result, fail};
+use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +77,12 @@ pub trait LoginStrategy: Send {
 
 pub trait UrlOpener: Send + Sync {
     fn open_url(&self, url: &str) -> Result<()>;
+    /// Opens `path` in the system file manager. Defaults to Unsupported so
+    /// test and other implementations implement only what they use.
+    fn open_directory(&self, path: &Path) -> Result<()> {
+        let _ = path;
+        fail(Errc::Unsupported, "this opener does not open directories")
+    }
 }
 
 #[async_trait]

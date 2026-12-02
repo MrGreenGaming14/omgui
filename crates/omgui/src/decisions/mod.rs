@@ -8,7 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use iced::alignment::Vertical;
-use iced::widget::{column, container, markdown, pick_list, row, scrollable, space, text, text_editor, text_input, toggler};
+use iced::widget::{column, container, markdown, pick_list, row, scrollable, space, text_editor, text_input, toggler};
 use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Answer;
@@ -19,7 +19,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{card as panel, label, section_header, text_button};
+use crate::kit::widgets::{card as panel, label, plain, section_header, text_button};
 use crate::sessions::{Change, Session};
 use card::{Card, Cx, Decision};
 
@@ -68,10 +68,7 @@ pub struct State {
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| {
-        crate::shell::show_screen(app, "decisions");
-        Task::none()
-    }),
+    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| crate::shell::show_screen(app, "decisions")),
     Command::new("decisions.unattended.on", "", "Settings", |app, _| update(app, Msg::Enabled(true)))
         .each(|app| if enabled(&app.decisions.policy) { vec![] } else { vec![(String::new(), "Unattended prompts: deny approvals and reject plans after 5 min".to_owned())] }),
     Command::new("decisions.unattended.off", "", "Settings", |app, _| update(app, Msg::Enabled(false)))
@@ -154,7 +151,7 @@ async fn show(n: notify_rust::Notification) -> Result<(), String> {
 
 pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, Message> {
     let key = session.as_str();
-    let Some((session, card)) = app.sessions.get(key).and_then(|s| Some((s, s.cards.cards.get(&node)?))) else { return text("Decision no longer available").into() };
+    let Some((session, card)) = app.sessions.get(key).and_then(|s| Some((s, s.cards.cards.get(&node)?))) else { return plain("Decision no longer available", T::Body).into() };
     let view_only = session.remote().is_some_and(|remote| remote.view_only());
     let focused = app.sessions.is_active(key) && focused(app) && session.cards.focused(view_only) == Some(node);
     let t = tokens();
@@ -282,8 +279,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let fresh = |answer: &str| DecisionDefault { timeout_secs: timeout, answer: answer.to_owned(), reason: None };
     match msg {
         Msg::Card(key, msg) => return card_msg(app, key, msg),
-        Msg::Key(key) => return shortcut(app, key),
-        Msg::Close => app.shell.screen = None,
+        Msg::Key(key) if !crate::shell::confirming_script(app) => return shortcut(app, key),
+        Msg::Key(_) => return Task::none(),
+        Msg::Close => return crate::shell::close_screen(app, "decisions"),
         Msg::Tick(now) => {
             let mut due = Vec::new();
             let policy = &app.decisions.policy;
@@ -347,7 +345,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let keys = if focused(app) { keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k)))) } else { Subscription::none() };
+    let keys = if focused(app) && !crate::shell::confirming_script(app) {
+        keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k))))
+    } else {
+        Subscription::none()
+    };
     let policy = &app.decisions.policy;
     let pending = app.sessions.open.values().flat_map(|s| s.cards.cards.values()).any(|c| deadline(c, policy).is_some());
     let clock = if pending { time::every(TICK).map(|_| own(Msg::Tick(omgui_util::time::now_ms()))) } else { Subscription::none() };
@@ -389,7 +391,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     };
     let policy = &app.decisions.policy;
     let header = section_header("Unattended prompts", [text_button("Done", ButtonKind::Secondary, Some(own(Msg::Close)))]);
-    let toggle = row![text("Answer waiting prompts after a timeout").size(ts(T::Label)).width(Fill), toggler(enabled(policy)).on_toggle(|on| own(Msg::Enabled(on))).size(ts(T::Heading))];
+    let toggle = row![plain("Answer waiting prompts after a timeout", T::Label).width(Fill), toggler(enabled(policy)).on_toggle(|on| own(Msg::Enabled(on))).size(ts(T::Heading))];
     let note = "For unattended runs: a prompt nobody answers in time gets the default set for its kind, recorded as answered by timeout. A kind set to wait is never answered for you.";
     let settings = column![toggle.spacing(sp(Sp::M)).align_y(Vertical::Center), label(note, T::Caption, Tone::Muted)].extend(KINDS.map(|kind| kind_row(policy, kind))).spacing(sp(Sp::M));
     let body = column![header, panel(settings).width(Fill), label(waiting, T::Caption, Tone::Muted)].spacing(sp(Sp::L)).max_width(width(LayoutRole::ContentWidth));
@@ -420,7 +422,7 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
         }
         None => space().width(timeout_w).into(),
     };
-    row![text(card::settings_label(kind)).size(ts(T::Label)).width(Fill), control, timeout].spacing(sp(Sp::M)).align_y(Vertical::Center).into()
+    row![plain(card::settings_label(kind), T::Label).width(Fill), control, timeout].spacing(sp(Sp::M)).align_y(Vertical::Center).into()
 }
 
 #[cfg(test)]

@@ -31,6 +31,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
 }
 
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
+    crate::script::transition_failed(app, &notice);
     app.notify(notice);
     prompt.map_or_else(Task::none, |prompt| chat::unsent(app, key, &prompt.text))
 }
@@ -52,10 +53,11 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     session.sent = prompt.is_some();
     app.sessions.open.insert(id.clone(), session);
     app.sessions.starting = Some(id.clone());
+    let attempt = crate::script::session_starting(app);
     app.shell.notice = None;
     let config = session_config(app, &id, &harness, false, None);
     Task::perform(async move { adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
-        own(Msg::Started { id: id.clone(), how: How::New, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), result })
     })
 }
 
@@ -66,9 +68,10 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     }
     let Spawn { id, harness, start, prompt } = spawn;
     app.sessions.starting = Some(id.clone());
+    let attempt = crate::script::session_starting(app);
     let config = session_config(app, &id, &harness, false, None);
     Task::perform(async move { start(config).await.map_err(|e| Error::new(Errc::Io, e)) }, move |result| {
-        own(Msg::Started { id: id.clone(), how: How::Spawned, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::Spawned, prompt: prompt.clone(), result })
     })
 }
 
@@ -76,7 +79,10 @@ pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
     match load(app, &id) {
         _ if app.sessions.is_active(id.as_str()) => Task::none(),
         Ok(()) => activate(app, Some(id)),
-        Err(error) => Task::done(Message::Notice(error)),
+        Err(error) => {
+            if crate::script::transition_failed(app, &error) { return Task::none() }
+            Task::done(Message::Notice(error))
+        }
     }
 }
 
@@ -131,7 +137,10 @@ pub fn load_child(app: &mut App, key: &SessionId, parent: &SessionId, dom: Dom) 
 }
 
 pub(super) fn activate(app: &mut App, id: Option<SessionId>) -> Task<Message> {
-    app.sessions.active = id.clone();
+    if app.sessions.active != id {
+        app.sessions.active = id.clone();
+        crate::script::context_changed(app);
+    }
     react(app, &Change::Activated(id))
 }
 
@@ -234,17 +243,20 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     let harness = session.harness_id().map(str::to_owned);
     let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| app.services.harnesses.runnable(h))) else {
-        unsend(app, &id);
         app.notify("This session's harness isn't available here; continuing in a new session");
         return start(app, Some(prompt));
     };
-    let Some(sink) = session.writer.clone() else { return Task::none() };
+    let Some(sink) = session.writer.clone() else {
+        unsend(app, &id);
+        return refuse(app, Some(&id), "The session can't be resumed without its journal".to_owned(), Some(prompt));
+    };
     let dom = session.dom.clone();
     app.harness.default = Some(harness.clone());
     app.sessions.starting = Some(id.clone());
+    let attempt = crate::script::session_starting(app);
     let (config, prompt) = (session_config(app, &id, &harness, true, Some(&dom)), Some(prompt));
     Task::perform(async move { adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
-        own(Msg::Started { id: id.clone(), how: How::Resumed, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), result })
     })
 }
 
@@ -281,7 +293,9 @@ pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bo
 
 fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<SessionId>>) -> Task<Message> {
     let id = SessionId::from(id);
-    app.sessions.starting.take_if(|starting| *starting == id);
+    if app.sessions.starting.take_if(|starting| *starting == id).is_some() {
+        crate::script::session_cancelled(app);
+    }
     let mut tasks = if app.sessions.is_active(id.as_str()) { vec![activate(app, None)] } else { Vec::new() };
     let session = app.sessions.open.remove(id.as_str());
     let local = session.as_ref().is_none_or(Session::is_local);
@@ -338,7 +352,12 @@ fn restart(app: &mut App) -> Task<Message> {
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
-        Msg::Started { id, how, prompt, result } => started(app, id, how, prompt, result),
+        Msg::Started { id, attempt, how, prompt, result } => {
+            if !crate::script::current_session_attempt(app, attempt) {
+                return result.map_or_else(|_| Task::none(), release);
+            }
+            crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, result))
+        }
         Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, _, Ok(())) => {
@@ -408,23 +427,25 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
     Task::batch(tasks)
 }
 
-fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, result: Started) -> Task<Message> {
-    if app.sessions.starting.as_ref() != Some(&id) {
-        return result.map_or_else(|_| Task::none(), release);
-    }
+fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions.starting = None;
     let hooks = app.sessions.starting_hooks.take();
     let harness = match result {
         Ok(harness) => harness,
-        Err(error) => return start_failed(app, id, how, prompt, error),
+        Err(error) => {
+            let reason = error.to_string();
+            return (start_failed(app, id, how, prompt, error), Err(reason));
+        }
     };
     if how == How::Spawned
         && let Err(error) = load(app, &id)
     {
-        app.notify(error);
-        return release(harness);
+        app.notify(&error);
+        return (release(harness), Err(error));
     }
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return release(harness) };
+    let Some(session) = app.sessions.get_mut(id.as_str()) else {
+        return (release(harness), Err(format!("Session {id} is no longer open")));
+    };
     session.harness = Some(harness);
     session.hooks = hooks.or(session.hooks.take());
     session.dom = session.with_journal(Dom::clone);
@@ -438,7 +459,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
         tasks.extend([panels::files::refresh(app), panels::diff::refresh(app)]);
     }
     tasks.extend(prompt.map(|prompt| send(app, id, prompt)));
-    Task::batch(tasks)
+    (Task::batch(tasks), Ok(()))
 }
 
 fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
@@ -453,7 +474,8 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
         }
         How::Spawned => {
             let _ = app.services.library.delete(id.as_str());
-            Task::done(Message::Notice(error.msg))
+            app.notify(error.msg);
+            Task::none()
         }
         How::Resumed => {
             unsend(app, &id);

@@ -148,9 +148,14 @@ pub fn is_executable(file: &Path) -> bool {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
-pub fn job_tree(cmd: &mut process_wrap::tokio::CommandWrap) {
-    use process_wrap::tokio::{CreationFlags, JobObject, KillOnDrop};
-    cmd.wrap(KillOnDrop).wrap(JobObject).wrap(CreationFlags(windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(CREATE_NO_WINDOW)));
+pub fn job_tree(cmd: &mut process_wrap::tokio::CommandWrap) { tree(cmd.wrap(process_wrap::tokio::KillOnDrop)) }
+
+/// Own job object on Windows / own process group on Unix so `start_kill` ends the whole tree.
+pub fn tree(cmd: &mut process_wrap::tokio::CommandWrap) {
+    #[cfg(windows)]
+    cmd.wrap(process_wrap::tokio::JobObject).wrap(process_wrap::tokio::CreationFlags(windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(CREATE_NO_WINDOW)));
+    #[cfg(unix)]
+    cmd.wrap(process_wrap::tokio::ProcessGroup::leader());
 }
 
 pub trait NoWindow {
