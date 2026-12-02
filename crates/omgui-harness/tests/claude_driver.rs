@@ -1,7 +1,7 @@
 use futures::FutureExt;
 use omgui_contracts::harness::{Adapter, Answer, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionState};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_core::{Dom, ElementKind, MemorySink, Node, SessionMode, answer, attr};
+use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
 use omgui_util::error::Errc;
@@ -66,6 +66,7 @@ impl Files {
             }];
         }
         config.env.insert("ARGS_FILE".into(), self.dir.path().join("args").display().to_string());
+        config.env.insert("ENV_FILE".into(), self.dir.path().join("env").display().to_string());
         config.env.insert("LOG_FILE".into(), self.dir.path().join("stdin").display().to_string());
         config
     }
@@ -212,4 +213,60 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
         assert!(args.iter().any(|a| a == arg), "{arg} in {args:?}");
     }
     forked.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed_request() {
+    const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("use the tool")).await.unwrap();
+    sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
+    session.shutdown().await.unwrap();
+    let root = sink.inner.with_dom(|dom| dom.root().unwrap().id);
+    DomWriter::new(&sink.inner).set(root, attr::NATIVE_ID, SESSION).unwrap();
+    let dom = sink.inner.dom();
+
+    let mut config = files.config(None);
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "fixture-config".into());
+    config.env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+    let dir = files.dir.path().join("fixture-config/projects/another-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{SESSION}.jsonl"));
+    let row = |kind, uuid, message: Value| json!({"type":kind,"uuid":uuid,"sessionId":SESSION,"message":message});
+    let known = row("assistant", "a-1b", json!({"content": [{"type":"tool_use","id":"toolu_1"}]}));
+    let external = row("user", "terminal", json!({"content": "A terminal prompt"}));
+    let denial = row("user", "denial", json!({"content": [{
+        "type":"tool_result", "is_error":true, "content":"The user doesn't want to proceed with this tool use."
+    }]}));
+    let stop = row("user", "stop", json!({"content": "[Request interrupted by user for tool use]"}));
+    let synthetic = row("assistant", "failed", json!({"model":"<synthetic>", "content":[]}));
+
+    for (rows, expected) in [
+        (vec![&known, &denial, &stop], vec!["Claude resumed from a recorded interruption."]),
+        (vec![&known, &external, &synthetic], vec![
+            "Claude’s transcript contains messages this app did not receive before reconnecting.",
+            "Claude recorded a failed reply in the previous request.",
+        ]),
+        (vec![&external, &known], vec![]),
+    ] {
+        let mut transcript = String::new();
+        for row in rows {
+            transcript.push_str(&row.to_string());
+            transcript.push('\n');
+        }
+        std::fs::write(&path, &transcript).unwrap();
+        let resumed_sink = Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() });
+        let resumed = claude().resume(config.clone(), &dom, resumed_sink.clone()).await.unwrap();
+        assert!(files.args().contains(&format!("--resume={SESSION}")));
+        assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
+        assert_eq!(std::fs::read_to_string(files.dir.path().join("env")).unwrap(), "user_resume\n\n");
+        let notices = resumed_sink.inner.with_dom(|dom| dom.iter()
+            .filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some("Resume"))
+            .map(|node| node.text.clone()).collect::<Vec<_>>());
+        assert_eq!(notices, expected);
+        resumed.shutdown().await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
+    }
 }

@@ -138,7 +138,7 @@ impl Mapper {
         DomWriter::new(&*self.sink)
     }
 
-    pub fn resume_notice(&mut self, message: &str) -> Result<()> {
+    pub fn resume_notice(&self, message: &str) -> Result<()> {
         self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Resume")], message)?;
         Ok(())
     }

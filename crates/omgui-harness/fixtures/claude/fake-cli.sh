@@ -1,5 +1,6 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+printf '%s\n' "${CLAUDE_CODE_RESUME_REASON:-}" "${CLAUDE_CODE_RESUME_INTERRUPTED_TURN:-}" > "$ENV_FILE"
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
 while IFS= read -r line; do

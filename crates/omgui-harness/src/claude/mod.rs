@@ -2,6 +2,7 @@ pub mod account;
 mod driver;
 mod mapper;
 pub mod native;
+mod resume;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;
 use serde_json::Value;

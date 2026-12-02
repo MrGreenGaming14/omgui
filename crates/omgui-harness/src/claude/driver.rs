@@ -1,5 +1,5 @@
 use crate::claude::mapper::{Mapper, Output, UUID_ATTR, control_response};
-use crate::claude::{HARNESS, native::ClaudeNative};
+use crate::claude::{HARNESS, native::ClaudeNative, resume};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
@@ -36,8 +36,10 @@ impl ClaudeAdapter {
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
-        if resume.iter().any(|arg| arg.starts_with("--resume=")) {
-            command.env("CLAUDE_CODE_RESUME_REASON", "resume");
+        if !resume.is_empty() {
+            command.env("CLAUDE_CODE_RESUME_REASON", "user_resume");
+            // Claude can rerun a failed prompt before the app sends a new turn.
+            command.env_remove("CLAUDE_CODE_RESUME_INTERRUPTED_TURN");
         }
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
@@ -79,44 +81,6 @@ fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
     }
     args.extend(resume.iter().cloned());
     args
-}
-
-async fn resume_tail_issue(config: &SessionConfig, dom: &Dom) -> Result<Option<String>> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)).and_then(|id| uuid::Uuid::parse_str(id).ok()) else {
-        return Ok(None);
-    };
-    let home = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
-        .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)));
-    let Some(home) = home else { return Ok(None) };
-    let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
-    let path = home.join("projects").join(project).join(format!("{id}.jsonl"));
-    let Ok(mut file) = tokio::fs::File::open(path).await else { return Ok(None) };
-    const TAIL: u64 = 256 * 1024;
-    let start = file.metadata().await?.len().saturating_sub(TAIL);
-    file.seek(std::io::SeekFrom::Start(start)).await?;
-    let mut bytes = Vec::new();
-    file.take(TAIL).read_to_end(&mut bytes).await?;
-    let mut lines = bytes.split(|&byte| byte == b'\n');
-    if start > 0 {
-        lines.next();
-    }
-    let known: std::collections::HashSet<_> = dom.iter().filter_map(|node| node.str_attr(UUID_ATTR).or_else(|| node.str_attr(attr::ID))).collect();
-    for row in lines.rev().filter_map(|line| serde_json::from_slice::<Value>(line).ok()) {
-        if row["message"]["model"] == "<synthetic>" {
-            continue;
-        }
-        if row["type"] != "assistant" && row["type"] != "user" {
-            continue;
-        }
-        if row["message"]["content"].to_string().contains("[Request interrupted by user]") {
-            continue;
-        }
-        if let Some(uuid) = row["uuid"].as_str() {
-            return Ok((!known.contains(uuid)).then(|| "Claude's transcript contains messages this app did not receive before reconnecting.".to_owned()));
-        }
-    }
-    Ok(None)
 }
 
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
@@ -163,9 +127,15 @@ impl Adapter for ClaudeAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let resume = resume_args(dom, false)?;
-        let mut mapper = Mapper::attach(sink, dom)?;
-        if let Some(issue) = resume_tail_issue(&config, dom).await? {
-            mapper.resume_notice(&issue)?;
+        let audit = resume::audit(&config, dom).await;
+        let mapper = Mapper::attach(sink, dom)?;
+        if audit.unseen {
+            mapper.resume_notice("Claude’s transcript contains messages this app did not receive before reconnecting.")?;
+        }
+        if audit.failed_reply {
+            mapper.resume_notice("Claude recorded a failed reply in the previous request.")?;
+        } else if audit.interrupted {
+            mapper.resume_notice("Claude resumed from a recorded interruption.")?;
         }
         self.launch(config, mapper, &resume).await
     }
