@@ -2,16 +2,20 @@ mod highlight;
 mod input;
 mod working;
 
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{self as w, button, column, container, row, space, text_input};
+use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Attachment, Prompt};
+use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
 use omgui_settings::app::Place;
+use omgui_util::error::{Errc, Error};
 
 use super::Key;
 use crate::app::{App, Message as AppMessage};
@@ -28,10 +32,18 @@ pub use working::Activity;
 const MAX_EDITOR_HEIGHT: f32 = 240.0;
 const MAX_ITEMS: usize = 50;
 const VISIBLE_POPUP_ROWS: usize = 8;
+const GHOST_DELAY: Duration = Duration::from_millis(300);
 pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
+pub const SEND_NOW_LABEL: &str = "Send now";
+pub const NOT_QUEUED_LABEL: &str = "That message isn't queued anymore";
 pub const MENTION_LABEL: &str = "Mention a file (@)";
+pub const DICTATION_LABEL: &str = "Dictate";
+pub const DICTATION_STOP_LABEL: &str = "Stop dictation";
+pub const DICTATION_STARTING: &str = "Starting microphone…";
+pub const DICTATION_LISTENING: &str = "Listening…";
+pub const DICTATION_TRANSCRIBING: &str = "Transcribing…";
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -46,9 +58,20 @@ pub enum Message {
     PopupClose,
     Queue(u64, Option<String>),
     MentionPressed,
+    DictationStart,
+    DictationStop(String),
+    DictationStarted(String, Result<(), Error>),
+    DictationStopped(String, Result<String, Error>),
     PasteImage,
     ImagePasted(Result<Option<(PathBuf, u32, u32)>, String>),
     RemoveImage(u32),
+    Predicted(u64, String, Option<String>),
+    PredictDue(u64),
+    GhostAccept,
+    GhostDismiss,
+    RemoveQueued(QueueKind, String),
+    PromoteQueued(String),
+    QueueCall(Result<bool, String>),
 }
 
 #[derive(Clone, Debug)]
@@ -111,25 +134,38 @@ pub struct State {
     dismissed: Option<Trigger>,
     images: Vec<Image>,
     next_image: u32,
+    ghost: Option<Ghost>,
+    ghost_gen: u64,
     pub(super) editor: w::Id,
+}
+
+/// A predicted suffix painted at the end of the draft but not yet accepted.
+#[derive(Debug)]
+struct Ghost {
+    suffix: String,
+    at: Position,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None, dismissed: None, images: Vec::new(), next_image: 0, editor: w::Id::unique() }
+        Self {
+            content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None,
+            dismissed: None, images: Vec::new(), next_image: 0, ghost: None, ghost_gen: 0, editor: w::Id::unique(),
+        }
     }
 }
 
 impl State {
-    pub fn draft(&self) -> String { self.content.text() }
+    pub fn draft(&self) -> String { self.ghost_free() }
 
-    pub(super) fn is_idle(&self) -> bool { self.content.text().is_empty() && self.queue.items.is_empty() }
+    pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
 
     fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor() } }
 
     fn focus(&self) -> Task<AppMessage> { w::operation::focus(self.editor.clone()) }
 
     pub(super) fn take_draft(&mut self) -> Draft {
+        self.clear_ghost();
         self.unqueue();
         let (text, cursor) = (self.content.text(), self.content.cursor());
         let draft = if self.queue.items.is_empty() {
@@ -143,6 +179,7 @@ impl State {
     }
 
     pub(super) fn prepend(&mut self, draft: Draft) {
+        self.clear_ghost();
         let images = std::mem::take(&mut self.images);
         let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
         current.prepend(draft);
@@ -165,12 +202,14 @@ impl State {
     }
 
     pub(super) fn set_text(&mut self, text: &str) {
+        self.clear_ghost();
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
         self.replace(text);
     }
 
     pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
+        self.clear_ghost();
         let typed = self.content.text();
         let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
         self.history.break_group();
@@ -183,6 +222,60 @@ impl State {
         let cursor = self.content.cursor();
         let line = self.content.line(cursor.position.line);
         cursor.selection.is_none() && line.and_then(|l| l.text.get(..cursor.position.column)?.chars().next_back()).is_some_and(|c| !c.is_whitespace())
+    }
+
+    fn at_end(&self) -> bool {
+        let cursor = self.content.cursor();
+        cursor.selection.is_none()
+            && self.content.line(cursor.position.line).is_some_and(|line| line.text.len() == cursor.position.column)
+            && cursor.position.line + 1 == self.content.line_count()
+    }
+
+    /// The draft without its predicted suffix.
+    fn ghost_free(&self) -> String {
+        let mut text = self.content.text();
+        let keep = self.ghost.as_ref().and_then(|ghost| text.strip_suffix(ghost.suffix.as_str())).map_or(text.len(), str::len);
+        text.truncate(keep);
+        text
+    }
+
+    fn can_predict(&self) -> bool {
+        self.ghost.is_none() && self.popup.is_none() && self.at_end() && !self.content.is_empty()
+    }
+
+    fn show_ghost(&mut self, generation: u64, text: &str, suffix: String) -> bool {
+        if generation != self.ghost_gen || !self.can_predict() || self.content.text() != text || suffix.is_empty() || suffix.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return false;
+        }
+        let at = self.content.cursor().position;
+        self.content.perform(Action::Edit(Edit::Paste(Arc::new(suffix.clone()))));
+        self.content.move_to(Cursor { position: at, selection: None });
+        self.ghost = Some(Ghost { suffix, at });
+        true
+    }
+
+    fn clear_ghost(&mut self) -> Option<(String, String)> {
+        self.ghost_gen += 1;
+        let ghost = self.ghost.take()?;
+        let end = Position { line: ghost.at.line, column: ghost.at.column + ghost.suffix.len() };
+        self.content.move_to(Cursor { position: end, selection: Some(ghost.at) });
+        self.content.perform(Action::Edit(Edit::Delete));
+        self.content.move_to(Cursor { position: ghost.at, selection: None });
+        Some((self.content.text(), ghost.suffix))
+    }
+
+    fn accept_ghost(&mut self) -> Option<(String, String)> {
+        self.ghost.as_ref()?;
+        let draft = self.ghost_free();
+        let cursor = Cursor { position: self.ghost.as_ref()?.at, selection: None };
+        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor });
+        let ghost = self.ghost.take()?;
+        self.content.perform(Action::Move(text_editor::Motion::DocumentEnd));
+        Some((draft, ghost.suffix))
+    }
+
+    fn ghost_span(&self) -> Option<(usize, usize, usize)> {
+        self.ghost.as_ref().map(|ghost| (ghost.at.line, ghost.at.column, ghost.at.column + ghost.suffix.len()))
     }
 
     fn insert_word(&mut self, word: &str) {
@@ -232,6 +325,7 @@ impl State {
     }
 
     pub(super) fn unqueue(&mut self) {
+        self.clear_ghost();
         let queued: Vec<String> = self.queue.items.drain(..).map(|m| m.text).collect();
         if queued.is_empty() {
             return;
@@ -300,6 +394,78 @@ fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessio
 
 fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat.convs.get_mut(key).map(|c| &mut c.composer) }
 
+fn harness(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
+    key.as_ref().and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.harness.clone())
+}
+
+fn dictation_live(app: &App, key: Option<&SessionId>) -> bool {
+    let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return false };
+    session.events.is_some() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
+}
+
+fn rejected(error: &Error) -> bool { matches!(error.code, Errc::Rejected | Errc::Busy) }
+
+fn start_dictation(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if !dictation_live(app, key.as_ref()) {
+        return Task::none();
+    }
+    let Some(id) = key.clone() else { return Task::none() };
+    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(harness) = session.harness.clone().filter(|_| session.dictation.is_none()) else { return Task::none() };
+    let capture = omgui_util::text::unique("dictation");
+    session.dictation = Some(sessions::Dictation { capture: capture.clone(), state: "starting".into(), ..Default::default() });
+    let started = capture.clone();
+    let key = Some(id);
+    Task::perform(async move { harness.dictation_start(capture).await }, move |result| own(&key, Message::DictationStarted(started, result)))
+}
+
+fn stop_dictation(app: &mut App, key: &Key, capture: String) -> Task<AppMessage> {
+    if !dictation_live(app, key.as_ref()) {
+        return Task::none();
+    }
+    let Some(id) = key.clone() else { return Task::none() };
+    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(harness) = session.harness.clone() else { return Task::none() };
+    let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture && d.confirmed && !d.stopping) else { return Task::none() };
+    dictation.stopping = true;
+    dictation.cancelled = dictation.state == "starting";
+    let key = Some(id);
+    Task::perform(async move { harness.dictation_stop().await }, move |result| own(&key, Message::DictationStopped(capture, result)))
+}
+
+fn dictation_started(app: &mut App, key: &Key, capture: &str, result: Result<(), Error>) {
+    let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) else { return };
+    let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture) else { return };
+    match result {
+        Ok(()) => {
+            dictation.confirmed = true;
+            if dictation.state == "starting" && !dictation.stopping {
+                dictation.state = "recording".into();
+            }
+        }
+        Err(error) if rejected(&error) => {
+            let cancelled = dictation.cancelled;
+            session.dictation.take_if(|d| d.capture == capture);
+            if !cancelled {
+                app.notify(error.msg);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+fn dictation_stopped(app: &mut App, key: &Key, capture: &str, result: Result<String, Error>) {
+    let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) else { return };
+    let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture) else { return };
+    // the terminal dictation_end frame, not this reply, retires the capture
+    if let Err(error) = result {
+        dictation.stopping = false;
+        if rejected(&error) {
+            app.notify(error.msg);
+        }
+    }
+}
+
 fn refresh_popup(app: &mut App, key: &Key) {
     let local = local(app, key);
     let Some(state) = composer(app, key) else { return };
@@ -313,7 +479,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
     let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
     let rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
-            let mut rows: Vec<(String, String)> = crate::commands::slash_rows().map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
+            let mut rows: Vec<(String, String)> = crate::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
             let dom = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|s| &s.dom);
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
                 if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
@@ -338,12 +504,12 @@ pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
     let active = key == &app.sessions.active;
     let Some(state) = composer(app, key) else { return Task::none() };
     if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
-        .is_some_and(|item| crate::commands::find_slash(item.text.trim()).is_some())
+        .is_some_and(|item| crate::commands::is_slash(&item.text))
     {
         return Task::none();
     }
     let Some(next) = state.queue.pop_sendable() else { return Task::none() };
-    send_text(app, key, next.text.trim())
+    dispatch_text(app, key, next.text.trim(), true)
 }
 
 pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
@@ -356,12 +522,21 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    dispatch_text(app, key, text, false)
+}
+
+fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<AppMessage> {
+    if crate::panels::btw::blocked_start(app, key.as_ref(), text) {
+        if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
+        return Task::none();
+    }
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
-    if let Some((command, args)) = crate::commands::find_slash(text) {
+    if let Some((command, args)) = crate::commands::find_slash(app, text) {
         let task = (command.run)(app, args);
-        return Task::batch([task, release(app, key)]);
+        // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
+        return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
     let files = crate::panels::files::paths(app);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
@@ -377,20 +552,25 @@ pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage
 }
 
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
-    let Some(state) = composer(app, key) else { return Task::none() };
-    let Some(message) = Some(state.content.text().trim().to_owned()).filter(|m| !m.is_empty()) else { return Task::none() };
-    state.content = Content::new();
-    state.reset_editing();
+    let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
+    let Some(message) = message else { return Task::none() };
+    if crate::panels::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
+    if let Some(state) = composer(app, key) {
+        state.content = Content::new();
+        state.reset_editing();
+    }
     script_prompt(app, key, &message)
 }
 
 pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let text = text.trim();
     if text.is_empty() { return Task::none() }
+    if crate::panels::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
     let busy = sessions::busy(app, key.as_ref());
     let steer = busy && sessions::steerable(app, key.as_ref());
     let plain = !text.starts_with(['!', '/']);
-    if busy && (!steer || !plain) {
+    let immediate = crate::commands::find_slash(app, text).is_some_and(|(command, _)| command.when.is_some());
+    if busy && (!steer || !plain) && !immediate {
         if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
         return Task::none();
     }
@@ -400,8 +580,16 @@ pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMes
 pub(crate) fn script_insert(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     if text.is_empty() { return Task::none() }
     let Some(state) = composer(app, key) else { return Task::none() };
+    state.clear_ghost();
     state.edit(Action::Move(text_editor::Motion::DocumentEnd));
     update(app, key.clone(), Message::Edit(Action::Edit(Edit::Paste(Arc::new(text.to_owned())))))
+}
+
+/// Drops the ghost and invalidates pending predictions, e.g. when IME composing starts.
+pub(super) fn drop_ghost(app: &mut App) {
+    let key = app.sessions.active.clone();
+    let Some(state) = composer(app, &key) else { return };
+    state.clear_ghost();
 }
 
 pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {
@@ -427,6 +615,7 @@ fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)
 
 fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
     let Some(state) = composer(app, key) else { return Task::none() };
+    state.clear_ghost();
     prepare(state);
     state.insert_word(word);
     let focus = state.focus();
@@ -459,11 +648,49 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
         crate::shell::picker::close(app);
     }
     let is_local = local(app, &key);
+    let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
+    let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
+    let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
+    let mut feedback = None;
+    let mut due = None;
     let task = match msg {
         Message::Edit(action) => {
             state.edit(action);
+            if positional {
+                let at = state.ghost.as_ref().map(|ghost| ghost.at);
+                let cursor = state.content.cursor();
+                state.clear_ghost();
+                if let Some(at) = at {
+                    let clamp = |position: Position| match position.line.cmp(&at.line) {
+                        Ordering::Less => position,
+                        Ordering::Equal => Position { line: at.line, column: position.column.min(at.column) },
+                        Ordering::Greater => at,
+                    };
+                    let selection = cursor.selection.map(clamp);
+                    state.content.move_to(Cursor { position: clamp(cursor.position), selection });
+                }
+            } else if typing && let Some((draft, suffix)) = cleared && state.draft() != draft {
+                feedback = Some((draft, suffix, false));
+            }
+            Task::none()
+        }
+        Message::GhostDismiss => Task::none(),
+        Message::GhostAccept => {
+            feedback = state.accept_ghost().map(|(draft, suffix)| (draft, suffix, true));
+            Task::none()
+        }
+        Message::Predicted(generation, text, suggestion) => {
+            if !composing && let Some(suffix) = suggestion {
+                state.show_ghost(generation, &text, suffix);
+            }
+            Task::none()
+        }
+        Message::PredictDue(generation) => {
+            due = Some(generation);
             Task::none()
         }
         Message::Submit | Message::Send => submit(app, &key),
@@ -497,6 +724,16 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
             Task::none()
         }
+        Message::DictationStart => start_dictation(app, &key),
+        Message::DictationStop(capture) => stop_dictation(app, &key, capture),
+        Message::DictationStarted(capture, result) => {
+            dictation_started(app, &key, &capture, result);
+            Task::none()
+        }
+        Message::DictationStopped(capture, result) => {
+            dictation_stopped(app, &key, &capture, result);
+            Task::none()
+        }
         Message::PasteImage if !is_local => Task::none(),
         Message::PasteImage => {
             let dir = app.services.dirs.data.join("pasted");
@@ -514,11 +751,101 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.remove_image(n);
             Task::none()
         }
+        Message::RemoveQueued(kind, text) => {
+            let Some(harness) = harness(app, &key) else { return Task::none() };
+            Task::perform(async move { harness.remove_queued(text, kind).await.map_err(|e| e.msg) }, {
+                let key = key.clone();
+                move |result| own(&key, Message::QueueCall(result))
+            })
+        }
+        Message::PromoteQueued(text) => {
+            let Some(harness) = harness(app, &key) else { return Task::none() };
+            Task::perform(async move { harness.promote_queued(text).await.map_err(|e| e.msg) }, {
+                let key = key.clone();
+                move |result| own(&key, Message::QueueCall(result))
+            })
+        }
+        Message::QueueCall(Ok(true)) => Task::none(),
+        Message::QueueCall(Ok(false)) => {
+            app.notify(NOT_QUEUED_LABEL.to_owned());
+            Task::none()
+        }
+        Message::QueueCall(Err(error)) => {
+            app.notify(error);
+            Task::none()
+        }
     };
     if refresh {
         refresh_popup(app, &key);
     }
+    let mut tasks = vec![task];
+    if let Some((draft, suffix, accepted)) = feedback {
+        tasks.push(feedback_task(app, &key, draft, suffix, accepted));
+    }
+    if typing {
+        tasks.push(schedule(app, &key));
+    }
+    if let Some(generation) = due {
+        tasks.push(predict(app, &key, generation));
+    }
+    let task = Task::batch(tasks);
     if focus { Task::batch([task, w::operation::focus(editor)]) } else { task }
+}
+
+fn settled(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
+    let id = key.as_ref()?;
+    let harness = app.sessions.get(id.as_str())?.harness.clone()?;
+    app.services.harnesses.has(harness.harness(), Feature::SessionExtras).then_some(harness)
+}
+
+fn schedule(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if app.chat.composing || settled(app, key).is_none() {
+        return Task::none();
+    }
+    let Some(state) = composer(app, key) else { return Task::none() };
+    if !state.can_predict() {
+        return Task::none();
+    }
+    state.ghost_gen += 1;
+    let generation = state.ghost_gen;
+    let key = key.clone();
+    Task::perform(
+        async move {
+            tokio::time::sleep(GHOST_DELAY).await;
+            generation
+        },
+        move |generation| own(&key, Message::PredictDue(generation)),
+    )
+}
+
+fn predict(app: &mut App, key: &Key, generation: u64) -> Task<AppMessage> {
+    if app.chat.composing {
+        return Task::none();
+    }
+    let Some(harness) = settled(app, key) else { return Task::none() };
+    let Some(state) = composer(app, key) else { return Task::none() };
+    if generation != state.ghost_gen || !state.can_predict() {
+        return Task::none();
+    }
+    let text = state.content.text();
+    if text.trim().is_empty() {
+        return Task::none();
+    }
+    let cursor = text.encode_utf16().count() as u32;
+    let key = key.clone();
+    Task::perform(
+        async move {
+            let suggestion = harness.predict_word(text.clone(), cursor).await.ok().flatten();
+            (text, suggestion)
+        },
+        move |(text, suggestion)| own(&key, Message::Predicted(generation, text, suggestion)),
+    )
+}
+
+fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accepted: bool) -> Task<AppMessage> {
+    let Some(harness) = settled(app, key) else { return Task::none() };
+    let cursor = draft.encode_utf16().count() as u32;
+    Task::perform(async move { drop(harness.predict_word_feedback(draft, cursor, suggestion, accepted).await) }, |()| AppMessage::Tick)
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
@@ -556,7 +883,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat;
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some() };
+    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some() };
     let placeholder = match harness::current(app) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
@@ -569,11 +896,27 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() { chat.shimmer } else { 0 };
-    let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase }, highlight::format);
-    let (glyph, size, on_press, label) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
+    let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
+    let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
     let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
+    let dictation = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.dictation.as_ref());
+    let dictation_ready = local && dictation_live(app, key);
+    let mic = dictation_ready.then(|| {
+        let (glyph, hint, tone, press) = match dictation {
+            Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
+            None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
+        };
+        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
+    });
+    let dictation_line = dictation.map(|dictation| {
+        let mut line = row![muted(Icon::Mic, ts(T::Caption)), label(dictation_phase(&dictation.state), T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)).align_y(Center);
+        if !dictation.preview.is_empty() {
+            line = line.push(label(&dictation.preview, T::Caption, Tone::Muted));
+        }
+        container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
+    });
     let controls = if local {
         let controls = row![tip(mention.on_press(own(Message::MentionPressed)), MENTION_LABEL, Top)].spacing(sp(Sp::Xs)).align_y(Center);
         let chips = [harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
@@ -581,11 +924,12 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     } else {
         row![].align_y(Center)
     };
-    let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer))
-        .push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label, Top));
+    let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
+    let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
+    let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
-    let text = state.content.text();
+    let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
     let images = (!shown.is_empty()).then(|| image_cards(shown, &own));
     let started = match activity(app, key) {
@@ -594,8 +938,9 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
-    let frame = container(column![slot(working), slot(images), editor, controls]).width(Length::Fill).style(kit::container(Surface::Raised));
-    let queue = (!state.queue.items.is_empty()).then(|| queue_view(state, &own));
+    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
+    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|session| &session.queue).filter(|queue| !queue.is_empty());
+    let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat.bar_width.set(available);
@@ -606,6 +951,14 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
 }
 
 fn slot(content: Option<Element<'_, AppMessage>>) -> Element<'_, AppMessage> { content.unwrap_or_else(|| space().into()) }
+
+fn dictation_phase(state: &str) -> &'static str {
+    match state {
+        "starting" => DICTATION_STARTING,
+        "recording" => DICTATION_LISTENING,
+        _ => DICTATION_TRANSCRIBING,
+    }
+}
 
 fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Caption) };
@@ -621,14 +974,40 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
-fn queue_view<'a>(state: &'a State, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
-    let rows = state.queue.items.iter().map(|item| {
-        let (id, edit) = (item.id, own.clone());
+fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Queue>) -> Element<'a, AppMessage> {
+    let local = own.clone();
+    let rows = state.queue.items.iter().map(move |item| {
+        let (id, edit) = (item.id, local.clone());
         let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::Queue(id, None)));
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
-    container(column(rows).spacing(sp(Sp::Xs))).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    let omp_rows = omp.into_iter().flat_map(move |queue| {
+        queued_rows(QueueKind::Steering, &queue.steering, own.clone()).chain(queued_rows(QueueKind::FollowUp, &queue.follow_up, own.clone()))
+    });
+    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
+    container(list).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+}
+
+fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
+    let mut seen = HashSet::new();
+    texts.iter().map(move |text| {
+        let first = seen.insert(text.as_str());
+        queued_row(text, kind, first, &own)
+    })
+}
+
+fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
+    let caption = match kind { QueueKind::Steering => "Steering", QueueKind::FollowUp => "Follow-up" };
+    let mut line = row![label(caption, T::Caption, Tone::Muted), plain(text, T::Label).width(Length::Fill)].spacing(sp(Sp::S)).align_y(Center);
+    if first {
+        if kind == QueueKind::FollowUp {
+            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(text.to_owned()))));
+        }
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
+        line = line.push(tip(remove, REMOVE_QUEUED_LABEL, Top));
+    }
+    line.into()
 }
 
 fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {

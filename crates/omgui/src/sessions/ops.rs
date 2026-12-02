@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
-use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionOption};
+use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_contracts::session::SessionSummary;
 use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
@@ -22,12 +22,17 @@ fn own(msg: Msg) -> Message { Message::Sessions(msg) }
 
 pub fn new_session_id() -> String { omgui_util::text::unique("omgui") }
 
-fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: bool, dom: Option<&Dom>) -> SessionConfig {
+fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: bool, dom: Option<&Dom>) -> (SessionConfig, Option<super::Events>) {
     app.read_config("settings, starting the session on the defaults");
     let capabilities = app.services.harnesses.adapter(harness).map(|a| a.capabilities()).unwrap_or_default();
-    let mut config = super::config(app, &Target { session, harness, capabilities, resume }, dom);
+    let mut config = super::config(app, &Target { session, harness, capabilities: capabilities.clone(), resume }, dom);
+    let events = capabilities.has(Feature::SessionExtras).then(|| {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        config.session_events = Some(sender);
+        Arc::new(tokio::sync::Mutex::new(receiver))
+    });
     app.sessions.starting_hooks = hooks::start(app, &mut config, harness);
-    config
+    (config, events)
 }
 
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
@@ -55,9 +60,9 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     app.shell.notice = None;
-    let config = session_config(app, &id, &harness, false, None);
+    let (config, events) = session_config(app, &id, &harness, false, None);
     Task::perform(async move { adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), result })
     })
 }
 
@@ -69,9 +74,9 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
     let Spawn { id, harness, start, prompt } = spawn;
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let config = session_config(app, &id, &harness, false, None);
+    let (config, events) = session_config(app, &id, &harness, false, None);
     Task::perform(async move { start(config).await.map_err(|e| Error::new(Errc::Io, e)) }, move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::Spawned, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::Spawned, prompt: prompt.clone(), events: events.clone(), result })
     })
 }
 
@@ -254,9 +259,10 @@ fn resume(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     app.harness.default = Some(harness.clone());
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
-    let (config, prompt) = (session_config(app, &id, &harness, true, Some(&dom)), Some(prompt));
+    let (config, events) = session_config(app, &id, &harness, true, Some(&dom));
+    let prompt = Some(prompt);
     Task::perform(async move { adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), result })
     })
 }
 
@@ -339,24 +345,98 @@ fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
 }
 
 pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
-    let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(Session::turn_busy);
-    app.sessions.restart_for_access = busy == Some(true);
+    let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(|session| session.turn_busy() || session.btw_running());
+    let deferred = busy == Some(true);
+    if let Some(session) = app.sessions.active_mut() { session.restart_for_access = deferred }
     if busy == Some(false) { (true, restart(app)) } else { (busy.is_none(), Task::none()) }
 }
 
-fn restart(app: &mut App) -> Task<Message> {
-    app.sessions.restart_for_access = false;
-    app.sessions.active_mut().and_then(|s| s.harness.take()).map_or_else(Task::none, release)
+pub(super) fn restart(app: &mut App) -> Task<Message> {
+    let Some(session) = app.sessions.active_mut() else { return Task::none() };
+    session.restart_for_access = false;
+    session.events = None;
+    session.queue = super::Queue::default();
+    session.dictation = None;
+    session.btw_draft.clear();
+    session.btw_target = None;
+    session.interrupt_btw();
+    session.harness.take().map_or_else(Task::none, release)
 }
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Feed(id, feed) => feed_batch(app, id, feed),
-        Msg::Started { id, attempt, how, prompt, result } => {
+        Msg::Event(token, id, event) => {
+            let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) else { return Task::none() };
+            match event {
+                SessionEvent::QueueUpdate { steering, follow_up } => {
+                    session.queue = super::Queue { steering, follow_up };
+                    Task::none()
+                }
+                SessionEvent::DictationState { capture_id, state } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        (dictation.state, dictation.confirmed) = (state, true);
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationTranscript { capture_id, text } => {
+                    if let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture_id) {
+                        dictation.preview = text;
+                    }
+                    Task::none()
+                }
+                SessionEvent::DictationEnd { capture_id, text, error } => {
+                    let Some(dictation) = session.dictation.take_if(|d| d.capture == capture_id) else { return Task::none() };
+                    let key = Some(id.clone());
+                    let mut tasks = Vec::new();
+                    if !text.is_empty() {
+                        tasks.push(chat::composer::script_insert(app, &key, &text));
+                    }
+                    if let Some(error) = error.filter(|_| !dictation.cancelled) {
+                        app.notify(error);
+                    }
+                    Task::batch(tasks)
+                }
+                SessionEvent::BtwRecord(record) => {
+                    session.apply_btw(record);
+                    super::maybe_restart(app, &id)
+                }
+                SessionEvent::BtwDelta { record_id, delta } => {
+                    session.btw_delta(&record_id, &delta);
+                    Task::none()
+                }
+                SessionEvent::Notice(text) => {
+                    app.notify(text);
+                    Task::none()
+                }
+            }
+        }
+        Msg::BtwHistory { token, session: id, result } => {
+            let current = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)).is_some();
+            if current {
+                match result {
+                    Ok(records) => {
+                        if let Some(session) = app.sessions.get_mut(id.as_str()) { session.merge_btw(records) }
+                    }
+                    Err(error) => app.notify(format!("Can't read side questions: {error}")),
+                }
+            }
+            Task::none()
+        }
+        Msg::QueueEnded(token, id) => {
+            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
+                session.events = None;
+                session.queue = super::Queue::default();
+                session.dictation = None;
+                session.interrupt_btw();
+            }
+            Task::none()
+        }
+        Msg::Started { id, attempt, how, prompt, events, result } => {
             if !crate::script::current_session_attempt(app, attempt) {
                 return result.map_or_else(|_| Task::none(), release);
             }
-            crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, result))
+            crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, result))
         }
         Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
@@ -365,6 +445,13 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             super::turn_ended(app, &id)
         }
         Msg::ShellDone(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::Interrupted(id, Ok(())) => {
+            let open = |dom: &Dom| turns(dom).any(omgui_core::Node::is_open_turn);
+            let idle = |s: &Session| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Idle) && !open(&s.dom) && !s.with_journal(open);
+            if !app.sessions.get(id.as_str()).is_some_and(idle) { return Task::none() }
+            unsend(app, &id);
+            super::turn_ended(app, &id)
+        }
         Msg::Interrupted(id, Err(error)) => {
             app.notify(error);
             unsend(app, &id);
@@ -416,18 +503,19 @@ fn feed_batch(app: &mut App, id: SessionId, feed: Feed) -> Task<Message> {
         }
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::batch(tasks) };
+    let pending_restart = session.restart_for_access;
     if was_busy && !session.turn_busy() {
         session.sent = false;
         if app.sessions.is_active(id.as_str()) {
-            if app.sessions.restart_for_access { tasks.push(restart(app)) }
+            tasks.push(super::maybe_restart(app, &id));
             tasks.push(panels::diff::refresh(app));
         }
-        tasks.push(super::turn_ended(app, &id));
+        if !pending_restart { tasks.push(super::turn_ended(app, &id)) }
     }
     Task::batch(tasks)
 }
 
-fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, result: Started) -> (Task<Message>, Result<(), String>) {
+fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions.starting = None;
     let hooks = app.sessions.starting_hooks.take();
     let harness = match result {
@@ -447,14 +535,27 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
     session.harness = Some(harness);
+    session.events = events;
+    session.queue = super::Queue::default();
     session.hooks = hooks.or(session.hooks.take());
+    session.btw.clear();
+    session.btw_draft.clear();
+    session.btw_target = None;
+    let history = session.harness.clone().filter(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras)).map(|harness| {
+        let (session, token) = (id.clone(), session.events_id().unwrap_or_default());
+        Task::perform(async move { harness.btw_history().await.map_err(|error| error.msg) }, move |result| own(Msg::BtwHistory { token, session: session.clone(), result }))
+    });
     session.dom = session.with_journal(Dom::clone);
     let follow = match how {
         How::New if chat::pending_center_send(app) => app.sessions.active.is_none(),
         How::Resumed => false,
         _ => true,
     };
-    let presentation = if follow { activate(app, Some(id.clone())) } else { react(app, &Change::Loaded(id.clone())) };
+    let presentation = if follow && !app.sessions.is_active(id.as_str()) {
+        activate(app, Some(id.clone()))
+    } else {
+        react(app, &Change::Loaded(id.clone()))
+    };
     let mut tasks = vec![presentation];
     if how == How::Resumed
         && let Some((title, h)) = app.sessions.get(id.as_str()).and_then(|s| Some((s.dom.root()?.str_attr(attr::TITLE)?.to_owned(), s.harness.clone()?)))
@@ -465,6 +566,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
         tasks.extend([panels::files::refresh(app), panels::diff::refresh(app)]);
     }
     tasks.extend(prompt.map(|prompt| send(app, id, prompt)));
+    tasks.extend(history);
     (Task::batch(tasks), Ok(()))
 }
 
