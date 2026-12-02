@@ -562,13 +562,15 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
     Some(result)
 }
 
+pub(crate) fn forget_session(app: &App, id: &str) {
+    app.tools.interop.forget(id);
+    app.tools.remote.forget(id);
+}
+
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Loaded(id) => remote::cancel_stale(app, id),
-        Change::Closed(id) => {
-            app.tools.interop.forget(id.as_str());
-            app.tools.remote.forget(id.as_str());
-        }
+        Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
     match change {

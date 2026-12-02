@@ -50,6 +50,7 @@ impl Interop {
         };
         self.callers.locked().insert(ctx.session_id.clone(), ctx.clone());
         if target.capabilities.mcp_servers && let Some(host) = &self.host {
+            host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
         }
     }

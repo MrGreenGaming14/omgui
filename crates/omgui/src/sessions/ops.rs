@@ -307,6 +307,7 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
         app.sessions.stored.remove(&id);
     }
     let Some(mut session) = session else {
+        crate::tools::forget_session(app, id.as_str());
         shell::sidebar::reorder(app);
         return Task::batch(tasks);
     };
@@ -463,6 +464,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
 }
 
 fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
+    crate::tools::forget_session(app, id.as_str());
     match how {
         How::New => {
             app.sessions.open.remove(id.as_str());
