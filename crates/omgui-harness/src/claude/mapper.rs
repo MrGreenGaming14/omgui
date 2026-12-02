@@ -205,6 +205,10 @@ impl Mapper {
         Ok(())
     }
 
+    pub fn record_effort(&self, effort: &str) -> Result<()> {
+        self.w().set(self.ledger.session, attr::EFFORT, effort)
+    }
+
     pub fn record_model(&mut self, model: &str) -> Result<()> {
         if self.model.as_deref() == Some(model) {
             return Ok(());

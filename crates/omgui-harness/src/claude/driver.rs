@@ -5,7 +5,7 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
-    ModelSwitch, Prompt, SessionConfig, SessionState,
+    ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
@@ -110,7 +110,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::SessionOptions]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -278,6 +278,12 @@ struct ClaudeSession {
 }
 
 impl ClaudeSession {
+    async fn apply_flags(&self, settings: Value) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
+            .await.map_err(|_| Error::new(Errc::Protocol, "Claude Code did not apply the session settings within 10 seconds"))??;
+        Ok(())
+    }
+
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
@@ -353,6 +359,18 @@ impl HarnessSession for ClaudeSession {
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
+    }
+
+    async fn set_effort(&self, effort: String) -> Result<()> {
+        self.apply_flags(json!({"effortLevel": effort})).await?;
+        self.shared.mapped(|mapper| mapper.record_effort(&effort))
+    }
+
+    async fn set_option(&self, option: SessionOption) -> Result<()> {
+        match option {
+            SessionOption::Fast(enabled) => self.apply_flags(json!({"fastMode": enabled})).await,
+            _ => fail(Errc::Unsupported, "Claude Code only supports the fast session option"),
+        }
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
