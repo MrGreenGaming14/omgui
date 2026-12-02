@@ -820,7 +820,7 @@ mod tests {
         assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
         assert!(seen.configs[0].mcp_servers.is_empty());
         let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
-        assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt"]);
+        assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
         assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
         let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
         test.run(completion);
@@ -995,6 +995,7 @@ mod tests {
         let adapter = target(&mut test.app).with_question();
         test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
         let parent = test.session("Parent prompt");
+        assert!(!test.app.tools.interop.tools(test.app.services.config.clone()).iter().any(|tool| tool.name == "task_question"));
         let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
         let args = json!({"harness":"omp","task":"Pick a color","answer_by":"parent"});
         call(&writer, &args);
