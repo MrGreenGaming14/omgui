@@ -873,6 +873,55 @@ mod tests {
     }
 
     #[test]
+    fn delegated_tab_renders_streamed_output_and_stops_the_child() {
+        use crate::shell::chat_tile;
+
+        let mut test = App::test("claude");
+        let adapter = target(&mut test.app).with_question();
+        test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+        let parent = test.session("Parent prompt");
+        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let args = json!({"harness":"omp","title":"Check streaming","task":"Pick a color","mode":"async"});
+        call(&writer, &args);
+        let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+        test.send(message);
+        let Reply::Delegate(Ok((child, status, _))) = reply.try_recv().unwrap() else { panic!("expected a child") };
+        test.until("the delegated tab is waiting for input", |app| {
+            task_job(&app.sessions.get(&parent).unwrap().dom, &child).and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
+        });
+
+        let messages = {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), chat_tile(&test.app));
+            assert!(ui.find("Waiting for input").is_ok());
+            ui.click("Check streaming").expect("the parent shows a selectable delegated tab");
+            ui.into_messages()
+        };
+        for message in messages { test.send(message); }
+        assert!(crate::panels::subagents::showing_child(&test.app));
+
+        let writer = test.app.sessions.get(&child).unwrap().writer.clone().unwrap();
+        let turn = writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
+        let output = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap();
+        writer.commit(Draft::append(output.node, "Transcript update for this child")).unwrap();
+        test.until("the child feed applies the streamed output", |app| {
+            app.sessions.get(&child).and_then(|session| session.dom.get(output.node))
+                .is_some_and(|message| message.text == "Transcript update for this child")
+        });
+
+        let messages = {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), chat_tile(&test.app));
+            assert!(ui.find("Transcript update for this child").is_ok());
+            ui.click("Stop").expect("the live delegated tab shows Stop");
+            ui.into_messages()
+        };
+        for message in messages { test.send(message); }
+        assert_eq!(status.borrow()["status"], "cancelled");
+        assert!(test.app.sessions.get(&child).is_none());
+        assert_eq!(adapter.seen().interrupts, 1);
+        assert_eq!(test.app.sessions.active.as_ref().map(SessionId::as_str), Some(parent.as_str()));
+    }
+
+    #[test]
     fn async_result_wakes_the_parent_once_unless_status_acknowledges_it() {
         for poll in [false, true] {
             let mut test = App::test("claude");
