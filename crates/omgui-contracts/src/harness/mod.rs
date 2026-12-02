@@ -13,6 +13,7 @@ use crate::tools::ToolSpec;
 use async_trait::async_trait;
 use omgui_core::{Dom, NodeId, PatchSink, SessionMode};
 use omgui_util::error::{Errc, Error, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -143,6 +144,71 @@ pub struct SubagentTranscript {
     pub addressable: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionStats {
+    pub tokens: TokenUsage,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum GoalOp {
+    Get,
+    Create {
+        objective: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token_budget: Option<u64>,
+    },
+    Resume,
+    Pause,
+    Drop,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalInfo {
+    pub objective: String,
+    pub status: String,
+    #[serde(default)]
+    pub tokens_used: u64,
+    pub token_budget: Option<u64>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheWarming { Off, Streaming, Idle }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueMode { All, OneAtATime }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InterruptMode { Immediate, Wait }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SessionOption {
+    Fast(bool),
+    Slow(bool),
+    AutoCompaction(bool),
+    AutoRetry(bool),
+    CacheWarming(CacheWarming),
+    Steering(QueueMode),
+    FollowUp(QueueMode),
+    Interrupt(InterruptMode),
+}
+
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
@@ -161,12 +227,41 @@ pub trait HarnessSession: Send + Sync {
 
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
 
+    async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
+
+    async fn clear_context(&self) -> Result<()> { Err(unsupported(self.harness(), "clear_context")) }
+
+    async fn cancel_subagent(&self, _id: &str) -> Result<bool> { Err(unsupported(self.harness(), "cancel_subagent")) }
+
+    async fn set_option(&self, _option: SessionOption) -> Result<()> { Err(unsupported(self.harness(), "set_option")) }
+
+    async fn shell(&self, _command: String, _exclude_from_context: bool) -> Result<()> { Err(unsupported(self.harness(), "shell")) }
+
     async fn subagent_transcript(&self, _id: &str) -> Result<SubagentTranscript> {
         Err(unsupported(self.harness(), "reading subagent conversations"))
     }
 
     async fn message_subagent(&self, _id: &str, _text: String) -> Result<()> {
         Err(unsupported(self.harness(), "messaging subagents"))
+    }
+
+    async fn rewind_in_place(&self, _entry: Option<&str>, _user_index: usize, _text: &str) -> Result<String> {
+        Err(unsupported(self.harness(), "rewind in place"))
+    }
+
+    async fn stats(&self) -> Result<SessionStats> {
+        Err(unsupported(self.harness(), "session stats"))
+    }
+
+    async fn goal(&self, _op: GoalOp) -> Result<Option<GoalInfo>> {
+        Err(unsupported(self.harness(), "goal mode"))
+    }
+    async fn handoff(&self, _instructions: Option<String>) -> Result<()> {
+        Err(unsupported(self.harness(), "handoff"))
+    }
+
+    async fn export_html(&self, _output_path: Option<String>) -> Result<String> {
+        Err(unsupported(self.harness(), "HTML export"))
     }
 
     fn harness(&self) -> &'static str;

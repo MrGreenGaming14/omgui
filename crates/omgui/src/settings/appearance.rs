@@ -265,7 +265,7 @@ fn themes_body(app: &App) -> Element<'_, Message> {
     }
     Column::with_children(themes.iter().map(|t| {
         if s.confirm_delete.as_ref() == Some(&t.id) {
-            confirm("Delete this theme?", "Delete", Some(own(Msg::DeleteTheme(t.id.clone()))), own(Msg::CancelDelete))
+            confirm("Delete this theme?", "Delete", "Cancel", Some(own(Msg::DeleteTheme(t.id.clone()))), own(Msg::CancelDelete))
         } else {
             row![label(t.name.clone(), TextRole::Body, Tone::Normal), Space::new().width(Fill), text_button("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(t.id.clone()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
         }

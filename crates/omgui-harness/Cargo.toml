@@ -26,6 +26,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json"], opt
 uuid = { version = "1.29", features = ["v4"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
+quick-xml = { version = "0.42", features = ["escape-html"] }
 tempfile.workspace = true
 thiserror.workspace = true
 toml_edit = "0.25"

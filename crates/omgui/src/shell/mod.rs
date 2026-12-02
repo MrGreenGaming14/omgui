@@ -32,12 +32,18 @@ const PROFILE_CHECK: std::time::Duration = std::time::Duration::from_millis(500)
 const RECENTS: usize = 4;
 pub const TAB_COMMAND: &str = "tab.";
 
+pub struct Ask {
+    pub session: omgui_bus::SessionId,
+    pub text: String,
+    pub yes: Message,
+}
 pub struct Shell {
     pub sidebar: sidebar::State,
     pub appearance: Appearance,
     system: Mode,
     pub theme: Theme,
     pub notice: Option<String>,
+    pub ask: Option<Ask>,
     pub screen: Option<&'static str>,
     pub tiles: tiles::Tiles,
     pub palette: palette::State,
@@ -68,6 +74,7 @@ pub enum Msg {
     Browse,
     Picked(Box<Message>),
     PickerClosed,
+    Ask(bool),
 }
 
 impl Shell {
@@ -78,6 +85,7 @@ impl Shell {
             system: Mode::None,
             theme: Theme::Dark,
             notice: None,
+            ask: None,
             screen: None,
             tiles: tiles::Tiles::default(),
             palette: palette::State::new(),
@@ -242,6 +250,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell.system = mode;
             shell.refresh_theme();
         }
+        Msg::Ask(yes) => return shell.ask.take().filter(|_| yes).map_or_else(Task::none, |ask| Task::done(ask.yes)),
         Msg::CheckProfile => {
             crate::app::sync_config(app);
             let stamp = app.shell.themes_stamp;
@@ -398,11 +407,20 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         }
         (None, None) => start_view(app, split),
     };
+    let ground = match s.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)) {
+        Some(ask) => column![ground, ask_view(ask)].into(),
+        None => ground,
+    };
     let ground = match &s.notice {
         Some(notice) => column![ground, container(label(notice.as_str(), T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::Xl)])].into(),
         None => ground,
     };
     column![strip, topbar(app), container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
+}
+
+fn ask_view(ask: &Ask) -> Element<'_, Message> {
+    let confirm = crate::kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
+    container(confirm).padding([sp(Sp::Xs), sp(Sp::Xl)]).into()
 }
 
 fn view_screen<'a>(app: &'a App, screen: &str) -> Element<'a, Message> {

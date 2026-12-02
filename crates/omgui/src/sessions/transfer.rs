@@ -28,6 +28,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)),
     Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).session().slash("export", "Export the session as a native file"),
     Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).session().slash("export-xml", "Export the session as XML for debugging"),
+    Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions.active().and_then(super::Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
     Command::new("sessions.import", "", "", |app, _| show(app)).hidden().slash("import", "Import a native session"),
 ];
 
@@ -102,6 +103,24 @@ fn export(app: &mut App, xml: bool, path: Option<PathBuf>) -> Task<Message> {
     app.sessions.transfer.status = Some(status.clone());
     app.notify(status);
     Task::none()
+}
+
+fn export_html(app: &mut App) -> Task<Message> {
+    let Some(session) = app.sessions.active() else {
+        app.notify("Open a session to export it");
+        return Task::none();
+    };
+    let Some(running) = session.harness.clone() else {
+        app.notify("HTML export needs the session running");
+        return Task::none();
+    };
+    let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
+    let path = app.services.dirs.data.join("exports").join(format!("{id}.html"));
+    let output = Some(path.to_string_lossy().into_owned());
+    Task::perform(
+        async move { running.export_html(output).await.map(|p| format!("Exported HTML to {p}")).map_err(|e| format!("Can't export HTML: {}", e.msg)) },
+        |result| Message::Sessions(super::Msg::Notify(result)),
+    )
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {

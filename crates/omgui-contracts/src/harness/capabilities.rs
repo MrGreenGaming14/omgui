@@ -6,11 +6,17 @@ pub enum Feature {
     Fork,
     Rewind,
     Compaction,
+    ClearContext,
+    CancelSubagent,
+    SessionOptions,
+    Shell,
     Subagents,
     SubagentMessages,
     PlanMode,
     OmpTools,
     AdvisorRules,
+    RewindInPlace,
+    SessionExtras,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

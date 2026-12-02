@@ -1,14 +1,14 @@
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromptAck, PromptStatus, RpcClient, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromptAck, PromptStatus, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
-use omgui_core::{DecisionKind, Dom, DomWriter, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -180,7 +181,7 @@ impl OmpAdapter {
                 }
             }
         });
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default() })
+        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0) })
     }
 }
 
@@ -195,7 +196,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -208,7 +209,12 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        Ok(Box::new(self.launch(config, Some(&file), sink, root, titled).await?))
+        cancel_running_subagents(dom, &*sink);
+        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
+            let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
+        }
+        Ok(Box::new(session))
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -233,6 +239,15 @@ impl Adapter for OmpAdapter {
     }
 }
 
+fn cancel_running_subagents(dom: &Dom, sink: &dyn PatchSink) {
+    let w = DomWriter::new(sink);
+    dom.iter()
+        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
+        .for_each(|n| {
+            let _ = w.set(n.id, attr::STATUS, JobStatus::Cancelled);
+        });
+}
+
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
     let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "missing session root"))?;
     let file = root.str_attr(X_SESSION_FILE).ok_or_else(|| Error::new(Errc::Parse, format!("resuming omp needs the native session file in {X_SESSION_FILE}")))?;
@@ -246,7 +261,43 @@ fn harness_model(model: &ModelInfo) -> HarnessModel {
     HarnessModel { id: model.selector(), name, provider: model.provider.clone(), efforts }
 }
 
+fn picker_model(row: &RpcModelPickerRow) -> HarnessModel {
+    let id = if row.provider.is_empty() { row.id.clone() } else { format!("{}/{}", row.provider, row.id) };
+    let name = if row.name.is_empty() { row.id.clone() } else { row.name.clone() };
+    HarnessModel { id, name, provider: row.provider.clone(), efforts: row.thinking.clone() }
+}
+
+const X_REWIND_ENTRY: &str = "x-rewind-entry";
+
+fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
+    fn path_to<'a>(nodes: &'a [Json], target: &str, out: &mut Vec<&'a Json>) -> bool {
+        for node in nodes {
+            let entry = &node["entry"];
+            out.push(entry);
+            if entry["id"].as_str() == Some(target) || node["children"].as_array().is_some_and(|c| path_to(c, target, out)) {
+                return true;
+            }
+            out.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    path_to(tree, leaf_id, &mut path);
+    path.into_iter().filter_map(|e| {
+        if e["type"].as_str() != Some("message") || e["message"]["role"].as_str() != Some("user") { return None }
+        let id = e["id"].as_str()?.to_owned();
+        let content = &e["message"]["content"];
+        let text = match content {
+            Json::String(s) => s.clone(),
+            Json::Array(parts) => parts.iter().filter(|p| p["type"].as_str() == Some("text")).filter_map(|p| p["text"].as_str()).collect(),
+            _ => String::new(),
+        };
+        (!text.is_empty()).then_some((id, text))
+    }).collect()
+}
+
 const RENAME_ACK: Duration = Duration::from_secs(30);
+pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
 struct Shared {
     sink: Arc<dyn PatchSink>,
@@ -296,6 +347,7 @@ impl Shared {
     }
 
     fn fail(&self, message: String) {
+        let _ = self.update(|mapper, w| mapper.cancel_subagents(w));
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
     }
@@ -315,6 +367,7 @@ pub struct OmpSession {
     shared: Arc<Shared>,
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
+    bash_running: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -357,7 +410,7 @@ impl HarnessSession for OmpSession {
         }
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() })?;
-        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("followUp") };
+        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
             Err(error) => {
@@ -369,6 +422,7 @@ impl HarnessSession for OmpSession {
                 return Err(error.into());
             }
         };
+        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
         if ack.agent_invoked == Some(false) {
             let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
             self.shared.feed(Input::Frame(Incoming::Event(settled)))?;
@@ -378,10 +432,18 @@ impl HarnessSession for OmpSession {
 
     async fn interrupt(&self) -> Result<()> {
         self.open()?;
-        if self.state() != SessionState::Idle {
-            self.request::<Json>(Command::AbortAndRestoreQueue).await?;
+        if self.bash_running.load(Ordering::Relaxed) > 0 {
+            self.request::<Json>(Command::AbortBash).await?;
         }
-        Ok(())
+        if self.state() == SessionState::Idle {
+            return Ok(());
+        }
+        let restored = self.request::<RestoredQueue>(Command::AbortAndRestoreQueue).await?;
+        let text = restored.steering.into_iter().chain(restored.follow_up).map(|m| m.text).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -396,18 +458,22 @@ impl HarnessSession for OmpSession {
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
         self.open()?;
-        if selection.role.is_some() {
-            return Err(unsupported(HARNESS, "model role updates over RPC"));
-        }
         let split = omgui_settings::models::selector::ModelRef::split(&selection.model);
         let (provider, model) = split.ok_or_else(|| Error::new(Errc::InvalidArgument, format!("model `{}` isn't a provider/model selector", selection.model)))?;
-        let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into() }).await?;
+        let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into(), role: selection.role.clone() }).await?;
         self.shared.write(|w, session| w.set(session, attr::MODEL, model.selector()))
     }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.open()?;
-        Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
+        match self.client.request::<RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await {
+            Ok(picker) if picker.total <= picker.rows.len() => Ok(picker.rows.iter().map(picker_model).collect()),
+            Ok(_) => Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect()),
+            Err(RpcError::Command { message, .. }) if message.contains("Unknown command") => {
+                Ok(self.request::<rpc::Models>(Command::GetAvailableModels).await?.models.iter().map(harness_model).collect())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
@@ -419,6 +485,58 @@ impl HarnessSession for OmpSession {
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
         self.open()?;
         self.request::<CompactionResult>(Command::Compact { custom_instructions: instructions }).await.map(drop)
+    }
+
+    async fn rename(&self, name: String) -> Result<()> {
+        self.open()?;
+        self.request::<Json>(Command::SetSessionName { name }).await.map(drop)
+    }
+
+    async fn clear_context(&self) -> Result<()> {
+        self.open()?;
+        self.request::<Json>(Command::ClearContext).await?;
+        self.shared.write(|w, session| w.insert(session, ElementKind::Compaction, std::iter::empty::<(&str, Value)>(), CONTEXT_CLEARED).map(drop))
+    }
+
+    async fn cancel_subagent(&self, id: &str) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
+    }
+
+    async fn set_option(&self, option: SessionOption) -> Result<()> {
+        self.open()?;
+        self.request::<Json>(option_command(option)).await.map(drop)
+    }
+
+    async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
+        self.open()?;
+        if exclude_from_context && self.client.ready().supports_bash_exclude_from_context != Some(true) {
+            return Err(unsupported(HARNESS, "excluding bash output from context"));
+        }
+        let job = {
+            let session = self.shared.mapper.locked().session();
+            DomWriter::new(&*self.shared.sink).insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?
+        };
+        self.bash_running.fetch_add(1, Ordering::Relaxed);
+        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
+        self.bash_running.fetch_sub(1, Ordering::Relaxed);
+        let w = DomWriter::new(&*self.shared.sink);
+        match outcome {
+            Ok(result) => {
+                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
+                if !result.output.is_empty() {
+                    w.append(job, result.output)?;
+                }
+                if let Some(code) = result.exit_code {
+                    w.set(job, "exit_code", i64::from(code))?;
+                }
+                w.set(job, attr::STATUS, status)
+            }
+            Err(error) => {
+                let _ = w.set(job, attr::STATUS, JobStatus::Error);
+                Err(error)
+            }
+        }
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
@@ -470,6 +588,56 @@ impl HarnessSession for OmpSession {
         }
     }
 
+    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
+        self.open()?;
+        let entry_id = match entry {
+            Some(id) => id.to_owned(),
+            None => {
+                let data: Json = self.request(Command::GetTree).await?;
+                let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
+                let msgs = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
+                let (id, msg_text) = msgs.get(user_index).ok_or_else(|| Error::new(Errc::NotFound, "branch message out of range"))?;
+                if msg_text != text {
+                    return fail(Errc::NotFound, "branch message text mismatch");
+                }
+                id.clone()
+            }
+        };
+        let res: NavigateTreeResult = self.request(Command::NavigateTree { entry_id: entry_id.clone() }).await?;
+        if res.cancelled || res.aborted {
+            return fail(Errc::Cancelled, "rewind cancelled");
+        }
+        self.shared.update(|mapper, _| {
+            mapper.reset_after_rewind();
+            Ok(())
+        })?;
+        self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, entry_id.as_str()))?;
+        Ok(res.editor_text.unwrap_or_default())
+    }
+
+    async fn stats(&self) -> Result<SessionStats> {
+        self.open()?;
+        self.request(Command::GetSessionStats).await
+    }
+
+    async fn goal(&self, op: GoalOp) -> Result<Option<GoalInfo>> {
+        self.open()?;
+        let res: Json = self.request(Command::Goal { op }).await?;
+        res.get("goal").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|e| Error::new(Errc::Protocol, e.to_string()))
+    }
+
+    async fn handoff(&self, instructions: Option<String>) -> Result<()> {
+        self.open()?;
+        let _: Option<Json> = self.request(Command::Handoff { custom_instructions: instructions }).await?;
+        Ok(())
+    }
+
+    async fn export_html(&self, output_path: Option<String>) -> Result<String> {
+        self.open()?;
+        let res: Json = self.request(Command::ExportHtml { output_path }).await?;
+        res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+    }
+
     fn harness(&self) -> &'static str {
         HARNESS
     }
@@ -488,13 +656,28 @@ impl HarnessSession for OmpSession {
 
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
+        let _ = self.shared.update(|mapper, w| mapper.cancel_subagents(w));
         self.shared.state.send_replace(SessionState::Closed);
         Ok(())
     }
 }
 
+fn option_command(option: SessionOption) -> Command {
+    match option {
+        SessionOption::Fast(enabled) => Command::SetFastMode { enabled },
+        SessionOption::Slow(enabled) => Command::SetSlowMode { enabled },
+        SessionOption::AutoCompaction(enabled) => Command::SetAutoCompaction { enabled },
+        SessionOption::AutoRetry(enabled) => Command::SetAutoRetry { enabled },
+        SessionOption::CacheWarming(mode) => Command::SetCacheWarming { mode },
+        SessionOption::Steering(mode) => Command::SetSteeringMode { mode },
+        SessionOption::FollowUp(mode) => Command::SetFollowUpMode { mode },
+        SessionOption::Interrupt(mode) => Command::SetInterruptMode { mode },
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
     use super::*;
 
     #[test]
@@ -509,5 +692,77 @@ mod tests {
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
         assert!(tools.starts_with("--tools=read,") && !tools.contains("find") && !tools.contains("lsp") && !tools.contains("bash"), "{tools}");
         assert!(!drop_unavailable_tools(&mut opts, "Error: Built-in tool unavailable in this session: find."));
+    }
+
+    #[test]
+    fn rpc_commands_and_picker_mapping() {
+        let nav = serde_json::to_value(Command::NavigateTree { entry_id: "e1".into() }).unwrap();
+        assert_eq!(nav, json!({"type": "navigate_tree", "entryId": "e1"}));
+        let goal = serde_json::to_value(Command::Goal { op: GoalOp::Create { objective: "ship it".into(), token_budget: Some(5000) } }).unwrap();
+        assert_eq!(goal, json!({"type": "goal", "op": "create", "objective": "ship it", "token_budget": 5000}));
+        let picker = serde_json::to_value(Command::GetModelPicker { query: None, limit: Some(10_000) }).unwrap();
+        assert_eq!(picker, json!({"type": "get_model_picker", "limit": 10000}));
+        let ev: Event = serde_json::from_value(json!({"type": "advisor_cost_changed"})).unwrap();
+        assert_eq!(ev, Event::AdvisorCostChanged);
+        let gev: Event = serde_json::from_value(json!({"type": "goal_updated", "goal": {"id": "g1", "objective": "test", "status": "active", "tokensUsed": 42, "tokenBudget": 100}})).unwrap();
+        assert!(matches!(gev, Event::GoalUpdated { goal: Some(g) } if g.objective == "test" && g.tokens_used == 42 && g.token_budget == Some(100)));
+        let row = RpcModelPickerRow { provider: "anthropic".into(), id: "claude".into(), name: "Claude".into(), thinking: vec!["low".into(), "high".into()] };
+        let m = picker_model(&row);
+        assert_eq!(m.id, "anthropic/claude");
+        assert_eq!(m.efforts, vec!["low", "high"]);
+        let tree = vec![json!({
+            "entry": {"id": "u1", "type": "message", "message": {"role": "user", "content": "first"}},
+            "children": [
+                {"entry": {"id": "u2-old", "type": "message", "message": {"role": "user", "content": "abandoned"}}, "children": []},
+                {"entry": {"id": "u2-live", "type": "message", "message": {"role": "user", "content": "active"}}, "children": []}
+            ]
+        })];
+        assert_eq!(branch_user_messages(&tree, "u2-live"), vec![("u1".into(), "first".into()), ("u2-live".into(), "active".into())]);
+    }
+
+    #[test]
+    fn omp_commands_serialize_and_results_deserialize() {
+        let cases: &[(Command, Json)] = &[
+            (Command::SetModel { provider: "openai".into(), model_id: "gpt-5".into(), role: None }, json!({"type":"set_model","provider":"openai","modelId":"gpt-5"})),
+            (Command::SetModel { provider: "openai".into(), model_id: "gpt-5".into(), role: Some("plan".into()) }, json!({"type":"set_model","provider":"openai","modelId":"gpt-5","role":"plan"})),
+            (Command::SetSessionName { name: "Demo".into() }, json!({"type":"set_session_name","name":"Demo"})),
+            (Command::ClearContext, json!({"type":"clear_context"})),
+            (Command::CancelSubagent { subagent_id: "sa-1".into() }, json!({"type":"cancel_subagent","subagentId":"sa-1"})),
+            (Command::SetFastMode { enabled: true }, json!({"type":"set_fast_mode","enabled":true})),
+            (Command::SetSlowMode { enabled: false }, json!({"type":"set_slow_mode","enabled":false})),
+            (Command::SetAutoCompaction { enabled: true }, json!({"type":"set_auto_compaction","enabled":true})),
+            (Command::SetAutoRetry { enabled: false }, json!({"type":"set_auto_retry","enabled":false})),
+            (Command::SetCacheWarming { mode: CacheWarming::Streaming }, json!({"type":"set_cache_warming","mode":"streaming"})),
+            (Command::SetSteeringMode { mode: QueueMode::OneAtATime }, json!({"type":"set_steering_mode","mode":"one-at-a-time"})),
+            (Command::SetFollowUpMode { mode: QueueMode::All }, json!({"type":"set_follow_up_mode","mode":"all"})),
+            (Command::SetInterruptMode { mode: InterruptMode::Immediate }, json!({"type":"set_interrupt_mode","mode":"immediate"})),
+            (Command::Bash { command: "ls".into(), exclude_from_context: None }, json!({"type":"bash","command":"ls"})),
+            (Command::Bash { command: "pwd".into(), exclude_from_context: Some(true) }, json!({"type":"bash","command":"pwd","excludeFromContext":true})),
+            (Command::AbortBash, json!({"type":"abort_bash"})),
+        ];
+        for (cmd, expected) in cases {
+            assert_eq!(serde_json::to_value(cmd).unwrap(), *expected);
+        }
+        let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
+        assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
+        let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();
+        assert_eq!((restored.steering[0].text.as_str(), restored.follow_up[0].text.as_str()), ("a", "b"));
+    }
+
+    #[test]
+    fn option_commands_serialize() {
+        let options = [
+            SessionOption::Fast(true), SessionOption::Fast(false),
+            SessionOption::Slow(true), SessionOption::Slow(false),
+            SessionOption::AutoCompaction(true), SessionOption::AutoCompaction(false),
+            SessionOption::AutoRetry(true), SessionOption::AutoRetry(false),
+            SessionOption::CacheWarming(CacheWarming::Off), SessionOption::CacheWarming(CacheWarming::Streaming), SessionOption::CacheWarming(CacheWarming::Idle),
+            SessionOption::Steering(QueueMode::All), SessionOption::Steering(QueueMode::OneAtATime),
+            SessionOption::FollowUp(QueueMode::All), SessionOption::FollowUp(QueueMode::OneAtATime),
+            SessionOption::Interrupt(InterruptMode::Immediate), SessionOption::Interrupt(InterruptMode::Wait),
+        ];
+        for opt in options {
+            assert!(serde_json::to_value(option_command(opt)).unwrap()["type"].is_string());
+        }
     }
 }

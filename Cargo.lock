@@ -6146,6 +6146,7 @@ dependencies = [
  "omgui-settings",
  "omgui-util",
  "process-wrap",
+ "quick-xml 0.42.0",
  "reqwest",
  "serde",
  "serde_json",

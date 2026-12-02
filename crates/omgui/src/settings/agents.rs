@@ -395,7 +395,7 @@ impl State {
             Pending::Delete(_) => (format!("Delete {}?", self.name), "Delete"),
         });
         if let Some((question, yes)) = question {
-            form = form.push(confirm(question, yes, Some(own(Msg::Confirm)), own(Msg::Cancel)));
+            form = form.push(confirm(question, yes, "Cancel", Some(own(Msg::Confirm)), own(Msg::Cancel)));
         }
         if let Some(path) = &self.editing {
             let enabled = self.files.iter().find(|file| file.path == *path).is_none_or(|file| file.enabled);

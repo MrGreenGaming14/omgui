@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{Capabilities, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts::harness::{Capabilities, Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
 use omgui_util::error::{Errc, Error, fail};
 
@@ -52,6 +52,7 @@ pub enum Msg {
     Feed(SessionId, Feed),
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, result: Started },
     Sent(SessionId, String, Result<(), String>),
+    ShellDone(SessionId, String, Result<(), String>),
     Interrupted(SessionId, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
@@ -61,6 +62,10 @@ pub enum Msg {
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
+    Rewound { session: SessionId, node: NodeId, result: Result<String, String> },
+    StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
+    StopSubagents(SessionId),
+    Notify(Result<String, String>),
 }
 
 impl std::fmt::Debug for Msg { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("sessions::Msg") } }
@@ -102,6 +107,7 @@ pub struct Session {
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub sent: bool,
+    pub stop: bool,
     summary: Option<SessionSummary>,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
@@ -113,14 +119,16 @@ pub struct Session {
     pub tabbed: bool,
     pub model_pick: std::cell::RefCell<Option<settings::models::Pending>>,
     pub surfaces: Vec<(omgui_contracts::surface::SurfaceUri, NodeId)>,
+    pub stats: Option<omgui_contracts::harness::SessionStats>,
 }
 
 impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, sent: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
+            stats: None,
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
@@ -176,7 +184,12 @@ impl State {
 
 pub fn turns(dom: &Dom) -> impl Iterator<Item = &omgui_core::Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
 
-fn dom_busy(dom: &Dom) -> bool { turns(dom).any(omgui_core::Node::is_open_turn) }
+fn dom_busy(dom: &Dom) -> bool {
+    turns(dom).any(omgui_core::Node::is_open_turn)
+        || dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Job)).any(|job| {
+            job.str_attr(attr::KIND) == Some(JobKind::Shell.as_str()) && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())
+        })
+}
 
 pub fn turn_status(dom: &Dom) -> Option<&'static str> {
     match turns(dom).last()?.str_attr(attr::STATUS).and_then(TurnStatus::parse)? {
@@ -194,7 +207,8 @@ fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<Change> {
     let status = || node.str_attr(attr::STATUS);
     match (&patch.op, node.kind) {
         (Op::Insert { .. }, ElementKind::Turn) => Some(Change::TurnStarted { session, turn: node.id }),
-        (Op::Insert { .. }, ElementKind::Compaction) => Some(Change::Compaction { session, node: node.id }),
+        (Op::Set { name, .. }, ElementKind::Compaction) if name != attr::STATUS => None,
+        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Compaction) if status().is_none_or(|s| s == JobStatus::Done.as_str()) => Some(Change::Compaction { session, node: node.id }),
         (Op::Set { name, .. }, ElementKind::Decision) if name != attr::STATUS => None,
         (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => match status().and_then(DecisionStatus::parse)? {
             DecisionStatus::Waiting => Some(Change::DecisionWaiting { session, decision: node.id }),
@@ -267,7 +281,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) => {
             plan::restore(app);
-            Task::batch([roles::locate_if_missing(app), branch::activated(app, id), follow_active(app)])
+            Task::batch([roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
         }
         Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
         Change::Loaded(id) if app.sessions.is_active(id.as_str()) => {
@@ -275,6 +289,9 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             follow_active(app)
         }
         Change::Patch(id, patch) => {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && running_subagents(app, id) == 0 {
+                app.shell.ask = None;
+            }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
                 && let Some(session) = app.sessions.get_mut(id.as_str())
                 && session.dom.root().is_some_and(|root| root.id == *parent)
@@ -282,14 +299,25 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             {
                 turns.push((patch.node, patch.seq));
             }
+            if matches!(&patch.op, Op::Set { name, .. } if name == "x-advisor-cost") {
+                return branch::refresh_stats(app, id);
+            }
             Task::none()
         }
         Change::DecisionWaiting { session, decision } => plan::gate(app, session, *decision),
+        Change::TurnStarted { session, .. } => {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == session) {
+                app.shell.ask = None;
+            }
+            Task::none()
+        }
         Change::TurnEnded { session, turn, status } => {
+            let stopped = app.sessions.get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
             let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
             let role = roles::turn_ended(app, session);
             let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
-            Task::batch([plan, role, advise])
+            if *status == TurnStatus::Cancelled && stopped { ask_stop_subagents(app, session) }
+            Task::batch([plan, role, advise, branch::refresh_stats(app, session)])
         }
         _ => Task::none(),
     }
@@ -334,6 +362,11 @@ pub fn busy(app: &App, key: Option<&SessionId>) -> bool {
 
 pub fn running(app: &App, key: Option<&SessionId>) -> bool {
     key.and_then(|id| app.sessions.get(id.as_str())).is_some_and(Session::running)
+}
+
+pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
+    let harness = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.harness.as_ref()).map(|h| h.harness());
+    harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
 pub fn rewindable(app: &App, id: &SessionId) -> bool { app.sessions.get(id.as_str()).is_some_and(|s| matches!(s.source, Source::Local | Source::Remote(_))) }
@@ -397,6 +430,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
+        Msg::Rewound { session, node, result } => branch::rewound(app, session, node, result),
+        Msg::StatsLoaded { session, result } => {
+            if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
+                open.stats = Some(stats);
+            }
+            Task::none()
+        }
+        Msg::Notify(result) => {
+            app.notify(match result { Ok(msg) | Err(msg) => msg });
+            Task::none()
+        }
         msg => ops::update(app, msg),
     }
 }
@@ -406,6 +450,20 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     hooks::before_send(app, session, prompt);
     plan::before_send(app, session, prompt);
     settings::updates::before_send(app, session, prompt);
+}
+
+fn running_subagents(app: &App, id: &SessionId) -> usize {
+    app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
+}
+
+fn ask_stop_subagents(app: &mut App, id: &SessionId) {
+    let supported = app.sessions.get(id.as_str()).and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, Feature::CancelSubagent));
+    let running = running_subagents(app, id);
+    if !supported || running == 0 || !app.sessions.is_active(id.as_str()) {
+        return;
+    }
+    let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
+    app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::Sessions(Msg::StopSubagents(id.clone())));
 }
 
 fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> { if app.sessions.is_active(id.as_str()) && roles::hold(app) { Task::none() } else { chat::release(app, id) } }
@@ -432,7 +490,12 @@ pub const COMMANDS: &[Command] = &[
     })
     .hidden()
     .slash("model", "Switch this session's model: /model <provider/model>"),
+    Command::new("sessions.rename", "", "", ops::rename_active).hidden().slash("rename", "Rename this session: /rename <name>"),
+    Command::new("sessions.clear", "Clear context", "Session", |app, _| ops::clear_context(app))
+        .shown(|app| ops::active_has(app, Feature::ClearContext))
+        .slash("clear", "Clear the conversation context in place"),
     Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
     Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions.active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).session(),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
+    Command::new("sessions.option.", "", "Session options", ops::set_option).each(ops::option_rows),
 ];

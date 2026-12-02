@@ -1,12 +1,12 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::TEXT;
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, TodoState, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
@@ -55,16 +55,19 @@ pub struct Mapper {
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
     todos: HashMap<String, NodeId>,
+    status_items: BTreeMap<String, String>,
     current_message: Option<String>,
     commands: Option<Json>,
     titled: bool,
     rename: Rename,
+    retrying: Option<NodeId>,
+    compaction: Option<NodeId>,
 }
 
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle }
+        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -102,6 +105,11 @@ impl Mapper {
         due
     }
 
+    pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
+        let running = self.open.subagents.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>();
+        running.into_iter().try_for_each(|id| self.close(w, id, JobStatus::Cancelled))
+    }
+
     pub fn rename_failed(&mut self) {
         if self.rename == Rename::Sent {
             self.rename = Rename::Done;
@@ -127,6 +135,13 @@ impl Mapper {
         self.queued.retain(|(queued, _)| queued != id);
     }
 
+    pub fn reset_after_rewind(&mut self) {
+        self.open = Open::default();
+        self.ledger = TurnLedger::new(self.session());
+        self.turns.clear();
+        self.current_message = None;
+    }
+
     fn close(&mut self, w: &DomWriter, node: NodeId, status: impl Into<Value>) -> Result<()> {
         self.open.closed.insert(node);
         w.set(node, attr::STATUS, status)
@@ -135,7 +150,10 @@ impl Mapper {
     fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let prompt = self.queued.pop_front();
-        let turn = self.ledger.begin_with(w, prompt.as_ref().map(|(_, p)| p))?;
+        let turn = self.ledger.begin_with(w, None)?;
+        if let Some((_, p)) = &prompt {
+            w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())], p.text.as_str())?;
+        }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
         self.open.echo = prompt.is_some();
@@ -156,7 +174,7 @@ impl Mapper {
             self.rename = Rename::Done;
             return Ok(());
         }
-        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. } | Event::ToolExecutionUpdate { .. } | Event::ToolExecutionEnd { .. } | Event::SubagentLifecycle(_));
+        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. } | Event::ToolExecutionUpdate { .. } | Event::ToolExecutionEnd { .. });
         if needs_turn || (command_output && !self.queued.is_empty()) {
             self.ensure_turn(w)?;
         }
@@ -174,16 +192,35 @@ impl Mapper {
             Event::TodoReminder { todos } => self.update_todos(w, todos),
             Event::TodoAutoClear => self.todos.values().try_for_each(|id| w.set(*id, attr::STATE, TodoState::Cancelled)),
             Event::SubagentLifecycle(l) => self.subagent(w, l),
-            Event::SubagentProgress(p) => match self.match_subagent(p) {
-                Some(node) => w.append(node, format!("{}\n", json_text(&p.progress))),
-                None => Ok(()),
-            },
-            Event::CompactionEnd { result: Some(result), aborted: false, skipped: false } => {
-                let covers: Vec<Value> = self.turns.iter().map(|id| Value::from(*id)).collect();
-                let mut attrs = vec![(attr::COVERS, Value::List(covers))];
-                attrs.extend(result.tokens_before.map(|t| (attr::TOKENS_BEFORE, t.into())));
-                w.insert(session, K::Compaction, attrs, result.summary.clone()).map(drop)
+            Event::SubagentProgress(_) => Ok(()),
+            Event::AutoCompactionStart { reason, .. } => self.compaction_start(w, Some(reason.as_str())),
+            Event::ManualCompactionStart { mode } => self.compaction_start(w, mode.as_deref()),
+            Event::CompactionEnd { result, aborted, skipped, error_message } => self.compaction_end(w, result.as_ref(), *aborted, *skipped, error_message.as_deref()),
+            Event::AutoRetryStart { attempt, max_attempts, delay_ms, error_message } => {
+                let delay = if *delay_ms >= 1000 { format!("{}s", (*delay_ms + 500) / 1000) } else { format!("{delay_ms}ms") };
+                self.retry_row(w, MessageStatus::Streaming, with_detail(format!("Retrying ({attempt}/{max_attempts}) in {delay}"), ": ", Some(error_message), ""), false)
             }
+            Event::AutoRetryEnd { success, attempt, final_error } => {
+                let (status, text) = if *success {
+                    (MessageStatus::Done, format!("Retry succeeded on attempt {attempt}"))
+                } else {
+                    (MessageStatus::Error, with_detail(format!("Retry failed after attempt {attempt}"), ": ", final_error.as_deref(), ""))
+                };
+                self.retry_row(w, status, text, true)
+            }
+            Event::RetryFallbackApplied { from, to, role, reason } => self.status(w, Some(MessageKind::Warning), MessageStatus::Done, "fallback", with_detail(format!("Fallback ({role}): {from} -> {to}"), " (", reason.as_deref(), ")")).map(drop),
+            Event::RetryFallbackSucceeded { model, role } => self.status(w, None, MessageStatus::Done, "fallback", format!("Fallback ({role}) succeeded with {model}")).map(drop),
+            Event::TtsrTriggered { rules } => {
+                let names: Vec<&str> = rules.iter().filter_map(|r| r.get("name").and_then(Json::as_str)).collect();
+                let text = if names.is_empty() { "TTSR rule triggered".into() } else { format!("TTSR triggered: {}", names.join(", ")) };
+                self.status(w, None, MessageStatus::Done, "ttsr", text).map(drop)
+            }
+            Event::IrcMessage { message } => {
+                let text = message.get("content").map(|c| super::native::content_text(Some(c))).filter(|s| !s.is_empty()).unwrap_or_else(|| json_text(message));
+                self.status(w, None, MessageStatus::Done, "irc", text).map(drop)
+            }
+            Event::ExtensionError { extension_path, event, error } => self.status(w, None, MessageStatus::Error, "extension", format!("Extension error ({extension_path} on {event}): {error}")).map(drop),
+            Event::ConfigWarningsChanged => self.status(w, Some(MessageKind::Warning), MessageStatus::Done, "config", "Configuration warnings updated").map(drop),
             Event::ConfigUpdate { model, thinking_level } => {
                 model.iter().try_for_each(|m| w.set(session, attr::MODEL, m.selector()))?;
                 thinking_level.iter().try_for_each(|l| w.set(session, attr::EFFORT, l.as_str()))
@@ -197,7 +234,24 @@ impl Mapper {
                 }
                 Ok(())
             }
-            Event::Notice { level, message, source } => self.ext(w, "notice", &json!({"level":level,"message":message,"source":source})),
+            Event::Notice { level, message, source } => {
+                let (kind, status) = match level.as_str() {
+                    "error" => (None, MessageStatus::Error),
+                    "warning" | "warn" => (Some(MessageKind::Warning), MessageStatus::Done),
+                    _ => (None, MessageStatus::Done),
+                };
+                self.status(w, kind, status, source.as_deref().unwrap_or("notice"), message.as_str()).map(drop)
+            }
+            Event::AdvisorCostChanged => w.set(session, "x-advisor-cost", w.now()),
+            Event::GoalUpdated { goal } => {
+                let (obj, status, tokens, budget) = goal.as_ref().map_or(("", "", 0, 0), |g| {
+                    (g.objective.as_str(), g.status.as_str(), g.tokens_used as i64, g.token_budget.unwrap_or(0) as i64)
+                });
+                w.set(session, "x-goal-objective", obj)?;
+                w.set(session, "x-goal-status", status)?;
+                w.set(session, "x-goal-tokens", tokens)?;
+                w.set(session, "x-goal-budget", budget)
+            }
             Event::Unknown(raw) => self.unknown(w, raw),
             _ => Ok(()),
         }
@@ -212,8 +266,16 @@ impl Mapper {
         if self.open.echo {
             self.open.echo = false;
         } else if !self.queued.is_empty() {
-            self.open_turn(w)?;
-            self.open.echo = false;
+            match self.turn() {
+                Some(turn) => {
+                    let (_, prompt) = self.queued.pop_front().expect("queued prompt");
+                    w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())], prompt.text.as_str())?;
+                }
+                None => {
+                    self.open_turn(w)?;
+                    self.open.echo = false;
+                }
+            }
         }
         Ok(())
     }
@@ -381,20 +443,12 @@ impl Mapper {
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into())];
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
-        let node = w.insert(self.turn().unwrap_or(self.session()), K::Job, attrs, "")?;
+        let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
         if status != JobStatus::Running {
             self.open.closed.insert(node);
         }
         self.open.subagents.insert(l.id.clone(), node);
         Ok(())
-    }
-
-    fn match_subagent(&self, p: &SubagentProgress) -> Option<NodeId> {
-        if let Some(id) = p.progress.get("id").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
-            return self.open.subagents.get(id).copied();
-        }
-        let parent = p.parent_tool_call_id.as_deref().filter(|s| !s.trim().is_empty())?;
-        self.open.subagents.get(&format!("agent:{parent}:{}", p.index?)).copied()
     }
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {
@@ -433,33 +487,75 @@ impl Mapper {
                     None => Ok(()),
                 },
                 UiRequest::Notify { message, notify_type, .. } => self.ext(w, "notice", &json!({"level":notify_type,"message":message,"source":"extension"})),
+                UiRequest::SetStatus { status_key, status_text, .. } => {
+                    let key = format!("s:{status_key}");
+                    match status_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(text) => { self.status_items.insert(key, text.to_owned()); }
+                        None => { self.status_items.remove(&key); }
+                    }
+                    self.sync_status(w)
+                }
+                UiRequest::SetWidget { widget_key, widget_lines, .. } => {
+                    let key = format!("w:{widget_key}");
+                    let joined = widget_lines.as_deref().unwrap_or_default().iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    if joined.is_empty() { self.status_items.remove(&key); } else { self.status_items.insert(key, joined); }
+                    self.sync_status(w)
+                }
                 UiRequest::SetTitle { title, .. } => {
                     self.titled = true;
                     w.set(self.session(), attr::TITLE, title.as_str())
                 }
+                UiRequest::SetEditorText { text, .. } => w.insert(self.turn().unwrap_or(self.session()), K::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "set_editor_text")], text.as_str()).map(drop),
                 UiRequest::OpenUrl { url, launch_url, instructions, .. } => self.ext(w, "open_url", &json!({"url":url,"launchUrl":launch_url,"instructions":instructions})),
                 _ => Ok(()),
             };
         }
         let turn = self.ensure_turn(w)?;
+        let mut default_values: Vec<String> = Vec::new();
+        let mut fields_schema: Option<String> = None;
         let (kind, title, body, options, multi, timeout) = match request {
-            UiRequest::Select { title, options, timeout, .. } => match Approval::of(options) {
+            UiRequest::Select { title, options, option_details, initial_index, selection_marker, checked_indices, markable_count, timeout, .. } => match Approval::of(options) {
                 Some(approval) => (DecisionKind::Approval, title.lines().next().unwrap_or_default().to_owned(), title.clone(), approval.answers(), false, *timeout),
-                None => (DecisionKind::Question, title.clone(), title.clone(), options.clone(), false, *timeout),
+                None => {
+                    if let Some(opt) = initial_index.and_then(|i| options.get(i)) { default_values.push(opt.clone()); }
+                    let mut extra: Vec<String> = options.iter().enumerate().filter_map(|(i, opt)| {
+                        let desc = option_details.get(i)?.description.as_deref()?.trim();
+                        (!desc.is_empty()).then(|| format!("{opt} — {desc}"))
+                    }).collect();
+                    if selection_marker.as_deref() == Some("checkbox") {
+                        let limit = markable_count.unwrap_or(options.len()).min(options.len());
+                        let checked: Vec<&str> = checked_indices.iter().copied().filter(|&i| i < limit).map(|i| options[i].as_str()).collect();
+                        if !checked.is_empty() { extra.push(format!("Checked: {}", checked.join(", "))); }
+                    }
+                    let body = if extra.is_empty() { title.clone() } else { format!("{title}\n\n{}", extra.join("\n")) };
+                    (DecisionKind::Question, title.clone(), body, options.clone(), false, *timeout)
+                }
             },
             UiRequest::Confirm { title, message, timeout, .. } => (DecisionKind::Approval, title.clone(), message.clone(), vec!["yes".into(), "no".into()], false, *timeout),
             UiRequest::Input { title, timeout, .. } => (DecisionKind::Question, title.clone(), title.clone(), Vec::new(), false, *timeout),
             UiRequest::Editor { title, prefill, .. } => (DecisionKind::Plan, title.clone(), prefill.clone().unwrap_or_default(), Vec::new(), false, None),
             UiRequest::Ask { questions, timeout, .. } => match questions.as_slice() {
                 [q] => (DecisionKind::Question, q.header.clone().unwrap_or_else(|| q.question.clone()), q.question.clone(), labels(q), q.multi, *timeout),
-                _ => (DecisionKind::Form, "Questions".into(), questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n"), Vec::new(), false, *timeout),
+                _ => {
+                    fields_schema = Some(form_fields(questions));
+                    (DecisionKind::Form, "Questions".into(), questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join("\n"), Vec::new(), false, *timeout)
+                }
             },
+            UiRequest::Form { html, timeout, .. } => {
+                let parsed = super::form::parse(html);
+                fields_schema = Some(parsed.schema);
+                let title = parsed.title.unwrap_or_else(|| "Form".into());
+                (DecisionKind::Form, title, parsed.body, Vec::new(), false, *timeout)
+            }
             _ => return Ok(()),
         };
         let mut attrs = vec![(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request.id().into()), (attr::TITLE, title.into()), (attr::OPTIONS, options.into()), (attr::MULTI, multi.into())];
         attrs.extend(timeout.map(|t| (attr::TIMEOUT_MS, Value::Int(t as i64))));
-        if let (UiRequest::Ask { questions, .. }, DecisionKind::Form) = (request, kind) {
-            attrs.push((attr::FIELDS, form_fields(questions).into()));
+        if !default_values.is_empty() {
+            attrs.push((attr::DEFAULT, default_values.into()));
+        }
+        if let Some(schema) = fields_schema {
+            attrs.push((attr::FIELDS, schema.into()));
         }
         let node = w.insert(turn, K::Decision, attrs, body)?;
         self.open.decisions.insert(request.id().to_owned(), node);
@@ -468,30 +564,40 @@ impl Mapper {
         w.set(turn, attr::STATUS, TurnStatus::Waiting)
     }
 
+    fn sync_status(&self, w: &DomWriter) -> Result<()> {
+        let text = self.status_items.values().map(String::as_str).collect::<Vec<_>>().join(" · ");
+        if text.is_empty() { w.clear(self.session(), attr::STATUS) } else { w.set(self.session(), attr::STATUS, text.as_str()) }
+    }
+
     fn reply(&self, decision: NodeId, answer: &Answer) -> Result<Reply> {
         let unknown_decision = || Error::new(Errc::NotFound, format!("unknown decision {decision}"));
         let request = self.open.requests.get(&decision).ok_or_else(unknown_decision)?;
         let id = request.id().to_owned();
+        let cancelled = |id: String| if answer.by == "timeout" { UiResponse::TimedOut { id } } else { UiResponse::Cancelled { id } };
         let first = answer.values.first().map(String::as_str);
         let unknown = || Error::new(Errc::InvalidArgument, format!("`{}` isn't an answer to this decision", first.unwrap_or_default()));
         let value = |id: String, value: &str| UiResponse::Value { id, value: value.to_owned() };
         let (response, approval) = match request {
             UiRequest::Select { options, .. } => match (Approval::of(options), first) {
-                (_, None) => (UiResponse::Cancelled { id }, false),
+                (_, None) => (cancelled(id), false),
+                (None, _) if answer.by == "timeout" => (cancelled(id), false),
                 (Some(approval), Some(v)) => (value(id, approval.label(v).ok_or_else(unknown)?), true),
                 (None, Some(v)) if !options.iter().any(|o| o == v) && options.iter().any(|o| o == OTHER) => (value(id, OTHER), false),
                 (None, Some(v)) => (value(id, v), false),
             },
-            UiRequest::Input { .. } | UiRequest::Editor { .. } => (first.map_or_else(|| UiResponse::Cancelled { id: id.clone() }, |v| value(id.clone(), v)), false),
+            UiRequest::Input { .. } | UiRequest::Editor { .. } => (first.map_or_else(|| cancelled(id.clone()), |v| value(id.clone(), v)), false),
             UiRequest::Confirm { .. } => (UiResponse::Confirmed { id, confirmed: matches!(first, Some(answer::ALLOW_ONCE | answer::ALLOW_SESSION | answer::APPROVE | "yes" | "true")) }, true),
-            UiRequest::Ask { questions, .. } => (ask_answers(questions, &answer.values).map_or_else(|| UiResponse::Cancelled { id: id.clone() }, |answers| UiResponse::Answers { id: id.clone(), answers }), false),
+            UiRequest::Ask { questions, .. } => (ask_answers(questions, &answer.values).map_or_else(|| cancelled(id.clone()), |answers| UiResponse::Answers { id: id.clone(), answers }), false),
+            UiRequest::Form { html, .. } => match super::form::parse(html).reply(&answer.values)? {
+                Some(data) => (UiResponse::Data { id, data }, false),
+                None => (cancelled(id), false),
+            },
             _ => return Err(unknown_decision()),
         };
         let reason = answer.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty());
         let steer = reason.filter(|_| approval && first == Some(answer::DENY)).map(|reason| format!("I denied that tool call: {reason}"));
         Ok(Reply { response, steer })
     }
-
     fn answered(&mut self, w: &DomWriter, id: NodeId, answer: &Answer) -> Result<()> {
         w.answer(id, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.ledger.answered(id);
@@ -551,11 +657,11 @@ impl Mapper {
         still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
         if status == TurnStatus::Cancelled {
             still(&open.calls).into_iter().try_for_each(|id| w.set(id, attr::STATUS, CallStatus::Cancelled))?;
-            for id in open.jobs.values().chain(open.subagents.values()).copied().filter(|id| !open.closed.contains(id)) {
-                w.set(id, attr::STATUS, JobStatus::Cancelled)?;
-            }
+            still(&open.jobs).into_iter().try_for_each(|id| w.set(id, attr::STATUS, JobStatus::Cancelled))?;
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
+        self.open.subagents.extend(open.subagents.iter().filter(|(_, id)| !open.closed.contains(id)).map(|(key, id)| (key.clone(), *id)));
+        self.retrying = None;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
         Ok(())
@@ -565,6 +671,53 @@ impl Mapper {
         let mut raw = raw.clone();
         raw.sort_all_objects();
         w.ext(self.turn().unwrap_or(self.session()), HARNESS, kind, raw).map(drop)
+    }
+
+    fn status(&self, w: &DomWriter, kind: Option<MessageKind>, status: MessageStatus, by: &str, text: impl Into<String>) -> Result<NodeId> {
+        let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, Role::System.into()), (attr::STATUS, status.into()), (attr::BY, by.into())];
+        attrs.extend(kind.map(|k| (attr::KIND, k.into())));
+        w.insert(self.turn().unwrap_or(self.session()), K::Message, attrs, text)
+    }
+
+    fn retry_row(&mut self, w: &DomWriter, status: MessageStatus, text: String, end: bool) -> Result<()> {
+        if let Some(id) = if end { self.retrying.take() } else { self.retrying } {
+            if end { w.set(id, attr::STATUS, status)?; }
+            w.set_text(id, text)?;
+        } else {
+            let id = self.status(w, None, status, "retry", text)?;
+            if !end { self.retrying = Some(id); }
+        }
+        Ok(())
+    }
+
+    fn compaction_start(&mut self, w: &DomWriter, reason: Option<&str>) -> Result<()> {
+        let mut attrs = vec![(attr::STATUS, Value::from(JobStatus::Running))];
+        attrs.extend(reason.filter(|r| !r.is_empty()).map(|r| (attr::REASON, Value::from(r))));
+        self.compaction = Some(w.insert(self.session(), K::Compaction, attrs, "")?);
+        Ok(())
+    }
+
+    fn compaction_end(&mut self, w: &DomWriter, result: Option<&CompactionResult>, aborted: bool, skipped: bool, error_message: Option<&str>) -> Result<()> {
+        let id = match self.compaction.take() {
+            Some(id) => id,
+            None => w.insert(self.session(), K::Compaction, std::iter::empty::<(&str, Value)>(), "")?,
+        };
+        let status = if aborted { JobStatus::Cancelled } else if !skipped && result.is_none() && error_message.is_some() { JobStatus::Error } else { JobStatus::Done };
+        w.set(id, attr::STATUS, status)?;
+        if skipped { w.set(id, attr::REASON, "skipped")?; }
+        if let Some(r) = result {
+            w.set(id, attr::COVERS, Value::List(self.turns.iter().map(|t| Value::from(*t)).collect()))?;
+            if let Some(t) = r.tokens_before { w.set(id, attr::TOKENS_BEFORE, t)?; }
+        }
+        if let Some(text) = result.map(|r| r.summary.as_str()).or(error_message) { w.set_text(id, text)?; }
+        Ok(())
+    }
+}
+
+fn with_detail(base: String, sep: &str, detail: Option<&str>, end: &str) -> String {
+    match detail.filter(|s| !s.is_empty()) {
+        Some(d) => format!("{base}{sep}{d}{end}"),
+        None => base,
     }
 }
 
@@ -678,4 +831,44 @@ pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     attrs.extend(usage.get("cost").and_then(|cost| cost.get("total")).and_then(Json::as_f64).map(|cost| (attr::COST, cost.into())));
     attrs.extend(message_model(message).map(|model| (attr::MODEL, model.into())));
     Some(attrs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{Draft, MemorySink, PatchSink};
+
+    fn setup() -> (MemorySink, Mapper) {
+        let sink = MemorySink::new();
+        let attrs: Vec<(&str, Value)> = vec![(attr::ID, "s1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "n1".into()), (attr::CREATED, 1_i64.into())];
+        let session = sink.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, "")).unwrap().node;
+        (sink, Mapper::new(session))
+    }
+
+    #[test]
+    fn form_and_status_requests() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        let html = r#"<form><legend>Setup</legend><p>Pick a database.</p><label><input type="radio" name="db" value="pg" checked> PG</label><label><input type="radio" name="db" value="sqlite"> SQLite</label><label><input type="checkbox" name="agree" value="yes"> Agree</label></form>"#;
+        mapper.apply(Input::Frame(Incoming::from_json(json!({"type": "extension_ui_request", "id": "f1", "method": "form", "html": html}))), &w).unwrap();
+        let node = sink.dom().iter().find(|n| n.kind == K::Decision).unwrap().id;
+        let ok = Answer { values: vec![json!({"db__other": "mysql", "agree": true}).to_string()], by: "user".into(), reason: None };
+        match mapper.reply(node, &ok).unwrap().response {
+            UiResponse::Data { id, data } => assert_eq!((id.as_str(), data["db"].as_str(), data["agree"].as_str()), ("f1", Some("mysql"), Some("yes"))),
+            other => panic!("expected Data, got {other:?}"),
+        }
+        assert_eq!(mapper.reply(node, &Answer { values: vec![], by: "user".into(), reason: None }).unwrap().response, UiResponse::Cancelled { id: "f1".into() });
+        assert_eq!(mapper.reply(node, &Answer { values: vec![], by: "timeout".into(), reason: None }).unwrap().response, UiResponse::TimedOut { id: "f1".into() });
+
+        for f in [
+            json!({"type": "extension_ui_request", "id": "p1", "method": "setStatus", "statusKey": "k1", "statusText": "Indexing"}),
+            json!({"type": "extension_ui_request", "id": "p2", "method": "setWidget", "widgetKey": "w1", "widgetLines": ["L1", "L2"]}),
+        ] { mapper.apply(Input::Frame(Incoming::from_json(f)), &w).unwrap(); }
+        assert_eq!(sink.dom().root().unwrap().str_attr(attr::STATUS), Some("Indexing · L1 · L2"));
+        for f in [
+            json!({"type": "extension_ui_request", "id": "p4", "method": "setStatus", "statusKey": "k1"}),
+            json!({"type": "extension_ui_request", "id": "p5", "method": "setWidget", "widgetKey": "w1"}),
+        ] { mapper.apply(Input::Frame(Incoming::from_json(f)), &w).unwrap(); }
+        assert_eq!(sink.dom().root().unwrap().str_attr(attr::STATUS), None);
+    }
 }

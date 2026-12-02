@@ -1,7 +1,7 @@
 use crate::Summarizers;
 use crate::sessions::{LiveSessions, blocking, is_excluded, session_project};
 use crate::settings::FileSettingsStore;
-use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, Node, NodeId, Role, TodoState, Value, attr};
+use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, Node, NodeId, Role, TodoState, Value, attr};
 use crate::model::{DigestContent, DigestState, FileNote};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::text::clip;
@@ -95,7 +95,7 @@ pub(crate) fn build_prompt(dom: &Dom) -> Result<Prompt> {
         let _ = writeln!(text, "Title: {}", clip(title, BRIEF_CHARS));
     }
     render_open_items(dom, root, &mut text);
-    if let Some(compaction) = dom.children_of_kind(root.id, K::Compaction).last() {
+    if let Some(compaction) = dom.children_of_kind(root.id, K::Compaction).filter(|c| c.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !c.text.is_empty()).last() {
         let _ = writeln!(text, "\n## Earlier summary\n{}", clip_marked(&compaction.text, MESSAGE_CHARS));
     }
     let mut sections: Vec<String> = Vec::new();

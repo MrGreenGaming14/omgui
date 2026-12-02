@@ -444,7 +444,7 @@ impl State {
         }
         form = form.push(actions);
         if self.previous_role.is_some() && self.confirming_delete {
-            form = form.push(confirm("Delete this workflow?", "Delete", Some(own(Msg::ConfirmDelete)), own(Msg::CancelDelete)));
+            form = form.push(confirm("Delete this workflow?", "Delete", "Cancel", Some(own(Msg::ConfirmDelete)), own(Msg::CancelDelete)));
         }
         form.into()
     }

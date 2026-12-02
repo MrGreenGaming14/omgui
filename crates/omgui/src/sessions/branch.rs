@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{Adapter, Feature, HarnessSession, SessionConfig};
+use omgui_contracts::harness::{Adapter, Feature, GoalOp, HarnessSession, SessionConfig};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
+use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, attr};
 use omgui_session::Compaction;
 use omgui_session::library::Library;
 
@@ -18,6 +18,14 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.compact", "", "", compact).hidden().slash("compact", "Summarize the session and continue with the summary"),
     Command::new("sessions.fork", "Fork session", "Session", |app, _| fork_active(app)).session().slash("fork", "Fork the session into a new one"),
     Command::new("sessions.compact", "Compact session", "Session", compact).session(),
+    Command::new("sessions.goal", "Goal mode", "Session", |app, arg| {
+        let op = if arg.trim().is_empty() { GoalOp::Get } else { GoalOp::Create { objective: arg.trim().to_owned(), token_budget: None } };
+        goal_cmd(app, op)
+    }).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal", "Goal mode: /goal <objective> or /goal to inspect"),
+    Command::new("sessions.goal.pause", "Pause goal", "Session", |app, _| goal_cmd(app, GoalOp::Pause)).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal-pause", "Pause the active goal"),
+    Command::new("sessions.goal.resume", "Resume goal", "Session", |app, _| goal_cmd(app, GoalOp::Resume)).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal-resume", "Resume the paused goal"),
+    Command::new("sessions.goal.drop", "Drop goal", "Session", |app, _| goal_cmd(app, GoalOp::Drop)).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal-drop", "Drop the active goal"),
+    Command::new("sessions.handoff", "Hand off session", "Session", handoff).shown(|app| has_feature(app, Feature::SessionExtras)).slash("handoff", "Hand off this session into a fresh one"),
 ];
 
 enum Branch {
@@ -106,6 +114,7 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
         Box::pin(async move {
             let running = branch.run(adapter.as_ref(), &library, SessionConfig { named: true, ..config }).await?;
             name(&library, &id, &title)?;
+            let _ = running.rename(title).await;
             Ok(Arc::from(running))
         })
     });
@@ -141,12 +150,133 @@ pub fn fork_at(app: &mut App, id: &str, turn: NodeId) -> Task<Message> {
     }
 }
 
-pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message> {
-    let (id, library) = (session.as_str(), Arc::clone(&app.services.library));
+fn has_feature(app: &App, feature: Feature) -> bool {
+    app.sessions.active().and_then(super::Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, feature))
+}
+
+fn turn_of(dom: &Dom, node: NodeId) -> Option<NodeId> {
+    std::iter::once(node).chain(dom.ancestors(node).map(|n| n.id)).find(|n| dom.get(*n).is_some_and(|n| n.kind == ElementKind::Turn))
+}
+
+fn parse_entry_id(raw: &str) -> Option<String> {
+    if raw.starts_with('{') {
+        serde_json::from_str::<serde_json::Value>(raw).ok()?.get("id")?.as_str().map(str::to_owned)
+    } else {
+        (!raw.is_empty()).then(|| raw.to_owned())
+    }
+}
+
+pub fn entry_id_of(dom: &Dom, node: NodeId) -> Option<String> {
+    if let Some(id) = dom.get(node).and_then(|n| n.str_attr("x-omp-entry")).and_then(parse_entry_id) {
+        return Some(id);
+    }
+    let turn = turn_of(dom, node)?;
+    dom.descendants(turn).find_map(|d| d.str_attr("x-omp-entry").and_then(parse_entry_id))
+}
+
+pub fn user_msg_pos(dom: &Dom, node: NodeId) -> Option<(usize, String)> {
+    let is_user = |n: &omgui_core::Node| n.kind == ElementKind::Message && n.str_attr(attr::ROLE) == Some("user");
+    let target = if dom.get(node).is_some_and(is_user) {
+        node
+    } else {
+        dom.descendants(turn_of(dom, node)?).find(|d| is_user(d))?.id
+    };
+    let root = dom.root()?;
+    dom.descendants(root.id).filter(|n| is_user(n)).enumerate().find(|(_, n)| n.id == target).map(|(i, n)| (i, n.text.clone()))
+}
+
+pub fn truncate_from(dom: &Dom, node: NodeId) -> Vec<NodeId> {
+    let Some(turn) = turn_of(dom, node) else { return Vec::new() };
+    let Some(root) = dom.root() else { return Vec::new() };
+    let mut turns = root.children.iter().copied().filter(|id| dom.get(*id).is_some_and(|n| matches!(n.kind, ElementKind::Turn | ElementKind::Compaction))).skip_while(|id| *id != turn);
+    let mut out = Vec::new();
+    if let Some(t) = dom.get(turn) && node != turn && t.children.first() != Some(&node) {
+        out.extend(t.children.iter().copied().skip_while(|id| *id != node));
+        turns.next();
+    }
+    out.extend(turns);
+    out
+}
+
+fn fork_rewind(app: &mut App, id: &str, node: NodeId) -> Task<Message> {
+    let library = Arc::clone(&app.services.library);
     match library.load(id).and_then(|current| Ok(Branch::Rewind { target: library.before_turn(id, node)?, current: Arc::unwrap_or_clone(current) })) {
         Ok(branch) => spawn(app, id, branch),
         Err(error) => notice(app, format!("Can't rewind this session: {error}")),
     }
+}
+
+pub fn rewind(app: &mut App, session: &SessionId, node: NodeId) -> Task<Message> {
+    if let Some(open) = app.sessions.get(session.as_str())
+        && let Some(running) = open.harness.clone()
+        && app.services.harnesses.has(running.harness(), Feature::RewindInPlace)
+    {
+        let entry = entry_id_of(&open.dom, node);
+        if let Some((index, text)) = user_msg_pos(&open.dom, node).or_else(|| entry.is_some().then(|| (0, String::new()))) {
+            let session = session.clone();
+            return Task::perform(
+                async move { running.rewind_in_place(entry.as_deref(), index, &text).await.map_err(|e| e.msg) },
+                move |result| Message::Sessions(super::Msg::Rewound { session: session.clone(), node, result }),
+            );
+        }
+    }
+    fork_rewind(app, session.as_str(), node)
+}
+
+pub(super) fn rewound(app: &mut App, session: SessionId, node: NodeId, result: Result<String, String>) -> Task<Message> {
+    let editor_text = match result {
+        Ok(text) => text,
+        Err(_) => return fork_rewind(app, session.as_str(), node),
+    };
+    if let Some(open) = app.sessions.get(session.as_str()) {
+        for target in truncate_from(&open.dom, node).into_iter().rev() {
+            let _ = open.commit(Draft::remove(target));
+        }
+    }
+    if !editor_text.is_empty() {
+        crate::chat::unsent(app, Some(&session), &editor_text)
+    } else {
+        Task::none()
+    }
+}
+
+pub(super) fn refresh_stats(app: &App, id: &SessionId) -> Task<Message> {
+    let Some(open) = app.sessions.get(id.as_str()) else { return Task::none() };
+    let Some(running) = open.harness.clone() else { return Task::none() };
+    if !app.services.harnesses.has(running.harness(), Feature::SessionExtras) {
+        return Task::none();
+    }
+    let session = id.clone();
+    Task::perform(
+        async move { running.stats().await.map_err(|e| e.msg) },
+        move |result| Message::Sessions(super::Msg::StatsLoaded { session: session.clone(), result }),
+    )
+}
+
+fn goal_cmd(app: &mut App, op: GoalOp) -> Task<Message> {
+    let Some(session) = app.sessions.active() else { return notice(app, "Open a session first".to_owned()) };
+    let Some(running) = session.harness.clone() else { return notice(app, "Goal mode needs the session running".to_owned()) };
+    Task::perform(
+        async move {
+            running.goal(op).await.map(|goal| match goal {
+                Some(g) => format!("Goal ({}): {}", g.status, g.objective),
+                None => "No active goal".to_owned(),
+            }).map_err(|e| format!("Goal failed: {}", e.msg))
+        },
+        |result| Message::Sessions(super::Msg::Notify(result)),
+    )
+}
+
+fn handoff(app: &mut App, instructions: &str) -> Task<Message> {
+    let Some(session) = app.sessions.active() else { return notice(app, "Open a session to hand it off".to_owned()) };
+    let Some(running) = session.harness.clone() else { return notice(app, "Handoff needs the session running".to_owned()) };
+    if session.turn_busy() { return notice(app, "Wait for the turn to end before handing off".to_owned()) }
+    let instructions = (!instructions.trim().is_empty()).then(|| instructions.trim().to_owned());
+    app.notify("Handing off session…");
+    Task::perform(
+        async move { running.handoff(instructions).await.map(|()| "Handoff complete".to_owned()).map_err(|e| format!("Handoff failed: {}", e.msg)) },
+        |result| Message::Sessions(super::Msg::Notify(result)),
+    )
 }
 
 fn compact(app: &mut App, instructions: &str) -> Task<Message> {
@@ -166,4 +296,33 @@ fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
     let small = Arc::clone(&app.services.summarizer);
     spawn(app, &id, Branch::Compact { running, source, writer, small, instructions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{DomWriter, MemorySink};
+
+    #[test]
+    fn rewind_in_place_finds_entry_id_and_truncates_from_message() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let root = w.insert(NodeId(0), ElementKind::Session, vec![(attr::ID, omgui_core::Value::from("s1")), (attr::HARNESS, omgui_core::Value::from("omp")), (attr::NODE, omgui_core::Value::from("n1")), (attr::CREATED, omgui_core::Value::from(1i64)), (attr::SCHEMA, omgui_core::Value::from(omgui_core::SCHEMA_VERSION as i64))], "").unwrap();
+        let t1 = w.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let _m1 = w.insert(t1, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user")), ("x-omp-entry", omgui_core::Value::from("{\"id\":\"e1\"}"))], "first").unwrap();
+        let t2 = w.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let m2a = w.insert(t2, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user")), ("x-omp-entry", omgui_core::Value::from("e2a"))], "second").unwrap();
+        let m2b = w.insert(t2, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user")), ("x-omp-entry", omgui_core::Value::from("e2b"))], "steer").unwrap();
+        let c2 = w.insert(root, ElementKind::Compaction, [] as [(&str, &str); 0], "summary").unwrap();
+        let t3 = w.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let dom = sink.dom();
+        assert_eq!(entry_id_of(&dom, t1).as_deref(), Some("e1"));
+        assert_eq!(entry_id_of(&dom, m2b).as_deref(), Some("e2b"));
+        assert_eq!(user_msg_pos(&dom, t1), Some((0, "first".to_owned())));
+        assert_eq!(user_msg_pos(&dom, m2a), Some((1, "second".to_owned())));
+        assert_eq!(user_msg_pos(&dom, m2b), Some((2, "steer".to_owned())));
+        assert_eq!(truncate_from(&dom, m2a), vec![t2, c2, t3]);
+        assert_eq!(truncate_from(&dom, m2b), vec![m2b, c2, t3]);
+        assert_eq!(truncate_from(&dom, t1), vec![t1, t2, c2, t3]);
+    }
 }

@@ -769,7 +769,7 @@ impl Page {
                 let rows = rows.iter().map(|r| {
                     let body = column![label(r.title.as_str(), TextRole::Body, Tone::Normal), label(ago(self.now, r.modified), TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
                     if self.confirm_delete_history.as_deref() == Some(r.id.as_str()) {
-                        let actions = confirm("Delete this terminal conversation?", "Delete", (!busy).then_some(own(Msg::ConfirmDeleteHistory)), own(Msg::Edit(Edit::AskDeleteHistory(None))));
+                        let actions = confirm("Delete this terminal conversation?", "Delete", "Cancel", (!busy).then_some(own(Msg::ConfirmDeleteHistory)), own(Msg::Edit(Edit::AskDeleteHistory(None))));
                         return container(column![body, actions].spacing(sp(SpaceRole::S))).padding([sp(SpaceRole::S), sp(SpaceRole::M)]).width(Fill).into();
                     }
                     let delete = action("Delete", ButtonKind::Ghost, (!busy).then(|| own(Msg::Edit(Edit::AskDeleteHistory(Some(r.id.clone()))))));
@@ -790,7 +790,7 @@ impl Page {
             Some(n) => format!("Its instructions, ideas and pins are removed. Its {n} sessions are kept, in no project."),
         };
         let actions = if self.confirm_delete {
-            confirm(format!("Delete {}?", self.project), "Delete", Some(own(Msg::ConfirmDelete)), own(Msg::Edit(Edit::AskDelete(false))))
+            confirm(format!("Delete {}?", self.project), "Delete", "Cancel", Some(own(Msg::ConfirmDelete)), own(Msg::Edit(Edit::AskDelete(false))))
         } else {
             row![Space::new().width(Fill), action("Delete project", ButtonKind::Secondary, Some(own(Msg::Edit(Edit::AskDelete(true)))))].into()
         };

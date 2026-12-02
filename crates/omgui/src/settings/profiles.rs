@@ -268,7 +268,7 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     if !active { actions.push(action("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(slug.to_owned())))).into()); }
     let mut row = row![title.width(Fill), row(actions).spacing(sp(SpaceRole::S))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     if app.profile_ui.confirming_delete.as_ref().is_some_and(|c| c == slug) {
-        row = row.push(confirm(format!("Delete profile {name}?"), "Delete", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
+        row = row.push(confirm(format!("Delete profile {name}?"), "Delete", "Cancel", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
     }
     container(row).padding(sp(SpaceRole::S)).style(style::container(if active { Surface::Raised } else { Surface::Card })).into()
 }
