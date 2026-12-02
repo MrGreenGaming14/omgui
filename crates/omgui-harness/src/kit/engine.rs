@@ -206,7 +206,11 @@ impl<M: 'static> Clone for Engine<M> {
 
 impl<M: Send + 'static> Engine<M> {
     pub async fn request(&self, method: &str, params: Json) -> Result<Json> {
-        Ok(self.link.request_as(Json::from(self.next_id()), method, params).await?)
+        Ok(self.request_raw(method, params).await?)
+    }
+
+    pub(crate) async fn request_raw(&self, method: &str, params: Json) -> rpc::Result<Json> {
+        self.link.request_as(Json::from(self.next_id()), method, params).await
     }
 
     pub fn send(&self, frame: &Json) -> Result<()> {

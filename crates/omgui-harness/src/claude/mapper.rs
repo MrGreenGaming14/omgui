@@ -8,7 +8,7 @@ use omgui_core::{
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
@@ -56,6 +56,18 @@ struct Pending {
     decisions: Vec<(NodeId, Option<Answer>)>,
 }
 
+#[derive(Clone, Copy)]
+enum StopPhase {
+    AwaitingAck,
+    AwaitingResult,
+    Result(TurnStatus),
+}
+
+struct PendingStop {
+    turn: NodeId,
+    phase: StopPhase,
+}
+
 pub struct Mapper {
     sink: Arc<dyn PatchSink>,
     ledger: TurnLedger<Key>,
@@ -68,7 +80,24 @@ pub struct Mapper {
     pending: Vec<Pending>,
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
-    draining: u32,
+    prompt_uuid: Option<String>,
+    retry: Option<NodeId>,
+    stopping: Option<PendingStop>,
+    mcp_auth_required: BTreeSet<String>,
+    mcp_announced: BTreeSet<String>,
+}
+
+fn foreground_response(kind: &str, raw: &Value) -> bool {
+    if !raw["parent_tool_use_id"].is_null() || !raw["error"].is_null() {
+        return false;
+    }
+    match kind {
+        "assistant" => raw["message"]["content"].is_array() && raw["message"]["model"] != "<synthetic>",
+        "stream_event" => matches!(raw["event"]["type"].as_str(), Some(
+            "message_start" | "message_delta" | "message_stop" | "content_block_start" | "content_block_delta" | "content_block_stop"
+        )),
+        _ => false,
+    }
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +160,8 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -150,17 +180,21 @@ impl Mapper {
         self.ledger.turn().is_some()
     }
 
-    fn turn(&self) -> Option<NodeId> {
+    pub(super) fn turn(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
     }
 
     pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
+        if self.state() == SessionState::Closed {
+            return fail(Errc::Closed, "the session is closed");
+        }
         if self.turn_open() {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
+        self.announce_mcp_auth()?;
         Ok(turn)
     }
 
@@ -170,15 +204,35 @@ impl Mapper {
         if !id.is_empty() {
             self.w().set(node, attr::ID, id)?;
         }
+        self.prompt_uuid = (!id.is_empty()).then(|| id.to_owned());
         self.uncompacted.push(node);
+        self.mcp_announced.clear();
         Ok(node)
     }
 
-    fn current_turn(&mut self) -> Result<Option<NodeId>> {
+    pub fn record_mcp_status(&mut self, servers: &Value) -> Result<()> {
+        if servers.is_array() {
+            self.mcp_auth_required = super::servers_with_status(servers, "needs-auth");
+            self.announce_mcp_auth()?;
+        }
+        Ok(())
+    }
+
+    fn announce_mcp_auth(&mut self) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let pending: Vec<_> = self.mcp_auth_required.difference(&self.mcp_announced).cloned().collect();
+        for server in pending {
+            let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into()), (attr::STATUS, MessageStatus::Done.into())];
+            self.w().insert(turn, E::Message, attrs, format!("MCP server {server} needs sign-in"))?;
+            self.mcp_announced.insert(server);
+        }
+        Ok(())
+    }
+
+    fn current_turn(&mut self) -> Result<NodeId> {
         match self.turn() {
-            _ if self.draining > 0 => Ok(None),
-            Some(turn) => Ok(Some(turn)),
-            None => self.begin_turn("").map(Some),
+            Some(turn) => Ok(turn),
+            None => self.begin_turn(""),
         }
     }
 
@@ -200,6 +254,9 @@ impl Mapper {
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
         }
+        self.stopping = None;
+        self.prompt_uuid = None;
+        self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
         self.pending.clear();
         self.stream = None;
         Ok(())
@@ -221,22 +278,97 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODE, mode)
     }
 
-    pub fn interrupt(&mut self) -> Result<()> {
-        if !self.turn_open() {
-            return Ok(());
+    pub(super) fn close_cancelled(&mut self) -> Result<()> {
+        self.close(TurnStatus::Cancelled)
+    }
+
+    pub(super) fn stopping(&self) -> bool { self.stopping.is_some() }
+
+    pub(super) fn begin_stop(&mut self) -> Option<NodeId> {
+        let turn = self.turn().filter(|_| !self.stopping())?;
+        self.stopping = Some(PendingStop { turn, phase: StopPhase::AwaitingAck });
+        Some(turn)
+    }
+
+    pub(super) fn stop_pending(&self, turn: NodeId) -> bool {
+        self.stopping.as_ref().is_some_and(|stop| stop.turn == turn)
+    }
+
+    pub(super) fn acknowledge_stop(&mut self, turn: NodeId) -> Result<()> {
+        let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) else { return Ok(()) };
+        match stop.phase {
+            StopPhase::Result(status) => self.end_turn(status),
+            _ => {
+                stop.phase = StopPhase::AwaitingResult;
+                Ok(())
+            }
         }
-        self.draining += 1;
-        self.end_turn(TurnStatus::Cancelled)
+    }
+
+    pub(super) fn reject_stop(&mut self, turn: NodeId) -> Result<bool> {
+        let Some(stop) = self.stopping.take_if(|stop| stop.turn == turn) else { return Ok(false) };
+        if let StopPhase::Result(status) = stop.phase {
+            self.end_turn(status)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn expire_stop(&mut self, turn: NodeId, message: &str) -> Result<bool> {
+        if !self.stop_pending(turn) {
+            return Ok(false);
+        }
+        self.timeout(message)?;
+        Ok(true)
+    }
+
+    pub(super) fn retry(&self) -> Option<NodeId> { self.retry }
+
+    pub(super) fn timeout(&mut self, message: &str) -> Result<()> {
+        let note = self.turn().map_or(Ok(()), |turn| self.w().ext(turn, HARNESS, "error", message).map(drop));
+        note.and(self.exited())
     }
 
     pub fn exited(&mut self) -> Result<()> {
-        self.draining = 0;
-        self.end_turn(TurnStatus::Error)?;
+        self.close(TurnStatus::Error)
+    }
+
+    fn close(&mut self, fallback: TurnStatus) -> Result<()> {
+        let status = match self.stopping.as_ref().map(|stop| stop.phase) {
+            Some(StopPhase::Result(status)) => status,
+            _ => fallback,
+        };
+        let result = self.end_turn(status);
         self.ledger.close();
-        Ok(())
+        result
+    }
+
+    pub(super) fn is_turn_progress(&self, kind: &str, raw: &Value) -> bool {
+        let active_call = |id: &Value| id.as_str().is_some_and(|id| self.ledger.get(&Key::Call(id.to_owned())).is_some());
+        match kind {
+            "assistant" | "stream_event" => foreground_response(kind, raw),
+            "user" => raw["parent_tool_use_id"].is_null() && raw["isReplay"] != true
+                && (raw["message"]["content"].is_array() || raw["message"]["content"].is_string()),
+            "tool_progress" => active_call(&raw["tool_use_id"]) || active_call(&raw["parent_tool_use_id"]),
+            "system" => match raw["subtype"].as_str() {
+                Some("init") => self.native_id.is_none() && raw["session_id"].is_string(),
+                Some("api_retry" | "compact_boundary") => true,
+                Some("task_started" | "task_progress" | "task_updated" | "task_notification") => active_call(&raw["tool_use_id"]),
+                _ => false,
+            },
+            "control_request" => raw["request"]["subtype"] == "mcp_message"
+                && raw["request"]["message"]["method"] == "tools/call",
+            _ => false,
+        }
     }
 
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
+        if self.state() == SessionState::Closed {
+            return Ok(None);
+        }
+        if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
+            self.finish_retry("completed")?;
+        }
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
@@ -265,6 +397,7 @@ impl Mapper {
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
+                self.record_mcp_status(&raw["mcp_servers"])?;
                 mode.map_or(Ok(()), |m| self.record_mode(m))
             }
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
@@ -283,9 +416,32 @@ impl Mapper {
                 Some(status) => self.end_task(task, status, None),
                 None => Ok(()),
             },
+            "api_retry" => self.on_retry(raw),
             "task_progress" => Ok(()),
             _ => self.ext("system", raw),
         }
+    }
+
+    fn on_retry(&mut self, raw: &Value) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let attempt = raw["attempt"].as_u64().unwrap_or_default();
+        let max = raw["maxAttempts"].as_u64().unwrap_or_default();
+        let delay = raw["retryDelayMs"].as_u64().unwrap_or_default();
+        let text = format!("Claude API retry {attempt}/{max}, waiting {} seconds", delay as f64 / 1000.0);
+        if let Some(retry) = self.retry {
+            return self.w().set_text(retry, text);
+        }
+        self.retry = Some(self.w().insert(turn, E::Ext, [
+            (attr::HARNESS, HARNESS), (attr::TYPE, "API retry"), (attr::STATUS, "running"),
+        ], text)?);
+        Ok(())
+    }
+
+    fn finish_retry(&mut self, status: &str) -> Result<()> {
+        if let Some(retry) = self.retry.take() {
+            self.w().set(retry, attr::STATUS, status)?;
+        }
+        Ok(())
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
@@ -321,7 +477,8 @@ impl Mapper {
     fn on_stream(&mut self, event: &Value) -> Result<()> {
         let index = event["index"].as_u64().and_then(|i| usize::try_from(i).ok());
         match (event["type"].as_str().unwrap_or_default(), index) {
-            ("message_start", _) if self.current_turn()?.is_some() => {
+            ("message_start", _) => {
+                self.current_turn()?;
                 let (message_id, model) = (event["message"]["id"].as_str().unwrap_or_default().to_owned(), event["message"]["model"].as_str().map(str::to_owned));
                 self.stream = Some(Streaming { message_id, model, blocks: Vec::new(), finalized: 0 });
             }
@@ -424,7 +581,7 @@ impl Mapper {
             }
             return Ok(());
         }
-        let Some(turn) = self.current_turn()? else { return Ok(()) };
+        let turn = self.current_turn()?;
         if !body.is_object() {
             return Ok(());
         }
@@ -470,7 +627,7 @@ impl Mapper {
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
         let content = &raw["message"]["content"];
-        if !raw["parent_tool_use_id"].is_null() || self.draining > 0 || raw["isReplay"] == true || content.is_null() {
+        if !raw["parent_tool_use_id"].is_null() || raw["isReplay"] == true || content.is_null() {
             return Ok(());
         }
         if let Some(compaction) = self.open_compaction.filter(|_| raw["isCompactSummary"] == true) {
@@ -517,11 +674,18 @@ impl Mapper {
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
-        if self.draining > 0 {
-            self.draining -= 1;
+        let Some(turn) = self.turn() else { return Ok(()) };
+        if matches!(self.stopping.as_ref().map(|stop| stop.phase), Some(StopPhase::Result(_))) {
             return Ok(());
         }
-        let Some(turn) = self.turn() else { return Ok(()) };
+        if let Some(expected) = self.prompt_uuid.as_deref() {
+            let mut echoed = raw["user_message_uuid"].as_str().into_iter()
+                .chain(raw["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                .peekable();
+            if echoed.peek().is_some() && !echoed.any(|uuid| uuid == expected) {
+                return Ok(());
+            }
+        }
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
@@ -536,6 +700,10 @@ impl Mapper {
         } else {
             TurnStatus::Done
         };
+        if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
+            stop.phase = StopPhase::Result(status);
+            return Ok(());
+        }
         self.end_turn(status)
     }
 
@@ -554,10 +722,11 @@ impl Mapper {
     }
 
     fn on_can_use_tool(&mut self, request_id: &str, request: &Value) -> Result<Option<Output>> {
-        let Some(turn) = self.current_turn()? else {
+        if self.stopping() {
             let deny = json!({"behavior": "deny", "message": "The turn was interrupted."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
-        };
+        }
+        let turn = self.current_turn()?;
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);
         let kind = match tool {

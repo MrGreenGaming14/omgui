@@ -1,3 +1,4 @@
+use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
@@ -6,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MemoryMode {
@@ -204,7 +205,8 @@ impl OmpAdapter {
                 }
             }
         });
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0) })
+        let live_voice = audio::probe(&client).await;
+        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice })
     }
 }
 
@@ -219,7 +221,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -429,6 +431,7 @@ pub struct OmpSession {
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
+    live_voice: bool,
 }
 
 #[derive(Default)]
@@ -471,8 +474,10 @@ impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
         self.open()?;
         let mut images = Vec::new();
+        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
+        let mut remaining_image_bytes = 20 * 1024 * 1024;
         for attachment in &prompt.attachments {
-            if let Some((mime, data)) = crate::kit::image_base64(attachment).await? {
+            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await? {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
@@ -751,6 +756,19 @@ impl HarnessSession for OmpSession {
         self.open()?;
         let res: Json = self.request(Command::ExportHtml { output_path }).await?;
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+    }
+
+    fn supports_live_voice(&self) -> bool {
+        self.live_voice
+    }
+
+    fn audio_events(&self) -> Option<broadcast::Receiver<AudioEvent>> {
+        Some(self.client.audio_events())
+    }
+
+    fn audio_request(&self, command: AudioCommand) -> Result<AudioRequest> {
+        self.open()?;
+        audio::request(&self.client, self.live_voice, command)
     }
 
     async fn dictation_start(&self, capture_id: String) -> Result<()> {

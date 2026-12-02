@@ -1,5 +1,6 @@
 mod account;
 mod availability;
+mod audio;
 mod capabilities;
 mod delegation;
 pub use delegation::{AccessLevel, check_delegation_limits};
@@ -8,6 +9,7 @@ pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
     SignInMethod, SignInState, UrlOpener,
 };
+pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
@@ -34,6 +36,18 @@ pub enum McpTransport {
 pub struct McpServerSpec {
     pub name: String,
     pub transport: McpTransport,
+}
+
+#[derive(Clone)]
+pub struct McpAuthChallenge {
+    pub url: String,
+    pub callback_expected: bool,
+}
+
+#[derive(Clone)]
+pub struct McpAuthStatus {
+    pub required: Vec<String>,
+    pub connected: Vec<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -78,6 +92,7 @@ pub enum SessionEvent {
     BtwRecord(BtwRecord),
     BtwDelta { record_id: String, delta: String },
     Notice(String),
+    McpAuthChanged,
 }
 
 #[derive(Clone, Default)]
@@ -267,6 +282,14 @@ pub trait HarnessSession: Send + Sync {
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()>;
 
+    async fn mcp_auth_status(&self) -> Result<McpAuthStatus> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn start_mcp_auth(&self, _server: &str) -> Result<Option<McpAuthChallenge>> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn finish_mcp_auth(&self, _server: &str, _callback: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn reconnect_mcp(&self, _server: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP reconnect")) }
+
     async fn set_model(&self, _selection: ModelSelection) -> Result<()> { Err(unsupported(self.harness(), "set_model")) }
 
     async fn set_mode(&self, _mode: SessionMode) -> Result<()> { Err(unsupported(self.harness(), "set_mode")) }
@@ -340,6 +363,15 @@ pub trait HarnessSession: Send + Sync {
 
     async fn export_html(&self, _output_path: Option<String>) -> Result<String> {
         Err(unsupported(self.harness(), "HTML export"))
+    }
+
+    fn supports_live_voice(&self) -> bool { false }
+
+    fn audio_events(&self) -> Option<tokio::sync::broadcast::Receiver<AudioEvent>> { None }
+
+    /// Queues the command immediately, preserving order when a stop follows a pending start.
+    fn audio_request(&self, _command: AudioCommand) -> Result<AudioRequest> {
+        Err(unsupported(self.harness(), "audio capture"))
     }
 
     async fn dictation_start(&self, _capture_id: String) -> Result<()> {

@@ -106,9 +106,17 @@ pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, 
     parent.biscuit.append_third_party(pair.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
 }
 
+// Biscuit's 1 ms default is intended for lightweight queries. Scope display runs
+// one query per resource kind and Biscuit charges the queries cumulatively.
+const GRANT_LIMITS: AuthorizerLimits = AuthorizerLimits {
+    max_facts: 1000,
+    max_iterations: 100,
+    max_time: Duration::from_millis(250),
+};
+
 pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {
     let biscuit = Biscuit::from(token, biscuit_auth::PublicKey::try_from(*root)?).map_err(engine)?;
-    let mut authorizer = AuthorizerBuilder::new().build(&biscuit).map_err(engine)?;
+    let mut authorizer = AuthorizerBuilder::new().set_limits(GRANT_LIMITS).build(&biscuit).map_err(engine)?;
     let mut scopes: Vec<Scope> = Vec::new();
     for kind in &KINDS {
         let vars = kind.vars();
@@ -212,8 +220,7 @@ impl VerifiedGrant {
             Target::Sandbox => facts.push(fact("sandbox", &[string(SANDBOX)])),
             Target::Folder { path } => facts.extend(folder_ancestors(path).ok_or_else(not_granted)?.iter().map(|folder| fact("folder", &[string(folder)]))),
         }
-        let limits = AuthorizerLimits { max_facts: 1000, max_iterations: 100, max_time: Duration::from_millis(250) };
-        let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(limits);
+        let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(GRANT_LIMITS);
         for f in facts {
             builder = builder.fact(f).map_err(engine)?;
         }

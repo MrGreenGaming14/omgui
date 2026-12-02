@@ -1,12 +1,14 @@
 mod host;
 mod mapper;
 
-use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, Start};
+use crate::antigravity;
+use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
 use host::Host;
-use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
-use mapper::{AcpMapper, X_AGENT};
+pub(crate) use mapper::AcpMapper;
+use mapper::X_AGENT;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,19 +63,27 @@ fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     Ok(mapper)
 }
 
+pub(crate) fn initialize_params(capabilities: Json) -> Json {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "clientCapabilities": capabilities,
+        "clientInfo": { "name": "omgui", "version": env!("CARGO_PKG_VERSION") },
+    })
+}
+
 fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
-        let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true },
-            "clientInfo": { "name": "omgui", "version": env!("CARGO_PKG_VERSION") },
-        });
+        let params = initialize_params(json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true }));
         let mut init = e.request("initialize", params).await?;
         let version = &init["protocolVersion"];
         if version.as_u64() != Some(PROTOCOL_VERSION) {
             return fail(Errc::Unsupported, format!("the agent speaks ACP version {version}, this client speaks {PROTOCOL_VERSION}"));
         }
         let info = &init["agentInfo"];
+        let agy = e.harness() == antigravity::HARNESS;
+        if agy {
+            antigravity::check_version(info["version"].as_str())?;
+        }
         let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
         if let Start::Probe = start {
             return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
@@ -86,15 +96,16 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             Ok(m.host.root().to_string_lossy().into_owned())
         })?;
         let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
+        let session_error: fn(RpcError) -> Error = if agy { antigravity::session_error } else { Error::from };
         let (offered, native) = match start.native() {
             Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
             Some(native) => {
                 params["sessionId"] = native.into();
                 e.with(|m, _| Ok(m.load(native)))?;
-                (e.request("session/load", params).await?, None)
+                (e.request_raw("session/load", params).await.map_err(session_error)?, None)
             }
             None => {
-                let created = e.request("session/new", params).await?;
+                let created = e.request_raw("session/new", params).await.map_err(session_error)?;
                 let id = created["sessionId"].as_str().ok_or_else(|| Error::new(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
                 e.with(|m, _| Ok(m.native = Some(id.clone())))?;
                 (created, Some(id))

@@ -1,3 +1,4 @@
+pub(crate) mod audio;
 pub mod composer;
 pub mod transcript;
 
@@ -25,6 +26,7 @@ pub type Key = Option<SessionId>;
 pub enum Msg {
     Transcript(Key, transcript::Message),
     Composer(Key, composer::Message),
+    Audio(audio::Msg),
     Shimmer(i64),
     Composing(bool),
 }
@@ -45,6 +47,7 @@ pub struct State {
     shimmer: u8,
     now: i64,
     bar_width: Cell<f32>,
+    audio: audio::State,
 }
 
 pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
@@ -52,6 +55,7 @@ pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Composer(key, msg) => composer::update(app, key, msg),
+        Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
@@ -118,9 +122,13 @@ pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) ->
 fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
-    conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
-    })
+    });
+    match sessions::mcp_auth::view(app, session, id) {
+        Some(auth) => column![auth, container(transcript).height(Fill)].into(),
+        None => transcript,
+    }
 }
 
 pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
@@ -167,14 +175,25 @@ pub(crate) fn active_saved_scroll(app: &App) -> Option<f32> {
 fn shown(app: &mut App, key: &Key) -> Task<Message> {
     ensure(app, key);
     let left = std::mem::replace(&mut app.chat.shown, key.clone());
-    if left != *key && (left.is_some() || !app.chat.pending) && let Some(conv) = app.chat.convs.get_mut(&left) { conv.composer.unqueue() }
-    if !sessions::busy(app, key.as_ref()) && let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.unqueue() }
     if left != *key { restore_scroll(app) } else { Task::none() }
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    let chat = changed_composer(app, change);
+    if matches!(change, Change::Activated(_) | Change::Loaded(_) | Change::Closed(_)) {
+        Task::batch([chat, audio::changed(app, change)])
+    } else {
+        chat
+    }
+}
+
+fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Activated(key) => return shown(app, key),
+        Change::Activated(key) => {
+            let scroll = shown(app, key);
+            let queued = if key.is_some() && !sessions::busy(app, key.as_ref()) { composer::release(app, key) } else { Task::none() };
+            return Task::batch([scroll, queued]);
+        }
         Change::Loaded(id) => {
             let key = Some(id.clone());
             ensure(app, &key);
@@ -206,6 +225,8 @@ fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
     if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
 }
 
+pub fn pending_center_send(app: &App) -> bool { app.chat.pending }
+
 pub fn started(app: &mut App, id: &SessionId) {
     let key = Some(id.clone());
     if std::mem::take(&mut app.chat.pending) {
@@ -218,6 +239,8 @@ pub fn started(app: &mut App, id: &SessionId) {
     }
     if let Some(draft) = app.chat.carried.take() { hand_over(app, &key, draft) }
 }
+
+pub fn audio_start_failed(app: &mut App, id: &SessionId) { audio::start_failed(app, id) }
 
 pub fn start_failed(app: &mut App) {
     app.chat.pending = false;

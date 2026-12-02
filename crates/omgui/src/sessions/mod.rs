@@ -1,6 +1,7 @@
 pub mod branch;
 pub mod feed;
 mod hooks;
+pub(crate) mod mcp_auth;
 mod ops;
 pub mod plan;
 pub mod remote;
@@ -10,11 +11,11 @@ pub mod transfer;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent};
+use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
@@ -25,6 +26,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
+pub(crate) use ops::resume;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
 pub(crate) use ops::interrupt_and_close;
 
@@ -55,12 +57,13 @@ pub enum Msg {
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, result: Started },
-    Sent(SessionId, String, Result<(), String>),
-    ShellDone(SessionId, String, Result<(), String>),
-    Interrupted(SessionId, Result<(), String>),
+    Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
+    ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
+    Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
     ConfigLocated(Result<PathBuf, String>),
+    McpAuth(mcp_auth::Msg),
     RoleSet { session: SessionId, result: Result<(String, omgui_session::RoleSelected), String> },
     Advised { session: SessionId, turn: NodeId, result: Result<Option<String>, String> },
     Plan(plan::Msg),
@@ -138,6 +141,7 @@ pub struct Session {
     pub writer: Option<Arc<SessionWriter>>,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
+    mcp_auth: mcp_auth::State,
     pub events: Option<Events>,
     pub queue: Queue,
     pub dictation: Option<Dictation>,
@@ -167,14 +171,21 @@ impl Session {
         Self {
             source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None, btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
-            stats: None,
+            stats: None, mcp_auth: mcp_auth::State::default(),
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
     pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| Arc::as_ptr(events) as usize) }
     pub fn turn_busy(&self) -> bool { dom_busy(&self.dom) }
-    pub fn running(&self) -> bool { (self.harness.is_some() || !self.is_local()) && self.turn_busy() }
-    pub fn busy(&self) -> bool { self.sent || self.running() }
+    fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
+        self.harness.as_ref().filter(|harness| harness.state() != SessionState::Closed)
+    }
+    pub fn running(&self) -> bool { (self.live_harness().is_some() || !self.is_local()) && self.turn_busy() }
+    pub fn busy(&self) -> bool {
+        // A send can outlive a process that crashed before publishing its first turn event.
+        let send_pending = self.sent && self.harness.as_ref().is_none_or(|harness| harness.state() != SessionState::Closed);
+        send_pending || self.running()
+    }
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
     pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }
     pub fn mode(&self) -> SessionMode { self.dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal) }
@@ -342,6 +353,7 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     if let Change::Activated(Some(_)) = change { app.shell.screen = None }
     Task::batch([
         changed(app, change),
+        mcp_auth::changed(app, change),
         chat::changed(app, change),
         panels::agents::changed(app, change),
         panels::subagents::changed(app, change),
@@ -448,7 +460,7 @@ pub fn running(app: &App, key: Option<&SessionId>) -> bool {
 }
 
 pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
-    let harness = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.harness.as_ref()).map(|h| h.harness());
+    let harness = key.and_then(|id| app.sessions.get(id.as_str())).and_then(Session::live_harness).map(|h| h.harness());
     harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
@@ -517,6 +529,7 @@ pub fn boot(app: &mut App) -> Task<Message> { Task::batch([roles::locate(app), o
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::ConfigLocated(result) => roles::located(app, result),
+        Msg::McpAuth(msg) => mcp_auth::update(app, msg),
         Msg::RoleSet { session, result } => roles::set(app, session, result),
         Msg::Advised { session, turn, result } => hooks::advised(app, &session, turn, result),
         Msg::Plan(msg) => plan::update(app, msg),
@@ -544,7 +557,7 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     settings::updates::before_send(app, session, prompt);
 }
 
-fn running_subagents(app: &App, id: &SessionId) -> usize {
+pub(crate) fn running_subagents(app: &App, id: &SessionId) -> usize {
     app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
 }
 
@@ -582,7 +595,9 @@ const SMALL_MODEL: &str = "@smol";
 
 fn small_model_available() -> bool { !cfg!(test) && omgui_util::exec::which("omp").is_some() }
 
-pub fn subscription(app: &App) -> Subscription<Message> { Subscription::batch([feed::subscription(app), feed::events(app)]) }
+pub fn subscription(app: &App) -> Subscription<Message> {
+    Subscription::batch([feed::subscription(app), feed::events(app), mcp_auth::subscription(app)])
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.model", "", "", |app, model| {
