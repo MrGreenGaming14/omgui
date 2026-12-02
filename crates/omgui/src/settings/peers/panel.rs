@@ -168,7 +168,7 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
 impl Panel {
     pub(crate) fn refresh(&mut self, node: &Node, now: i64) {
         let status = node.status();
-        let tailnet = node.config().tailscale.is_some() && matches!(status.endpoint, Endpoint::Listening { .. });
+        let tailnet = node.config().tailscale.mode == omgui_settings::app::TailscaleMode::System && matches!(status.endpoint, Endpoint::Listening { .. });
         self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), tailnet, now, node: Some(node.clone()) };
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
         if self.selected.is_some_and(|k| !self.is_peer(k)) { self.selected = None; self.form = GrantForm::default(); }
@@ -329,7 +329,7 @@ impl Panel {
         };
         let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| ago(self.data.now, at)) };
         let (transport, protocol) = match peer { Contact::Saved(p) => (p.transport, p.shared_protocol), Contact::Nearby(_) => (None, None) };
-        let transport = match transport { Some(TransportKind::Quic) => "direct", Some(TransportKind::Tcp) => "TCP fallback", None => "disconnected" };
+        let transport = match transport { Some(TransportKind::Quic) => "direct (QUIC)", Some(TransportKind::Tcp) => "TCP fallback", Some(TransportKind::TailscaleDirect) => "Tailscale direct", Some(TransportKind::TailscaleRelay) => "Tailscale relay (DERP)", None => "disconnected" };
         let protocol = match protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" };
         let presence = if online { "online" } else { "offline" };
         let details = format!("{} · {presence} · {transport} · last seen {age} · {v} ({relation})", peer.source());

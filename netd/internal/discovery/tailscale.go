@@ -172,3 +172,34 @@ func probeCandidate(ctx context.Context, name string, port uint16, probe func(co
 	}
 	return Peer{}
 }
+
+// ScanTailnetIPs probes embedded-tailnet candidates without OS DNS or CLI.
+func ScanTailnetIPs(ctx context.Context, targets map[string]string, port uint16, probe func(context.Context, string) (string, error)) []Peer {
+	ips := make([]string, 0, len(targets))
+	for ip := range targets {
+		ips = append(ips, ip)
+	}
+	slices.Sort(ips)
+	out := make([]Peer, len(ips))
+	var wg sync.WaitGroup
+	workers := min(len(ips), maxProbeWorkers)
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := worker; idx < len(ips) && ctx.Err() == nil; idx += workers {
+				ip := ips[idx]
+				addr := net.JoinHostPort(ip, strconv.Itoa(int(port)))
+				perCtx, cancel := context.WithTimeout(ctx, perPeerTimeout)
+				key, err := probe(perCtx, addr)
+				cancel()
+				if err == nil && key != "" {
+					name, _, _ := strings.Cut(targets[ip], ".")
+					out[idx] = Peer{PeerHex: key, Name: name, Addresses: []string{addr}, Source: SourceTailscale}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return slices.DeleteFunc(out, func(peer Peer) bool { return peer.PeerHex == "" })
+}

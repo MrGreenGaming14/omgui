@@ -125,9 +125,7 @@ fn node_config(app: &mut App) -> NodeConfig {
     }
     config.netd = app.services.netd.clone();
     config.mdns = network.discovery.mdns;
-    if !network.discovery.tailscale {
-        config.tailscale = None;
-    }
+    config.tailscale = network.effective_tailscale();
     config
 }
 
@@ -244,7 +242,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
 
 fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
     match event {
-        NodeEvent::Changed => {
+        NodeEvent::Changed | NodeEvent::TailscaleChanged => {
             sync(app);
             Task::none()
         }

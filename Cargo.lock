@@ -5322,6 +5322,7 @@ dependencies = [
  "omgui-util",
  "prost 0.14.6",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

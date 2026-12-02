@@ -16,6 +16,7 @@ import (
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/discovery"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
+	"github.com/MrGreenGaming14/omp-gui/netd/internal/tailscale"
 )
 
 // RPC error codes returned by the control plane. The Rust peer maps these
@@ -35,8 +36,10 @@ const (
 // over the control peer. Bind/stop/dial calls are serialized through a single
 // mutex so epoch teardown cannot race a dial or an inbound accept.
 type Service struct {
-	peer   *ipc.Peer
-	tokens *ipc.Tokens
+	peer    *ipc.Peer
+	tokens  *ipc.Tokens
+	tailnet *tailscale.Manager
+	refresh chan struct{}
 
 	mu     sync.Mutex
 	epoch  *epoch
@@ -57,8 +60,10 @@ type epoch struct {
 	// acceptDone is closed when the accept loop ends. Conn watchers,
 	// datagram relays, and stream acceptors are tracked by wg; they never
 	// take the service mutex, so teardown can wait on them safely.
-	acceptDone chan struct{}
-	wg         sync.WaitGroup
+	listener           net.Listener
+	listenerGeneration uint64
+	acceptDone         chan struct{}
+	wg                 sync.WaitGroup
 }
 
 // svcConn is one tracked connection, dialed or accepted.
@@ -76,7 +81,14 @@ type svcConn struct {
 // NewService builds the P2P control plane for a control peer. tokens is the
 // daemon's shared data-token registry (also wired into ipc.Serve).
 func NewService(peer *ipc.Peer, tokens *ipc.Tokens) *Service {
-	return &Service{peer: peer, tokens: tokens}
+	s := &Service{peer: peer, tokens: tokens, refresh: make(chan struct{}, 1)}
+	s.tailnet = tailscale.NewManager(func(event string, status any) error {
+		if event == "tsnet.state_changed" {
+			s.requestTailnetRefresh()
+		}
+		return peer.Notify(event, status)
+	})
+	return s
 }
 
 // Register installs every p2p.* RPC handler.
@@ -88,6 +100,17 @@ func (s *Service) Register() {
 	s.peer.Handle("p2p.open_stream", s.handleOpenStream)
 	s.peer.Handle("p2p.close_conn", s.handleCloseConn)
 	s.peer.Handle("p2p.scan_tailscale", s.handleScanTailscale)
+	s.tailnet.Register(s.peer, s.requestTailnetRefresh)
+	go func() {
+		for {
+			select {
+			case <-s.peer.Done():
+				return
+			case <-s.refresh:
+				s.refreshTailnetListener()
+			}
+		}
+	}()
 }
 
 // Close tears down the current epoch, if any. The peer is already done by
@@ -108,6 +131,7 @@ func (s *Service) Close() {
 	if ep != nil {
 		s.teardownEpoch(ep)
 	}
+	s.tailnet.Stop()
 }
 
 type bindRequest struct {
@@ -175,6 +199,7 @@ func (s *Service) handleBind(_ context.Context, raw json.RawMessage) (any, error
 
 	ep := &epoch{ctx: epochCtx, cancel: cancel, pub: pub, tr: tr, dead: false, conns: make(map[uint64]*svcConn), acceptDone: make(chan struct{})}
 	s.epoch = ep
+	s.requestTailnetRefresh()
 
 	udpAddr, tcpAddr := tr.Addresses()
 	resp := bindResponse{UDP: []string{udpAddr}, TCP: tcpAddr, MdnsStatus: mdnsStatus{State: "off"}}
@@ -251,6 +276,12 @@ func (s *Service) handleStop(_ context.Context, _ json.RawMessage) (any, error) 
 // from the service (and marked it dead) and must not hold s.mu.
 func (s *Service) teardownEpoch(ep *epoch) {
 	ep.cancel()
+	s.mu.Lock()
+	if ep.listener != nil {
+		_ = ep.listener.Close()
+		ep.listener = nil
+	}
+	s.mu.Unlock()
 	if ep.dgram != nil {
 		ep.dgram.close()
 	}
@@ -293,7 +324,7 @@ type dialResponse struct {
 	TransportKind string `json:"transport_kind"`
 }
 
-func (s *Service) handleDial(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) handleDial(ctx context.Context, raw json.RawMessage) (any, error) {
 	var req dialRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, rpcErr(rpcInvalidArgument, "invalid dial params: "+err.Error())
@@ -308,7 +339,7 @@ func (s *Service) handleDial(_ context.Context, raw json.RawMessage) (any, error
 	if ep == nil {
 		return nil, rpcErr(rpcClosed, "not bound")
 	}
-	c, err := ep.tr.Dial(ep.ctx, nil, req.Hints, req.ALPN)
+	c, err := s.dial(ctx, ep.tr, pub, req.Hints, req.ALPN)
 	if err != nil {
 		return nil, dialErr(err)
 	}
@@ -320,7 +351,7 @@ func (s *Service) handleDial(_ context.Context, raw json.RawMessage) (any, error
 	return dialResponse{ConnID: sc.id, PeerHex: sc.peerHex, ALPN: sc.alpn, TransportKind: sc.kind}, nil
 }
 
-func (s *Service) handleDialAny(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) handleDialAny(ctx context.Context, raw json.RawMessage) (any, error) {
 	var req dialAnyRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, rpcErr(rpcInvalidArgument, "invalid dial_any params: "+err.Error())
@@ -331,7 +362,7 @@ func (s *Service) handleDialAny(_ context.Context, raw json.RawMessage) (any, er
 	if ep == nil {
 		return nil, rpcErr(rpcClosed, "not bound")
 	}
-	c, err := ep.tr.Dial(ep.ctx, nil, []string{req.Addr}, req.ALPN)
+	c, err := s.dial(ctx, ep.tr, nil, []string{req.Addr}, req.ALPN)
 	if err != nil {
 		return nil, dialErr(err)
 	}
@@ -416,7 +447,7 @@ func (s *Service) handleScanTailscale(ctx context.Context, raw json.RawMessage) 
 		return nil, rpcErr(rpcClosed, "not bound")
 	}
 	probe := func(pctx context.Context, addr string) (string, error) {
-		c, err := ep.tr.Dial(pctx, nil, []string{addr}, req.ALPN)
+		c, err := s.dial(pctx, ep.tr, nil, []string{addr}, req.ALPN)
 		if err != nil {
 			return "", err
 		}
@@ -426,7 +457,21 @@ func (s *Service) handleScanTailscale(ctx context.Context, raw json.RawMessage) 
 		}
 		return hex.EncodeToString(c.Peer), nil
 	}
-	peers, err := discovery.ScanTailscale(ctx, req.CliPath, req.Port, probe)
+	var peers []discovery.Peer
+	var err error
+	if req.CliPath == "" {
+		targets := make(map[string]string)
+		for _, node := range s.tailnet.Peers() {
+			targets[node.IP.String()] = node.DNSName
+		}
+		peers = discovery.ScanTailnetIPs(ctx, targets, req.Port, probe)
+		err = ctx.Err()
+	} else {
+		peers, err = discovery.ScanTailscale(ctx, req.CliPath, req.Port, probe)
+	}
+	if peers == nil {
+		peers = []discovery.Peer{}
+	}
 	if err != nil {
 		return nil, rpcErr(rpcIo, err.Error())
 	}
@@ -547,6 +592,9 @@ func (s *Service) forwardDatagram(connID uint64, payload []byte) {
 }
 
 func dialErr(err error) error {
+	if errors.Is(err, ErrWrongIdentity) {
+		return rpcErr(rpcAuth, err.Error())
+	}
 	if errors.Is(err, ErrNoALPN) {
 		return rpcErr(rpcUnsupported, fmt.Sprintf("peer does not serve the ALPN (0x404): %v", err))
 	}
