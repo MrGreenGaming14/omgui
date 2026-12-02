@@ -69,6 +69,7 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    retry: Option<NodeId>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +132,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, retry: None }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -200,6 +201,7 @@ impl Mapper {
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
         }
+        self.finish_retry(if status == TurnStatus::Done { "completed" } else { "failed" })?;
         self.pending.clear();
         self.stream = None;
         Ok(())
@@ -283,9 +285,32 @@ impl Mapper {
                 Some(status) => self.end_task(task, status, None),
                 None => Ok(()),
             },
+            "api_retry" => self.on_retry(raw),
             "task_progress" => Ok(()),
             _ => self.ext("system", raw),
         }
+    }
+
+    fn on_retry(&mut self, raw: &Value) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let attempt = raw["attempt"].as_u64().unwrap_or_default();
+        let max = raw["maxAttempts"].as_u64().unwrap_or_default();
+        let delay = raw["retryDelayMs"].as_u64().unwrap_or_default();
+        let text = format!("Claude API retry {attempt}/{max}, waiting {} seconds", delay as f64 / 1000.0);
+        if let Some(node) = self.retry {
+            return self.w().set_text(node, text);
+        }
+        self.retry = Some(self.w().insert(turn, E::Ext, [
+            (attr::HARNESS, HARNESS), (attr::TYPE, "API retry"), ("status", "running"),
+        ], text)?);
+        Ok(())
+    }
+
+    fn finish_retry(&mut self, status: &str) -> Result<()> {
+        if let Some(node) = self.retry.take() {
+            self.w().set(node, "status", status)?;
+        }
+        Ok(())
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
@@ -427,6 +452,9 @@ impl Mapper {
         let Some(turn) = self.current_turn()? else { return Ok(()) };
         if !body.is_object() {
             return Ok(());
+        }
+        if body["model"] != "<synthetic>" && raw["error"].is_null() {
+            self.finish_retry("completed")?;
         }
         let (message_id, uuid) = (body["id"].as_str().unwrap_or_default(), raw["uuid"].as_str());
         for block in blocks {
