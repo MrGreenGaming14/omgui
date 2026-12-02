@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
-use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption};
+use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_contracts::session::SessionSummary;
 use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
@@ -387,6 +387,13 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             super::turn_ended(app, &id)
         }
         Msg::ShellDone(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::Interrupted(id, Ok(())) => {
+            let open = |dom: &Dom| turns(dom).any(omgui_core::Node::is_open_turn);
+            let idle = |s: &Session| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Idle) && !open(&s.dom) && !s.with_journal(open);
+            if !app.sessions.get(id.as_str()).is_some_and(idle) { return Task::none() }
+            unsend(app, &id);
+            super::turn_ended(app, &id)
+        }
         Msg::Interrupted(id, Err(error)) => {
             app.notify(error);
             unsend(app, &id);
