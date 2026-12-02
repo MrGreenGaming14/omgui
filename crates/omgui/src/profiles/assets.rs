@@ -40,7 +40,7 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
     let dir = state.store.dir(&state.slug).join("fonts");
     let mut loads = Vec::new();
     for (file, stamp) in &stamps.fonts {
-        if previous.and_then(|old| old.get(file)) == Some(stamp) || !is_font(file) { continue }
+        if !is_font(file) || previous.and_then(|old| old.get(file)) == Some(stamp) { continue }
         let path = dir.join(file);
         match std::fs::read(&path) {
             Ok(bytes) => loads.push(iced::font::load(bytes).map(move |result| {
@@ -65,10 +65,7 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
     })
 }
 
-/// Look up a script stamp by its relative path. Exact keys win; on Windows,
-/// where the filesystem is case-insensitive, fall back to a case-insensitive
-/// match so a button configured with a differently cased path still tracks its
-/// file instead of being treated as unchanged after an edit.
+/// Look up a script stamp by relative path; on Windows, fall back to a case-insensitive match.
 pub(super) fn script_stamp<'a>(scripts: &'a BTreeMap<PathBuf, Stamp>, file: &Path) -> Option<&'a Stamp> {
     if let Some(stamp) = scripts.get(file) {
         return Some(stamp);

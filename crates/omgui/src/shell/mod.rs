@@ -252,7 +252,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Ask(yes) => return shell.ask.take().filter(|_| yes).map_or_else(Task::none, |ask| Task::done(ask.yes)),
         Msg::CheckProfile => {
-            crate::app::sync_config(app);
             let stamp = app.shell.themes_stamp;
             if crate::kit::theme::themes_stamp(&themes_dir(app)) != stamp {
                 rescan_themes(app);

@@ -4,7 +4,9 @@ use super::{Stamp, invalid};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::fs::write_atomic;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use toml::{Table, Value};
@@ -14,8 +16,7 @@ mod archive;
 /// The file name of a profile's serialized state inside its directory.
 pub const PROFILE_FILE: &str = "profile.toml";
 
-/// Where a profile came from; an imported profile keeps `Imported` until the
-/// user re-saves it as a fresh local profile.
+/// Where a profile came from; imported profiles keep `Imported` until re-saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
@@ -31,8 +32,7 @@ pub enum Place {
     Composer,
     Tile,
 }
-/// Slash-based serde for `Button.file`: profile files stay portable across
-/// platforms even though `PathBuf` uses platform-native separators.
+/// Slash-based serde for `Button.file`: profile files stay portable across platforms.
 mod slash_path {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::path::{Path, PathBuf};
@@ -121,16 +121,14 @@ impl Default for Profile {
 
 fn current_version() -> u32 { CURRENT_VERSION }
 
-// Windows-reserved device names are legal `[a-z0-9-]` strings but unusable as
-// directory names on Windows.
+// Windows-reserved device names are legal `[a-z0-9-]` strings but unusable as directory names on Windows.
 const RESERVED: &[&str] = &[
     "con", "prn", "aux", "nul",
     "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
     "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// Whether `slug` is a safe profile directory name: lowercase `[a-z0-9-]+`
-/// and not a Windows-reserved device name.
+/// Whether `slug` is a safe profile directory name: lowercase `[a-z0-9-]+`, not reserved.
 pub fn valid_slug(slug: &str) -> bool {
     valid_control_id(slug) && !RESERVED.contains(&slug)
 }
@@ -150,8 +148,8 @@ fn slug_from_name(name: &str) -> String {
     if valid_slug(&slug) { slug } else { "profile".to_owned() }
 }
 
-/// A profile's `profile.toml` stamp: metadata plus a content fingerprint, so a
-/// rewrite with the same size and timestamp still compares unequal.
+/// A profile's `profile.toml` stamp: metadata plus a content fingerprint, so same-size
+/// same-timestamp rewrites still compare unequal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileStamp {
     pub modified: SystemTime,
@@ -159,8 +157,8 @@ pub struct ProfileStamp {
     pub fingerprint: u64,
 }
 
-/// On-disk stamps: the TOML bytes plus asset maps keyed by paths relative to
-/// the `scripts/` / `fonts/` roots.
+/// On-disk stamps: the TOML bytes plus asset maps keyed by paths relative to the
+/// `scripts/` / `fonts/` roots.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileStamps {
     pub profile: Option<ProfileStamp>,
@@ -189,7 +187,7 @@ impl ProfileStore {
         }
     }
 
-    /// All profiles as `(slug, name)`; broken ones still appear with their slug as name.
+    /// All profiles as `(slug, name)`; broken ones appear with their slug as name.
     pub fn list(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.root) else { return out };
@@ -210,8 +208,7 @@ impl ProfileStore {
         self.load_with_warnings(slug).map(|(profile, _)| profile)
     }
 
-    /// Like [`Self::load`], but also returns warnings for malformed control
-    /// entries (`bars`/`buttons`) that were skipped during decoding.
+    /// Like [`Self::load`], plus warnings for malformed control entries that were skipped.
     pub fn load_with_warnings(&self, slug: &str) -> Result<(Profile, Vec<String>)> {
         Self::check_slug(slug)?;
         let path = self.path(slug);
@@ -221,11 +218,8 @@ impl ProfileStore {
         Self::decode(&bytes)
     }
 
-    /// Parses `profile.toml` bytes (or an archive's `profile.toml` entry) into
-    /// a [`Profile`], validating the version and unknown/type errors. A raw
-    /// `bars`/`buttons` entry that fails to deserialize (bad types or enum
-    /// values) is skipped with a warning while its siblings survive; errors in
-    /// unrelated fields still fail the whole parse.
+    /// Parses `profile.toml` bytes (or an archive's entry) into a [`Profile`],
+    /// validating version and types; malformed control entries are skipped with warnings.
     fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
         let mut doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
@@ -251,9 +245,15 @@ impl ProfileStore {
     }
 
     fn encode(profile: &Profile) -> Result<String> {
-        let mut profile = profile.clone();
-        profile.version = CURRENT_VERSION;
-        toml::to_string(&profile).map_err(|e| Error::new(Errc::Internal, format!("can't serialize the profile: {e}")))
+        let mut current;
+        let profile = if profile.version == CURRENT_VERSION {
+            profile
+        } else {
+            current = profile.clone();
+            current.version = CURRENT_VERSION;
+            &current
+        };
+        toml::to_string(profile).map_err(|e| Error::new(Errc::Internal, format!("can't serialize the profile: {e}")))
     }
 
     pub fn save(&self, slug: &str, profile: &Profile) -> Result<()> {
@@ -262,44 +262,36 @@ impl ProfileStore {
         write_atomic(&path, Self::encode(profile)?.as_bytes(), None).with_context(|| format!("can't write {}", path.display()))
     }
 
-    /// Creates a new profile named `name`, letting `fill` lay assets under a
-    /// unique staging directory before the TOML is written, then moving it into
-    /// place; returns its slug. `-2`, `-3`, … are tried on collisions and
-    /// `new` is reserved for the `profile.new` command. Failures leave no
-    /// directory behind and never touch an existing directory.
+    // Stage assets and TOML before moving the complete profile into place.
     fn create_with(&self, name: &str, profile: &Profile, fill: impl FnOnce(&Path) -> Result<()>) -> Result<String> {
         let slug = self.free_slug(&slug_from_name(name));
         let mut profile = profile.clone();
         profile.name = name.to_owned();
-        let staging = self.root.join(format!(".create-{slug}-{}", unique_suffix()));
-        let staged = (|| -> Result<()> {
-            std::fs::create_dir_all(&staging).with_context(|| staging.display())?;
-            fill(&staging)?;
-            write_atomic(&staging.join(PROFILE_FILE), Self::encode(&profile)?.as_bytes(), None).with_context(|| staging.display())?;
-            Ok(())
-        })();
-        match staged {
-            Ok(()) => match std::fs::rename(&staging, &self.dir(&slug)) {
-                Ok(()) => Ok(slug),
-                Err(err) => {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    Err(Error::new(Errc::Io, format!("can't move {} into place: {err}", staging.display())))
-                }
-            },
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                Err(err)
-            }
-        }
+        self.stage(&slug, |staging| {
+            fill(staging)?;
+            write_atomic(&staging.join(PROFILE_FILE), Self::encode(&profile)?.as_bytes(), None)
+                .with_context(|| staging.display())
+        })?;
+        Ok(slug)
+    }
+
+    fn stage(&self, slug: &str, populate: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+        std::fs::create_dir_all(&self.root).with_context(|| self.root.display())?;
+        let staging = tempfile::Builder::new().prefix(".staging-").tempdir_in(&self.root)
+            .with_context(|| self.root.display())?;
+        populate(staging.path())?;
+        std::fs::rename(staging.path(), self.dir(slug))
+            .with_context(|| format!("can't move {} into place", staging.path().display()))?;
+        let _ = staging.keep();
+        Ok(())
     }
 
     pub fn create(&self, name: &str, profile: &Profile) -> Result<String> {
         self.create_with(name, profile, |_| Ok(()))
     }
 
-    /// Like `create`, but copies the source profile's `scripts/` and `fonts/`
-    /// (recursively, never following symlinks) into the new profile's own
-    /// directory. An absent source falls back to copying no assets.
+    /// Like `create`, but copies the source profile's `scripts/`/`fonts/` trees
+    /// (never following symlinks) into the new profile; an absent source copies nothing.
     pub fn create_from(&self, name: &str, profile: &Profile, source_slug: &str) -> Result<String> {
         Self::check_slug(source_slug)?;
         let source = self.dir(source_slug);
@@ -320,7 +312,7 @@ impl ProfileStore {
         self.save(slug, &profile)
     }
 
-    /// Deletes a profile, refusing the active profile and the last profile.
+    /// Deletes a profile, refusing the active profile and the last one.
     pub fn delete(&self, slug: &str, active_slug: &str) -> Result<()> {
         Self::check_slug(slug)?;
         if slug == active_slug {
@@ -333,29 +325,31 @@ impl ProfileStore {
         std::fs::remove_dir_all(&dir).with_context(|| dir.display())
     }
 
-    /// Stamps for the profile TOML and its `scripts/`/`fonts/` trees; missing
-    /// or unreadable files simply stamp as empty.
+    /// Stamps the profile TOML and its script and font files.
     pub fn stamps(&self, slug: &str) -> ProfileStamps {
         let mut stamps = ProfileStamps::default();
         if valid_slug(slug) {
             stamps.profile = self.profile_stamp(slug);
-            let _ = scan_dir(&self.dir(slug).join("scripts"), &mut stamps.scripts);
-            let _ = scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts);
+            scan_dir(&self.dir(slug).join("scripts"), &mut stamps.scripts, true);
+            scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts, false); // fonts stay (modified, len): MB-sized, scanned every 500 ms tick
         }
         stamps
     }
 
-    /// The `profile.toml` stamp, reading its bytes so same-time same-size
-    /// rewrites still compare unequal. `None` for invalid slugs or a missing file.
+    /// The `profile.toml` stamp, reading its bytes so same-time same-size rewrites
+    /// still compare unequal; `None` for invalid slugs or a missing file.
     pub fn profile_stamp(&self, slug: &str) -> Option<ProfileStamp> {
         if !valid_slug(slug) {
             return None;
         }
-        profile_file_stamp(&self.path(slug))
+        let path = self.path(slug);
+        let meta = std::fs::metadata(&path).ok()?;
+        let bytes = std::fs::read(&path).ok()?;
+        Some(ProfileStamp { modified: meta.modified().ok()?, len: meta.len(), fingerprint: fingerprint(&bytes) })
     }
 
-    /// Writes a recovery copy of `profile` into `.recovery/` (never the active
-    /// TOML) with a unique name; the call fails if `.recovery` is a regular file.
+    /// Writes a recovery copy of `profile` into `.recovery/` (never the active TOML)
+    /// with a unique name; fails if `.recovery` is a regular file.
     pub fn recover(&self, slug: &str, profile: &Profile) -> Result<PathBuf> {
         Self::check_slug(slug)?;
         let bytes = Self::encode(profile)?;
@@ -372,63 +366,50 @@ impl ProfileStore {
         fail(Errc::Io, format!("can't find a free recovery file name in {}", dir.display()))
     }
 
-    /// Writes a portable `.omgui-profile` zip of `slug` to `dest`: the profile
-    /// TOML, its `scripts/*.rhai` and `fonts/*.{ttf,otf,ttc}` trees, and the
-    /// user theme it references when it names one. Missing referenced scripts
-    /// and a missing theme are skipped and reported as notice strings.
+    /// Writes a portable `.omgui-profile` zip of `slug` to `dest`: the profile TOML,
+    /// its `scripts/*.rhai` and `fonts/*.{ttf,otf,ttc}` trees, and the user theme it
+    /// references. Missing assets are skipped and reported as notices.
     pub fn export(&self, slug: &str, dest: &Path) -> Result<Vec<String>> {
         let profile = self.load(slug)?;
         self.export_snapshot(slug, &profile, dest)
     }
 
-    /// Like [`Self::export`], but archives `profile` as it is live in memory
-    /// instead of reloading the stored file; the assets still come from `slug`.
+    /// Like [`Self::export`], but archives `profile` as it is live in memory; the
+    /// assets still come from `slug`.
     pub fn export_snapshot(&self, slug: &str, profile: &Profile, dest: &Path) -> Result<Vec<String>> {
         Self::check_slug(slug)?;
         archive::export(self, slug, profile, dest)
     }
 
-    /// Imports a `.omgui-profile` zip: `profile.toml` is required and parsed
-    /// before anything is written, assets land in a staging directory that is
-    /// renamed to a free slug, and the referenced user theme is copied beside
-    /// the profiles root — renamed with `-<slug>` when an identically named
-    /// theme with different bytes already exists, and the profile's `theme`
-    /// reference is rewritten to match. Returns `(slug, notices)`.
+    /// Imports a `.omgui-profile` zip: `profile.toml` is required and parsed before
+    /// anything is written, assets land in a staging directory renamed to a free slug,
+    /// and a referenced user theme is copied beside the profiles root, renamed with
+    /// `-<slug>` on a byte-different collision, the profile's reference rewritten.
     pub fn import(&self, src: &Path) -> Result<(String, Vec<String>)> {
         archive::import(self, src)
     }
 
     fn free_slug(&self, base: &str) -> String {
-        // `new`, `import` and `export` are owned by palette commands
-        // (`profile.new`, `profile.import`, `profile.export`), so fresh
-        // profiles are never allocated those slugs; ones created externally
-        // keep them and stay readable/switchable.
-        if !matches!(base, "new" | "import" | "export") && !self.has_slug(base) {
+        // `new`, `import` and `export` are owned by palette commands (`profile.new` …),
+        // so fresh profiles never get those slugs; ones created externally keep them.
+        let taken: HashSet<String> = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries.flatten().filter_map(|e| e.file_name().to_str().map(|n| n.to_ascii_lowercase())).collect(),
+            Err(_) => HashSet::new(),
+        };
+        let free = |slug: &str| valid_slug(slug) && !taken.contains(slug); // valid slugs are already lowercase
+        if !matches!(base, "new" | "import" | "export") && free(base) {
             return base.to_owned();
         }
         (2u32..).find_map(|n| {
             let candidate = format!("{base}-{n}");
-            (!self.has_slug(&candidate)).then_some(candidate)
+            free(&candidate).then_some(candidate)
         }).unwrap()
     }
 
-    fn has_slug(&self, slug: &str) -> bool {
-        if !valid_slug(slug) {
-            return true;
-        }
-        let lower = slug.to_ascii_lowercase();
-        std::fs::read_dir(&self.root).is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                e.file_name().to_str().is_some_and(|n| n.to_ascii_lowercase() == lower)
-            })
-        })
-    }
 }
-/// Decodes one `buttons`/`bars` array out of `doc`, skipping individual
-/// malformed entries with a warning each while keeping the survivors, so one
-/// bad control does not break the whole load. A missing or null field yields
-/// an empty list (the struct default); a non-array field is a strict
-/// structural error.
+/// Decodes one `buttons`/`bars` array out of `doc`, skipping malformed entries with a
+/// warning each while keeping survivors; a missing field yields an empty list and a
+/// non-array field is a strict structural error.
 fn decode_controls<T: serde::de::DeserializeOwned>(
     doc: &mut Table,
     key: &str,
@@ -460,16 +441,31 @@ fn decode_controls<T: serde::de::DeserializeOwned>(
     Ok(kept)
 }
 
-fn profile_file_stamp(path: &Path) -> Option<ProfileStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    let bytes = std::fs::read(path).ok()?;
-    Some(ProfileStamp {
-        modified: meta.modified().ok()?,
-        len: meta.len(),
-        fingerprint: fingerprint(&bytes),
-    })
+fn walk_files(root: &Path, mut visit: impl FnMut(&Path, std::fs::DirEntry)) {
+    if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        for entry in read.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() {
+                visit(path.strip_prefix(root).unwrap(), entry);
+            }
+        }
+    }
 }
 
+const MAX_SCRIPT_STAMP_BYTES: u64 = 1024 * 1024;
+
+// FNV-1a 64-bit hash, so same-size rewrites with restored mtimes still compare unequal.
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for &b in bytes {
@@ -479,28 +475,23 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn scan_dir(dir: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Ok(());
-    }
-    let mut stack = vec![(dir.to_path_buf(), PathBuf::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let meta = std::fs::symlink_metadata(entry.path())?;
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            let rel = prefix.join(entry.file_name());
-            if meta.is_dir() {
-                stack.push((entry.path(), rel));
+fn scan_dir(dir: &Path, out: &mut BTreeMap<PathBuf, Stamp>, fingerprint_scripts: bool) {
+    walk_files(dir, |rel, entry| {
+        if let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+        {
+            let stamp = if fingerprint_scripts && meta.len() <= MAX_SCRIPT_STAMP_BYTES {
+                File::open(entry.path()).and_then(|f| {
+                    let mut b = Vec::new();
+                    f.take(MAX_SCRIPT_STAMP_BYTES + 1).read_to_end(&mut b).map(|_| b)
+                }).ok().filter(|b| b.len() as u64 <= MAX_SCRIPT_STAMP_BYTES)
+                    .map_or((modified, meta.len()), |b| (modified, fingerprint(&b)))
             } else {
-                out.insert(rel, (meta.modified()?, meta.len()));
-            }
+                (modified, meta.len())
+            };
+            out.insert(rel.to_path_buf(), stamp);
         }
-    }
-    Ok(())
+    });
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
@@ -541,8 +532,7 @@ fn unique_suffix() -> String {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Tile {
-    /// A split of the available space, side by side (`Row`) or stacked
-    /// (`Column`).
+    /// A split of the available space, side by side (`Row`) or stacked (`Column`).
     Split {
         split: Axis,
         ratio: f32,
@@ -558,8 +548,7 @@ pub enum Tile {
 }
 
 /// The direction of a split, in layout terms: `Row` = side by side
-/// (pane_grid `Axis::Vertical`), `Column` = stacked (pane_grid
-/// `Axis::Horizontal`).
+/// (pane_grid `Axis::Vertical`), `Column` = stacked (pane_grid `Axis::Horizontal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Axis {
@@ -629,7 +618,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_skips_malformed_controls_with_warnings_and_keeps_the_rest() {
+    fn decode_skips_malformed_controls_but_stays_strict_elsewhere() {
         let text = r#"version = 1
 name = "X"
 [[buttons]]
@@ -654,10 +643,7 @@ buttons = ["ok"]
         assert_eq!(profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
         assert!(warnings.iter().any(|w| w.contains("Button #1 `bad` skipped")), "{warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("Bar #1 `weird` skipped")), "{warnings:?}");
-    }
 
-    #[test]
-    fn decode_stays_strict_outside_controls_and_for_version() {
         let err = ProfileStore::decode(b"version = 1\nname = 7\n").unwrap_err();
         assert!(err.to_string().contains("name"), "{err}");
         let err = ProfileStore::decode(b"version = \"high\"\n").unwrap_err();

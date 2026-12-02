@@ -51,8 +51,6 @@ fn set_users(v: Option<Vec<UserTheme>>) {
 
 pub fn user_themes() -> Vec<UserTheme> { users().unwrap_or_default() }
 
-pub fn is_user_theme(id: &str) -> bool { user_themes().iter().any(|t| t.id == id) }
-
 pub fn theme_choices() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = THEMES.iter().map(|(id, name, _)| (id.to_string(), name.to_string())).collect();
     out.extend(user_themes().into_iter().map(|t| (t.id, t.name)));

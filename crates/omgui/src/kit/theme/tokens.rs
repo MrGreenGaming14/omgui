@@ -232,8 +232,9 @@ impl TokenSet {
         errors.extend(values.into_iter().filter_map(|(k, v)| {
             if k == "line.height" {
                 return match v {
-                    TokenValue::Number(n) => { self.line_height = n.clamp(0.8, 3.0); None }
-                    _ => Some(Error::new(Errc::InvalidArgument, format!("bad value for `line.height`: expected a number"))),
+                    TokenValue::Number(n) if (0.8..=3.0).contains(&n) => { self.line_height = n; None }
+                    TokenValue::Number(_) => Some(Error::new(Errc::InvalidArgument, "`line.height` must be within [0.8, 3.0]")),
+                    _ => Some(Error::new(Errc::InvalidArgument, "bad value for `line.height`: expected a number")),
                 };
             }
             self.apply(&k, v).err()

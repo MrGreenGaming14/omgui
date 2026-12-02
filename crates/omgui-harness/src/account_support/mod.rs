@@ -50,35 +50,24 @@ impl UrlOpener for SystemUrlOpener {
         if !meta.is_dir() {
             return fail(Errc::InvalidArgument, format!("not a directory: {}", path.display()));
         }
+        let absolute;
         let path = if path.is_absolute() {
-            path.to_path_buf()
+            path
         } else {
-            std::env::current_dir().context("can't get the working directory")?.join(path)
+            absolute = std::env::current_dir().context("can't get the working directory")?.join(path);
+            &absolute
         };
-        let (program, arg) = opener_directory_command(&path);
-        spawn_opener(program, &[&arg])
+        let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+        spawn_opener(program, &[path])
     }
 }
 
-fn spawn_opener(program: &str, args: &[&str]) -> Result<()> {
+fn spawn_opener(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<()> {
     let mut command = std::process::Command::new(program);
     command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = command.spawn().context("starting the opener")?;
     std::thread::spawn(move || child.wait());
     Ok(())
-}
-
-/// The file manager command takes the target as one argument; no shell is
-/// involved.
-fn opener_directory_command(path: &Path) -> (&'static str, String) {
-    let arg = path.to_string_lossy().into_owned();
-    if cfg!(target_os = "macos") {
-        ("open", arg)
-    } else if cfg!(windows) {
-        ("explorer.exe", arg)
-    } else {
-        ("xdg-open", arg)
-    }
 }
 
 #[cfg(test)]
@@ -103,18 +92,11 @@ mod tests {
     }
 
     #[test]
-    fn open_directory_requires_an_existing_directory_and_keeps_one_argument() {
-        let missing = std::env::temp_dir().join(format!("missing-{}", std::process::id()));
-        assert_eq!(SystemUrlOpener.open_directory(&missing).unwrap_err().code, Errc::NotFound, "{}", missing.display());
-
-        let file = std::env::temp_dir().join(format!("not-a-dir-{}", std::process::id()));
+    fn open_directory_rejects_absent_paths_and_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        assert_eq!(SystemUrlOpener.open_directory(&file).unwrap_err().code, Errc::NotFound);
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(SystemUrlOpener.open_directory(&file).unwrap_err().code, Errc::InvalidArgument);
-        let _ = std::fs::remove_file(&file);
-
-        let dir = std::env::temp_dir();
-        let (program, arg) = opener_directory_command(&dir);
-        assert_eq!(arg, dir.to_string_lossy());
-        assert!(matches!(program, "open" | "explorer.exe" | "xdg-open"));
     }
 }

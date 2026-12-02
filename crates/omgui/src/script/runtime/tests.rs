@@ -176,8 +176,10 @@ fn a_session_round_trip_invalidates_the_shell_continuation() {
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
     let side_effect = test.app.shell.workspace.cwd.join("button-side-effect.txt");
     let shell = script::run(&mut test.app, "wait");
+    assert!(script::is_shell_running(&test.app, "wait"));
 
     test.send(Message::Shell(shell::Msg::OpenRecent(second)));
+    assert!(!script::is_shell_running(&test.app, "wait"));
     assert_ne!(test.app.sessions.active.as_ref().unwrap().as_str(), first);
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
     assert_eq!(test.app.sessions.active.as_ref().unwrap().as_str(), first);
@@ -442,20 +444,3 @@ fn a_run_waiting_for_a_session_is_not_reported_running() {
     assert!(!script::is_shell_running(&test.app, "send"));
 }
 
-#[test]
-fn an_invalidated_shell_is_not_reported_running() {
-    let mut test = setup(Origin::Local, vec![button("wait", &[SHELL_WITH_SIDE_EFFECT, "insert: stale tail"])]);
-    let first = test.session("first");
-    let second = test.session("second");
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
-    let side_effect = test.app.shell.workspace.cwd.join("button-side-effect.txt");
-    let shell = script::run(&mut test.app, "wait");
-    assert!(script::is_shell_running(&test.app, "wait"));
-
-    test.send(Message::Shell(shell::Msg::OpenRecent(second)));
-    assert!(!script::is_shell_running(&test.app, "wait"));
-    test.run(shell);
-
-    assert!(draft(&test.app).is_empty());
-    assert_invalidated(&test.app, &side_effect);
-}

@@ -1,10 +1,4 @@
 //! Public contracts and the Rhai action-collection engine (#488).
-//!
-//! `compile` turns a button into a [`Program`]; [`Program::actions`] runs a
-//! program against a read-only [`Context`] and collects at most 64 actions.
-//! Rhai capabilities are confined to action collection: no module imports
-//! (`no_module`), no I/O hooks (debug output is silenced, `print` becomes
-//! `notify`), and the `ctx` object is an immutable custom type.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -52,9 +46,7 @@ pub(crate) const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
     ("copy", Action::Copy),
 ];
 
-/// A compiled button program: pre-parsed steps or a Rhai script, bound to
-/// the canonical SHA-256 digest of the exact source it was compiled from
-/// (#490).
+/// A compiled button program: pre-parsed steps or a Rhai script with its approval digest (#490).
 #[derive(Clone, Debug)]
 pub enum Program {
     Steps { actions: Vec<Action>, digest: String },
@@ -79,14 +71,7 @@ pub struct Context {
     pub draft: String,
 }
 
-/// Compiles a button into a [`Program`] (issues #488, #490).
-///
-/// Exactly one of nonempty `steps`, `script`, or `file` must be present.
-/// A `file` must be a regular file under `profile_dir/scripts/`, with no
-/// symlinks along its path. Rhai resolves function calls at runtime;
-/// module imports are not supported. The program carries a canonical digest
-/// of the exact source it was compiled from; file scripts are hashed from
-/// the same bytes that are compiled, without a second read.
+/// Compiles one of `steps`/`script`/`file` (regular file under `profile_dir/scripts/`, no symlinks) into a [`Program`] (#488, #490).
 pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
     let has_steps = !button.steps.is_empty();
     let script = button.script.as_deref().unwrap_or("");
@@ -160,12 +145,6 @@ const DIGEST_DOMAIN: &[u8] = b"omp-gui:script:v1";
 enum DigestMode { Steps = 0, Inline = 1, File = 2 }
 
 /// Canonical SHA-256 hex digest of a button's compiled source (#490).
-///
-/// Encoding, in order: the [`DIGEST_DOMAIN`] tag, one mode byte, the button
-/// id as a u64 length-prefixed string, the source part count as a u64, then
-/// each part as a u64 length-prefixed byte string. Lengths and the count are
-/// fixed-width, so part boundaries are unambiguous: neither switching modes
-/// nor splitting a multiline step can collide with another source.
 fn digest<'a>(mode: DigestMode, id: &str, parts: impl ExactSizeIterator<Item = &'a [u8]>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(DIGEST_DOMAIN);

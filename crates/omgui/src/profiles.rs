@@ -166,11 +166,8 @@ fn sync_keymap(app: &mut App) {
     notify(app, &mut notices);
 }
 
-/// Adds or replaces a button in the live profile (`previous` is the id being
-/// renamed, if any). Validates before mutating anywhere, then recompiles only
-/// this button, rebuilds the keymap and marks the profile dirty for the usual
-/// debounced save. Replacing an existing program drops any pending trust
-/// approval held for that button.
+/// Adds or replaces a button (`previous` is the id being renamed). Validates before mutating, then recompiles
+/// this button, rebuilds the keymap and marks the profile dirty; replacing an existing program drops its approval.
 pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button, bars: &[String]) -> Result<(), String> {
     button.validate()?;
     let index = match previous {
@@ -222,9 +219,8 @@ pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button,
     Ok(())
 }
 
-/// Removes a button everywhere: from the profile, from every bar's button
-/// list, from compiled programs and from the keymap. A missing id is a no-op.
-/// Removing a button drops any pending trust approval held for it.
+/// Removes a button from the profile, bars, compiled programs and keymap; a missing id is a no-op and any
+/// pending trust approval for it is dropped.
 pub(crate) fn remove_button(app: &mut App, id: &str) {
     if app.profiles.profile.buttons.iter().all(|button| button.id != id) { return }
     script::program_replaced(app, Some(id));
@@ -269,12 +265,18 @@ pub(crate) fn check(app: &mut App) -> Task<Message> {
     sync_config(app);
     if let Some(slug) = app.profiles.requested_slug.take() { return switch(app, &slug, false); }
     let state = &app.profiles;
-    let mut stamps = state.store.stamps(&state.slug);
     let due = state.dirty.is_some_and(|at| at.elapsed() >= DEBOUNCE);
-    let result = if due && !state.broken {
-        flush(app)
-    } else {
-        external(app, stamps.profile.take())
+    let mut flushed = None;
+    if due && !state.broken {
+        match flush(app) {
+            Ok(Some(update)) => return accept(app, update),
+            result => flushed = Some(result),
+        }
+    }
+    let mut stamps = app.profiles.store.stamps(&app.profiles.slug);
+    let result = match flushed {
+        Some(result) => result,
+        None => external(app, stamps.profile.take()),
     };
     match result {
         Ok(Some(update)) => accept(app, update),
@@ -318,18 +320,21 @@ fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
 }
 
 fn accept(app: &mut App, update: External) -> Task<Message> {
-    if update.recovered.is_some() { app.shell.notice = None; }
-    let task = apply(app, update.profile, update.warnings);
-    if let Some(notice) = update.recovered { prepend_notice(app, notice) }
-    task
+    apply_recovered(app, update.profile, update.warnings, update.recovered)
 }
-
 fn prepend_notice(app: &mut App, prefix: String) {
     let notice = match app.shell.notice.take() {
         Some(notice) => format!("{prefix}; {notice}"),
         None => prefix,
     };
     app.notify(notice);
+}
+
+fn apply_recovered(app: &mut App, profile: Profile, warnings: Vec<String>, recovered: Option<String>) -> Task<Message> {
+    if recovered.is_some() { app.shell.notice = None; }
+    let task = apply(app, profile, warnings);
+    if let Some(notice) = recovered { prepend_notice(app, notice) }
+    task
 }
 
 fn flush(app: &mut App) -> Reconcile {
@@ -392,8 +397,5 @@ pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> 
     app.buttons = Default::default();
     script::context_changed(app);
     let recovered = displaced.and_then(|update| update.recovered);
-    if recovered.is_some() { app.shell.notice = None; }
-    let task = apply(app, incoming, warnings);
-    if let Some(notice) = recovered { prepend_notice(app, notice) }
-    task
+    apply_recovered(app, incoming, warnings, recovered)
 }

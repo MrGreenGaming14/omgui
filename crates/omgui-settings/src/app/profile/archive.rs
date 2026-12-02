@@ -1,28 +1,6 @@
-//! Portable `.omgui-profile` archives (issue #487): zip-based export and
-//! import of profiles with their scripts, fonts, and user theme.
-//!
-//! Archives are `.zip` files (`deflate`) whose entries are:
-//! - `profile.toml`
-//! - `scripts/*.rhai` — nested relative paths are preserved for portability
-//!   (the runtime resolves script files relative to `scripts/`)
-//! - `fonts/*.{ttf,otf,ttc}` — nested relative paths are preserved too
-//! - `themes/<id>.toml`, only for the user theme the profile names.
-//!
-//! Import validates every entry name before anything is written: only
-//! portable normal path components are accepted (no absolute paths, `..`,
-//! backslashes, Windows-reserved names — including device names with an
-//! extension — ADS colons, or case-insensitive collisions), symlinked
-//! entries are rejected, at most [`MAX_ENTRIES`] entries are allowed, and
-//! the uncompressed size is capped at [`MAX_BYTES`] both as advertised in
-//! the headers and as actually read; directories and ignored entries count
-//! toward both caps and are streamed to a sink instead of buffered. Export
-//! never emits an archive import would reject: the same caps are enforced
-//! while bundling, missing/unreadable discovered assets and non-bundled
-//! referenced scripts become warnings, and the archive is staged in a
-//! secure temporary file that atomically replaces the destination only
-//! after the ZIP finished writing.
+//! Portable profile ZIP archives with bounded extraction and atomic staging.
 use crate::app::schema::ThemeRef;
-use super::{Origin, PROFILE_FILE, Profile, ProfileStore, slug_from_name};
+use super::{Origin, PROFILE_FILE, Profile, ProfileStore, slug_from_name, walk_files};
 use crate::app::invalid;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use std::collections::HashSet;
@@ -47,10 +25,9 @@ fn io_error(e: std::io::Error) -> Error {
     Error::new(Errc::Io, format!("zip: {e}"))
 }
 
-/// Whether `s` is a plain, portable single path component: not empty, no
-/// separators or ADS colons, no control characters, no trailing dot/space,
-/// and neither a Windows-reserved device name nor one with an extension
-/// (`CON.txt`, `nul.rhai` … are all reserved).
+/// Whether `s` is a plain, portable single path component: not empty, no separators
+/// or ADS colons, no control characters, no trailing dot/space, and neither a
+/// Windows-reserved device name nor one with an extension (`CON.txt`, `nul.rhai` …).
 fn plain_component(s: &str) -> bool {
     let stem = s.split('.').next().unwrap_or(s);
     !s.is_empty()
@@ -63,9 +40,8 @@ fn plain_component(s: &str) -> bool {
         && !super::RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
 }
 
-/// Validates an archive entry name and returns its portable relative path, or
-/// `None` when it is a directory entry (name ending in `/`). Every component
-/// must be a normal, portable name; garbage is an error, not a warning.
+/// Validates an archive entry name and returns its portable relative path, or `None`
+/// for a directory entry (name ending in `/`); garbage is an error, not a warning.
 fn entry_rel(name: &str) -> Result<Option<PathBuf>> {
     if name.is_empty() {
         return Err(invalid("archive", "an entry name is empty"));
@@ -86,39 +62,18 @@ fn entry_rel(name: &str) -> Result<Option<PathBuf>> {
 }
 
 fn ext_is(path: &Path, want: &str) -> bool {
-    path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == Some(want)
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(want))
 }
 
-/// Collects regular files under `root` (never following symlinks, including a
-/// symlinked root itself) with the given extension, case-insensitively,
-/// sorted by relative path.
-fn collect(root: &Path, want_ext: &str, out: &mut Vec<PathBuf>) {
-    let Ok(meta) = std::fs::symlink_metadata(root) else { return };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return;
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        for entry in read.flatten() {
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if !kind.is_file() || !ext_is(&path, want_ext) {
-                continue;
-            }
-            if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_path_buf());
-            }
+fn collect(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    walk_files(root, |rel, _| {
+        if extensions.iter().any(|ext| ext_is(rel, ext)) {
+            files.push(rel.to_path_buf());
         }
-    }
-    out.sort();
+    });
+    files.sort();
+    files
 }
 
 fn zip_path(rel: &Path) -> String {
@@ -143,9 +98,13 @@ fn bundle(
     Ok(true)
 }
 
-/// Bundles `rels` (relative to `root`) under `prefix/`, sharing the cap
-/// enforcement and skip notices between scripts, fonts, and themes. When
-/// `bundled` is supplied, successfully written rels are recorded there.
+fn limit_notice(kind: &str, rel: &Path) -> String {
+    format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024))
+}
+
+/// Bundles `rels` (relative to `root`) under `prefix/`, sharing the cap enforcement
+/// and skip notices between scripts, fonts, and themes. When `bundled` is supplied,
+/// successfully written rels are recorded there.
 fn bundle_collected(
     zip: &mut zip::ZipWriter<&mut std::fs::File>,
     root: &Path,
@@ -165,7 +124,7 @@ fn bundle_collected(
             continue;
         };
         if *entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
-            notices.push(format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
+            notices.push(limit_notice(kind, rel));
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else {
@@ -173,7 +132,7 @@ fn bundle_collected(
             continue;
         };
         if !bundle(zip, format!("{prefix}/{}", zip_path(rel)), &bytes, options, entries, total)? {
-            notices.push(format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
+            notices.push(limit_notice(kind, rel));
             continue;
         }
         if let Some(set) = bundled.as_deref_mut() {
@@ -203,17 +162,11 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
         zip.start_file(PROFILE_FILE, options).map_err(zip_error)?;
         zip.write_all(profile_bytes.as_bytes()).map_err(io_error)?;
 
-        let mut scripts = Vec::new();
-        collect(&dir.join("scripts"), SCRIPT_EXT, &mut scripts);
+        let scripts = collect(&dir.join("scripts"), &[SCRIPT_EXT]);
         let mut bundled_scripts = HashSet::new();
         bundle_collected(&mut zip, &dir.join("scripts"), "scripts", "Script", &scripts, options, &mut entries, &mut total, Some(&mut bundled_scripts), &mut notices)?;
 
-        let mut fonts = Vec::new();
-        for ext in FONT_EXTS {
-            collect(&dir.join("fonts"), ext, &mut fonts);
-        }
-        fonts.sort();
-        fonts.dedup();
+        let fonts = collect(&dir.join("fonts"), FONT_EXTS);
         bundle_collected(&mut zip, &dir.join("fonts"), "fonts", "Font", &fonts, options, &mut entries, &mut total, None, &mut notices)?;
 
         for button in &profile.buttons {
@@ -226,24 +179,11 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
 
         let theme_id = profile.appearance.theme.0.as_str();
         if !BUILTIN_THEMES.contains(&theme_id) {
-            let portable = !theme_id.is_empty()
-                && theme_id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if portable {
-                let theme_path = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes").join(format!("{theme_id}.toml"));
-                match std::fs::symlink_metadata(&theme_path) {
-                    Ok(meta) if meta.file_type().is_file() => {
-                        match std::fs::read(&theme_path) {
-                            Ok(bytes) => {
-                                if !bundle(&mut zip, format!("themes/{theme_id}.toml"), &bytes, options, &mut entries, &mut total)? {
-                                    notices.push(format!("Theme `{theme_id}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", MAX_BYTES / (1024 * 1024)));
-                                }
-                            }
-                            Err(_) => notices.push(format!("Theme `{theme_id}` could not be read and was skipped")),
-                        }
-                    }
-                    Ok(_) => notices.push(format!("Theme `{theme_id}` is not a regular file and was skipped")),
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => notices.push(format!("Theme `{theme_id}` is missing and was skipped")),
-                    Err(_) => notices.push(format!("Theme `{theme_id}` could not be read and was skipped")),
+            if super::valid_slug(theme_id) {
+                if let Some(bytes) = read_theme(store, theme_id, entries, total, &mut notices)
+                    && !bundle(&mut zip, format!("themes/{theme_id}.toml"), &bytes, options, &mut entries, &mut total)?
+                {
+                    notices.push(limit_notice("Theme", Path::new(theme_id)));
                 }
             } else {
                 notices.push(format!("Theme `{theme_id}` is not portable and was skipped"));
@@ -255,6 +195,29 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
     out.as_file().sync_all().with_context(|| dest.display())?;
     out.persist(dest).map_err(|e| Error::new(Errc::Io, format!("can't write {}: {}", dest.display(), e.error)))?;
     Ok(notices)
+}
+
+/// Reads the user theme file for `id`, skipping with a notice when it is missing,
+/// not a regular file, or unreadable.
+fn read_theme(store: &ProfileStore, id: &str, entries: u64, total: u64, notices: &mut Vec<String>) -> Option<Vec<u8>> {
+    let path = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes").join(format!("{id}.toml"));
+    let reason = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            if entries >= MAX_ENTRIES as u64 || total.saturating_add(meta.len()) > MAX_BYTES {
+                notices.push(limit_notice("Theme", Path::new(id)));
+                return None;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => return Some(bytes),
+                Err(_) => "could not be read",
+            }
+        }
+        Ok(_) => "is not a regular file",
+        Err(err) if err.kind() == io::ErrorKind::NotFound => "is missing",
+        Err(_) => "could not be read",
+    };
+    notices.push(format!("Theme `{id}` {reason} and was skipped"));
+    None
 }
 
 fn free_theme_id(dir: &Path, id: &str, slug: &str) -> String {
@@ -269,11 +232,10 @@ fn free_theme_id(dir: &Path, id: &str, slug: &str) -> String {
     }).expect("free theme file name")
 }
 
-/// Installs a theme file in `dir` without ever overwriting an existing one:
-/// a target that already holds identical bytes is reused, anything else is a
-/// collision that gets a fresh suffixed name, and the write itself is an
-/// exclusive persist (`create_new` semantics) so a concurrent creation can't
-/// be clobbered. Returns the id the bytes were actually installed under.
+/// Installs a theme file in `dir` without ever overwriting an existing one: a target
+/// that already holds identical bytes is reused, anything else gets a fresh suffixed
+/// name, and the write is an exclusive persist (`create_new` semantics) so a
+/// concurrent creation can't be clobbered. Returns the id the bytes were installed under.
 fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Result<String> {
     std::fs::create_dir_all(dir).with_context(|| dir.display())?;
     let mut candidate = dir.join(format!("{id}.toml"));
@@ -331,10 +293,9 @@ fn classify(rel: &Path) -> Kind {
     Kind::Ignored
 }
 
-/// Writes `bytes` to a brand-new file at `path` (`create_new`, never
-/// replacing), so a path that already exists — including one that only
-/// differs by case or Unicode normalization on Windows — fails instead of
-/// silently overwriting.
+/// Writes `bytes` to a brand-new file at `path` (`create_new`, never replacing), so a
+/// path that already exists — including one that only differs by case or Unicode
+/// normalization on Windows — fails instead of silently overwriting.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)
@@ -353,8 +314,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     let mut advertised = 0u64;
     let mut read_total = 0u64;
     let mut profile_bytes: Option<Vec<u8>> = None;
-    let mut scripts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    let mut fonts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut assets = Vec::new();
     let mut themes: Vec<(String, Vec<u8>)> = Vec::new();
 
     for index in 0..count {
@@ -374,53 +334,42 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
             return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
         }
         let remaining = MAX_BYTES.saturating_sub(read_total);
-        let Some(rel) = entry_rel(&name)? else {
-            // Directory entry: count its advertised size and stream its payload.
-            let n = io::copy(&mut entry.by_ref().take(remaining + 1), &mut io::sink())
-                .map_err(|e| Error::new(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
-            if n > remaining {
-                return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
-            }
-            read_total += n;
-            if !matches!(name.split('/').next(), Some("scripts" | "fonts" | "themes")) {
-                notices.push(format!("Ignored archive entry `{name}`"));
-            }
-            continue;
-        };
-        match classify(&rel) {
-            Kind::Ignored => {
-                let n = io::copy(&mut entry.by_ref().take(remaining + 1), &mut io::sink())
-                    .map_err(|e| Error::new(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
-                if n > remaining {
-                    return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
-                }
-                read_total += n;
-                notices.push(format!("Ignored archive entry `{name}`"));
-            }
-            kind => {
-                let mut bytes = Vec::new();
-                entry.by_ref().take(remaining + 1).read_to_end(&mut bytes)
-                    .map_err(|e| Error::new(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
-                if bytes.len() as u64 > remaining {
-                    return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
-                }
-                read_total += bytes.len() as u64;
-                match kind {
-                    Kind::Profile => {
-                        if profile_bytes.is_some() {
-                            return Err(invalid("archive", "more than one profile.toml entry"));
+        // A `None` rel means a directory entry; both directory entries and
+        // `Kind::Ignored` files are streamed to a sink under the size cap.
+        let notice = match entry_rel(&name)? {
+            Some(rel) => match classify(&rel) {
+                Kind::Ignored => true,
+                kind => {
+                    let mut bytes = Vec::new();
+                    entry.by_ref().take(remaining + 1).read_to_end(&mut bytes)
+                        .map_err(|e| Error::new(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
+                    if bytes.len() as u64 > remaining {
+                        return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
+                    }
+                    read_total += bytes.len() as u64;
+                    match kind {
+                        Kind::Profile => profile_bytes = Some(bytes),
+                        Kind::Script(rest) => assets.push((PathBuf::from("scripts").join(rest), bytes)),
+                        Kind::Font(rest) => assets.push((PathBuf::from("fonts").join(rest), bytes)),
+                        Kind::Theme(rest) => {
+                            let id = rest.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+                            themes.push((id, bytes));
                         }
-                        profile_bytes = Some(bytes);
+                        Kind::Ignored => unreachable!(),
                     }
-                    Kind::Script(rest) => scripts.push((PathBuf::from("scripts").join(rest), bytes)),
-                    Kind::Font(rest) => fonts.push((PathBuf::from("fonts").join(rest), bytes)),
-                    Kind::Theme(rest) => {
-                        let id = rest.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-                        themes.push((id, bytes));
-                    }
-                    Kind::Ignored => unreachable!(),
+                    continue;
                 }
-            }
+            },
+            None => !matches!(name.split('/').next(), Some("scripts" | "fonts" | "themes")),
+        };
+        let n = io::copy(&mut entry.by_ref().take(remaining + 1), &mut io::sink())
+            .map_err(|e| Error::new(Errc::Io, format!("can't read archive entry `{name}`: {e}")))?;
+        if n > remaining {
+            return fail(Errc::Rejected, format!("the uncompressed archive exceeds the {} MiB limit", MAX_BYTES / (1024 * 1024)));
+        }
+        read_total += n;
+        if notice {
+            notices.push(format!("Ignored archive entry `{name}`"));
         }
     }
 
@@ -432,9 +381,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     profile.origin = Origin::Imported;
     let slug = store.free_slug(&slug_from_name(&profile.name));
 
-    // The profile's own user theme (when it names one) is installed after the
-    // profile lands; `install_theme_exclusive` reuses identical bytes or picks
-    // a collision-proof name, and the reference is rewritten when it changed.
+    // Install only the referenced user theme.
     let theme_id = profile.appearance.theme.0.clone();
     let theme_bytes = if !BUILTIN_THEMES.contains(&theme_id.as_str()) {
         match themes.iter().position(|(id, _)| *id == theme_id) {
@@ -447,53 +394,34 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     } else {
         None
     };
-    for (id, _) in &themes {
-        if id != &theme_id || BUILTIN_THEMES.contains(&id.as_str()) {
-            notices.push(format!("Ignored archive theme `{id}`; only the profile's own user theme is imported"));
-        }
+    for (id, _) in themes {
+        notices.push(format!("Ignored archive theme `{id}`; only the profile's own user theme is imported"));
     }
 
-    std::fs::create_dir_all(&store.root).with_context(|| store.root.display())?;
-
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(".import-{slug}-"))
-        .tempdir_in(&store.root)
-        .with_context(|| store.root.display())?;
-    let placed = (|| -> Result<()> {
-        write_new(&staging.path().join(PROFILE_FILE), ProfileStore::encode(&profile)?.as_bytes())
-            .with_context(|| staging.path().display())?;
-        for (rel, bytes) in scripts.iter().chain(fonts.iter()) {
-            let path = staging.path().join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| parent.display())?;
-            }
-            write_new(&path, bytes).with_context(|| path.display())?;
+    store.stage(&slug, |staging| {
+        write_new(&staging.join(PROFILE_FILE), ProfileStore::encode(&profile)?.as_bytes())
+            .with_context(|| staging.display())?;
+        for (rel, bytes) in assets {
+            let path = staging.join(rel);
+            let parent = path.parent().unwrap();
+            std::fs::create_dir_all(parent).with_context(|| parent.display())?;
+            write_new(&path, &bytes).with_context(|| path.display())?;
         }
         Ok(())
-    })();
-    if let Err(err) = placed {
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(staging.path(), &store.dir(&slug)) {
-        return Err(Error::new(Errc::Io, format!("can't move {} into place: {err}", staging.path().display())));
-    }
-    let _ = staging.keep();
+    })?;
 
     if let Some(bytes) = theme_bytes {
         let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
-        match install_theme_exclusive(&themes_dir, &theme_id, &slug, &bytes) {
-            Ok(installed) if installed != theme_id => {
-                profile.appearance.theme = ThemeRef(installed.clone());
-                if let Err(err) = store.save(&slug, &profile) {
-                    let _ = std::fs::remove_dir_all(&store.dir(&slug));
-                    return Err(err);
-                }
+        let saved = install_theme_exclusive(&themes_dir, &theme_id, &slug, &bytes).and_then(|installed| {
+            if installed == theme_id {
+                return Ok(());
             }
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&store.dir(&slug));
-                return Err(err);
-            }
-            Ok(_) => {}
+            profile.appearance.theme = ThemeRef(installed);
+            store.save(&slug, &profile)
+        });
+        if let Err(err) = saved {
+            let _ = std::fs::remove_dir_all(&store.dir(&slug));
+            return Err(err);
         }
     }
     Ok((slug, notices))

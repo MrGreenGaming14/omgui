@@ -1,19 +1,8 @@
-//! Tile drag-and-drop.
-//!
-//! Two kinds of drags are handled:
-//! - Whole-pane drags routed from the tile renderer's `on_drag`
-//!   ([`Msg::Grid`]): the grid itself tracks the picked pane and moves it on
-//!   drop.
-//! - Single-tab drags ([`Msg::TabPress`] and friends): moving a tab between
-//!   stacks, reordering within one stack, or popping it out into its own OS
-//!   window when released outside every pane.
-//!
-//! Coordinates: `mouse_area` reports positions relative to the widget it
-//! wraps, so pane bodies report local positions and their size (from a
-//! sensor); drop zones are computed from those locals. Click-vs-drag is
-//! decided in the root frame: the root tracks the cursor over the whole grid,
-//! and a press stores that shared coordinate as its origin, so movement is
-//! comparable no matter which pane the cursor crosses.
+//! Tile drag-and-drop: whole-pane drags are routed by the pane grid itself;
+//! single-tab drags move tabs between stacks, reorder within one stack, or
+//! detach into an OS window when released outside every pane. Widgets report
+//! local positions; the root frame tracks the cursor in one shared frame so
+//! movement is comparable across panes.
 
 use std::collections::HashMap;
 use iced::advanced::{Clipboard, Shell, layout, overlay, renderer, widget::{Operation, Tree, Widget}};
@@ -89,53 +78,36 @@ pub enum Msg {
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tiles = &mut app.shell.tiles;
     match msg {
-        Msg::Grid(event) => grid_event(tiles, event),
-        Msg::TabPress(pane, index) => {
-            press(tiles, pane, index);
-            Task::none()
-        }
-        Msg::Pointer(pane, position) => {
-            pointer(tiles, pane, position);
-            Task::none()
-        }
+        Msg::Grid(event) => return grid_event(tiles, event),
+        Msg::Release => return release(app),
+        Msg::TabPress(pane, index) => press(tiles, pane, index),
+        Msg::Pointer(pane, position) => pointer(tiles, pane, position),
         Msg::HoverTab(pane, index) => {
             if let Some(tab) = &mut tiles.drag.tab {
                 if tab.origin.is_none() { tab.moved |= (pane, index) != (tab.from, tab.index); }
                 tiles.drag.hover = Some((pane, Zone::Tab(index)));
             }
-            Task::none()
         }
         Msg::Leave(pane) => {
             if matches!(tiles.drag.hover, Some((p, Zone::Center | Zone::Edge(_))) if p == pane) { tiles.drag.hover = None; }
-            Task::none()
         }
         Msg::LeaveTab(pane, index) => {
             if matches!(tiles.drag.hover, Some((p, Zone::Tab(i))) if p == pane && i == index) { tiles.drag.hover = None; }
-            Task::none()
         }
-        Msg::Outside => {
-            tiles.drag.hover = None;
-            Task::none()
-        }
+        Msg::Outside => tiles.drag.hover = None,
         Msg::Move(position) => {
             tiles.drag.pointer = Some(position);
             if let Some(drag) = &mut tiles.drag.tab
+                && !drag.moved
                 && let Some(origin) = drag.origin
             {
-                drag.moved |= origin.distance(position) >= MOVE_THRESHOLD;
+                drag.moved = origin.distance(position) >= MOVE_THRESHOLD;
             }
-            Task::none()
         }
-        Msg::Release => release(app),
-        Msg::Cancel => {
-            cancel(&mut tiles.drag);
-            Task::none()
-        }
-        Msg::Resized(pane, size) => {
-            tiles.drag.sizes.insert(pane, size);
-            Task::none()
-        }
+        Msg::Cancel => { cancel(&mut tiles.drag); }
+        Msg::Resized(pane, size) => { tiles.drag.sizes.insert(pane, size); }
     }
+    Task::none()
 }
 
 fn grid_event(tiles: &mut Tiles, event: pane_grid::DragEvent) -> Task<Message> {
@@ -434,10 +406,7 @@ mod tests {
             Msg::Release,
         ]);
         assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files", "diff"], 2));
-    }
-
-    #[test]
-    fn small_movement_selects_even_if_hover_changed() {
+        // below-threshold movement selects even when hover changed
         let mut test = fixture(stack(&["a", "b", "c"], 0));
         let (pane, _) = test.app.shell.tiles.find("a").unwrap();
         send(&mut test, [Msg::Move(Point::new(10.0, 10.0)), Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Move(Point::new(15.0, 10.0)), Msg::Release]);

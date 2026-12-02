@@ -62,7 +62,7 @@ pub const ALL: &[&[Command]] = &[
 fn all() -> impl Iterator<Item = &'static Command> { ALL.iter().flat_map(|commands| commands.iter()) }
 
 pub fn find(id: &str) -> Option<(&'static Command, &str)> {
-    all().find_map(|c| c.matches(id).map(|arg| (c, arg)))
+    all().find(|c| c.id == id).map(|c| (c, "")).or_else(|| all().find_map(|c| c.matches(id).map(|arg| (c, arg))))
 }
 
 pub fn find_slash(text: &str) -> Option<(&'static Command, &str)> {
@@ -146,7 +146,7 @@ fn reference_keys(keymap: &Keymap) -> Vec<palette::Command> {
 /// over buttons; among buttons the first duplicate wins. Returns the keymap
 /// and notices for invalid shortcuts and clashes.
 pub fn keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<String>) {
-    let mut map = Keymap::new(platform, base_bindings(platform));
+    let mut map = Keymap::new(platform, base_bindings());
     let mut titles: HashMap<Chord, String> = map.bindings().map(|(chord, id)| (*chord, command_title(id))).collect();
     let mut reports = Vec::new();
     for button in buttons {
@@ -167,7 +167,7 @@ pub fn keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<String>) {
     (map, reports)
 }
 
-fn base_bindings(_platform: Platform) -> Vec<(CommandId, Key)> {
+fn base_bindings() -> impl Iterator<Item = (CommandId, Key)> {
     let rows = all().flat_map(|c| c.keys.iter().map(|key| (CommandId::from_static(c.id), *key)));
     let digits = (1..=9u8).flat_map(|n| {
         let digit = ChordKey::Char(char::from(b'0' + n));
@@ -176,7 +176,7 @@ fn base_bindings(_platform: Platform) -> Vec<(CommandId, Key)> {
             (CommandId::new(format!("panel.tab.{n}")), (digit, PRIMARY | Modifiers::ALT)),
         ]
     });
-    rows.chain(digits).collect()
+    rows.chain(digits)
 }
 
 fn command_title(id: &CommandId) -> String {
@@ -212,6 +212,11 @@ mod tests {
         let (mac, _) = keymap(Platform::MacOs, &buttons);
         assert_eq!(id(&mac, &ch("r", Code::KeyR, Modifiers::LOGO)), Some("button.review".into()));
         assert_eq!(id(&mac, &ch("t", Code::KeyT, Modifiers::LOGO)), Some("button.hotkey".into()));
+        let buttons = [button("review", "ctrl+shift+r")];
+        let (map, reports) = keymap(Platform::Other, &buttons);
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL | Modifiers::SHIFT)), Some("button.review".into()));
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL)), None);
     }
 
     #[test]
@@ -227,11 +232,9 @@ mod tests {
     }
 
     #[test]
-    fn keymap_ctrl_shift_r_binds_button_review() {
-        let buttons = [button("review", "ctrl+shift+r")];
-        let (map, reports) = keymap(Platform::Other, &buttons);
-        assert!(reports.is_empty(), "{reports:?}");
-        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL | Modifiers::SHIFT)), Some("button.review".into()));
-        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL)), None);
+    fn exact_ids_win_over_prefix_commands() {
+        for c in all().filter(|c| !c.id.ends_with('.')) {
+            assert_eq!(find(c.id).map(|(found, arg)| (found.id, arg)), Some((c.id, "")), "{}", c.id);
+        }
     }
 }

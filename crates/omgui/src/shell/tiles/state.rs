@@ -3,10 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use iced::widget::pane_grid::{self, Axis as GridAxis, Node, Pane};
 use omgui_settings::app::{Axis, HiddenStack, Layout, Tile, WindowTab};
 
-use super::drag::Drag;
+use super::{drag::Drag, MAX_RATIO, MIN_RATIO};
 
-const MIN_RATIO: f32 = 0.05;
-const MAX_RATIO: f32 = 0.95;
 const DOCK_RATIO: f32 = 0.70;
 const CHAT: &str = "chat";
 const SIDEBAR: &str = "sidebar";
@@ -46,13 +44,7 @@ impl Default for Tiles {
 }
 
 impl Tiles {
-    /// Builds a grid from a serialized layout, sanitizing it: ratios are
-    /// clamped to [0.05, 0.95], empty stacks are dropped, and a duplicated tab
-    /// id keeps its first occurrence (the rest are reported by
-    /// `take_duplicates`). Unknown ids are kept as-is. Hidden stacks and
-    /// detached window rows are normalized the same way; window rows dedup
-    /// independently of the grid, since a tab may deliberately appear both
-    /// detached and inline.
+    /// Builds the grid from a serialized layout, sanitizing ratios and duplicate tabs.
     pub fn from_layout(layout: &Layout) -> Self {
         let mut seen = HashSet::new();
         let mut duplicates = Vec::new();
@@ -76,9 +68,7 @@ impl Tiles {
                 })
             })
             .collect();
-        // Detached window rows are deduplicated on their own: a tab may
-        // intentionally appear both in a window and as an inline placeholder
-        // or in a hidden dock, so those occurrences must not count here.
+        // Window rows dedup independently: a tab may sit both detached and inline or hidden.
         let mut window_seen = HashSet::new();
         let windows = layout
             .windows
@@ -121,20 +111,15 @@ impl Tiles {
     pub fn take_duplicates(&mut self) -> Vec<String> {
         std::mem::take(&mut self.duplicates)
     }
-    /// A monotonically increasing revision bumped whenever the serialized
-    /// layout ([`Layout`]) changes: selection, open/close, dock/reset,
-    /// resize, drops and detached window rows/sizes. Cursor, focus-only,
-    /// menu and maximization events do not bump it.
+    /// A revision bumped whenever the serialized layout changes.
     pub fn layout_revision(&self) -> u64 {
         self.revision
     }
 
-    /// Marks the serialized layout as changed. Call after any mutation that
-    /// affects [`Self::to_layout`] output.
+    /// Marks the serialized layout as changed.
     pub(crate) fn touch(&mut self) {
         self.revision += 1;
     }
-
 
     /// Finds the pane and tab index holding `id` in the visible grid.
     pub fn find(&self, id: &str) -> Option<(Pane, usize)> {
@@ -143,14 +128,12 @@ impl Tiles {
         })
     }
 
-    /// Whether `id` is shown in a visible main stack (not hidden, not
-    /// detached into an OS window).
+    /// Whether `id` is shown in a visible main stack.
     pub fn contains(&self, id: &str) -> bool {
         self.find(id).is_some()
     }
 
-    /// Whether `id` is currently drawn in the visible grid: the active tab of
-    /// its pane, not shadowed by another pane's maximize.
+    /// Whether `id` is the active tab of its visible, unshadowed pane.
     pub(crate) fn rendered(&self, id: &str) -> bool {
         let Some((pane, index)) = self.find(id) else { return false };
         let Some(stack) = self.grid.get(pane) else { return false };
@@ -161,8 +144,7 @@ impl Tiles {
         self.dock().and_then(|p| self.grid.get(p)).map_or(&[], |s| &s.tabs)
     }
 
-    /// The dock: the most recently focused stack that is not holding `chat`
-    /// or `sidebar`, falling back to the newest eligible pane.
+    /// The dock: the most recently focused eligible stack.
     pub fn dock(&self) -> Option<Pane> {
         if let Some(pane) = self.dock_mru.iter().copied().find(|p| self.eligible(*p)) {
             return Some(pane);
@@ -187,10 +169,7 @@ impl Tiles {
         }
     }
 
-    /// Opens a tab: focuses it if already visible, otherwise pushes it to the
-    /// dock, or splits the `chat` pane on its right at ratio 0.70 when there
-    /// is no dock. `activate` selects the tab; without it the dock keeps its
-    /// active tab.
+    /// Opens `id`: selects it if visible, else docks it, or splits chat when there is no dock.
     pub fn open(&mut self, id: &str, activate: bool) {
         if let Some((pane, idx)) = self.find(id) {
             if activate {
@@ -229,8 +208,7 @@ impl Tiles {
         }
     }
 
-    /// Adds `id` to `pane`: into its stack, or as a new stack split off when
-    /// `split` is given.
+    /// Adds `id` to `pane`: into its stack, or as a new stack split off when `split` is given.
     pub fn add(&mut self, pane: Pane, id: &str, split: Option<GridAxis>) {
         if self.contains(id) || self.windows.iter().any(|window| window.tab == id) || self.grid.get(pane).is_none() {
             return;
@@ -254,9 +232,7 @@ impl Tiles {
         }
     }
 
-    /// Closes tab `index` of `pane`, returning its id. Closing the last tab
-    /// closes the pane; the last remaining pane cannot be emptied. Popup and
-    /// focus state for a closed pane is dropped.
+    /// Closes tab `index` of `pane`, returning its id; closing the last tab closes the pane, and the last pane cannot empty.
     pub fn close(&mut self, pane: Pane, index: usize) -> Option<String> {
         let last_pane = self.grid.len() == 1;
         let removed = {
@@ -282,8 +258,7 @@ impl Tiles {
         Some(removed)
     }
 
-    /// Whether closing the last tab of `pane` is allowed. The last remaining
-    /// pane cannot be emptied.
+    /// Whether the last tab of `pane` may be closed.
     pub fn can_close(&self, pane: Pane) -> bool {
         let Some(stack) = self.grid.get(pane) else { return false };
         stack.tabs.len() > 1 || self.grid.len() > 1
@@ -303,8 +278,7 @@ impl Tiles {
         }
     }
 
-    /// Maximizes `pane` or restores the layout when it already is. Panes that
-    /// are not in the grid are ignored.
+    /// Maximizes `pane`, or restores the layout when it is already maximized.
     pub fn toggle_maximize(&mut self, pane: Pane) {
         if self.grid.get(pane).is_none() {
             return;
@@ -326,8 +300,7 @@ impl Tiles {
         }
     }
 
-    /// Prunes stale pane references after direct grid mutation (drag, swap,
-    /// resize) by peers.
+    /// Prunes stale pane references after direct grid mutation by drag/drop.
     pub fn reconcile(&mut self) {
         if let Some(pane) = self.focus
             && self.grid.get(pane).is_none()
@@ -377,7 +350,6 @@ impl Tiles {
         }
     }
 
-
     fn hide(&mut self, pane: Pane) {
         if self.grid.len() <= 1 {
             return;
@@ -425,11 +397,8 @@ impl Tiles {
         }
     }
 
-    /// Restores a hidden stack next to its sibling at the recorded side and
-    /// ratio. When the sibling is a single stack, the active is split off it
-    /// directly; when the sibling spans a subtree, the grid is rebuilt around
-    /// the subtree's lowest common ancestor so the exact parent geometry is
-    /// reproduced.
+    /// Restores a hidden stack beside its recorded sibling: splitting straight off
+    /// a single stack, or rebuilding the grid around the sibling subtree's LCA.
     fn restore_hidden(&mut self, hidden: HiddenStack) {
         let first_tab = hidden.tabs.first().cloned();
         let stack = Stack { active: hidden.active, tabs: hidden.tabs };
@@ -458,8 +427,14 @@ impl Tiles {
             .collect();
         let mut panes = std::mem::take(&mut self.grid.panes);
         let layout = self.grid.layout();
-        let target = lca(layout, start, end);
-        let config = rebuild_with_hidden(layout, &mut panes, target, &mut Some(stack), axis, hidden.ratio, hidden.after);
+        let target = lca(layout, start, end).expect("both sibling panes are in the grid");
+        let mut hidden_stack = Some(stack);
+        let config = tree_to_config(layout, &mut panes, &mut |node, inner| {
+            if !std::ptr::eq(node, target) { return inner; }
+            let hidden_pane = pane_grid::Configuration::Pane(hidden_stack.take().expect("one graft target"));
+            let (a, b) = if hidden.after { (inner, hidden_pane) } else { (hidden_pane, inner) };
+            pane_grid::Configuration::Split { axis, ratio: hidden.ratio, a: Box::new(a), b: Box::new(b) }
+        });
         let grid = pane_grid::State::with_configuration(config);
         let remap: BTreeMap<Pane, Pane> = identity
             .into_iter()
@@ -481,8 +456,7 @@ impl Tiles {
             self.set_focus(pane);
         }
     }
-    /// Splits `stack` off `anchor`, placing it before the anchor when `after`
-    /// is false, and focuses the new pane.
+    /// Splits `stack` off `anchor` at side `after` and ratio, focusing the new pane.
     fn split_off_stack(&mut self, axis: GridAxis, anchor: Pane, stack: Stack, after: bool, ratio: f32) {
         if let Some((new_pane, split)) = self.grid.split(axis, anchor, stack) {
             if !after {
@@ -582,84 +556,42 @@ fn active_after_remove(active: usize, removed: usize, remaining: usize) -> usize
     (active - usize::from(removed < active)).min(remaining.saturating_sub(1))
 }
 
-fn first_pane(node: &Node) -> Pane {
-    match node {
-        Node::Split { a, .. } => first_pane(a),
-        Node::Pane(pane) => *pane,
-    }
-}
-
-fn last_pane(node: &Node) -> Pane {
-    match node {
-        Node::Split { b, .. } => last_pane(b),
-        Node::Pane(pane) => *pane,
-    }
-}
-
-fn subtree_contains(node: &Node, pane: Pane) -> bool {
-    match node {
-        Node::Pane(p) => *p == pane,
-        Node::Split { a, b, .. } => subtree_contains(a, pane) || subtree_contains(b, pane),
-    }
-}
-
-/// The smallest subtree containing both panes.
-fn lca<'a>(node: &'a Node, a: Pane, b: Pane) -> &'a Node {
-    match node {
-        Node::Pane(_) => node,
-        Node::Split { a: left, b: right, .. } => {
-            let a_left = subtree_contains(left, a);
-            let b_left = subtree_contains(left, b);
-            if a_left && b_left {
-                lca(left, a, b)
-            } else if !a_left && !b_left {
-                lca(right, a, b)
-            } else {
-                node
-            }
+fn outer_pane(mut node: &Node, last: bool) -> Pane {
+    loop {
+        match node {
+            Node::Pane(pane) => return *pane,
+            Node::Split { a, b, .. } => node = if last { b } else { a },
         }
     }
 }
 
-fn tree_to_config(node: &Node, panes: &mut BTreeMap<Pane, Stack>) -> pane_grid::Configuration<Stack> {
+/// The smallest subtree containing both panes.
+fn lca<'a>(node: &'a Node, a: Pane, b: Pane) -> Option<&'a Node> {
     match node {
-        Node::Split { axis, ratio, a, b, .. } => pane_grid::Configuration::Split {
-            axis: *axis,
-            ratio: *ratio,
-            a: Box::new(tree_to_config(a, panes)),
-            b: Box::new(tree_to_config(b, panes)),
+        Node::Pane(p) => (*p == a || *p == b).then_some(node),
+        Node::Split { a: left, b: right, .. } => match (lca(left, a, b), lca(right, a, b)) {
+            (Some(_), Some(_)) => Some(node),
+            (found @ Some(_), _) | (_, found @ Some(_)) => found,
+            (None, None) => None,
         },
-        Node::Pane(pane) => pane_grid::Configuration::Pane(panes.remove(pane).unwrap_or_else(|| Stack { tabs: Vec::new(), active: 0 })),
     }
 }
 
-/// Rebuilds a configuration from the live layout, grafting `stack` around the
-/// `target` subtree at the recorded side and ratio. Stacks are moved out of
-/// `panes`, never cloned.
-fn rebuild_with_hidden(
+fn tree_to_config(
     node: &Node,
     panes: &mut BTreeMap<Pane, Stack>,
-    target: &Node,
-    stack: &mut Option<Stack>,
-    axis: GridAxis,
-    ratio: f32,
-    after: bool,
+    graft: &mut impl FnMut(&Node, pane_grid::Configuration<Stack>) -> pane_grid::Configuration<Stack>,
 ) -> pane_grid::Configuration<Stack> {
-    if std::ptr::eq(node, target) {
-        let inner = tree_to_config(node, panes);
-        let hidden = pane_grid::Configuration::Pane(stack.take().expect("the hidden stack is grafted once"));
-        let (a, b) = if after { (Box::new(inner), Box::new(hidden)) } else { (Box::new(hidden), Box::new(inner)) };
-        return pane_grid::Configuration::Split { axis, ratio: clamp_ratio(ratio), a, b };
-    }
-    match node {
-        Node::Split { axis: current_axis, ratio: current_ratio, a, b, .. } => pane_grid::Configuration::Split {
-            axis: *current_axis,
-            ratio: *current_ratio,
-            a: Box::new(rebuild_with_hidden(a, panes, target, stack, axis, ratio, after)),
-            b: Box::new(rebuild_with_hidden(b, panes, target, stack, axis, ratio, after)),
+    let config = match node {
+        Node::Split { axis, ratio, a, b, .. } => pane_grid::Configuration::Split {
+            axis: *axis,
+            ratio: *ratio,
+            a: Box::new(tree_to_config(a, panes, graft)),
+            b: Box::new(tree_to_config(b, panes, graft)),
         },
-        Node::Pane(_) => tree_to_config(node, panes),
-    }
+        Node::Pane(pane) => pane_grid::Configuration::Pane(panes.remove(pane).expect("pane in layout")),
+    };
+    graft(node, config)
 }
 
 /// The split geometry around a pane: axis, ratio, which side it sat on, and
@@ -667,13 +599,14 @@ fn rebuild_with_hidden(
 fn placement(node: &Node, pane: Pane) -> Option<Placement> {
     match node {
         Node::Split { axis, ratio, a, b, .. } => {
-            if matches!(a.as_ref(), Node::Pane(p) if *p == pane) {
-                Some(Placement { axis: *axis, ratio: *ratio, after: false, anchor: first_pane(b), end: last_pane(b) })
+            let (sibling, after) = if matches!(a.as_ref(), Node::Pane(p) if *p == pane) {
+                (b, false)
             } else if matches!(b.as_ref(), Node::Pane(p) if *p == pane) {
-                Some(Placement { axis: *axis, ratio: *ratio, after: true, anchor: first_pane(a), end: last_pane(a) })
+                (a, true)
             } else {
-                placement(a, pane).or_else(|| placement(b, pane))
-            }
+                return placement(a, pane).or_else(|| placement(b, pane));
+            };
+            Some(Placement { axis: *axis, ratio: *ratio, after, anchor: outer_pane(sibling, false), end: outer_pane(sibling, true) })
         }
         Node::Pane(_) => None,
     }
@@ -715,14 +648,10 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_roundtrip() {
-        let layout = Layout::default();
-        let tiles = Tiles::from_layout(&layout);
-        assert_eq!(tiles.to_layout(), layout);
-    }
-
-    #[test]
     fn load_sanitizes_and_reports_first_duplicate() {
+
+        // the default layout round-trips verbatim
+        assert_eq!(Tiles::from_layout(&Layout::default()).to_layout(), Layout::default());
         let layout = mk_layout(split_tile(
             Axis::Row,
             2.0,
@@ -773,8 +702,7 @@ mod tests {
                 // duplicate rows with distinct sizes: only the first survives
                 WindowTab { tab: "diff".to_owned(), width: 320.0, height: 240.0 },
                 WindowTab { tab: "diff".to_owned(), width: 640.0, height: 480.0 },
-                // the same tab also sits inline in the grid: an intentional
-                // placeholder that window dedup must not touch
+                // the same tab also sits inline in the grid: an intentional placeholder window dedup must not touch
                 WindowTab { tab: "files".to_owned(), width: 800.0, height: 600.0 },
                 // unrelated window values survive verbatim
                 WindowTab { tab: "term".to_owned(), width: 500.0, height: 400.0 },
@@ -851,40 +779,30 @@ mod tests {
 
     #[test]
     fn toggle_dock_hides_and_restores_same_side_ratio() {
-        let mut tiles = Tiles::default();
-        let dock_pane = tiles.find("files").unwrap().0;
-        tiles.focus_pane(dock_pane);
-        let before = placement_of(&tiles, dock_pane);
-        tiles.toggle_dock();
-        assert!(!tiles.contains("files"));
-        assert!(tiles.dock().is_none());
-        assert_eq!(tiles.hidden.len(), 1);
-        // hidden stacks persist through save/load
-        let saved = tiles.to_layout();
-        assert_eq!(saved.hidden.len(), 1);
-        let mut reloaded = Tiles::from_layout(&saved);
-        assert_eq!(reloaded.hidden, saved.hidden);
-        reloaded.toggle_dock();
-        let (files, _) = reloaded.find("files").unwrap();
-        let after = placement_of(&reloaded, files);
-        assert_eq!(after.axis, before.axis);
-        assert_eq!(after.after, before.after);
-        assert!((after.ratio - before.ratio).abs() < 1e-6);
-        assert_eq!(reloaded.hidden.len(), 0);
-        assert_eq!(reloaded.to_layout(), Layout::default());
+        let before = mk_layout(split_tile(Axis::Column, 0.23, stack(&["files", "tools"], 1), stack(&["chat"], 0)));
+        let nested = mk_layout(split_tile(
+            Axis::Row, 0.5, stack(&["chat"], 0),
+            split_tile(Axis::Row, 0.45, stack(&["files", "tools"], 0),
+                split_tile(Axis::Column, 0.6, stack(&["diff"], 0), stack(&["terminal"], 0))),
+        ));
+        for (layout, end) in [(Layout::default(), None), (before.clone(), None), (nested, Some("terminal"))] {
+            let mut tiles = Tiles::from_layout(&layout);
+            tiles.focus_pane(tiles.find("files").unwrap().0);
+            tiles.toggle_dock();
+            assert!(!tiles.contains("files"));
+            let saved = tiles.to_layout();
+            assert_eq!(saved.hidden.len(), 1);
+            assert_eq!(saved.hidden[0].beside_end.as_deref(), end);
+            let mut reloaded = Tiles::from_layout(&saved);
+            reloaded.toggle_dock();
+            assert_eq!(reloaded.to_layout(), layout);
+        }
 
-        let layout = mk_layout(split_tile(Axis::Column, 0.23, stack(&["files", "tools"], 1), stack(&["chat"], 0)));
-        let mut tiles = Tiles::from_layout(&layout);
-        tiles.toggle_dock();
-        tiles.toggle_dock();
-        assert_eq!(tiles.to_layout(), layout);
+        let mut tiles = Tiles::from_layout(&before);
         tiles.toggle_dock();
         tiles.open("files", true);
         tiles.toggle_dock();
-        let (files, _) = tiles.find("files").unwrap();
-        assert_eq!(tiles.grid.get(files).unwrap().tabs, s(&["files"]));
-        let (tools, index) = tiles.find("tools").unwrap();
-        assert_eq!(tiles.grid.get(tools).unwrap().active, index);
+        assert!(tiles.rendered("files") && tiles.rendered("tools"));
     }
 
     #[test]
@@ -922,39 +840,6 @@ mod tests {
         assert_eq!(tiles.close(b, 0), None);
     }
 
-    #[test]
-    fn hide_save_load_restore_nested_layout_roundtrip() {
-        let layout = mk_layout(split_tile(
-            Axis::Row,
-            0.5,
-            stack(&["chat"], 0),
-            split_tile(
-                Axis::Row,
-                0.45,
-                stack(&["files", "tools"], 0),
-                split_tile(Axis::Column, 0.6, stack(&["diff"], 0), stack(&["terminal"], 0)),
-            ),
-        ));
-        let mut tiles = Tiles::from_layout(&layout);
-        let files = tiles.find("files").unwrap().0;
-        tiles.focus_pane(files);
-        assert_eq!(tiles.dock(), Some(files));
-        tiles.toggle_dock();
-        assert!(!tiles.contains("files"));
-        assert_eq!(tiles.hidden.len(), 1);
-        let hidden = &tiles.hidden[0];
-        assert_eq!(hidden.beside, "diff");
-        assert_eq!(hidden.beside_end.as_deref(), Some("terminal"));
-        assert_eq!(hidden.axis, Axis::Row);
-        assert!(!hidden.after);
-        // save/load preserves the sibling bounds and restores the exact geometry
-        let saved = tiles.to_layout();
-        let mut reloaded = Tiles::from_layout(&saved);
-        assert_eq!(reloaded.hidden, saved.hidden);
-        reloaded.toggle_dock();
-        assert_eq!(reloaded.to_layout(), layout);
-        assert_eq!(reloaded.hidden.len(), 0);
-    }
     #[test]
     fn rendered_tracks_active_tab_and_maximize_shadowing() {
         let layout = mk_layout(split_tile(Axis::Row, 0.5, stack(&["sidebar"], 0), stack(&["chat", "jobs"], 0)));

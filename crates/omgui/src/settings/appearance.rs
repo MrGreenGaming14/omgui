@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
-use iced::widget::{Column, Space, column, container, row, slider, text_input};
+use iced::widget::{Column, Row, Space, column, container, row, slider};
 use iced::{Alignment, Border, Element, Fill, Task};
 
 use omgui_settings::app::ThemeRef;
 
 use crate::app::{App, Message};
 use crate::kit::fonts;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens};
-use crate::kit::widgets::{collapsible, confirm, label, labeled, pick, scroll, section, text_button};
+use crate::kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, sp, tokens};
+use crate::kit::style::{ButtonKind, Tone};
+use crate::kit::widgets::{collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
 use crate::shell;
 
 #[derive(Default)]
@@ -27,9 +27,7 @@ pub enum Msg {
     SetTheme(ThemeRef),
     Font(String, String),
     RescanFonts,
-    ScaleText(f32),
-    ScaleSpace(f32),
-    LineHeight(f32),
+    Scale(String, f32),
     Num(String, String),
     Color(ColorRole, String),
     Reset(String),
@@ -55,9 +53,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, value));
         }
         Msg::RescanFonts => fonts::rescan(),
-        Msg::ScaleText(v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(v)))),
-        Msg::ScaleSpace(v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.space", Some(float_value(v)))),
-        Msg::LineHeight(v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "line.height", Some(float_value(v)))),
+        Msg::Scale(key, v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
         Msg::Num(key, draft) => {
             if let Ok(v) = draft.trim().parse::<f32>() {
                 shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
@@ -148,9 +144,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         section(None, "Theme", theme_row(app)),
         font_section(app, "UI font", "font.ui"),
         font_section(app, "Mono font", "font.mono"),
-        slider_section(app, "Text size", "scale.text", 0.75..=2.0, 1.0, true, Msg::ScaleText),
-        slider_section(app, "Spacing", "scale.space", 0.5..=2.0, 1.0, false, Msg::ScaleSpace),
-        slider_section(app, "Line height", "line.height", 1.0..=2.0, tokens().line_height, false, Msg::LineHeight),
+        slider_section(app, "Text size", "scale.text", 0.75..=2.0, 1.0, true),
+        slider_section(app, "Spacing", "scale.space", 0.5..=2.0, 1.0, false),
+        slider_section(app, "Line height", "line.height", 1.0..=2.0, tokens().line_height, false),
         collapsible("Advanced", s.advanced_open, own(Msg::ToggleAdvanced), || advanced_body(app)),
         collapsible("Colors", s.colors_open, own(Msg::ToggleColors), || colors_body(app)),
         section(None, "Save as theme…", save_body(app)),
@@ -181,44 +177,41 @@ fn font_section<'a>(app: &'a App, title: &'static str, key: &'static str) -> Ele
     section(None, title, body)
 }
 
-fn slider_section<'a>(
-    app: &'a App,
-    title: &'static str,
-    key: &'static str,
-    range: std::ops::RangeInclusive<f32>,
-    default: f32,
-    percent: bool,
-    msg: fn(f32) -> Msg,
-) -> Element<'a, Message> {
+fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, default: f32, percent: bool) -> Element<'a, Message> {
     let value = override_f32(app, key, default).clamp(*range.start(), *range.end());
     let shown = if percent { format!("{:.0}%", value * 100.0) } else { format!("{value:.2}") };
-    let slider = slider(range.clone(), value, move |v| own(msg(v))).step(0.05_f32).width(Fill);
+    let slider = slider(range.clone(), value, move |v| own(Msg::Scale(key.to_owned(), v))).step(0.05_f32).width(Fill);
     section(None, title, row![slider, label(shown, TextRole::Label, Tone::Muted), text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
 }
 
 fn advanced_body(app: &App) -> Element<'_, Message> {
     let s = &app.appearance;
-    let texts = Column::with_children(TextRole::ALL.iter().map(|role| {
-        let key = format!("text.{}", role.as_str());
-        let draft = s.advanced_drafts.get(&key).map(String::as_str).unwrap_or("");
-        let placeholder = format!("{}", tokens().text_base(*role));
-        advanced_row(role.as_str(), key, draft, &placeholder)
-    })).spacing(sp(SpaceRole::S));
-    let spaces = Column::with_children(SpaceRole::ALL.iter().map(|role| {
-        let key = format!("space.{}", role.as_str());
-        let draft = s.advanced_drafts.get(&key).map(String::as_str).unwrap_or("");
-        let placeholder = format!("{}", tokens().space_base(*role));
-        advanced_row(role.as_str(), key, draft, &placeholder)
-    })).spacing(sp(SpaceRole::S));
+    let texts = role_rows(s, "text", TextRole::ALL, TextRole::as_str, |r| tokens().text_base(r));
+    let spaces = role_rows(s, "space", SpaceRole::ALL, SpaceRole::as_str, |r| tokens().space_base(r));
     column![label("Text sizes", TextRole::Label, Tone::Muted), texts, label("Spacing", TextRole::Label, Tone::Muted), spaces].spacing(sp(SpaceRole::S)).into()
 }
 
-fn advanced_row<'a>(name: &'a str, key: String, draft: &'a str, placeholder: &str) -> Element<'a, Message> {
-    let reset = own(Msg::Reset(key.clone()));
-    let input = text_input(placeholder, draft).on_input(move |v| own(Msg::Num(key.clone(), v))).size(text_size(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input);
-    let invalid = !draft.is_empty() && draft.trim().parse::<f32>().is_err();
-    let row = row![labeled(name, input), text_button("Reset", ButtonKind::Ghost, Some(reset))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-    if invalid { column![row, label(format!("Not a number: {draft}"), TextRole::Caption, Tone::Danger)].spacing(sp(SpaceRole::Xs)).into() } else { row.into() }
+fn role_rows<'a, R: Copy>(s: &'a State, prefix: &str, roles: &[R], name: fn(R) -> &'static str, base: fn(R) -> f32) -> Column<'a, Message> {
+    Column::with_children(roles.iter().map(|role| {
+        let key = format!("{prefix}.{}", name(*role));
+        let draft = s.advanced_drafts.get(&key).map(String::as_str).unwrap_or("");
+        num_row(name(*role), key, draft, format!("{}", base(*role)))
+    })).spacing(sp(SpaceRole::S))
+}
+
+fn num_row<'a>(name: &'a str, key: String, draft: &'a str, placeholder: String) -> Element<'a, Message> {
+    let invalid = (!draft.is_empty() && draft.trim().parse::<f32>().is_err()).then(|| format!("Not a number: {draft}"));
+    let input = field(&placeholder, draft, { let k = key.clone(); move |v| own(Msg::Num(k.clone(), v)) });
+    let row = row![labeled(name, input)];
+    edit_row(row, key, invalid)
+}
+
+fn edit_row<'a>(row: Row<'a, Message>, key: String, invalid: Option<String>) -> Element<'a, Message> {
+    let row = row.push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key))))).spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    match invalid {
+        Some(msg) => column![row, label(msg, TextRole::Caption, Tone::Danger)].spacing(sp(SpaceRole::Xs)).into(),
+        None => row.into(),
+    }
 }
 
 fn swatch(role: ColorRole) -> Element<'static, Message> {
@@ -238,23 +231,19 @@ fn colors_body(app: &App) -> Element<'_, Message> {
     Column::with_children(ColorRole::ALL.iter().map(|role| {
         let draft = s.color_drafts.get(role.as_str()).map(String::as_str).unwrap_or("");
         let placeholder = theme::hex_string(tokens().color(*role));
-        let value = if !draft.is_empty() {
-            draft
-        } else {
+        let value = if draft.is_empty() {
             theme::override_value(&app.shell.appearance.overrides, &format!("color.{}", role.as_str())).and_then(|v| v.as_str()).unwrap_or(placeholder.as_str())
-        };
-        let input = text_input(&placeholder, value).on_input(move |v| own(Msg::Color(*role, v))).size(text_size(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input);
-        let invalid = !draft.is_empty() && !matches!(theme::TokenValue::parse(draft.trim()), theme::TokenValue::Color(_));
-        let row = row![swatch(*role), input, text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(format!("color.{}", role.as_str())))))]
-            .spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-        if invalid { column![row, label("Not a valid hex colour", TextRole::Caption, Tone::Danger)].spacing(sp(SpaceRole::Xs)).into() } else { row.into() }
+        } else { draft };
+        let invalid = (!draft.is_empty() && !matches!(theme::TokenValue::parse(draft.trim()), theme::TokenValue::Color(_))).then(|| "Not a valid hex colour".to_owned());
+        let row = row![swatch(*role), field(&placeholder, value, move |v| own(Msg::Color(*role, v)))];
+        edit_row(row, format!("color.{}", role.as_str()), invalid)
     })).spacing(sp(SpaceRole::S)).into()
 }
 
 fn save_body(app: &App) -> Element<'_, Message> {
     let s = &app.appearance;
     let can_save = !s.save_name.trim().is_empty();
-    row![text_input("Theme name", &s.save_name).on_input(|v| own(Msg::SaveName(v))).size(text_size(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input), text_button("Save", ButtonKind::Primary, can_save.then_some(own(Msg::Save)))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
+    row![field("Theme name", &s.save_name, |v| own(Msg::SaveName(v))), text_button("Save", ButtonKind::Primary, can_save.then_some(own(Msg::Save)))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
 }
 
 fn themes_body(app: &App) -> Element<'_, Message> {
@@ -284,19 +273,13 @@ mod tests {
     }
 
     #[test]
-    fn slider_writes_scale_and_resolve_scales_body() {
+    fn slider_writes_scale_and_reset_removes_it() {
         let mut test = App::test("fake");
-        send(&mut test, Msg::ScaleText(1.5));
+        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
         assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text"), Some(&toml::Value::Float(1.5)));
         let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
         assert!(errors.is_empty());
         assert!((set.text(TextRole::Body) - 21.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn reset_removes_scale() {
-        let mut test = App::test("fake");
-        send(&mut test, Msg::ScaleText(1.5));
         send(&mut test, Msg::Reset("scale.text".to_owned()));
         assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_none());
         let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
@@ -316,7 +299,7 @@ mod tests {
     #[test]
     fn save_as_theme_writes_file_moves_keys_and_keeps_resolved_set() {
         let mut test = App::test("fake");
-        send(&mut test, Msg::ScaleText(1.5));
+        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
         send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
         let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
         send(&mut test, Msg::SaveName("My Theme".to_owned()));

@@ -79,13 +79,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::NewName(name) => app.profile_ui.new_name = name,
         Msg::NewFromCurrent => return create_from_current(app, Some(app.profile_ui.new_name.clone())),
-        Msg::Duplicate(slug) => duplicate(app, &slug),
+        Msg::Duplicate(slug) => create_profile(app, &slug, copy_name(app, &slug)),
         Msg::Switch(slug) => return profiles::switch(app, &slug, false),
         Msg::DiscardAndSwitch => {
             let Some(target) = app.profiles.discard_target.take() else { return Task::none() };
             return profiles::switch(app, &target, true);
         }
-        Msg::OpenFolder => open_folder(app),
+        Msg::OpenFolder => {
+            let slug = &app.profiles.slug;
+            if !valid_slug(slug) { app.notify(format!("Can't open the folder of invalid profile slug {slug:?}")); }
+            else { app.report("Can't open the profile folder", app.services.opener.open_directory(&app.profiles.store.dir(slug))); }
+        }
         Msg::Export => return export(app),
         Msg::Import => return import(app),
         Msg::ImportChosen(Some(path)) => return import_path(app, path),
@@ -108,10 +112,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Rename(slug, name) => rename(app, &slug, &name),
         Msg::CancelRename => app.profile_ui.renaming = None,
-        Msg::AskDelete(slug) => ask_delete(app, slug),
+        Msg::AskDelete(slug) => {
+            if slug == app.profiles.slug { app.notify(format!("profile `{slug}` is active and can't be deleted")); }
+            else if app.profiles.rows.len() <= 1 { app.notify("refusing to delete the last profile"); }
+            else { app.profile_ui.confirming_delete = Some(slug); }
+        }
         Msg::Delete => {
             let Some(slug) = app.profile_ui.confirming_delete.take() else { return Task::none() };
-            delete(app, &slug);
+            match app.profiles.store.delete(&slug, &app.profiles.slug) {
+                Ok(()) => profiles::refresh_rows(app),
+                Err(error) => app.notify(format!("Can't delete {slug}: {error}")),
+            }
         }
         Msg::CancelDelete => app.profile_ui.confirming_delete = None,
     }
@@ -129,7 +140,6 @@ fn create_from_current(app: &mut App, name: Option<String>) -> Task<Message> {
     Task::none()
 }
 
-fn duplicate(app: &mut App, slug: &str) { create_profile(app, slug, copy_name(app, slug)) }
 
 fn create_profile(app: &mut App, slug: &str, name: String) {
     let source = if slug == app.profiles.slug {
@@ -160,18 +170,6 @@ fn rename(app: &mut App, slug: &str, name: &str) {
     }
 }
 
-fn ask_delete(app: &mut App, slug: String) {
-    if slug == app.profiles.slug { app.notify(format!("profile `{slug}` is active and can't be deleted")); }
-    else if app.profiles.rows.len() <= 1 { app.notify("refusing to delete the last profile"); }
-    else { app.profile_ui.confirming_delete = Some(slug); }
-}
-
-fn delete(app: &mut App, slug: &str) {
-    match app.profiles.store.delete(slug, &app.profiles.slug) {
-        Ok(()) => profiles::refresh_rows(app),
-        Err(error) => app.notify(format!("Can't delete {slug}: {error}")),
-    }
-}
 
 fn with_warnings(mut message: String, warnings: Vec<String>) -> String {
     for warning in warnings {
@@ -226,12 +224,6 @@ pub(crate) fn import_notice(app: &App) -> Option<Element<'_, Message>> {
     Some(container(body).padding(sp(SpaceRole::S)).style(style::container(Surface::Raised)).width(Fill).into())
 }
 
-fn open_folder(app: &mut App) {
-    let slug = &app.profiles.slug;
-    if !valid_slug(slug) { app.notify(format!("Can't open the folder of invalid profile slug {slug:?}")); return; }
-    let dir = app.profiles.store.dir(slug);
-    app.report("Can't open the profile folder", app.services.opener.open_directory(&dir));
-}
 
 pub fn view(app: &App) -> Element<'_, Message> {
     scroll(column![
@@ -314,21 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn tile_opens_and_new_from_current_creates_a_profile() {
-        let mut test = App::test("fake");
-        test.command("profiles.open");
-        tap(&mut test, "New from current");
-        assert!(notice(&test).contains("Created profile default-copy"), "notice names the slug: {}", notice(&test));
-    }
-
-    #[test]
-    fn tile_switch_changes_the_active_profile() {
+    fn profiles_tile_creates_from_current_and_switches() {
         let mut test = App::test("fake");
         let slug = test.app.profiles.store.create("Other", &Profile { name: "Other".into(), ..Default::default() }).unwrap();
         assert_eq!(slug, "other");
         crate::profiles::refresh_rows(&mut test.app);
+        test.command("profiles.open");
         tap(&mut test, "Switch");
         assert_eq!(test.app.profiles.slug, "other", "notice: {}", notice(&test));
+
+        tap(&mut test, "New from current");
+        assert!(notice(&test).contains("Created profile other-copy"), "notice names the slug: {}", notice(&test));
     }
 
     #[test]
@@ -399,24 +387,20 @@ mod tests {
     }
 
     #[test]
-    fn open_folder_opens_the_active_profiles_directory_scoped_to_the_store() {
-        let (mut test, opened) = opener_app();
-        test.command("profiles.open");
-        tap(&mut test, "Open folder");
-        let paths = opened.lock().unwrap();
-        assert_eq!(paths.len(), 1, "the opener was called exactly once");
-        let expected = test.app.profiles.store.dir(&test.app.profiles.slug);
-        assert_eq!(&paths[0], &expected, "the opened path is the active profile's own directory");
-        assert!(paths[0].starts_with(test.app.profiles.store.dir("")), "the opened path stays inside the profiles store");
-    }
-
-    #[test]
-    fn open_folder_refuses_an_invalid_configured_slug() {
-        let (mut test, opened) = opener_app();
-        test.app.profiles.slug = "../escape".to_owned();
-        test.command("profiles.open");
-        tap(&mut test, "Open folder");
-        assert!(opened.lock().unwrap().is_empty(), "no directory is opened for an invalid slug");
-        assert!(notice(&test).contains("invalid profile slug"), "notice: {}", notice(&test));
+    fn open_folder_opens_only_valid_active_profile_directories() {
+        for (slug, expect_opened) in [("default", true), ("../escape", false)] {
+            let (mut test, opened) = opener_app();
+            test.app.profiles.slug = slug.to_owned();
+            test.command("profiles.open");
+            tap(&mut test, "Open folder");
+            let paths = opened.lock().unwrap();
+            assert_eq!(paths.len(), usize::from(expect_opened), "opened {paths:?} for {slug}");
+            if expect_opened {
+                assert_eq!(paths[0], test.app.profiles.store.dir(slug));
+                assert!(paths[0].starts_with(test.app.profiles.store.dir("")));
+            } else {
+                assert!(notice(&test).contains("invalid profile slug"));
+            }
+        }
     }
 }

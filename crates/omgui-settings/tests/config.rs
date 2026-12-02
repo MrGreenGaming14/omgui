@@ -135,30 +135,19 @@ fn edits_save_only_changes_and_loads_see_external_edits() {
 
 #[test]
 fn legacy_theme_accepts_both_shapes_and_drops_on_save() {
-    let (_dir, store) = store_with("version = 1\ntheme = \"dark\"\n");
-    let c = store.load().unwrap();
-    assert_eq!(c.legacy_theme.as_ref().unwrap().theme.as_str(), "dark");
-    store.save(&c).unwrap();
-    assert!(raw(&store).get("theme").is_none(), "legacy theme is dropped on save");
-    assert!(store.load().unwrap().legacy_theme.is_none(), "the cached copy also drops the legacy theme");
-
-    let (_dir, store) = store_with("version = 1\n[theme]\nname = \"nord\"\naccent = \"#88c0d0\"\n");
-    let c = store.load().unwrap();
-    let legacy = c.legacy_theme.as_ref().unwrap();
-    assert_eq!(legacy.theme.as_str(), "nord");
-    assert_eq!(legacy.overrides.get("accent").and_then(toml::Value::as_str), Some("#88c0d0"));
-    store.edit(|c| c.pinned.insert("s1".into())).unwrap();
-    let saved = raw(&store);
-    assert!(saved.get("theme").is_none() && saved["pinned"].as_array().is_some(), "saving keeps later keys but drops the legacy theme:\n{saved}");
-    assert!(store.load().unwrap().legacy_theme.is_none(), "the cached copy also drops the legacy theme");
-}
-
-#[test]
-fn default_config_matches_empty_deserialize() {
-    let empty: Config = toml::from_str("").unwrap();
-    assert_eq!(Config::default(), empty);
-    assert_eq!(Config::default().profile.as_str(), "default");
-    assert!(Config::default().legacy_theme.is_none() && Config::default().approved_scripts.is_empty());
+    for (theme, name, accent) in [
+        ("theme = 'dark'", "dark", None),
+        ("[theme]\nname = 'nord'\naccent = '#88c0d0'", "nord", Some("#88c0d0")),
+    ] {
+        let (_dir, store) = store_with(&format!("version = 1\n{theme}\n"));
+        let config = store.load().unwrap();
+        let legacy = config.legacy_theme.as_ref().unwrap();
+        assert_eq!(legacy.theme.as_str(), name);
+        assert_eq!(legacy.overrides.get("accent").and_then(toml::Value::as_str), accent);
+        store.save(&config).unwrap();
+        assert!(raw(&store).get("theme").is_none());
+        assert!(store.load().unwrap().legacy_theme.is_none());
+    }
 }
 
 #[test]

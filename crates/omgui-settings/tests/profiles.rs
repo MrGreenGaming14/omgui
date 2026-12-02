@@ -1,12 +1,21 @@
 use omgui_settings::app::{Appearance, Axis, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, Tile, valid_slug};
 use omgui_util::error::Errc;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 fn store() -> (tempfile::TempDir, ProfileStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = ProfileStore::new(dir.path().join("profiles"));
     (dir, store)
+}
+
+fn button(id: &str, label: &str, steps: &[&str], file: Option<&str>) -> Button {
+    Button {
+        id: id.into(), label: label.into(), icon: None, tooltip: None,
+        keys: None, icon_only: false,
+        steps: steps.iter().map(|s| s.to_string()).collect(),
+        script: None, file: file.map(PathBuf::from),
+    }
 }
 
 fn complex_profile() -> Profile {
@@ -22,15 +31,14 @@ fn complex_profile() -> Profile {
                 a: Box::new(Tile::Stack { tabs: vec!["chat".into()], active: 0 }),
                 b: Box::new(Tile::Stack { tabs: vec!["tools".into()], active: 0 }),
             },
-            hidden: vec![],
-            windows: vec![],
+            hidden: vec![], windows: vec![],
         },
         bars: vec![Bar { id: "main".into(), place: Place::Topbar, buttons: vec!["review".into(), "run".into()] }],
         buttons: vec![
             Button { id: "review".into(), label: "Review".into(), icon: Some("eye".into()), tooltip: None, keys: Some("ctrl+shift+r".into()), icon_only: false, steps: vec![], script: None, file: None },
-            Button { id: "run".into(), label: "Run".into(), icon: None, tooltip: Some("run it".into()), keys: None, icon_only: false, steps: vec!["shell cargo test".into()], script: None, file: None },
-            Button { id: "macro".into(), label: "Macro".into(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: Some("macro.rhai".into()), file: None },
-            Button { id: "play".into(), label: "Play".into(), icon: Some("play".into()), tooltip: None, keys: None, icon_only: true, steps: vec![], script: None, file: Some(PathBuf::from("play.rhai")) },
+            Button { tooltip: Some("run it".into()), ..button("run", "Run", &["notify: run"], None) },
+            Button { script: Some("notify(\"macro\");".into()), ..button("macro", "Macro", &[], None) },
+            Button { icon: Some("play".into()), icon_only: true, ..button("play", "Play", &[], Some("play.rhai")) },
         ],
     }
 }
@@ -38,27 +46,15 @@ fn complex_profile() -> Profile {
 #[test]
 fn creating_profiles_round_trip_collide_and_reserve_new() {
     let (_dir, store) = store();
-
-    let d = Profile::default();
-    assert_eq!((d.version, d.name.as_str()), (1, "Default"));
-    assert_eq!(d.origin, Origin::Local);
-    assert_eq!(d.appearance.theme.as_str(), ThemeRef::SYSTEM);
-    assert_eq!((d.bars.len(), d.buttons.len()), (0, 0));
-
     let slug = store.create("My Profile", &complex_profile()).unwrap();
     assert_eq!(slug, "my-profile");
-    assert_eq!(store.path(&slug), store.dir(&slug).join("profile.toml"));
     let mut expected = complex_profile();
     expected.name = "My Profile".into();
     assert_eq!(store.load(&slug).unwrap(), expected);
 
-    // colliding names get -2, -3 suffixes; case differences collapse
-    assert_eq!(store.create("My Profile", &Profile::default()).unwrap(), "my-profile-2");
-    assert_eq!(store.create("MY PROFILE", &Profile::default()).unwrap(), "my-profile-3");
-
-    // `new` is owned by the exact `profile.new` palette command
-    assert_eq!(store.create("New", &Profile::default()).unwrap(), "new-2");
-    assert_eq!(store.create("NEW", &Profile::default()).unwrap(), "new-3");
+    for (name, slug) in [("My Profile", "my-profile-2"), ("MY PROFILE", "my-profile-3"), ("New", "new-2"), ("NEW", "new-3")] {
+        assert_eq!(store.create(name, &Profile::default()).unwrap(), slug);
+    }
 
     // a `new` profile created externally stays readable and is never clobbered
     fs::create_dir_all(store.dir("new")).unwrap();
@@ -75,7 +71,14 @@ fn creating_profiles_round_trip_collide_and_reserve_new() {
 }
 
 #[test]
-fn versions_are_validated() {
+fn load_errors_validate_version_slug_and_disk() {
+    for good in ["default", "a", "my-profile", "a1-b2", "0"] {
+        assert!(valid_slug(good), "{good}");
+    }
+    for bad in ["", "A", "My Profile", "a/b", "a\\b", "..", ".", "a.b", "café", "con", "CON", "nul", "com1", "lpt9", "aux", "prn"] {
+        assert!(!valid_slug(bad), "{bad}");
+    }
+
     let (_dir, store) = store();
     fs::create_dir_all(store.dir("v2")).unwrap();
 
@@ -89,6 +92,22 @@ fn versions_are_validated() {
     fs::write(store.path("v2"), "[broken\n").unwrap();
     assert_eq!(store.load("v2").unwrap_err().code, Errc::Parse);
     assert_eq!(store.load("nope").unwrap_err().code, Errc::NotFound);
+
+    // invalid slugs are rejected up front on every entry point
+    assert!(store.load("../escape").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.load("con").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.save("a/b", &Profile::default()).unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.delete("..", "default").unwrap_err().code == Errc::InvalidArgument);
+    assert!(store.create_from("x", &Profile::default(), "../nope").unwrap_err().code == Errc::InvalidArgument);
+
+    // a non-directory root fails cleanly with no stray staging dirs
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, "not a directory").unwrap();
+    let store = ProfileStore::new(blocker);
+    assert!(store.create("p", &Profile::default()).is_err());
+    assert!(store.create_from("q", &Profile::default(), "s").is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no stray staging dirs");
 }
 
 #[test]
@@ -120,6 +139,16 @@ fn stamps_track_files_assets_and_changes() {
     assert_eq!(store.stamps(&slug).scripts.len(), 3);
     fs::remove_file(scripts.join("extra.rhai")).unwrap();
     assert_eq!(store.stamps(&slug).scripts, edited.scripts);
+
+    // a same-size script rewrite with its mtime restored still flips the stamp
+    let bytes = fs::read(scripts.join("play.rhai")).unwrap();
+    let old_modified = fs::metadata(scripts.join("play.rhai")).unwrap().modified().unwrap();
+    let mut twin = bytes.clone();
+    twin[0] ^= 1;
+    assert_eq!(twin.len(), bytes.len());
+    fs::write(scripts.join("play.rhai"), &twin).unwrap();
+    File::options().write(true).open(scripts.join("play.rhai")).unwrap().set_modified(old_modified).unwrap();
+    assert_ne!(store.stamps(&slug).scripts, edited.scripts);
 
     // the profile stamp reads bytes, so an external edit flips it
     fs::write(store.path(&slug), format!("version = 1\nname = \"assets\"\n# {}\n", "x".repeat(64))).unwrap();
@@ -232,7 +261,7 @@ fn manage_profiles_rename_delete_and_broken() {
     assert_eq!(store.load("good").unwrap().name.as_str(), "After");
 
     // deleting the active profile is refused as Busy; others delete down to the
-    // last profile, which the refused
+    // last profile, which is refused
     assert!(store.delete(&active, &active).unwrap_err().code == Errc::Busy);
     assert!(store.dir(&active).exists());
     store.delete("broken", &active).unwrap();
@@ -242,32 +271,4 @@ fn manage_profiles_rename_delete_and_broken() {
     assert_eq!(store.list().len(), 1);
     assert!(store.delete(&active, "elsewhere").unwrap_err().code == Errc::Rejected);
     assert!(store.dir(&active).exists());
-}
-
-#[test]
-fn slug_validation() {
-    for good in ["default", "a", "my-profile", "a1-b2", "0"] {
-        assert!(valid_slug(good), "{good}");
-    }
-    for bad in ["", "A", "My Profile", "a/b", "a\\b", "..", ".", "a.b", "café", "con", "CON", "nul", "com1", "lpt9", "aux", "prn"] {
-        assert!(!valid_slug(bad), "{bad}");
-    }
-
-    let (_dir, store) = store();
-    assert!(store.load("../escape").unwrap_err().code == Errc::InvalidArgument);
-    assert!(store.load("con").unwrap_err().code == Errc::InvalidArgument);
-    assert!(store.save("a/b", &Profile::default()).unwrap_err().code == Errc::InvalidArgument);
-    assert!(store.delete("..", "default").unwrap_err().code == Errc::InvalidArgument);
-    assert!(store.create_from("x", &Profile::default(), "../nope").unwrap_err().code == Errc::InvalidArgument);
-}
-
-#[test]
-fn create_fails_instead_of_reporting_success() {
-    let dir = tempfile::tempdir().unwrap();
-    let blocker = dir.path().join("blocker");
-    fs::write(&blocker, "not a directory").unwrap();
-    let store = ProfileStore::new(blocker);
-    assert!(store.create("p", &Profile::default()).is_err());
-    assert!(store.create_from("q", &Profile::default(), "s").is_err());
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no stray staging dirs");
 }

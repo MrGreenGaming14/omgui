@@ -70,14 +70,10 @@ fn fonts_scales_and_line_height_apply() {
     assert_eq!(t.space_base(SpaceRole::M), 10.0);
     set_active(t);
     assert_eq!(tokens().line_height, 1.6);
-}
-
-#[test]
-fn scale_out_of_range_errors_and_leaves_sizes() {
-    let (t, errors) = resolve(&appearance("dark", r#"scale.text = 9"#), Variant::Dark);
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    let (t, errors) = resolve(&appearance("dark", "scale.text = 9\nline.height = 9"), Variant::Dark);
+    assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(t.text(TextRole::Body), 14.0);
-    assert_eq!(t.text_scale, 1.0);
+    assert_eq!((t.text_scale, t.line_height), (1.0, 1.3));
 }
 
 fn write_theme(dir: &Path, id: &str, body: &str) {
@@ -91,7 +87,7 @@ fn user_theme_resolves_and_profile_override_wins() {
     write_theme(dir.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\n");
     let notices = scan_themes(dir.path());
     assert!(notices.is_empty(), "{notices:?}");
-    assert!(is_user_theme("solarized"));
+    assert!(user_themes().iter().any(|t| t.id == "solarized"));
     assert!(theme_choices().iter().any(|(id, name)| id == "solarized" && name == "Solarized"));
     let (t, errors) = resolve(&appearance("solarized", ""), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
@@ -109,8 +105,8 @@ fn scan_notices_bad_stem() {
     write_theme(dir.path(), "ok", "base = \"dark\"\n");
     let notices = scan_themes(dir.path());
     assert!(notices.iter().any(|n| n.contains("My Theme")), "{notices:?}");
-    assert!(is_user_theme("ok"));
-    assert!(!is_user_theme("my-theme"));
+    assert!(user_themes().iter().any(|t| t.id == "ok"));
+    assert!(!user_themes().iter().any(|t| t.id == "my-theme"));
 }
 
 #[test]
@@ -139,8 +135,7 @@ fn save_as_theme_round_trips() {
     let (set_after, problems) = resolve(&after, Variant::Dark);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(set_after, set_before);
-    // Saving from a user theme copies the theme's own table and overlays the moved
-    // overrides, so the new theme resolves identically to the source appearance.
+    // Saving from a user theme copies its table and overlays moved overrides, so the new theme resolves identically.
     let dir2 = tempfile::tempdir().unwrap();
     write_theme(dir2.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\ncolor.hover = \"#00ff00\"\nradius.card = 12\n");
     assert!(scan_themes(dir2.path()).is_empty());

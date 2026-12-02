@@ -1,8 +1,5 @@
-//! Tile catalog, grid rendering and pane interactions.
-//!
-//! The layout state lives in `state`; single-tab dragging lives in `drag`.
-//! This module owns the tile catalog and renders the `pane_grid`
-//! every region of the shell is partitioned into.
+//! Tile catalog and pane-grid rendering; layout state lives in `state`, and
+//! single-tab dragging in `drag`.
 
 pub(crate) mod drag;
 mod state;
@@ -153,15 +150,12 @@ pub(crate) fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Opti
 
 /// The title of a kind, if it is catalogued.
 pub(crate) fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
-    KINDS.iter().find(|(kind, ..)| *kind == id).map(|(_, title, ..)| *title)
-        .or_else(|| button_bars::tile_bar(app, id).map(|bar| bar.id.as_str()))
+    kind_label(app, id).map(|(title, _)| title)
 }
 
-fn kind_icon(app: &App, id: &str) -> Option<Icon> {
-    KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
-        || button_bars::tile_bar(app, id).map(|_| Icon::Play),
-        |(_, _, icon, _)| *icon,
-    )
+fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
+    KINDS.iter().find(|(kind, ..)| *kind == id).map(|&(_, title, icon, _)| (title, icon))
+        .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
 }
 
 /// Renders a tile by catalog id; unknown ids draw a removable placeholder.
@@ -214,13 +208,16 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::Title
     let can_close = tiles.can_close(pane);
     let grip_width = sp(Sp::Xl);
     let controls = width_responsive(move |available| {
-        let tabs = stack.tabs.iter().enumerate().map(|(index, id)| Tab {
-            label: title(app, id).unwrap_or(id),
-            icon: kind_icon(app, id),
-            active: index == stack.active,
-            on: msg(Msg::Select(pane, index)),
-            id: None,
-            trailing: Some(icon_button(Icon::X, "Close tile", can_close.then(|| msg(Msg::Close(pane, index))))),
+        let tabs = stack.tabs.iter().enumerate().map(|(index, id)| {
+            let (label, icon) = kind_label(app, id).unwrap_or((id, None));
+            Tab {
+                label,
+                icon,
+                active: index == stack.active,
+                on: msg(Msg::Select(pane, index)),
+                id: None,
+                trailing: Some(icon_button(Icon::X, "Close tile", can_close.then(|| msg(Msg::Close(pane, index))))),
+            }
         });
         let strip = drag::tab_strip(app, pane, tabs);
         let strip = mouse_area(tab_scroll(strip).id(strip_id(pane)))
@@ -240,9 +237,7 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::Title
         .style(style::container(Surface::Side))
 }
 
-// Iced excludes both title-content and controls bounds from pane dragging.
-// Paint the grip in the gap left by the right-aligned controls, without
-// claiming that gap as part of the title-content layout.
+// Paint the grip in the gap left by the right-aligned controls.
 struct Grip(f32);
 
 impl Widget<Message, Theme, Renderer> for Grip {

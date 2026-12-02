@@ -79,6 +79,7 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
     fs::write(themes_dir(&tmp_a).join("nord.toml"), b"theme = \"nord\"").unwrap();
 
     let zip_path = tmp_a.path().join("portable.omgui-profile");
+    fs::write(&zip_path, b"old garbage").unwrap();
     let notices = store_a.export(&slug, &zip_path).unwrap();
     assert!(notices.is_empty(), "expected no export notices, got {notices:?}");
 
@@ -101,21 +102,32 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
 }
 
 #[test]
-fn import_rejects_unsafe_entry_names_and_writes_nothing() {
-    let cases: &[&[(&str, &[u8])]] = &[
-        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("../evil", b"boom"), ("/abs", b"nope"), ("a\\b", b"backslash")],
-        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("scripts/A.rhai", b"a"), ("scripts/a.rhai", b"a")],
-        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("scripts/CON.rhai", b"print(1);"), ("themes/LPT1.toml", b"theme")],
-    ];
-    for (i, entries) in cases.iter().enumerate() {
-        let (tmp, store) = store();
-        let zip_path = tmp.path().join(format!("bad{i}.omgui-profile"));
-        fs::write(&zip_path, write_archive(entries)).unwrap();
-        assert!(store.import(&zip_path).is_err());
-        assert!(!store.dir("x").exists());
+fn import_rejects_unsafe_entries_and_writes_nothing() {
+    let (tmp, store) = store();
+    let path = tmp.path().join("unsafe.omgui-profile");
+    let profile = ("profile.toml", b"name = 'X'".as_slice());
+    for name in ["../evil", "/abs", "a\\b", "scripts/CON.rhai", "themes/LPT1.toml", "scripts/a:b.rhai"] {
+        fs::write(&path, write_archive(&[profile, (name, b"x")])).unwrap();
+        assert!(store.import(&path).is_err(), "{name}");
         assert_eq!(profile_entries(&tmp), 0);
         assert!(!themes_dir(&tmp).exists());
     }
+    fs::write(&path, write_archive(&[profile, ("scripts/A.rhai", b"a"), ("scripts/a.rhai", b"b")])).unwrap();
+    assert!(store.import(&path).is_err());
+    assert_eq!(profile_entries(&tmp), 0);
+
+    // symlinked entries are rejected too, before anything is written
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        zip.start_file("profile.toml", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"name = \"Link\"\nversion = 1\n").unwrap();
+        zip.add_symlink("scripts/ln.rhai", "play.rhai", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.finish().unwrap();
+    }
+    fs::write(&path, buf.into_inner()).unwrap();
+    assert!(store.import(&path).is_err());
+    assert_eq!(profile_entries(&tmp), 0);
 }
 
 #[test]
@@ -182,7 +194,7 @@ fn import_theme_collisions_rename_or_reuse() {
 }
 
 #[test]
-fn import_rejects_too_many_entries() {
+fn import_rejects_archives_over_the_limits() {
     let (tmp, store) = store();
     let names: Vec<String> = (0..501).map(|i| format!("scripts/s{i}.rhai")).collect();
     let mut entries: Vec<(&str, &[u8])> = vec![("profile.toml", b"name = \"Many\"\nversion = 1\n".as_slice())];
@@ -191,11 +203,7 @@ fn import_rejects_too_many_entries() {
     fs::write(&zip_path, write_archive(&entries)).unwrap();
     assert!(matches!(store.import(&zip_path), Err(e) if e.code == Errc::Rejected));
     assert_eq!(profile_entries(&tmp), 0);
-}
 
-#[test]
-fn import_rejects_oversized_archive() {
-    let (tmp, store) = store();
     let big = vec![0u8; 60 * 1024 * 1024];
     let zip_path = tmp.path().join("big.omgui-profile");
     fs::write(&zip_path, write_archive(&[
@@ -241,7 +249,8 @@ fn import_requires_a_valid_profile_toml_before_writing() {
 }
 
 #[test]
-fn export_skips_missing_scripts_with_warnings() {
+fn export_skips_missing_or_unreadable_assets_with_warnings() {
+    // missing referenced script
     let (tmp_a, store_a) = store();
     let mut p = portable_profile("Warny");
     p.buttons = vec![
@@ -261,6 +270,35 @@ fn export_skips_missing_scripts_with_warnings() {
     assert_eq!(slug2, "warny");
     assert!(store_b.dir(&slug2).join("scripts/present.rhai").is_file());
     assert!(!store_b.dir(&slug2).join("scripts/gone.rhai").exists());
+
+    // symlinked scripts root: nothing under it is bundled
+    fn link_scripts(dir: &std::path::Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("real-scripts"), dir.join("scripts"))
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(dir.join("real-scripts"), dir.join("scripts"))
+        }
+    }
+    let (tmp_a, store_a) = store();
+    let slug = store_a.create("Linked", &portable_profile("Linked")).unwrap();
+    let dir = store_a.dir(&slug);
+    fs::create_dir_all(dir.join("real-scripts")).unwrap();
+    fs::write(dir.join("real-scripts/play.rhai"), b"print(1);").unwrap();
+    if link_scripts(&dir).is_err() {
+        return; // symlinks unavailable (e.g. without privileges)
+    }
+    fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
+    fs::write(themes_dir(&tmp_a).join("nord.toml"), b"theme").unwrap();
+    let zip_path = tmp_a.path().join("linked.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert!(notices.iter().any(|n| n.contains("play.rhai")), "{notices:?}");
+    let (_, store_b) = store();
+    let (slug2, _) = store_b.import(&zip_path).unwrap();
+    assert_eq!(slug2, "linked");
+    assert!(!store_b.dir(&slug2).join("scripts/play.rhai").exists());
 }
 
 #[test]
@@ -286,23 +324,6 @@ fn export_snapshot_archives_the_live_profile() {
     let mut expected = live;
     expected.origin = Origin::Imported;
     assert_eq!(store_b.load(&slug2).unwrap(), expected);
-}
-
-#[test]
-fn import_rejects_symlink_entries() {
-    let (tmp, store) = store();
-    let zip_path = tmp.path().join("ln.omgui-profile");
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut buf);
-        zip.start_file("profile.toml", zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(b"name = \"Link\"\nversion = 1\n").unwrap();
-        zip.add_symlink("scripts/ln.rhai", "play.rhai", zip::write::SimpleFileOptions::default()).unwrap();
-        zip.finish().unwrap();
-    }
-    fs::write(&zip_path, buf.into_inner()).unwrap();
-    assert!(store.import(&zip_path).is_err());
-    assert_eq!(profile_entries(&tmp), 0);
 }
 
 #[test]
@@ -336,53 +357,3 @@ fn builtin_themes_are_never_exported_or_imported() {
     assert!(!themes_dir(&tmp_b).exists());
     assert_eq!(store_b.load(&slug2).unwrap().appearance.theme.0, "dark");
 }
-
-#[test]
-fn export_overwrites_existing_destination() {
-    let (tmp_a, store_a) = store();
-    let slug = store_a.create("Portable", &portable_profile("Portable")).unwrap();
-    fs::create_dir_all(store_a.dir(&slug).join("scripts/sub")).unwrap();
-    fs::write(store_a.dir(&slug).join("scripts/play.rhai"), b"notify(\"play\");").unwrap();
-    fs::write(store_a.dir(&slug).join("scripts/sub/helper.rhai"), b"fn helper() {}").unwrap();
-    fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
-    fs::write(themes_dir(&tmp_a).join("nord.toml"), b"theme").unwrap();
-    let zip_path = tmp_a.path().join("portable.omgui-profile");
-    fs::write(&zip_path, b"old garbage").unwrap();
-    let notices = store_a.export(&slug, &zip_path).unwrap();
-    assert!(notices.is_empty(), "{notices:?}");
-    let (_, store_b) = store();
-    let (slug2, _) = store_b.import(&zip_path).unwrap();
-    assert_eq!(slug2, "portable");
-}
-
-#[test]
-fn export_skips_symlink_roots_with_warnings() {
-    fn link_scripts(dir: &std::path::Path) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(dir.join("real-scripts"), dir.join("scripts"))
-        }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(dir.join("real-scripts"), dir.join("scripts"))
-        }
-    }
-    let (tmp_a, store_a) = store();
-    let slug = store_a.create("Linked", &portable_profile("Linked")).unwrap();
-    let dir = store_a.dir(&slug);
-    fs::create_dir_all(dir.join("real-scripts")).unwrap();
-    fs::write(dir.join("real-scripts/play.rhai"), b"print(1);").unwrap();
-    if link_scripts(&dir).is_err() {
-        return; // symlinks unavailable (e.g. without privileges)
-    }
-    fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
-    fs::write(themes_dir(&tmp_a).join("nord.toml"), b"theme").unwrap();
-    let zip_path = tmp_a.path().join("linked.omgui-profile");
-    let notices = store_a.export(&slug, &zip_path).unwrap();
-    assert!(notices.iter().any(|n| n.contains("play.rhai")), "{notices:?}");
-    let (_, store_b) = store();
-    let (slug2, _) = store_b.import(&zip_path).unwrap();
-    assert_eq!(slug2, "linked");
-    assert!(!store_b.dir(&slug2).join("scripts/play.rhai").exists());
-}
-

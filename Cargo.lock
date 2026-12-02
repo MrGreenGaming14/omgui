@@ -6078,6 +6078,7 @@ dependencies = [
  "omgui-updater",
  "omgui-util",
  "portable-pty",
+ "process-wrap",
  "pulldown-cmark",
  "ratex-layout",
  "ratex-parser",

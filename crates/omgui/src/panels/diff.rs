@@ -226,7 +226,7 @@ pub fn patch_view<'a, M: 'a>(patch: &str, limit: usize) -> Element<'a, M> {
 fn sized<'a, M: 'a>(row: Element<'a, M>) -> Element<'a, M> { container(row).width(Fill).height(row_height()).clip(true).into() }
 fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { code(content, T::Mono).line_height(1.0).wrapping(text::Wrapping::None) }
 fn muted_mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { toned_mono(content, Tone::Muted) }
-fn toned_mono<'a>(content: impl text::IntoFragment<'a>, tone: Tone) -> text::Text<'a> { label(content, T::Mono, tone).font(tokens().font(T::Mono)).line_height(1.0).wrapping(text::Wrapping::None) }
+fn toned_mono<'a>(content: impl text::IntoFragment<'a>, tone: Tone) -> text::Text<'a> { label(content, T::Mono, tone).line_height(1.0).wrapping(text::Wrapping::None) }
 fn paint<'a, M: 'a>(content: Element<'a, M>, tag: Tag) -> Element<'a, M> {
     let painted = container(content).width(Fill).height(Fill);
     match tag { Tag::Delete => painted.style(kit::fill(C::RemovedBg, 0.0)).into(), Tag::Insert => painted.style(kit::fill(C::AddedBg, 0.0)).into(), _ => painted.into() }

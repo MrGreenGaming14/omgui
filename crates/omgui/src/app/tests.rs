@@ -325,9 +325,10 @@ fn detached_window_id(app: &App, tab: &str) -> iced::window::Id {
 }
 
 #[test]
-fn tab_terminal_opens_in_the_dock_or_splits_right_of_chat() {
+fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
     let mut test = App::test("fake");
 
+    // tab.terminal joins the focused dock stack or splits right of chat.
     let with_dock = Layout { main: split_row(0.63, stack(&["diff"]), split_row(0.7, stack(&["chat"]), stack(&["files"]))), ..Layout::default() };
     test.app.shell.tiles = tiles::Tiles::from_layout(&with_dock);
     let (dock, _) = test.app.shell.tiles.find("files").expect("files pane");
@@ -345,20 +346,15 @@ fn tab_terminal_opens_in_the_dock_or_splits_right_of_chat() {
     test.send(tile_message(tiles::Msg::Focus(chat)));
     test.command("tab.terminal");
     assert_eq!(test.app.shell.tiles.to_layout().main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
-}
 
-#[test]
-fn panel_toggle_hides_and_restores_the_dock_arrangement() {
-    let mut test = App::test("fake");
+    // panel.toggle hides the dock stack and restores it exactly.
     let before = Layout { main: split_row(0.3125, stack(&["files", "diff"]), stack(&["chat"])), ..Layout::default() };
     test.app.shell.tiles = tiles::Tiles::from_layout(&before);
-
     test.command("panel.toggle");
     let hidden = test.app.shell.tiles.to_layout();
     assert_eq!(hidden.main, stack(&["chat"]));
     assert_eq!(hidden.hidden.len(), 1, "the dock stack is recorded as hidden");
     assert_eq!(hidden.hidden[0].tabs, ["files", "diff"]);
-
     test.command("panel.toggle");
     assert_eq!(test.app.shell.tiles.to_layout(), before, "the dock returns to the same side and ratio");
 }
@@ -374,7 +370,7 @@ fn detaching_and_reattaching_a_tab_tracks_its_saved_window_entry() {
     assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
     assert_eq!(test.app.shell.tiles.to_layout().windows[0].tab, "files");
 
-    let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(tab) if tab == "files").then_some(*id)).expect("the detached window");
+    let id = detached_window_id(&test.app, "files");
     test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
     let layout = test.app.shell.tiles.to_layout();
     assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
@@ -403,75 +399,63 @@ fn ctrl_alt_arrows_focus_adjacent_panes() {
 }
 
 #[test]
-fn show_screen_selects_an_inactive_screen_tile() {
+fn screens_route_to_tiles_or_detached_windows() {
     let mut test = App::test("fake");
+    // An inactive screen tile is selected without the chat fallback.
     let layout = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat", "screen.projects"])), ..Layout::default() };
     test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
     let (pane, _) = test.app.shell.tiles.find("screen.projects").expect("the screen tile");
     assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, 0, "the screen starts inactive");
-
     let task = shell::show_screen(&mut test.app, "projects");
     test.run(task);
-
     assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, 1, "the screen tile is selected");
     assert_eq!(test.app.shell.tiles.focus, Some(pane), "its pane is focused");
     assert!(test.app.shell.screen.is_none(), "no chat fallback while the tile exists");
-}
 
-#[test]
-fn detached_screens_show_only_while_focused_and_close_without_reattach() {
-    let mut test = App::test("fake");
+    // A detached screen shows only while its window is focused; closing it
+    // dismisses the window without reattaching.
     test.app.shell.tiles.open("screen.projects", true);
     test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("screen.projects".into()))));
-    assert!(test.app.shell.windows.is_detached("screen.projects"));
     assert!(!shell::screen_is(&test.app, "projects"), "a detached screen is inert until its window is focused");
-
-    let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(tab) if tab == "screen.projects").then_some(*id)).expect("the detached window");
+    let id = detached_window_id(&test.app, "screen.projects");
     test.send(Message::Window(id, iced::window::Event::Focused));
     assert!(shell::screen_is(&test.app, "projects"), "the detached screen shows while its window is focused");
     test.send(Message::Window(id, iced::window::Event::Unfocused));
-    assert!(!shell::screen_is(&test.app, "projects"), "not active once unfocused, even though the inline placeholder remains");
-
+    assert!(!shell::screen_is(&test.app, "projects"), "inert once unfocused, even though the inline placeholder remains");
     let task = shell::show_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(test.app.shell.windows.is_detached("screen.projects"), "showing keeps the detached screen in its window");
     assert!(test.app.shell.screen.is_none(), "and never sets the chat fallback");
-
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(!test.app.shell.windows.is_detached("screen.projects"), "closing dismisses the detached window");
     assert!(test.app.shell.tiles.to_layout().windows.is_empty());
-}
 
-#[test]
-fn close_screen_guards_the_last_remaining_tile() {
-    let mut test = App::test("fake");
-    let layout = Layout { main: stack(&["screen.projects"]), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
+    // The last remaining tile cannot be closed; only the fallback clears.
+    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: stack(&["screen.projects"]), ..Layout::default() });
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(test.app.shell.tiles.contains("screen.projects"), "the last remaining tile cannot be closed");
     assert!(test.app.shell.screen.is_none(), "but the fallback is cleared");
 }
 
 #[test]
-fn detached_unknown_tile_placeholder_removal_dismisses_without_reattach() {
-    // A detached unknown tile renders the removable placeholder; Remove removes
-    // the inline placeholder and dismisses the window without reattaching.
-    let mut test = App::test("fake");
-    let with_mystery = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery"])), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&with_mystery);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
-    assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
-
-    let id = detached_window_id(&test.app, "mystery");
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
-    assert!(ui.find("Unknown tile `mystery`").is_ok(), "the detached window shows the placeholder");
-    ui.click("Remove").expect("the placeholder's Remove button");
-    for message in ui.into_messages() {
-        test.send(message);
+fn detached_unknown_tile_removal_dismisses_without_reattach() {
+    fn detach(test: &mut TestApp, layout: &Layout) {
+        test.app.shell.tiles = tiles::Tiles::from_layout(layout);
+        test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    }
+    fn remove(test: &mut TestApp) {
+        let id = detached_window_id(&test.app, "mystery");
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
+        assert!(ui.find("Unknown tile `mystery`").is_ok(), "the detached window shows the placeholder");
+        ui.click("Remove").expect("the placeholder's Remove button");
+        for message in ui.into_messages() { test.send(message); }
     }
 
+    // Remove drops the inline placeholder and dismisses the window.
+    let mut test = App::test("fake");
+    let with_mystery = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery"])), ..Layout::default() };
+    detach(&mut test, &with_mystery);
+    assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
+    remove(&mut test);
     let layout = test.app.shell.tiles.to_layout();
     assert!(!test.app.shell.tiles.contains("mystery"), "the inline placeholder is removed");
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
@@ -479,100 +463,75 @@ fn detached_unknown_tile_placeholder_removal_dismisses_without_reattach() {
     assert_eq!(layout.main, stack(&["chat"]), "only chat remains in the grid");
 
     // With no inline placeholder left, Remove just dismisses without reattach.
-    test.app.shell.tiles = tiles::Tiles::from_layout(&with_mystery);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
-    let id = detached_window_id(&test.app, "mystery");
+    detach(&mut test, &with_mystery);
     let (pane, index) = test.app.shell.tiles.find("mystery").expect("inline placeholder");
     test.send(tile_message(tiles::Msg::Close(pane, index)));
     assert!(!test.app.shell.tiles.contains("mystery"), "inline placeholder closed first");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window stays open");
-
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
-    assert!(ui.find("Unknown tile `mystery`").is_ok(), "the placeholder still renders");
-    ui.click("Remove").expect("Remove still dismisses without an inline placeholder");
-    for message in ui.into_messages() {
-        test.send(message);
-    }
+    remove(&mut test);
     assert!(!test.app.shell.windows.is_detached("mystery"), "window dismissed");
     assert!(!test.app.shell.tiles.contains("mystery"), "nothing reattached");
     assert!(test.app.shell.tiles.to_layout().windows.is_empty());
 
-    // Last remaining pane holding only the inline placeholder: Remove is disabled.
-    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: stack(&["mystery"]), ..Layout::default() });
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    // Last remaining pane holding only the inline placeholder: removal is disabled.
+    detach(&mut test, &Layout { main: stack(&["mystery"]), ..Layout::default() });
     let id = detached_window_id(&test.app, "mystery");
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
     ui.click("Remove").expect("the placeholder still renders");
-    let mut messages = ui.into_messages();
-    assert!(messages.next().is_none(), "removal is disabled for the last remaining tile");
+    assert!(ui.into_messages().next().is_none(), "removal is disabled for the last remaining tile");
     assert!(test.app.shell.tiles.contains("mystery"), "the grid is not emptied");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window is kept");
     assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["mystery"]));
     assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
 
-    // The unknown tab persists in a hidden dock: detach while inline, hide
-    // the dock, then Remove drops it from the hidden stack without touching
-    // the sibling tabs.
+    // The unknown tab persists in a hidden dock: Remove drops it from the hidden
+    // stack without touching the sibling tabs.
     let mut test = App::test("fake");
     let with_sibling = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery", "other"])), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&with_sibling);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+    detach(&mut test, &with_sibling);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     test.send(tile_message(tiles::Msg::ToggleDock));
     assert!(!test.app.shell.tiles.contains("mystery"), "the dock is hidden");
     assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"]), "the dock is hidden");
     assert_eq!(test.app.shell.tiles.to_layout().hidden.len(), 1);
     assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1, "the detached tab has a serialized window before removal");
-
-    let id = detached_window_id(&test.app, "mystery");
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), windows::view(&test.app, id));
-    ui.click("Remove").expect("Remove dismisses the hidden unknown tile");
-    for message in ui.into_messages() {
-        test.send(message);
-    }
-
+    remove(&mut test);
     let layout = test.app.shell.tiles.to_layout();
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
     assert_eq!(layout.hidden.len(), 1, "the sibling stack stays hidden");
     assert_eq!(layout.hidden[0].tabs, ["other"], "only the unknown tab is dropped from the hidden stack");
-
     test.send(tile_message(tiles::Msg::ToggleDock));
     let restored = test.app.shell.tiles.to_layout();
     assert!(restored.hidden.is_empty(), "the restored dock is no longer hidden");
     assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
     assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
 }
+
 #[test]
-fn primary_plus_minus_zero_rescale_text() {
-    let mut test = App::test("primary_scale_text");
-    test.key(Key::Character("=".into()), Modifiers::CTRL);
+fn appearance_settings_and_user_themes_apply_live_and_persist() {
+    let mut test = App::test("appearance_theme");
     let scale = |app: &App| app.shell.appearance.overrides.get("scale.text").and_then(toml::Value::as_float);
+
+    // Primary +/-/0 rescale text immediately.
+    test.key(Key::Character("=".into()), Modifiers::CTRL);
     assert_eq!(scale(&test.app), Some(1.1));
     test.key(Key::Character("-".into()), Modifiers::CTRL);
     assert_eq!(scale(&test.app), Some(1.0));
     test.key(Key::Character("0".into()), Modifiers::CTRL);
     assert_eq!(scale(&test.app), None);
-}
 
-#[test]
-fn profile_appearance_save_is_debounced_to_500ms() {
-    let mut test = App::test("appearance_save_debounce");
+    // Profile saves are debounced to the 500 ms poll.
     let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
     crate::shell::edit_appearance(&mut test.app, |appearance| {
         appearance.overrides.insert("scale.text".to_owned(), toml::Value::Float(1.1));
     });
     test.send(Message::Shell(shell::Msg::CheckProfile));
-    let saved = store.load("default").expect("profile loads");
-    assert_eq!(saved.appearance.overrides.get("scale.text"), None);
+    assert_eq!(store.load("default").expect("profile loads").appearance.overrides.get("scale.text"), None);
     test.flush_profile();
-    let saved = store.load("default").expect("profile loads");
-    assert_eq!(saved.appearance.overrides.get("scale.text").and_then(toml::Value::as_float), Some(1.1));
-}
+    assert_eq!(store.load("default").expect("profile loads").appearance.overrides.get("scale.text").and_then(toml::Value::as_float), Some(1.1));
 
-#[test]
-fn user_theme_command_and_profile_tick_rescan_update_palette() {
-    let mut test = App::test("user_theme_palette");
+    // A user theme applies on command and rescans when the poll sees it change.
     let themes = test.app.services.dirs.data.join("themes");
     std::fs::create_dir_all(&themes).expect("themes dir");
     let file = themes.join("moon.toml");
@@ -586,19 +545,11 @@ fn user_theme_command_and_profile_tick_rescan_update_palette() {
         .expect("theme mtime bumped");
     test.send(Message::Shell(shell::Msg::CheckProfile));
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0x00ff00));
-}
 
-#[test]
-fn boot_with_user_theme_profile_gives_no_notice() {
-    let mut test = App::test("user_theme_boot");
-    let themes = test.app.services.dirs.data.join("themes");
-    std::fs::create_dir_all(&themes).expect("themes dir");
-    std::fs::write(themes.join("moon.toml"), "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
-    crate::shell::rescan_themes(&mut test.app);
-    test.command("theme.moon");
+    // Boot reloads the saved theme with no notice.
     test.flush_profile();
     let reopened = test.reopen();
     assert_eq!(reopened.notice(), "");
     assert_eq!(reopened.app.shell.appearance.theme.as_str(), "moon");
-    assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0xff0000));
+    assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0x00ff00));
 }

@@ -188,9 +188,7 @@ fn start(app: &mut App, run_id: u64, run: Run) -> Task<Message> {
     apply(app, run_id)
 }
 
-/// Whether `id`'s run is currently executing a shell action (its task is
-/// in flight). A run waiting on a session or an invalidated/stale run is
-/// not reported as running.
+/// Whether `id`'s run has a shell task in flight (not waiting or invalidated).
 pub fn is_shell_running(app: &App, id: &str) -> bool {
     app.script.runs.values().any(|run| run.button == id && run.shell && !run.invalidated)
 }
@@ -304,9 +302,10 @@ fn resume(app: &mut App, run: u64, result: Result<Option<String>, String>) -> Ta
 
 fn apply(app: &mut App, run: u64) -> Task<Message> {
     let mut tasks = Vec::new();
+    let accepted = app.script.runs[&run].digest.as_deref().map(|digest| approved(app, digest));
     while let Some(action) = app.script.runs.get_mut(&run).expect("the run exists").actions.next() {
         let active = &app.script.runs[&run];
-        if let Err(error) = authorize(app, active, &action) {
+        if let Err(error) = authorize(active, &action, accepted) {
             stop(app, run, &error);
             break;
         }
@@ -336,14 +335,11 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
     Task::batch(tasks)
 }
 
-fn authorize(app: &App, run: &Run, action: &Action) -> Result<(), String> {
-    if let Some(digest) = run.digest.as_deref() {
-        let mut stored = None;
-        let mut approved = || *stored.get_or_insert_with(|| approved(app, digest));
-        check_command(action, || !approved())?;
-        if privileged(action) && !run.once && !approved() {
-            return Err("Shell or prompt action requires script approval".to_owned());
-        }
+fn authorize(run: &Run, action: &Action, accepted: Option<bool>) -> Result<(), String> {
+    let Some(accepted) = accepted else { return Ok(()) };
+    check_command(action, || !accepted)?;
+    if privileged(action) && !run.once && !accepted {
+        return Err("Shell or prompt action requires script approval".to_owned());
     }
     Ok(())
 }

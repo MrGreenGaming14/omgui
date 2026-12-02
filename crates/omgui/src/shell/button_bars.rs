@@ -84,23 +84,16 @@ mod tests {
     }
 
     #[test]
-    fn topbar_click_runs_steps() {
-        let mut test = setup(Place::Topbar, vec![button_def("review", "Review draft", &["insert: Review notes", "notify: Review ready"])]);
-        for message in click(&test.app, "Review draft") { test.send(message); }
-        assert_eq!(crate::chat::draft_text(&test.app, None), "Review notes");
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Review ready"));
-    }
-
-    #[test]
-    fn topbar_compile_error_disables_only_the_broken_button() {
+    fn topbar_runs_enabled_buttons_and_disables_broken_ones() {
         let mut broken = button_def("broken", "Broken script", &[]);
         broken.script = Some("let =".into());
-        let mut test = setup(Place::Topbar, vec![broken, button_def("good", "Working script", &["notify: Works"])]);
+        let mut test = setup(Place::Topbar, vec![broken, button_def("review", "Review draft", &["insert: Review notes", "notify: Review ready"])]);
         let messages = click(&test.app, "Broken script");
         assert!(!messages.iter().any(|message| matches!(message, Message::Run(_))), "a disabled button must not dispatch");
         for message in messages { test.send(message); }
-        for message in click(&test.app, "Working script") { test.send(message); }
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Works"));
+        for message in click(&test.app, "Review draft") { test.send(message); }
+        assert_eq!(crate::chat::draft_text(&test.app, None), "Review notes");
+        assert_eq!(test.app.shell.notice.as_deref(), Some("Review ready"));
     }
 
     #[test]

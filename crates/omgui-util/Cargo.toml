@@ -10,6 +10,7 @@ tls = ["dep:rustls", "dep:webpki-roots"]
 
 [dependencies]
 getrandom = "0.3"
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags", "process-group"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
@@ -20,5 +21,4 @@ webpki-roots = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
-process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
 windows = { version = "0.62", features = ["Win32_System_Threading"] }

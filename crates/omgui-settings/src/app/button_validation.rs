@@ -1,7 +1,4 @@
-//! Live validation of profile controls (#489): button ids, action shape and
-//! script-file path constraints, plus bar references. Structural checks only:
-//! buttons whose programs would fail to compile are retained so the UI can
-//! keep showing their alert.
+//! Validates profile controls without compiling their scripts.
 
 use std::path::{Component, Path};
 
@@ -12,9 +9,8 @@ pub fn valid_control_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Whether `file` is a portable relative script path: nonempty, with no
-/// absolute/traversal/drive/UNC components (mirrors the compiler's
-/// `resolve_script_file` constraints; existence is checked at compile time).
+/// Whether `file` is a portable relative script path: nonempty, no absolute/traversal/
+/// drive/UNC components (mirrors the compiler's `resolve_script_file` constraints).
 fn portable_script_path(file: &Path) -> bool {
     if file.as_os_str().is_empty() {
         return false;
@@ -33,9 +29,7 @@ fn portable_script_path(file: &Path) -> bool {
 }
 
 impl Button {
-    /// Validates this button's id, action shape and script-file path without
-    /// touching any program compilation: a button may fail to compile and
-    /// still be a valid control (its error is surfaced as an alert).
+    /// Checks the id, action shape and script path without compiling the script.
     pub fn validate(&self) -> std::result::Result<(), String> {
         if !valid_control_id(&self.id) {
             return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
@@ -58,10 +52,7 @@ impl Button {
 }
 
 impl Profile {
-    /// Skips invalid controls with a reason for each, keeping the profile
-    /// usable: bad buttons and bars are dropped in place, leaving the first of
-    /// duplicate ids and only bars whose button references all survive. Do not
-    /// use this to gate saving; it only sanitizes the live profile.
+    /// Drops invalid controls with warnings, retaining the first duplicate id.
     pub fn validate_controls(&mut self) -> Vec<String> {
         let mut reasons = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -130,16 +121,18 @@ mod tests {
 
     #[test]
     fn button_validate_requires_a_valid_id_and_exactly_one_action() {
-        let mut bad_id = button("Bad Id", &["notify: x"], None, None);
-        assert!(bad_id.validate().unwrap_err().contains("invalid id"));
-        bad_id.id = "good".into();
-
-        assert_eq!(button("none", &[], None, None).validate().unwrap_err(), "exactly one of steps, script, or file must be set");
-        assert!(button("both", &["notify: x"], Some("  "), Some("x.rhai")).validate().unwrap_err().contains("only one"));
-        assert!(button("steps-script", &["notify: x"], Some("x"), None).validate().unwrap_err().contains("only one"));
-        assert!(button("script-file", &[], Some("x"), Some("x.rhai")).validate().unwrap_err().contains("only one"));
-        assert_eq!(button("ok", &["notify: x"], None, None).validate(), Ok(()));
-        assert_eq!(button("blank-script", &[], Some("   "), None).validate().unwrap_err(), "exactly one of steps, script, or file must be set");
+        let steps: &[&str] = &["notify: x"];
+        for (id, steps, script, file, reason) in [
+            ("Bad Id", steps, None, None, "invalid id"),
+            ("none", &[], None, None, "exactly one"),
+            ("both", steps, Some("  "), Some("x.rhai"), "only one"),
+            ("steps-script", steps, Some("x"), None, "only one"),
+            ("script-file", &[], Some("x"), Some("x.rhai"), "only one"),
+            ("blank-script", &[], Some("   "), None, "exactly one"),
+        ] {
+            assert!(button(id, steps, script, file).validate().unwrap_err().contains(reason), "{id}");
+        }
+        assert_eq!(button("ok", steps, None, None).validate(), Ok(()));
     }
 
     #[test]

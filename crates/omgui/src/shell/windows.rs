@@ -296,24 +296,8 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
     }
 }
 
-fn default_size(tab: &str) -> Size {
-    if tab.starts_with("surface") {
-        Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight))
-    } else {
-        Size::new(width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight))
-    }
-}
-
-pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
-    let size = match &what {
-        Detached::Tab(tab) => default_size(tab),
-        _ => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
-    };
-    detach_at(app, what, size)
-}
-
-/// Opens an OS window for `what` at `size` without touching the tile
-/// layout's window rows (`apply_layout` manages those itself).
+/// Opens an OS window for `what` at `size` without touching the tile layout's
+/// window rows (`apply_layout` manages those itself).
 fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
@@ -323,7 +307,12 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     open.discard()
 }
 
-fn detach_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
+pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
+    let size = match &what {
+        Detached::Tab(tab) if tab.starts_with("surface") => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
+        Detached::Tab(_) => Size::new(width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight)),
+        _ => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
+    };
     if app.shell.windows.find(&what).is_none() {
         if let Detached::Tab(tab) = &what {
             app.shell.tiles.windows.push(WindowTab { tab: tab.clone(), width: size.width, height: size.height });
@@ -360,13 +349,7 @@ fn resized(app: &mut App, id: window::Id, size: Size) {
 }
 
 pub fn detach_transcript(app: &mut App, id: SessionId) -> Task<Message> { detach(app, Detached::Transcript(id)) }
-/// Replaces the tile layout with `layout` and reconciles open windows:
-/// detached tab windows the layout lacks are closed (never reattached),
-/// unrelated transcript windows stay open, missing tabs are opened at their
-/// saved size, and windows whose size differs from the saved row are
-/// resized. Window rows keep the saved order and are never duplicated;
-/// duplicate tab ids are left in the tiles for the caller to report via
-/// `Tiles::take_duplicates`.
+/// Replaces the tile layout with `layout` and reconciles open windows.
 pub(crate) fn apply_layout(app: &mut App, layout: &Layout) -> Task<Message> {
     let old_sizes: HashMap<String, (f32, f32)> = app.shell.tiles.windows.iter()
         .map(|w| (w.tab.clone(), (w.width, w.height)))

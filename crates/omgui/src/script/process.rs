@@ -17,12 +17,9 @@ async fn run_with_timeout(
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
-        use omgui_util::exec::NoWindow;
         let mut raw = std::process::Command::new("cmd");
         raw.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
-        let mut command = Command::from(raw);
-        command.no_window();
-        command
+        Command::from(raw)
     };
     #[cfg(not(windows))]
     let mut command = {
@@ -30,14 +27,16 @@ async fn run_with_timeout(
         command.args(["-c", &script]);
         command
     };
-    let mut child = command.current_dir(cwd).stdin(Stdio::null())
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
-        .spawn().map_err(|error| format!("`{script}` could not start: {error}"))?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    command.current_dir(cwd).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut command = process_wrap::tokio::CommandWrap::from(command);
+    omgui_util::exec::tree(&mut command);
+    let mut child = command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))?;
+    let mut stdout = child.stdout().take().expect("piped stdout");
+    let mut stderr = child.stderr().take().expect("piped stderr");
     let (mut out, mut err) = (Tail::default(), Tail::default());
     let status = tokio::time::timeout(timeout, async {
-        tokio::try_join!(child.wait(), out.drain(&mut stdout), err.drain(&mut stderr))
+        tokio::try_join!(child.inner_mut().wait(), out.drain(&mut stdout), err.drain(&mut stderr))
     }).await;
     let failed = |code: String| {
         let detail = err.finish().map_or_else(String::new, |line| format!(": {line}"));
@@ -48,7 +47,8 @@ async fn run_with_timeout(
         Ok(Ok((status, (), ()))) => Err(failed(status.code().map_or_else(|| status.to_string(), |code| code.to_string()))),
         Ok(Err(error)) => Err(format!("`{script}` could not complete: {error}")),
         Err(_) => {
-            let _ = child.kill().await;
+            let _ = child.start_kill();
+            let _ = child.wait().await;
             Err(failed(timeout_message(timeout)))
         }
     }
@@ -137,18 +137,21 @@ fn output_tail_keeps_the_final_meaningful_line() {
 async fn timeout_stops_long_running_process_and_reports_it() {
     use std::time::Instant;
 
+    let dir = tempfile::tempdir().expect("tempdir");
     let script = if cfg!(windows) {
-        "ping -n 6 127.0.0.1 >nul"
+        "cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo x> marker\""
     } else {
-        "sleep 5"
+        "(sleep 1; touch marker) & wait"
     }
     .to_owned();
     let started = Instant::now();
-    let result = run_with_timeout(std::env::temp_dir(), script.clone(), Duration::from_millis(150))
+    let result = run_with_timeout(dir.path().to_path_buf(), script.clone(), Duration::from_millis(150))
         .await;
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(1), "process was not stopped: {elapsed:?}");
     let error = result.expect_err("expected a timeout error");
     assert!(error.contains("timeout after 150 milliseconds"), "{error}");
     assert!(error.contains(&script), "{error}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!dir.path().join("marker").exists(), "grandchild survived the timeout");
 }

@@ -4,11 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::script::api::{Action, UNARY_ACTIONS};
 
-/// Parses one step string into an action.
-///
-/// `prefix: rest` with `prefix` in `UNARY_ACTIONS` maps to that action;
-/// `set: key=value` splits on the first `=`. Anything else is a palette command
-/// id (`Command`); nested `button.<id>` references are rejected.
+/// Parses one step string into an action; nested `button.<id>` references are rejected.
 pub(crate) fn parse_step(step: &str) -> Result<Action, String> {
     let step = step.trim();
     if step.is_empty() {
@@ -41,10 +37,7 @@ pub(crate) fn is_nested_button(id: &str) -> bool {
     id.trim().starts_with("button.")
 }
 
-/// Resolves a `file` value relative to `profile_dir/scripts/`.
-///
-/// Neither `scripts/` nor any descendant on the path may be a symlink.
-/// Only regular files inside the canonical `scripts/` directory are accepted.
+/// Resolves a `file` under `profile_dir/scripts/`, rejecting symlinks and escapes.
 pub(crate) fn resolve_script_file(file: &Path, profile_dir: &Path) -> Result<PathBuf, String> {
     if file.as_os_str().is_empty() {
         return Err("script file must be relative to scripts/".into());

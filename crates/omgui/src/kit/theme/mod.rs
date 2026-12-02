@@ -5,7 +5,7 @@ mod tokens;
 mod user;
 
 pub use tokens::{Look, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, family, hex_string, override_value, set_override};
-pub use user::{UserTheme, delete_theme, is_user_theme, save_as_theme, scan_themes, theme_choices, themes_stamp, user_themes};
+pub use user::{UserTheme, delete_theme, save_as_theme, scan_themes, theme_choices, themes_stamp, user_themes};
 
 use iced::Theme;
 use omgui_settings::app::Appearance;
