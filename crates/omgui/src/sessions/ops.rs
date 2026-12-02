@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionOption};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -88,8 +88,19 @@ pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
 
 fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     if app.sessions.get(id.as_str()).is_some_and(Session::is_local) { return Ok(()) }
-    let live = app.services.library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?;
-    let dom = live.writer.with_dom(Dom::clone);
+    let library = &app.services.library;
+    let (live, recover) = match library.live(id.as_str()) {
+        Some(live) => (live, false),
+        None => (library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?, true),
+    };
+    let mut dom = live.writer.with_dom(Dom::clone);
+    if recover {
+        if let Err(error) = omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer)) {
+            let _ = library.close(id.as_str());
+            return Err(format!("Can't repair session {id}: {error}"));
+        }
+        dom = live.writer.with_dom(Dom::clone);
+    }
     app.sessions.open.insert(id.clone(), Session::new(Source::Local, Some(live.writer), dom));
     Ok(())
 }
@@ -367,6 +378,9 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ShellDone(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
         Msg::Interrupted(id, Err(error)) => {
             app.notify(error);
+            if app.sessions.get(id.as_str()).is_some_and(Session::turn_busy) {
+                return Task::none();
+            }
             unsend(app, &id);
             super::turn_ended(app, &id)
         }

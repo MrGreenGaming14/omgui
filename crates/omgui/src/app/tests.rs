@@ -298,6 +298,52 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
 }
 
 #[test]
+fn reopening_a_crashed_session_journals_the_cancelled_turn() {
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+    let mut test = App::test("fake");
+    let id = "crashed-session";
+    let library = &test.app.services.library;
+    let live = library.create(id).unwrap();
+    let writer = DomWriter::new(&*live.writer);
+    let root = writer.insert(omgui_core::NodeId::DOCUMENT, ElementKind::Session, [(attr::HARNESS, "fake")], "").unwrap();
+    let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Waiting.as_str())], "").unwrap();
+    drop(live);
+    library.close(id).unwrap();
+
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.into())));
+    let dom = test.app.services.library.live(id).unwrap().journal.load().unwrap();
+    let turn = dom.get(turn).unwrap();
+    assert_eq!(turn.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
+    assert!(turn.int_attr(attr::ENDED).is_some());
+}
+
+#[test]
+fn failed_interrupt_preserves_the_turn_and_failed_send_restores_the_draft() {
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("hello"));
+    test.prompt("ask");
+    test.until("the approval waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::turn_busy));
+    test.prompt("queued");
+    test.send(Message::Sessions(crate::sessions::Msg::Interrupted(id.clone(), Err("Abort failed".into()))));
+    assert!(test.app.sessions.active().unwrap().turn_busy());
+    assert_eq!(test.composer(), "");
+    assert!(test.notice().contains("Abort failed"));
+
+    test.send(Message::Sessions(crate::sessions::Msg::Sent(id, "unsent".into(), Err("Send failed".into()))));
+    assert!(test.composer().contains("unsent"));
+}
+
+#[test]
+fn a_child_without_a_live_feed_is_read_only() {
+    let mut test = App::test("fake");
+    let parent = omgui_bus::SessionId::from(test.session("hello"));
+    let child = omgui_bus::SessionId::from(format!("subagent:{parent}:disconnected"));
+    let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
+    test.run(load);
+    assert!(crate::sessions::can_send(&test.app, Some(&child)).is_err());
+}
+
+#[test]
 fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let mut test = App::test("omp");
     let config = test.app.services.config.clone();
