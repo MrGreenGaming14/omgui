@@ -481,6 +481,10 @@ fn top_of(dom: &Dom, id: NodeId) -> Option<NodeId> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/transcript_activity.rs"]
+mod activity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{App, Message as AppMsg};
@@ -488,90 +492,6 @@ mod tests {
     use crate::sessions::Change;
     use crate::settings::models::{Msg as ModelsMsg, Page};
     use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
-
-    #[test]
-    fn activity_groups_stream_and_split_at_visible_boundaries() {
-        use omgui_core::{Attrs, DecisionKind, Draft, IntoAttrs, JobKind, JobStatus, Value};
-
-        let mut dom = Dom::new();
-        let mut state = State::default();
-        let mut apply = |state: &mut State, draft| {
-            let patch = dom.commit(draft, 0).unwrap();
-            state.apply(&patch, &dom);
-            patch.node
-        };
-        let session = apply(&mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
-            (attr::ID, Value::from("test")),
-            (attr::HARNESS, "omp".into()),
-            (attr::NODE, "local".into()),
-            (attr::CREATED, 0i64.into()),
-        ], ""));
-        let turn = apply(&mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
-        let call = |parent, tool: &'static str| Draft::insert(parent, ElementKind::Call, [(attr::TOOL, tool)], "");
-        let read = apply(&mut state, call(turn, "read"));
-        let bash = apply(&mut state, Draft::insert(turn, ElementKind::Call, [
-            (attr::TOOL, "bash"), (attr::CALL_ID, "command"), (attr::TITLE, "printf output"),
-        ], ""));
-        let result = apply(&mut state, Draft::insert(bash, ElementKind::Result, [(attr::IS_ERROR, true)], "command output"));
-        let job = apply(&mut state, Draft::insert(turn, ElementKind::Job, [
-            (attr::KIND, Value::from(JobKind::Shell)), (attr::ID, "command".into()),
-            (attr::STATUS, JobStatus::Error.into()),
-        ], ""));
-        let _ = state.update(Message::Toggle(read));
-        let _ = state.update(Message::ToggleActivityEntry(read));
-        let grep = apply(&mut state, call(turn, "grep"));
-        assert_eq!(state.items.len(), 1);
-        assert_eq!(state.items[0].entries, [read, bash, job, grep]);
-        assert_eq!(state.owner[&result], read);
-        assert!(state.expanded.contains(&read));
-        assert!(state.expanded_entries.contains(&read));
-        let _ = state.update(Message::Toggle(read));
-        assert!(!state.expanded.contains(&read));
-        assert!(state.expanded_entries.contains(&read));
-
-        let decision = apply(&mut state, Draft::Insert {
-            parent: turn, index: Some(3), kind: ElementKind::Decision,
-            attrs: [(attr::KIND, DecisionKind::Approval)].into_attrs(), text: String::new(),
-        });
-        assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [read, decision, grep]);
-        assert_eq!(state.items[0].entries, [read, bash, job]);
-
-        apply(&mut state, Draft::remove(decision));
-        assert_eq!(state.items[0].entries, [read, bash, job, grep]);
-        assert_eq!(state.owner[&grep], read);
-        let message = apply(&mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Update"));
-        let after_message = apply(&mut state, call(turn, "grep"));
-        let next_turn = apply(&mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
-        let next_read = apply(&mut state, call(next_turn, "read"));
-        assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [read, message, after_message, next_read]);
-
-        let mut reloaded = State::default();
-        reloaded.load(&dom);
-        assert_eq!(reloaded.items, state.items);
-        assert!(reloaded.expanded_entries.is_empty());
-
-        fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
-            let item = &state.items[0];
-            let cx = state.cx(dom, item, false, false).unwrap();
-            rows::view(item, &cx)
-        }
-        let summary = "Read 1 file · Ran 1 command · Searched 1 pattern";
-        let mut ui = iced_test::simulator(render(&reloaded, &dom));
-        assert!(ui.find("running…").is_ok());
-        assert!(ui.find("1 failed").is_ok());
-        assert!(ui.find("Ran printf output").is_err());
-        ui.click(summary).unwrap();
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Toggle(read)]);
-        let _ = reloaded.update(Message::Toggle(read));
-
-        let mut ui = iced_test::simulator(render(&reloaded, &dom));
-        assert!(ui.find("command output").is_err());
-        ui.click("Ran printf output").unwrap();
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::ToggleActivityEntry(bash)]);
-        let _ = reloaded.update(Message::ToggleActivityEntry(bash));
-        let mut ui = iced_test::simulator(render(&reloaded, &dom));
-        assert!(ui.find("command output").is_ok());
-    }
 
     #[test]
     fn scroll_position_survives_screen_close_and_session_switch() {
