@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{AccessLevel, HarnessSession, Prompt, SessionConfig, check_delegation_limits};
+use omgui_contracts::harness::{AccessLevel, Prompt, SessionConfig, check_delegation_limits};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
@@ -585,7 +585,8 @@ mod tests {
         let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(tools, ["session_info", "interop_capabilities", "delegate"]);
         assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
-        changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
+        let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
+        test.run(completion);
         assert_eq!(status.borrow()["text"], "ok");
         writer.with_dom(|dom| {
             let job = dom.children_of_kind(call, ElementKind::Job).next().unwrap();
