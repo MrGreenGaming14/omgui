@@ -279,6 +279,28 @@ fn prompt_round_trip_renders_the_reply() {
     assert!(ui.find("ok").is_ok(), "the transcript shows the reply");
 }
 
+fn predicting_test() -> TestApp {
+    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    TestApp::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
+}
+
+#[test]
+fn ghost_text_is_never_sent_and_tab_accepts_it() {
+    let mut test = predicting_test();
+    test.session("hi");
+    let key = test.app.sessions.active.clone();
+    test.type_text("hello");
+    assert_eq!(test.composer(), "hello", "the prediction is painted, not part of the draft");
+    test.send(Message::Chat(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
+    assert_eq!(test.harness.seen().prompts, ["hi", "hello"], "Submit never sends the ghost");
+    test.type_text("well");
+    assert_eq!(test.composer(), "well");
+    test.send(Message::Chat(chat::Msg::Composer(key, composer::Message::GhostAccept)));
+    assert_eq!(test.composer(), "well there", "Tab turns the ghost into text");
+}
+
 #[test]
 fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     let mut test = App::test("fake");
@@ -309,6 +331,15 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
     assert!(!crate::sessions::busy(&test.app, Some(&omgui_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
+}
+
+#[test]
+fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
+    let mut test = App::test("fake");
+    let id = test.session("hello");
+    test.app.sessions.get_mut(id.as_str()).expect("the session").sent = true;
+    test.command("session.interrupt");
+    test.until("the stuck send is released", |app| !crate::sessions::busy(app, Some(&omgui_bus::SessionId::from(id.as_str()))));
 }
 
 #[test]

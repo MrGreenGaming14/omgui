@@ -114,6 +114,8 @@ pub enum Command {
         record_id: Option<String>,
     },
     GetBtwHistory,
+    PredictWord { text: String, cursor: u32 },
+    PredictWordFeedback { text: String, cursor: u32, suggestion: String, accepted: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -212,6 +214,7 @@ pub struct SessionState {
     pub model: Option<ModelInfo>,
     #[serde(default)]
     pub is_streaming: bool,
+    pub is_settled: Option<bool>,
     pub session_file: Option<String>,
     #[serde(default)]
     pub session_id: String,
@@ -257,6 +260,12 @@ pub struct ClearContextResult {
 pub struct RpcModelPickerResult {
     pub rows: Vec<RpcModelPickerRow>,
     pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WordPrediction {
+    pub suffix: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -656,6 +665,10 @@ impl RpcClient {
 
     pub async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.request_as(self.reserve_id(), command).await
+    }
+
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.inner.rpc.send(&serde_json::to_value(&command)?)
     }
 
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {

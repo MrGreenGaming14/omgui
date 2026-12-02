@@ -1,7 +1,7 @@
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient, WordPrediction};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
@@ -214,7 +214,7 @@ impl Adapter for OmpAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        cancel_running_subagents(dom, &*sink);
+        crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
         let session = self.launch(config, Some(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
             let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
@@ -242,15 +242,6 @@ impl Adapter for OmpAdapter {
     fn export(&self, dom: &Dom, out: &Path) -> Result<()> {
         Ok(std::fs::write(out, native::export_string(dom)?)?)
     }
-}
-
-fn cancel_running_subagents(dom: &Dom, sink: &dyn PatchSink) {
-    let w = DomWriter::new(sink);
-    dom.iter()
-        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
-        .for_each(|n| {
-            let _ = w.set(n.id, attr::STATUS, JobStatus::Cancelled);
-        });
 }
 
 fn session_file(dom: &Dom) -> Result<(NodeId, String, bool)> {
@@ -302,6 +293,7 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
+const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
 struct Shared {
@@ -474,12 +466,20 @@ impl HarnessSession for OmpSession {
         if self.state() == SessionState::Idle {
             return Ok(());
         }
+        let mark = self.shared.mapper.locked().mark();
         let restored = self.request::<RestoredQueue>(Command::AbortAndRestoreQueue).await?;
         let text = restored.steering.into_iter().chain(restored.follow_up).map(|m| m.text).filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-        if text.is_empty() {
-            return Ok(());
+        if !text.is_empty() {
+            self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))?;
         }
-        self.shared.write(|w, session| w.insert(session, ElementKind::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "restore_editor_text")], text).map(drop))
+        // omp emits no closing event when it was already settled; give in-flight events a moment first
+        let settled = self.request::<rpc::SessionState>(Command::GetState).await.is_ok_and(|s| s.is_settled.unwrap_or(!s.is_streaming));
+        let stuck = settled && tokio::time::timeout(SETTLE_GRACE, self.wait_idle()).await.is_err();
+        if stuck {
+            self.shared.update(|mapper, w| mapper.cancel_turn(w, &mark))?;
+        }
+        tracing::info!(settled, stuck, "omp interrupt");
+        Ok(())
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
@@ -571,6 +571,16 @@ impl HarnessSession for OmpSession {
     async fn set_option(&self, option: SessionOption) -> Result<()> {
         self.open()?;
         self.request::<Json>(option_command(option)).await.map(drop)
+    }
+
+    async fn predict_word(&self, text: String, cursor: u32) -> Result<Option<String>> {
+        self.open()?;
+        Ok(self.request::<WordPrediction>(Command::PredictWord { text, cursor }).await?.suffix)
+    }
+
+    async fn predict_word_feedback(&self, text: String, cursor: u32, suggestion: String, accepted: bool) -> Result<()> {
+        self.open()?;
+        Ok(self.client.send(Command::PredictWordFeedback { text, cursor, suggestion, accepted })?)
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
@@ -805,6 +815,8 @@ mod tests {
             (Command::Bash { command: "ls".into(), exclude_from_context: None }, json!({"type":"bash","command":"ls"})),
             (Command::Bash { command: "pwd".into(), exclude_from_context: Some(true) }, json!({"type":"bash","command":"pwd","excludeFromContext":true})),
             (Command::AbortBash, json!({"type":"abort_bash"})),
+            (Command::PredictWord { text: "Hello wor".into(), cursor: 9 }, json!({"type":"predict_word","text":"Hello wor","cursor":9})),
+            (Command::PredictWordFeedback { text: "Hello".into(), cursor: 5, suggestion: " world".into(), accepted: false }, json!({"type":"predict_word_feedback","text":"Hello","cursor":5,"suggestion":" world","accepted":false})),
             (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
             (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
             (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),

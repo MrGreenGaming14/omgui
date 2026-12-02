@@ -2,16 +2,18 @@ mod highlight;
 mod input;
 mod working;
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
 use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Attachment, HarnessSession, Prompt, QueueKind};
+use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
 use omgui_settings::app::Place;
 
 use super::Key;
@@ -29,6 +31,7 @@ pub use working::Activity;
 const MAX_EDITOR_HEIGHT: f32 = 240.0;
 const MAX_ITEMS: usize = 50;
 const VISIBLE_POPUP_ROWS: usize = 8;
+const GHOST_DELAY: Duration = Duration::from_millis(300);
 pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
@@ -52,6 +55,10 @@ pub enum Message {
     PasteImage,
     ImagePasted(Result<Option<(PathBuf, u32, u32)>, String>),
     RemoveImage(u32),
+    Predicted(u64, String, Option<String>),
+    PredictDue(u64),
+    GhostAccept,
+    GhostDismiss,
     RemoveQueued(QueueKind, String),
     PromoteQueued(String),
     QueueCall(Result<bool, String>),
@@ -117,25 +124,38 @@ pub struct State {
     dismissed: Option<Trigger>,
     images: Vec<Image>,
     next_image: u32,
+    ghost: Option<Ghost>,
+    ghost_gen: u64,
     pub(super) editor: w::Id,
+}
+
+/// A predicted suffix painted at the end of the draft but not yet accepted.
+#[derive(Debug)]
+struct Ghost {
+    suffix: String,
+    at: Position,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None, dismissed: None, images: Vec::new(), next_image: 0, editor: w::Id::unique() }
+        Self {
+            content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None,
+            dismissed: None, images: Vec::new(), next_image: 0, ghost: None, ghost_gen: 0, editor: w::Id::unique(),
+        }
     }
 }
 
 impl State {
-    pub fn draft(&self) -> String { self.content.text() }
+    pub fn draft(&self) -> String { self.ghost_free() }
 
-    pub(super) fn is_idle(&self) -> bool { self.content.text().is_empty() && self.queue.items.is_empty() }
+    pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
 
     fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor() } }
 
     fn focus(&self) -> Task<AppMessage> { w::operation::focus(self.editor.clone()) }
 
     pub(super) fn take_draft(&mut self) -> Draft {
+        self.clear_ghost();
         self.unqueue();
         let (text, cursor) = (self.content.text(), self.content.cursor());
         let draft = if self.queue.items.is_empty() {
@@ -149,6 +169,7 @@ impl State {
     }
 
     pub(super) fn prepend(&mut self, draft: Draft) {
+        self.clear_ghost();
         let images = std::mem::take(&mut self.images);
         let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
         current.prepend(draft);
@@ -171,12 +192,14 @@ impl State {
     }
 
     pub(super) fn set_text(&mut self, text: &str) {
+        self.clear_ghost();
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
         self.replace(text);
     }
 
     pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
+        self.clear_ghost();
         let typed = self.content.text();
         let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
         self.history.break_group();
@@ -189,6 +212,60 @@ impl State {
         let cursor = self.content.cursor();
         let line = self.content.line(cursor.position.line);
         cursor.selection.is_none() && line.and_then(|l| l.text.get(..cursor.position.column)?.chars().next_back()).is_some_and(|c| !c.is_whitespace())
+    }
+
+    fn at_end(&self) -> bool {
+        let cursor = self.content.cursor();
+        cursor.selection.is_none()
+            && self.content.line(cursor.position.line).is_some_and(|line| line.text.len() == cursor.position.column)
+            && cursor.position.line + 1 == self.content.line_count()
+    }
+
+    /// The draft without its predicted suffix.
+    fn ghost_free(&self) -> String {
+        let mut text = self.content.text();
+        let keep = self.ghost.as_ref().and_then(|ghost| text.strip_suffix(ghost.suffix.as_str())).map_or(text.len(), str::len);
+        text.truncate(keep);
+        text
+    }
+
+    fn can_predict(&self) -> bool {
+        self.ghost.is_none() && self.popup.is_none() && self.at_end() && !self.content.is_empty()
+    }
+
+    fn show_ghost(&mut self, generation: u64, text: &str, suffix: String) -> bool {
+        if generation != self.ghost_gen || !self.can_predict() || self.content.text() != text || suffix.is_empty() || suffix.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+            return false;
+        }
+        let at = self.content.cursor().position;
+        self.content.perform(Action::Edit(Edit::Paste(Arc::new(suffix.clone()))));
+        self.content.move_to(Cursor { position: at, selection: None });
+        self.ghost = Some(Ghost { suffix, at });
+        true
+    }
+
+    fn clear_ghost(&mut self) -> Option<(String, String)> {
+        self.ghost_gen += 1;
+        let ghost = self.ghost.take()?;
+        let end = Position { line: ghost.at.line, column: ghost.at.column + ghost.suffix.len() };
+        self.content.move_to(Cursor { position: end, selection: Some(ghost.at) });
+        self.content.perform(Action::Edit(Edit::Delete));
+        self.content.move_to(Cursor { position: ghost.at, selection: None });
+        Some((self.content.text(), ghost.suffix))
+    }
+
+    fn accept_ghost(&mut self) -> Option<(String, String)> {
+        self.ghost.as_ref()?;
+        let draft = self.ghost_free();
+        let cursor = Cursor { position: self.ghost.as_ref()?.at, selection: None };
+        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor });
+        let ghost = self.ghost.take()?;
+        self.content.perform(Action::Move(text_editor::Motion::DocumentEnd));
+        Some((draft, ghost.suffix))
+    }
+
+    fn ghost_span(&self) -> Option<(usize, usize, usize)> {
+        self.ghost.as_ref().map(|ghost| (ghost.at.line, ghost.at.column, ghost.at.column + ghost.suffix.len()))
     }
 
     fn insert_word(&mut self, word: &str) {
@@ -238,6 +315,7 @@ impl State {
     }
 
     pub(super) fn unqueue(&mut self) {
+        self.clear_ghost();
         let queued: Vec<String> = self.queue.items.drain(..).map(|m| m.text).collect();
         if queued.is_empty() {
             return;
@@ -417,8 +495,16 @@ pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMes
 pub(crate) fn script_insert(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     if text.is_empty() { return Task::none() }
     let Some(state) = composer(app, key) else { return Task::none() };
+    state.clear_ghost();
     state.edit(Action::Move(text_editor::Motion::DocumentEnd));
     update(app, key.clone(), Message::Edit(Action::Edit(Edit::Paste(Arc::new(text.to_owned())))))
+}
+
+/// Drops the ghost and invalidates pending predictions, e.g. when IME composing starts.
+pub(super) fn drop_ghost(app: &mut App) {
+    let key = app.sessions.active.clone();
+    let Some(state) = composer(app, &key) else { return };
+    state.clear_ghost();
 }
 
 pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {
@@ -444,6 +530,7 @@ fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)
 
 fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
     let Some(state) = composer(app, key) else { return Task::none() };
+    state.clear_ghost();
     prepare(state);
     state.insert_word(word);
     let focus = state.focus();
@@ -476,11 +563,49 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
         crate::shell::picker::close(app);
     }
     let is_local = local(app, &key);
+    let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::PasteImage | Message::ImagePasted(_));
+    let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
+    let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
+    let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
+    let mut feedback = None;
+    let mut due = None;
     let task = match msg {
         Message::Edit(action) => {
             state.edit(action);
+            if positional {
+                let at = state.ghost.as_ref().map(|ghost| ghost.at);
+                let cursor = state.content.cursor();
+                state.clear_ghost();
+                if let Some(at) = at {
+                    let clamp = |position: Position| match position.line.cmp(&at.line) {
+                        Ordering::Less => position,
+                        Ordering::Equal => Position { line: at.line, column: position.column.min(at.column) },
+                        Ordering::Greater => at,
+                    };
+                    let selection = cursor.selection.map(clamp);
+                    state.content.move_to(Cursor { position: clamp(cursor.position), selection });
+                }
+            } else if typing && let Some((draft, suffix)) = cleared && state.draft() != draft {
+                feedback = Some((draft, suffix, false));
+            }
+            Task::none()
+        }
+        Message::GhostDismiss => Task::none(),
+        Message::GhostAccept => {
+            feedback = state.accept_ghost().map(|(draft, suffix)| (draft, suffix, true));
+            Task::none()
+        }
+        Message::Predicted(generation, text, suggestion) => {
+            if !composing && let Some(suffix) = suggestion {
+                state.show_ghost(generation, &text, suffix);
+            }
+            Task::none()
+        }
+        Message::PredictDue(generation) => {
+            due = Some(generation);
             Task::none()
         }
         Message::Submit | Message::Send => submit(app, &key),
@@ -558,7 +683,74 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
     if refresh {
         refresh_popup(app, &key);
     }
+    let mut tasks = vec![task];
+    if let Some((draft, suffix, accepted)) = feedback {
+        tasks.push(feedback_task(app, &key, draft, suffix, accepted));
+    }
+    if typing {
+        tasks.push(schedule(app, &key));
+    }
+    if let Some(generation) = due {
+        tasks.push(predict(app, &key, generation));
+    }
+    let task = Task::batch(tasks);
     if focus { Task::batch([task, w::operation::focus(editor)]) } else { task }
+}
+
+fn settled(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
+    let id = key.as_ref()?;
+    let harness = app.sessions.get(id.as_str())?.harness.clone()?;
+    app.services.harnesses.has(harness.harness(), Feature::SessionExtras).then_some(harness)
+}
+
+fn schedule(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if app.chat.composing || settled(app, key).is_none() {
+        return Task::none();
+    }
+    let Some(state) = composer(app, key) else { return Task::none() };
+    if !state.can_predict() {
+        return Task::none();
+    }
+    state.ghost_gen += 1;
+    let generation = state.ghost_gen;
+    let key = key.clone();
+    Task::perform(
+        async move {
+            tokio::time::sleep(GHOST_DELAY).await;
+            generation
+        },
+        move |generation| own(&key, Message::PredictDue(generation)),
+    )
+}
+
+fn predict(app: &mut App, key: &Key, generation: u64) -> Task<AppMessage> {
+    if app.chat.composing {
+        return Task::none();
+    }
+    let Some(harness) = settled(app, key) else { return Task::none() };
+    let Some(state) = composer(app, key) else { return Task::none() };
+    if generation != state.ghost_gen || !state.can_predict() {
+        return Task::none();
+    }
+    let text = state.content.text();
+    if text.trim().is_empty() {
+        return Task::none();
+    }
+    let cursor = text.encode_utf16().count() as u32;
+    let key = key.clone();
+    Task::perform(
+        async move {
+            let suggestion = harness.predict_word(text.clone(), cursor).await.ok().flatten();
+            (text, suggestion)
+        },
+        move |(text, suggestion)| own(&key, Message::Predicted(generation, text, suggestion)),
+    )
+}
+
+fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accepted: bool) -> Task<AppMessage> {
+    let Some(harness) = settled(app, key) else { return Task::none() };
+    let cursor = draft.encode_utf16().count() as u32;
+    Task::perform(async move { drop(harness.predict_word_feedback(draft, cursor, suggestion, accepted).await) }, |()| AppMessage::Tick)
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
@@ -596,7 +788,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat;
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some() };
+    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some() };
     let placeholder = match harness::current(app) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
@@ -609,7 +801,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() { chat.shimmer } else { 0 };
-    let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase }, highlight::format);
+    let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let (glyph, size, on_press, label) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
@@ -625,7 +817,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         .push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
-    let text = state.content.text();
+    let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
     let images = (!shown.is_empty()).then(|| image_cards(shown, &own));
     let started = match activity(app, key) {
