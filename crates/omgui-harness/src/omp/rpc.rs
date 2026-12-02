@@ -40,6 +40,8 @@ pub enum Command {
         streaming_behavior: Option<&'static str>,
     },
     Steer { message: String },
+    RemoveQueuedMessage { message: String, queue: QueuedQueue },
+    PromoteQueuedMessage { message: String },
     Abort,
     NewSession,
     AbortAndRestoreQueue,
@@ -104,6 +106,30 @@ pub enum Command {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueuedQueue {
+    Steering,
+    FollowUp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QueuedMessages {
+    pub steering: Vec<String>,
+    pub follow_up: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RemoveQueuedResult {
+    pub removed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct PromoteQueuedResult {
+    pub promoted: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Ready {
@@ -164,6 +190,8 @@ pub struct SessionState {
     pub session_file: Option<String>,
     #[serde(default)]
     pub session_id: String,
+    #[serde(default)]
+    pub queued_messages: Option<QueuedMessages>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -337,6 +365,7 @@ pub enum Event {
     SessionInfoUpdate { title: Option<String>, #[serde(default)] session_id: String },
     AdvisorCostChanged,
     GoalUpdated { goal: Option<GoalInfo> },
+    QueueUpdate { #[serde(default)] steering: Vec<String>, #[serde(default)] follow_up: Vec<String> },
     #[serde(skip)]
     Unknown(Value),
 }
