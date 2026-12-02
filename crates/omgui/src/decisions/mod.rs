@@ -2,6 +2,7 @@ mod card;
 mod form;
 
 pub use card::answer_label;
+pub(crate) use card::Decision;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,7 +22,7 @@ use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{card as panel, label, plain, section_header, text_button};
 use crate::sessions::{Change, Session};
-use card::{Card, Cx, Decision};
+use card::{Card, Cx};
 
 pub const TIMEOUT_BY: &str = "timeout";
 const TICK: Duration = Duration::from_millis(500);
@@ -89,7 +90,7 @@ fn policy_mut(p: &mut UnattendedSettings, kind: DecisionKind) -> &mut Option<Dec
 }
 
 fn deadline(card: &Card, policy: &UnattendedSettings) -> Option<i64> {
-    if !card.decision.is_waiting() || card.fired {
+    if !card.open() || card.fired {
         return None;
     }
     let after = |d: &DecisionDefault| card.since.saturating_add(i64::try_from(d.timeout_secs.saturating_mul(1000)).unwrap_or(i64::MAX));
@@ -180,6 +181,10 @@ pub fn answer_failed(app: &mut App, session: &str, decision: NodeId, error: Opti
     if let Some(error) = error {
         app.notify(format!("The answer wasn't taken: {error}"));
     }
+}
+
+pub(crate) fn is_open(session: &Session, decision: NodeId) -> bool {
+    session.cards.cards.get(&decision).is_some_and(Card::open)
 }
 
 pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {

@@ -287,7 +287,12 @@ fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
         JobStatus::Cancelled => Status::Cancelled,
     };
     let failed = status == Status::Error;
-    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
+    let state = if status == Status::Running && node.bool_attr(attr::WAITING_FOR_INPUT) == Some(true) {
+        label("Waiting for input", T::Caption, Tone::Warn)
+    } else {
+        muted(status.word())
+    };
+    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), state.into()];
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }

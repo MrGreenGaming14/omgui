@@ -24,13 +24,16 @@ pub struct ScriptedAdapter {
     effort: bool,
     models: Vec<HarnessModel>,
     delegation_access: &'static [AccessLevel],
+    question: bool,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], seen: Arc::default() }
+        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], question: false, seen: Arc::default() }
     }
+
+    pub fn with_question(self) -> Self { Self { question: true, ..self } }
 
     pub fn capabilities(self, capabilities: Capabilities) -> Self {
         Self { capabilities, ..self }
@@ -122,12 +125,15 @@ impl HarnessSession for ScriptedSession {
         let turn = self.sink.commit(Draft::insert(self.root, ElementKind::Turn, started, ""))?.node;
         let by: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, prompt.by.as_str().into())];
         self.sink.commit(Draft::insert(turn, ElementKind::Message, by, prompt.text.as_str()))?;
-        if prompt.text != "ask" {
+        let (kind, title, body, options) = if self.adapter.question {
+            (DecisionKind::Question, "Color", "Which color should I use?", vec!["Red", "Blue"])
+        } else if prompt.text == "ask" {
+            (DecisionKind::Approval, "Run ls", "ls", vec![answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY])
+        } else {
             return self.end(turn);
-        }
-        let options = Value::List([answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY].map(Value::from).to_vec());
-        let attrs: [(&str, Value); 4] = [(attr::OPTIONS, options), (attr::KIND, DecisionKind::Approval.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::TITLE, "Run ls".into())];
-        self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, "ls"))?;
+        };
+        let attrs: [(&str, Value); 4] = [(attr::OPTIONS, Value::List(options.into_iter().map(Value::from).collect())), (attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::TITLE, title.into())];
+        self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, body))?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting))?;
         *self.waiting.locked() = Some(turn);
         Ok(())

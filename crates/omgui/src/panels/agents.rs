@@ -118,6 +118,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Message> {
     let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
     let running = status == JobStatus::Running;
+    let waiting = running && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true);
     let tone = [Tone::Muted, Tone::Ok, Tone::Danger, Tone::Muted][status as usize];
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
     let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
@@ -128,7 +129,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
     let expanded = state.expanded.contains(&n);
     let head = row![
         lead,
-        label(status.as_str(), T::Caption, tone),
+        if waiting { badge("Waiting for input", Tone::Warn) } else { label(status.as_str(), T::Caption, tone).into() },
         exit,
         (wait && running).then(|| badge("waiting on", Tone::Muted)),
         elapsed.map(|ms| label(format_duration(ms), T::Caption, Tone::Muted)),
