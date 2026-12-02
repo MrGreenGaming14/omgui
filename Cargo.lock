@@ -6086,6 +6086,7 @@ dependencies = [
  "rhai",
  "semver",
  "serde_json",
+ "sha2 0.11.1",
  "similar",
  "tempfile",
  "tokio",

@@ -120,6 +120,7 @@ pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) ->
     app.shell.keymap = keymap;
     notices.extend(key_errors);
     app.profiles.profile = profile;
+    script::program_replaced(app, None);
     refresh_rows(app);
     let state = &app.profiles;
     let fonts = assets::refresh(app, state.store.stamps(&state.slug), true, &mut notices);
@@ -158,26 +159,35 @@ pub(crate) fn mark_dirty(app: &mut App) {
     app.profiles.dirty = Some(Instant::now());
 }
 
+fn sync_keymap(app: &mut App) {
+    let (keymap, mut notices) = commands::keymap(Platform::current(), &app.profiles.profile.buttons);
+    app.shell.keymap = keymap;
+    mark_dirty(app);
+    notify(app, &mut notices);
+}
+
 /// Adds or replaces a button in the live profile (`previous` is the id being
 /// renamed, if any). Validates before mutating anywhere, then recompiles only
 /// this button, rebuilds the keymap and marks the profile dirty for the usual
-/// debounced save.
+/// debounced save. Replacing an existing program drops any pending trust
+/// approval held for that button.
 pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button, bars: &[String]) -> Result<(), String> {
     button.validate()?;
-    let state = &mut app.profiles;
     let index = match previous {
-        Some(prev) => state.profile.buttons.iter().position(|existing| existing.id == prev)
+        Some(prev) => app.profiles.profile.buttons.iter().position(|existing| existing.id == prev)
             .ok_or_else(|| format!("Button `{prev}` does not exist"))?,
-        None => state.profile.buttons.len(),
+        None => app.profiles.profile.buttons.len(),
     };
-    if state.profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
+    if app.profiles.profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
         return Err(format!("duplicate button id `{}`", button.id));
     }
     for bar in bars {
-        if !state.profile.bars.iter().any(|existing| &existing.id == bar) {
+        if !app.profiles.profile.bars.iter().any(|existing| &existing.id == bar) {
             return Err(format!("no such bar `{bar}`"));
         }
     }
+    if let Some(prev) = previous { script::program_replaced(app, Some(prev)); }
+    let state = &mut app.profiles;
     let dir = state.store.dir(&state.slug);
     if let Some(prev) = previous {
         for bar in &mut state.profile.bars {
@@ -208,29 +218,24 @@ pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button,
         if prev != button.id { state.programs.remove(prev); }
     }
     state.programs.insert(button.id.clone(), script::compile(&button, &dir));
-    let (keymap, mut notices) = commands::keymap(Platform::current(), &state.profile.buttons);
-    app.shell.keymap = keymap;
-    mark_dirty(app);
-    notify(app, &mut notices);
+    sync_keymap(app);
     Ok(())
 }
 
 /// Removes a button everywhere: from the profile, from every bar's button
 /// list, from compiled programs and from the keymap. A missing id is a no-op.
+/// Removing a button drops any pending trust approval held for it.
 pub(crate) fn remove_button(app: &mut App, id: &str) {
+    if app.profiles.profile.buttons.iter().all(|button| button.id != id) { return }
+    script::program_replaced(app, Some(id));
     let state = &mut app.profiles;
-    if state.profile.buttons.iter().all(|button| button.id != id) { return }
     state.profile.buttons.retain(|button| button.id != id);
     for bar in &mut state.profile.bars {
         bar.buttons.retain(|button| button != id);
     }
     state.programs.remove(id);
-    let (keymap, mut notices) = commands::keymap(Platform::current(), &state.profile.buttons);
-    app.shell.keymap = keymap;
-    mark_dirty(app);
-    notify(app, &mut notices);
+    sync_keymap(app);
 }
-
 pub(crate) fn rename_active(app: &mut App, name: &str) {
     if app.profiles.profile.name == name { return }
     app.profiles.profile.name = name.to_owned();

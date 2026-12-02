@@ -2,7 +2,10 @@
 
 pub use api::{Action, Context, Program, compile};
 pub use runtime::{Msg, State, context_changed, is_shell_running, run, update};
-pub(crate) use runtime::{current_session_attempt, in_transition, session_cancelled, session_started, session_starting, transition_failed};
+pub(crate) use runtime::{
+    cancel_pending, current_session_attempt, in_transition, pending, program_replaced,
+    session_cancelled, session_started, session_starting, transition_failed,
+};
 
 mod api;
 mod process;

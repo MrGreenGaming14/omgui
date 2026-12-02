@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, rule, scrollable, space};
+use iced::widget::{column, container, row, rule, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
 use omgui_settings::app::{Layout, ThemeRef, WindowTab};
@@ -12,7 +12,7 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
 use crate::shell::tiles::Tiles;
-use crate::{settings, tools, usage};
+use crate::{script, settings, tools, usage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
@@ -88,7 +88,7 @@ pub fn scan(tab: ConfigsTab, project: &Path, home: Option<&Path>) -> Vec<DocFile
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab) }
+pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab), ConfirmScript { run: u64 } }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detached {
@@ -167,18 +167,26 @@ pub fn background(app: &App) -> bool {
     w.main.is_some() && w.focused.is_none()
 }
 
-pub fn close_overlay(app: &mut App) { app.shell.windows.overlay = None }
+pub fn close_overlay(app: &mut App) {
+    if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
+        script::cancel_pending(app);
+    }
+}
+
+fn replace_overlay(app: &mut App, overlay: Overlay) {
+    close_overlay(app);
+    app.shell.windows.overlay = Some(overlay);
+}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let windows = &mut app.shell.windows;
     match msg {
         Msg::OpenUsage => {
-            windows.overlay = Some(Overlay::Usage);
+            replace_overlay(app, Overlay::Usage);
             usage::refresh(app)
         }
         Msg::OpenConfigs(tab) => {
-            windows.overlay = Some(Overlay::Configs(tab));
-            windows.docs = Docs { files: scan(tab, &app.shell.workspace.cwd, omgui_util::fs::home().as_deref()), selected: 0, full: false };
+            replace_overlay(app, Overlay::Configs(tab));
+            app.shell.windows.docs = Docs { files: scan(tab, &app.shell.workspace.cwd, omgui_util::fs::home().as_deref()), selected: 0, full: false };
             let load = match tab {
                 ConfigsTab::Models => settings::models::open_configs(app),
                 ConfigsTab::Agents => settings::agents::open(app),
@@ -188,15 +196,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             load
         }
         Msg::PickDoc(index) => {
-            windows.docs.selected = index.min(windows.docs.files.len().saturating_sub(1));
+            let docs = &mut app.shell.windows.docs;
+            docs.selected = index.min(docs.files.len().saturating_sub(1));
             Task::none()
         }
         Msg::ToggleDocFull => {
-            windows.docs.full = !windows.docs.full;
+            app.shell.windows.docs.full = !app.shell.windows.docs.full;
             Task::none()
         }
         Msg::OpenSettings(tab) => {
-            windows.overlay = Some(Overlay::Settings(tab));
+            replace_overlay(app, Overlay::Settings(tab));
             let load = match tab {
                 SettingsTab::Harnesses => settings::models::open_signin(app),
                 SettingsTab::Updates => settings::updates::open(app),
@@ -207,12 +216,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             load
         }
         Msg::CloseOverlay => {
-            windows.overlay = None;
+            close_overlay(app);
             Task::none()
         }
         Msg::Detach(tab) => detach(app, Detached::Tab(tab)),
-        Msg::Show(tab) => windows.find(&Detached::Tab(tab)).map_or_else(Task::none, window::gain_focus),
-        Msg::Dismiss(tab) => match windows.find(&Detached::Tab(tab)) {
+        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, window::gain_focus),
+        Msg::Dismiss(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
             Some(id) => {
                 let (_, closed) = forget(app, id);
                 Task::batch([closed, window::close(id)])
@@ -230,7 +239,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.tiles.remove_hidden_tab(&tab);
             update(app, Msg::Dismiss(tab))
         }
-        Msg::ReattachTab(tab) => match windows.find(&Detached::Tab(tab)) {
+        Msg::ReattachTab(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
             Some(id) => update(app, Msg::Reattach(id)),
             None => Task::none(),
         },
@@ -442,7 +451,47 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
         Overlay::Usage => usage::view(app),
         Overlay::Configs(tab) => configs_view(app, tab),
         Overlay::Settings(tab) => settings_view(app, tab),
+        Overlay::ConfirmScript { run } => confirm_script_view(app, run),
     }
+}
+
+fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
+    let cancel = text_button("Cancel", ButtonKind::Ghost, Some(own(Msg::CloseOverlay)));
+    let Some((name, actions)) = script::pending(app, run) else {
+        return dialog_frame(column![
+            label("This script run is no longer pending.", TextRole::Body, Tone::Muted),
+            cancel,
+        ].spacing(sp(SpaceRole::M)));
+    };
+    let listing = column(actions.iter().filter_map(|action| {
+        let (kind, payload) = match action {
+            script::Action::Shell(payload) => ("Shell command", payload),
+            script::Action::Prompt(payload) => ("Prompt", payload),
+            _ => return None,
+        };
+        let code = label(payload.as_str(), TextRole::Mono, Tone::Normal).wrapping(text::Wrapping::None);
+        Some(column![label(kind, TextRole::Label, Tone::Muted), code].spacing(sp(SpaceRole::Xs)).into())
+    })).spacing(sp(SpaceRole::M));
+    let listing = scrollable(listing).height(Fill).style(style::scrollbar)
+        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
+    let confirm = |trust| Some(Message::Script(script::Msg::Confirm { run, trust }));
+    let choices = row![
+        text_button("Run once", ButtonKind::Primary, confirm(false)),
+        text_button("Trust this code", ButtonKind::Secondary, confirm(true)),
+        cancel,
+    ].spacing(sp(SpaceRole::S)).wrap();
+    dialog_frame(column![
+        label("Approve imported script", TextRole::Heading, Tone::Normal),
+        label(format!("{name} wants to run the following:"), TextRole::Body, Tone::Normal),
+        listing,
+        label("Trusting this code lets it run shell commands and send prompts without asking again, including different commands or prompts it generates in future runs.", TextRole::Label, Tone::Warn),
+        choices,
+    ].spacing(sp(SpaceRole::M)))
+}
+
+fn dialog_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content).width(width(LayoutRole::PopupWidth)).height(width(LayoutRole::WindowHeight))
+        .padding(sp(SpaceRole::L)).style(style::container(Surface::Popup)).clip(true).into()
 }
 
 fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {

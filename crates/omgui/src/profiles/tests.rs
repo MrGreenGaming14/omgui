@@ -26,6 +26,13 @@ fn button(id: &str, file: Option<&str>) -> Button {
         steps: if file.is_none() { vec!["notify: inline".into()] } else { Vec::new() },
     }
 }
+fn gated(id: &str, file: Option<&str>) -> Button {
+    Button {
+        id: id.into(), label: id.into(), icon: None, tooltip: None,
+        keys: None, icon_only: false, script: None, file: file.map(PathBuf::from),
+        steps: if file.is_none() { vec!["prompt: hi".into(), "shell: echo hi".into()] } else { Vec::new() },
+    }
+}
 
 fn other() -> Profile {
     Profile {
@@ -48,6 +55,12 @@ fn key_button(id: &str) -> Button {
     let mut button = button(id, None);
     button.keys = Some("ctrl+shift+r".into());
     button
+}
+fn pending_run(app: &App) -> u64 {
+    match app.shell.windows.overlay.as_ref() {
+        Some(shell::windows::Overlay::ConfirmScript { run }) => *run,
+        other => panic!("expected a ConfirmScript overlay, got {other:?}"),
+    }
 }
 
 fn ext_profile() -> Profile { Profile { name: "External".into(), ..Profile::default() } }
@@ -437,6 +450,86 @@ fn remove_button_clears_every_trace() {
     assert!(test.app.profiles.dirty.is_some());
     remove_button(&mut test.app, "a");
     assert_eq!(test.app.profiles.profile.buttons.len(), 1);
+}
+#[test]
+fn stale_pending_is_invalidated_by_replacing_or_removing_the_button() {
+    for remove in [false, true] {
+        let mut test = App::test("stale-pending-editor");
+        test.app.profiles.profile.origin = Origin::Imported;
+        test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+        edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+        test.command("button.danger");
+        let run = pending_run(&test.app);
+        assert!(script::pending(&test.app, run).is_some());
+        if remove {
+            remove_button(&mut test.app, "danger");
+        } else {
+            edit_button(&mut test.app, Some("danger"), gated("danger", None), &["main".into()]).unwrap();
+        }
+        assert!(script::pending(&test.app, run).is_none(), "replacing or removing the program must drop its pending approval");
+    }
+}
+
+#[test]
+fn rejected_edits_keep_pending_approval() {
+    let mut test = App::test("rejected-edit-keeps-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    let invalid = Button { id: "Bad".into(), ..gated("x", None) };
+    assert!(edit_button(&mut test.app, Some("danger"), invalid, &[]).is_err());
+    assert!(script::pending(&test.app, run).is_some(), "a rejected edit must not drop the pending approval");
+}
+
+#[test]
+fn stale_pending_is_invalidated_by_file_replacement() {
+    let mut test = App::test("stale-pending-file");
+    let store = test.app.profiles.store.clone();
+    let scripts = store.dir("default").join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    let mut profile = store.load("default").unwrap();
+    profile.origin = Origin::Imported;
+    profile.buttons = vec![gated("read", Some("read.rhai"))];
+    fs::write(scripts.join("read.rhai"), "prompt(\"hi\"); shell(\"echo hi\");").unwrap();
+    store.save("default", &profile).unwrap();
+    tick(&mut test);
+    test.command("button.read");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    fs::write(scripts.join("read.rhai"), "prompt(\"hi\"); shell(\"echo hi\"); // longer lines change the stamp").unwrap();
+    tick(&mut test);
+    assert!(script::pending(&test.app, run).is_none(), "a changed script file must drop the pending approval");
+}
+
+#[test]
+fn editing_another_button_keeps_pending_approval() {
+    let mut test = App::test("unrelated-edit-keeps-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &[])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    edit_button(&mut test.app, None, button("other", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    edit_button(&mut test.app, Some("other"), button("other", None), &["main".into()]).unwrap();
+    assert!(script::pending(&test.app, run).is_some(), "editing a different button must not drop this pending approval");
+}
+
+#[test]
+fn applying_another_profile_invalidates_pending_approval() {
+    let mut test = App::test("switch-invalidates-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    let _ = with_other(&mut test);
+    let _ = switch(&mut test.app, "other", false);
+    assert!(script::pending(&test.app, run).is_none(), "applying another profile must drop pending approvals");
 }
 
 #[test]

@@ -53,6 +53,7 @@ pub enum Msg {
     Sidebar(sidebar::Msg),
     Palette(palette::Message),
     Window(windows::Msg),
+    CancelScript,
     Tiles(tiles::Msg),
     TabsWheel(&'static str, mouse::ScrollDelta),
     SetTheme(ThemeRef),
@@ -225,6 +226,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Sidebar(msg) => return sidebar::update(app, msg),
         Msg::Palette(msg) => return palette_update(app, msg),
         Msg::Window(msg) => return windows::update(app, msg),
+        Msg::CancelScript => {
+            if confirming_script(app) { windows::close_overlay(app); }
+        }
         Msg::Tiles(msg) => return tiles::update(app, msg),
         Msg::TabsWheel(id, delta) => {
             let x = match delta {
@@ -265,7 +269,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
+pub(crate) fn close_palette(app: &mut App) {
+    drop(app.shell.palette.update(palette::Message::Close));
+}
+
+pub(crate) fn confirming_script(app: &App) -> bool {
+    matches!(app.shell.windows.overlay, Some(Overlay::ConfirmScript { .. }))
+}
+
 fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {
+    if confirming_script(app) { return Task::none() }
     let opening = matches!(msg, palette::Message::Open | palette::Message::OpenShortcuts) || matches!(msg, palette::Message::Toggle) && !app.shell.palette.is_open();
     if opening {
         let commands = crate::commands::palette(app);
@@ -281,12 +294,17 @@ fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {
     Task::batch([task.map(|m| Message::Shell(Msg::Palette(m))), run])
 }
 
+fn is_escape(event: &keyboard::Event) -> bool {
+    matches!(event, keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::Escape), modifiers, .. }
+        if !modifiers.control() && !modifiers.alt() && !modifiers.logo())
+}
+
 pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
-    if let keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::Escape), modifiers, .. } = &event
-        && !modifiers.control()
-        && !modifiers.alt()
-        && !modifiers.logo()
-    {
+    if confirming_script(app) {
+        if is_escape(&event) { windows::close_overlay(app); }
+        return Task::none();
+    }
+    if is_escape(&event) {
         return escape(app);
     }
     match app.shell.keymap.resolve(&event).cloned() {
@@ -332,11 +350,21 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let busy = app.sessions.active().is_some_and(sessions::Session::busy);
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
-        iced::event::listen_with(|event, status, window| match (event, status) {
-            (iced::Event::Keyboard(event @ keyboard::Event::KeyPressed { .. }), iced::event::Status::Ignored) => Some(Message::Key(event)),
-            (iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_))), _) => Some(Message::Window(window, event)),
+        iced::event::listen_with(|event, _, window| match event {
+            iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_))) => Some(Message::Window(window, event)),
             _ => None,
         }),
+        if confirming_script(app) {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(event) if is_escape(&event) => Some(Message::Shell(Msg::CancelScript)),
+                _ => None,
+            })
+        } else {
+            iced::event::listen_with(|event, status, _| match (event, status) {
+                (iced::Event::Keyboard(event @ keyboard::Event::KeyPressed { .. }), iced::event::Status::Ignored) => Some(Message::Key(event)),
+                _ => None,
+            })
+        },
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
         iced::time::every(PROFILE_CHECK).map(|_| Message::Shell(Msg::CheckProfile)),

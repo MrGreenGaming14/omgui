@@ -81,7 +81,7 @@ fn steps_map_to_actions() {
     ];
     for (steps, expected) in cases {
         let program = compile(&steps_button(steps), Path::new("/nowhere")).expect("compiles");
-        assert!(matches!(&program, Program::Steps(_)));
+        assert!(matches!(&program, Program::Steps { .. }));
         assert_eq!(program.actions(ctx()).unwrap().as_slice(), *expected);
     }
 }
@@ -103,7 +103,7 @@ fn steps_action_cap_and_idempotence() {
     assert_eq!(program.actions(ctx()).unwrap(), actions);
     let mut overflow = actions;
     overflow.push(Action::Notify("overflow".into()));
-    assert_eq!(Program::Steps(overflow).actions(ctx()).unwrap_err(), "too many actions");
+    assert_eq!(Program::Steps { actions: overflow, digest: String::new() }.actions(ctx()).unwrap_err(), "too many actions");
 }
 
 const SESSION_SCRIPT: &str = r#"if ctx.session == () { run("session.new") } prompt("hi")"#;
@@ -207,7 +207,7 @@ fn file_mode_compiles_existing_script() {
     write_script(&profile, "scripts/sub/deep.rhai", r#"notify("deep")"#);
 
     let greet = compile(&file_button("greet.rhai"), &profile).expect("compiles");
-    assert!(matches!(&greet, Program::Script(_)));
+    assert!(matches!(&greet, Program::Script { .. }));
     assert_eq!(greet.actions(ctx()).unwrap(), [Action::Prompt("hi".into())]);
 
     let deep = compile(&file_button("sub/deep.rhai"), &profile).expect("compiles");
@@ -314,4 +314,68 @@ fn compile_requires_exactly_one_source() {
     assert!(compile(&steps_button(&["session.new"]), &profile).is_ok());
     assert!(compile(&script_button(r#"prompt("hi")"#), &profile).is_ok());
     assert!(compile(&file_button("x.rhai"), &profile).is_ok());
+}
+
+#[test]
+fn digest_is_stable_sha256_hex() {
+    let program = script_program(r#"prompt("hi")"#);
+    let hex = program.digest();
+    assert_eq!(hex.len(), 64);
+    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(program.digest(), hex);
+
+    let again = script_program(r#"prompt("hi")"#);
+    assert_eq!(again.digest(), hex);
+}
+
+#[test]
+fn digest_distinguishes_step_splits_and_whitespace() {
+    let cases: &[(&[&str], &[&str])] = &[
+        (&["a\nb", "c"], &["a", "b", "c"]),
+        (&["a ", "b"], &["a", " b"]),
+        (&["a", "b"], &["b", "a"]),
+    ];
+    for (left, right) in cases {
+        let l = compile(&steps_button(left), Path::new("/nowhere")).expect("compiles");
+        let r = compile(&steps_button(right), Path::new("/nowhere")).expect("compiles");
+        assert_ne!(l.digest(), r.digest(), "{left:?} vs {right:?}");
+    }
+
+    // Inline scripts keep their exact bytes, including whitespace.
+    let padded = script_program("  prompt(\"hi\") ");
+    let clean = script_program("prompt(\"hi\")");
+    assert_ne!(padded.digest(), clean.digest());
+}
+
+#[test]
+fn digest_distinguishes_modes_and_ids() {
+    let src = r#"prompt("hi")"#;
+    let inline = script_program(src);
+    let steps = compile(&steps_button(&[src]), Path::new("/nowhere")).expect("compiles");
+    assert_ne!(inline.digest(), steps.digest());
+
+    let renamed = compile(
+        &Button { id: "other".into(), ..script_button(src) },
+        Path::new("/nowhere"),
+    )
+    .expect("compiles");
+    assert_ne!(inline.digest(), renamed.digest());
+
+    let tmp = tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    write_script(&profile, "scripts/x.rhai", src);
+    let file = compile(&file_button("x.rhai"), &profile).expect("compiles");
+    assert_ne!(file.digest(), inline.digest());
+    assert_ne!(file.digest(), steps.digest());
+}
+
+#[test]
+fn digest_tracks_file_content_changes() {
+    let tmp = tempdir().unwrap();
+    let profile = tmp.path().join("profile");
+    write_script(&profile, "scripts/x.rhai", r#"prompt("a")"#);
+    let first = compile(&file_button("x.rhai"), &profile).expect("compiles");
+    write_script(&profile, "scripts/x.rhai", r#"prompt("b")"#);
+    let second = compile(&file_button("x.rhai"), &profile).expect("compiles");
+    assert_ne!(first.digest(), second.digest());
 }

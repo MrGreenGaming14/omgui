@@ -249,8 +249,10 @@ fn editor<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
     let bars = column(app.profiles.profile.bars.iter().map(|bar| {
         form::check(draft.bars.contains(&bar.id), bar.id.as_str(), |on| own(Msg::Member(bar.id.clone(), on)))
     })).spacing(sp(SpaceRole::Xs));
-    let compile_error = draft.saved.as_ref().and_then(|id| app.profiles.programs.get(id)).and_then(|r| r.as_ref().err());
-    let can_test = draft.saved.is_some() && draft.error.is_none();
+    let program = draft.saved.as_ref().and_then(|id| app.profiles.programs.get(id));
+    let compile_error = program.and_then(|r| r.as_ref().err());
+    let running = draft.saved.as_ref().is_some_and(|id| script::is_shell_running(app, id));
+    let can_test = program.is_some_and(Result::is_ok) && draft.error.is_none() && !running;
     form::section(None, if draft.saved.is_some() { "Edit button" } else { "New button draft" }, column![
         field("Label", "Button label", &b.label, Msg::Label), field("Id", "button-id", &b.id, Msg::Id),
         form::labeled("Icon", icon), form::check(b.icon_only, "Icon only", |v| own(Msg::IconOnly(v))),
@@ -323,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn script_cursor_motion_does_not_dirty_profile_and_test_run_checks_origin() {
+    fn script_cursor_motion_does_not_dirty_profile() {
         use text_editor::{Action, Edit, Motion};
 
         let mut test = App::test("fake");
@@ -331,12 +333,48 @@ mod tests {
         send(&mut test, Msg::Label("Review".into()));
         send(&mut test, Msg::Source(Source::Script));
         send(&mut test, Msg::Script(Action::Edit(Edit::Paste(std::sync::Arc::new("notify(\"Reviewed\");".into())))));
-        let dirty = test.app.profiles.dirty.take().expect("text edit dirtied the profile");
+        test.app.profiles.dirty.take().expect("text edit dirtied the profile");
         send(&mut test, Msg::Script(Action::Move(Motion::DocumentEnd)));
         assert!(test.app.profiles.dirty.is_none());
-        test.app.profiles.dirty = Some(dirty);
+    }
+
+    #[test]
+    fn imported_editor_test_and_shortcut_require_confirmation() {
+        use crate::shell::windows::Overlay;
+        use iced::keyboard::{Event, Key, Location, Modifiers, key::{Named, NativeCode, Physical}};
+        use text_editor::{Action, Edit};
+
+        let mut test = App::test("fake");
         test.app.profiles.profile.origin = Origin::Imported;
-        send(&mut test, Msg::Test);
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Imported button not yet trusted"));
+        send(&mut test, Msg::New);
+        send(&mut test, Msg::Label("Review".into()));
+        send(&mut test, Msg::Keys("ctrl+shift+r".into()));
+        send(&mut test, Msg::Source(Source::Script));
+        let source = r#"insert("Not approved"); shell("  echo hi  "); prompt(" first\n  second ");"#;
+        send(&mut test, Msg::Script(Action::Edit(Edit::Paste(std::sync::Arc::new(source.into())))));
+
+        tap(&mut test, "Test run");
+        let Some(Overlay::ConfirmScript { run }) = test.app.shell.windows.overlay else { panic!("editor bypassed approval") };
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), crate::shell::view(&test.app));
+        for caption in ["  echo hi  ", " first\n  second ", "Run once", "Trust this code"] {
+            assert!(ui.find(caption).is_ok(), "missing {caption:?}");
+        }
+        ui.click("Cancel").unwrap();
+        for message in ui.into_messages() { test.send(message); }
+        assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
+
+        let press = |key: Key, modifiers| Message::Key(Event::KeyPressed {
+            modified_key: key.clone(), key, modifiers, physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: Location::Standard, repeat: false, text: None,
+        });
+        test.send(press(Key::Character("r".into()), Modifiers::CTRL | Modifiers::SHIFT));
+        let Some(Overlay::ConfirmScript { run }) = test.app.shell.windows.overlay else { panic!("shortcut bypassed approval") };
+        let primary = test.app.shell.keymap.platform().primary();
+        test.send(press(Key::Character("k".into()), primary));
+        assert!(!test.app.shell.palette.is_open());
+        test.send(press(Key::Named(Named::Escape), Modifiers::empty()));
+        assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
+        assert!(crate::chat::draft_text(&test.app, None).is_empty());
+        assert!(test.harness.seen().prompts.is_empty());
     }
 }

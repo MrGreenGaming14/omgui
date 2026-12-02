@@ -9,21 +9,29 @@ use super::{Action, Context, process};
 use crate::app::{App, Message};
 use crate::chat::{self, composer};
 use crate::shell::{self, tiles};
+use crate::shell::windows::Overlay;
 use crate::{commands, sessions};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    Resume { run: u64, rest: Vec<Action>, result: Result<Option<String>, String> },
+    Confirm { run: u64, trust: bool },
+    Resume { run: u64, result: Result<Option<String>, String> },
 }
 
 #[derive(Default)]
 pub struct State {
     next: u64,
     runs: HashMap<u64, Run>,
+    pending: Option<Pending>,
     next_attempt: u64,
     starting: Option<Starting>,
     initiating: Option<u64>,
     failure: Option<String>,
+}
+
+struct Pending {
+    id: u64,
+    run: Run,
 }
 
 struct Run {
@@ -33,6 +41,10 @@ struct Run {
     invalidated: bool,
     // A `Shell` task for this run is in flight (spawned, not yet resumed).
     shell: bool,
+    // Only imported runs carry a digest. This follows the run across context changes.
+    digest: Option<String>,
+    once: bool,
+    actions: std::vec::IntoIter<Action>,
 }
 
 struct Starting {
@@ -43,7 +55,7 @@ struct Starting {
 struct Waiting {
     run: u64,
     // A failed resume may start a fallback session without reviving this continuation.
-    rest: Option<Vec<Action>>,
+    ready: bool,
 }
 
 pub fn run(app: &mut App, id: &str) -> Task<Message> {
@@ -51,27 +63,131 @@ pub fn run(app: &mut App, id: &str) -> Task<Message> {
     let Some(button) = profile.profile.buttons.iter().find(|button| button.id == id) else {
         return notify_none(app, format!("Unknown button `{id}`"));
     };
-    if profile.profile.origin == Origin::Imported {
-        return notify_none(app, "Imported button not yet trusted".to_owned());
-    }
     let label = button.label.clone();
-    if app.script.runs.values().any(|run| run.profile == profile.slug && run.button == id) {
+    let same_button = |run: &Run| run.profile == profile.slug && run.button == id;
+    if app.script.runs.values().any(same_button)
+        || app.script.pending.as_ref().is_some_and(|pending| same_button(&pending.run))
+    {
         return notify_none(app, format!("Button `{label}`: already running"));
     }
-    let actions = match profile.programs.get(id) {
-        Some(Ok(program)) => program.actions(context(app)),
-        Some(Err(error)) => Err(error.clone()),
-        None => Err("No compiled program for this button".to_owned()),
+    let program = match profile.programs.get(id) {
+        Some(Ok(program)) => program,
+        Some(Err(error)) => return notify_none(app, format!("Button `{label}`: {error}")),
+        None => return notify_none(app, format!("Button `{label}`: No compiled program for this button")),
     };
-    let actions = match actions {
+    let actions = match program.actions(context(app)) {
         Ok(actions) => actions,
         Err(error) => return notify_none(app, format!("Button `{label}`: {error}")),
     };
+    let digest = (profile.profile.origin == Origin::Imported).then(|| program.digest().to_owned());
+    let unapproved = digest.as_deref().is_some_and(|digest| !approved(app, digest));
+    let mut needs_confirmation = false;
+    for action in &actions {
+        if let Err(error) = check_command(action, || unapproved) {
+            return notify_none(app, format!("Button `{label}`: {error}"));
+        }
+        needs_confirmation |= unapproved && privileged(action);
+    }
+    if needs_confirmation && app.script.pending.is_some() {
+        return notify_none(app, format!("Button `{label}`: another script is awaiting confirmation"));
+    }
     app.script.next += 1;
-    let run = app.script.next;
-    app.script.runs.insert(run, Run { profile: profile.slug.clone(), button: id.to_owned(), label, invalidated: false, shell: false });
-    apply(app, run, actions)
+    let run_id = app.script.next;
+    let run = Run {
+        profile: profile.slug.clone(), button: id.to_owned(), label, invalidated: false, shell: false,
+        digest, once: false, actions: actions.into_iter(),
+    };
+    if needs_confirmation {
+        app.script.pending = Some(Pending { id: run_id, run });
+        shell::close_palette(app);
+        let windows = &mut app.shell.windows;
+        windows.overlay = Some(Overlay::ConfirmScript { run: run_id });
+        return windows.main.filter(|id| Some(*id) != windows.focused)
+            .map_or_else(Task::none, iced::window::gain_focus);
+    }
+    start(app, run_id, run)
 }
+
+fn approved(app: &App, digest: &str) -> bool {
+    app.services.config.load().is_ok_and(|config| config.approved_scripts.contains(digest))
+}
+
+fn privileged(action: &Action) -> bool {
+    matches!(action, Action::Shell(_) | Action::Prompt(_))
+}
+
+fn check_command(action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
+    let (prefix, id) = match action {
+        Action::Command(id) => {
+            if super::steps::is_nested_button(id) {
+                return Err("Nested button commands are not allowed".to_owned());
+            }
+            ("", id.as_str())
+        }
+        Action::Open(tile) => ("tab.", tile.as_str()),
+        Action::Theme(theme) => ("theme.", theme.as_str()),
+        Action::Profile(slug) => ("profile.", slug.as_str()),
+        // The composer can dispatch recognized slash commands, including from its queue.
+        Action::Prompt(text) => {
+            let Some((command, _)) = commands::find_slash(text) else { return Ok(()) };
+            if command.id == "button." {
+                return Err("Nested button commands are not allowed".to_owned());
+            }
+            ("", command.id)
+        }
+        _ => return Ok(()),
+    };
+    if !matches!((prefix, id), ("", "tab.diff") | ("tab.", "diff")) && unapproved() {
+        return Err(format!("Command `{prefix}{id}` is not allowed for unapproved imported scripts"));
+    }
+    Ok(())
+}
+
+pub(crate) fn pending(app: &App, run: u64) -> Option<(&str, &[Action])> {
+    let pending = app.script.pending.as_ref().filter(|pending| pending.id == run)?;
+    Some((&pending.run.label, pending.run.actions.as_slice()))
+}
+
+pub(crate) fn cancel_pending(app: &mut App) {
+    if let Some(pending) = app.script.pending.take()
+        && app.shell.windows.overlay == Some(Overlay::ConfirmScript { run: pending.id })
+    {
+        app.shell.windows.overlay = None;
+    }
+}
+
+pub(crate) fn program_replaced(app: &mut App, id: Option<&str>) {
+    if app.script.pending.as_ref().is_some_and(|pending| id.is_none_or(|id| pending.run.button == id)) {
+        cancel_pending(app);
+    }
+}
+
+fn confirm(app: &mut App, run_id: u64, trust: bool) -> Task<Message> {
+    if app.shell.windows.overlay != Some(Overlay::ConfirmScript { run: run_id })
+        || pending(app, run_id).is_none()
+    {
+        return Task::none();
+    }
+    let Pending { mut run, .. } = app.script.pending.take().expect("the pending run matches");
+    app.shell.windows.overlay = None;
+    shell::close_palette(app);
+    if trust {
+        let digest = run.digest.as_ref().expect("only imported scripts require confirmation");
+        if app.edit_config("script approval", |config| config.approved_scripts.insert(digest.clone())).is_none() {
+            return Task::none();
+        }
+    } else {
+        // The exact pending iterator moves with this grant. Neither resume path accepts actions.
+        run.once = true;
+    }
+    start(app, run_id, run)
+}
+
+fn start(app: &mut App, run_id: u64, run: Run) -> Task<Message> {
+    app.script.runs.insert(run_id, run);
+    apply(app, run_id)
+}
+
 /// Whether `id`'s run is currently executing a shell action (its task is
 /// in flight). A run waiting on a session or an invalidated/stale run is
 /// not reported as running.
@@ -99,6 +215,7 @@ fn context(app: &App) -> Context {
 }
 
 pub fn context_changed(app: &mut App) {
+    cancel_pending(app);
     let initiating = app.script.initiating;
     for (&id, run) in &mut app.script.runs {
         if Some(id) != initiating { run.invalidated = true; }
@@ -131,7 +248,7 @@ fn stop(app: &mut App, run: u64, error: &str) {
 pub(crate) fn session_starting(app: &mut App) -> u64 {
     app.script.next_attempt += 1;
     let attempt = app.script.next_attempt;
-    let waiting = app.script.initiating.map(|run| Waiting { run, rest: None });
+    let waiting = app.script.initiating.map(|run| Waiting { run, ready: false });
     app.script.starting = Some(Starting { attempt, waiting });
     attempt
 }
@@ -145,12 +262,12 @@ pub(crate) fn session_started(
     id: &SessionId,
     commit: impl FnOnce(&mut App) -> (Task<Message>, Result<(), String>),
 ) -> Task<Message> {
-    let Some(Waiting { run, rest }) = app.script.starting.take().and_then(|starting| starting.waiting) else { return commit(app).0 };
+    let Some(Waiting { run, ready }) = app.script.starting.take().and_then(|starting| starting.waiting) else { return commit(app).0 };
     let ((task, status), _) = scoped(app, run, commit);
-    let Some(rest) = rest else { return task };
+    if !ready { return task }
     let result = status.and_then(|()| app.sessions.is_active(id.as_str()).then_some(None)
         .ok_or_else(|| "The started session did not become active".to_owned()));
-    Task::batch([task, update(app, Msg::Resume { run, rest, result })])
+    Task::batch([task, resume(app, run, result)])
 }
 
 pub(crate) fn session_cancelled(app: &mut App) {
@@ -160,14 +277,23 @@ pub(crate) fn session_cancelled(app: &mut App) {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let Msg::Resume { run, rest, result } = msg;
-    let Some(active) = app.script.runs.get_mut(&run) else { return Task::none() };
-    active.shell = false;
+    match msg {
+        Msg::Confirm { run, trust } => confirm(app, run, trust),
+        Msg::Resume { run, result } => {
+            let Some(active) = app.script.runs.get_mut(&run).filter(|active| active.shell) else { return Task::none() };
+            active.shell = false;
+            resume(app, run, result)
+        }
+    }
+}
+
+fn resume(app: &mut App, run: u64, result: Result<Option<String>, String>) -> Task<Message> {
+    let Some(active) = app.script.runs.get(&run) else { return Task::none() };
     let invalidated = active.invalidated;
     match result {
         Ok(line) if !invalidated => {
             if let Some(line) = line { app.notify(line) }
-            apply(app, run, rest)
+            apply(app, run)
         }
         result => {
             stop(app, run, result.as_ref().err().map_or("", String::as_str));
@@ -176,15 +302,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
 }
 
-fn apply(app: &mut App, run: u64, actions: Vec<Action>) -> Task<Message> {
+fn apply(app: &mut App, run: u64) -> Task<Message> {
     let mut tasks = Vec::new();
-    let mut actions = actions.into_iter();
-    while let Some(action) = actions.next() {
+    while let Some(action) = app.script.runs.get_mut(&run).expect("the run exists").actions.next() {
+        let active = &app.script.runs[&run];
+        if let Err(error) = authorize(app, active, &action) {
+            stop(app, run, &error);
+            break;
+        }
         if let Action::Shell(command) = action {
             let cwd = app.shell.workspace.cwd.clone();
-            let rest = actions.collect::<Vec<_>>();
-            tasks.push(Task::perform(async move { (rest, process::run(cwd, command).await) }, move |(rest, result)| {
-                Message::Script(Msg::Resume { run, rest, result })
+            tasks.push(Task::perform(process::run(cwd, command), move |result| {
+                Message::Script(Msg::Resume { run, result })
             }));
             app.script.runs.get_mut(&run).expect("the run exists").shell = true;
             return Task::batch(tasks);
@@ -199,12 +328,24 @@ fn apply(app: &mut App, run: u64, actions: Vec<Action>) -> Task<Message> {
             return Task::batch(tasks);
         }
         if let Some(waiting) = app.script.starting.as_mut().and_then(|starting| starting.waiting.as_mut()).filter(|waiting| waiting.run == run) {
-            waiting.rest = Some(actions.collect());
+            waiting.ready = true;
             return Task::batch(tasks);
         }
     }
     app.script.runs.remove(&run);
     Task::batch(tasks)
+}
+
+fn authorize(app: &App, run: &Run, action: &Action) -> Result<(), String> {
+    if let Some(digest) = run.digest.as_deref() {
+        let mut stored = None;
+        let mut approved = || *stored.get_or_insert_with(|| approved(app, digest));
+        check_command(action, || !approved())?;
+        if privileged(action) && !run.once && !approved() {
+            return Err("Shell or prompt action requires script approval".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {

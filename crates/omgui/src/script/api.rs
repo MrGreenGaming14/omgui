@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use sha2::{Digest as Sha256Digest, Sha256};
+
 use omgui_settings::app::Button;
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 
@@ -50,11 +52,13 @@ pub(crate) const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
     ("copy", Action::Copy),
 ];
 
-/// A compiled button program: pre-parsed steps or a Rhai script.
+/// A compiled button program: pre-parsed steps or a Rhai script, bound to
+/// the canonical SHA-256 digest of the exact source it was compiled from
+/// (#490).
 #[derive(Clone, Debug)]
 pub enum Program {
-    Steps(Vec<Action>),
-    Script(rhai::AST),
+    Steps { actions: Vec<Action>, digest: String },
+    Script { ast: rhai::AST, digest: String },
 }
 
 /// The read-only execution context exposed to scripts as the `ctx` object.
@@ -75,12 +79,14 @@ pub struct Context {
     pub draft: String,
 }
 
-/// Compiles a button into a [`Program`] (issue #488).
+/// Compiles a button into a [`Program`] (issues #488, #490).
 ///
 /// Exactly one of nonempty `steps`, `script`, or `file` must be present.
 /// A `file` must be a regular file under `profile_dir/scripts/`, with no
 /// symlinks along its path. Rhai resolves function calls at runtime;
-/// module imports are not supported.
+/// module imports are not supported. The program carries a canonical digest
+/// of the exact source it was compiled from; file scripts are hashed from
+/// the same bytes that are compiled, without a second read.
 pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
     let has_steps = !button.steps.is_empty();
     let script = button.script.as_deref().unwrap_or("");
@@ -98,19 +104,32 @@ pub fn compile(button: &Button, profile_dir: &Path) -> Result<Program, String> {
             for step in &button.steps {
                 actions.push(parse_step(step)?);
             }
-            Ok(Program::Steps(actions))
+            Ok(Program::Steps { actions, digest: digest(DigestMode::Steps, &button.id, button.steps.iter().map(String::as_bytes)) })
         }
-        (false, true, false) => compile_script(script).map(Program::Script),
+        (false, true, false) => {
+            let ast = compile_script(script)?;
+            Ok(Program::Script { ast, digest: digest(DigestMode::Inline, &button.id, std::iter::once(script.as_bytes())) })
+        }
         (false, false, true) => {
             let path = resolve_script_file(button.file.as_ref().expect("file present"), profile_dir)?;
             let src = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read script file {}: {e}", path.display()))?;
-            compile_script(&src).map(Program::Script)
+            let ast = compile_script(&src)?;
+            Ok(Program::Script { ast, digest: digest(DigestMode::File, &button.id, std::iter::once(src.as_bytes())) })
         }
     }
 }
 
 impl Program {
+    /// The canonical SHA-256 hex digest of the exact source this program was
+    /// compiled from (#490): the format/version tag, mode, button id, and
+    /// source parts in order.
+    pub fn digest(&self) -> &str {
+        match self {
+            Program::Steps { digest, .. } | Program::Script { digest, .. } => digest,
+        }
+    }
+
     /// Collects the actions for one run against `ctx`.
     ///
     /// A run is all-or-nothing: if a script is rejected (nested button
@@ -118,11 +137,11 @@ impl Program {
     /// no actions are returned and the error is `Err`.
     pub fn actions(&self, ctx: Context) -> Result<Vec<Action>, String> {
         match self {
-            Program::Steps(actions) => {
+            Program::Steps { actions, .. } => {
                 check_action_limit(actions.len())?;
                 Ok(actions.clone())
             }
-            Program::Script(ast) => {
+            Program::Script { ast, .. } => {
                 let collector = Collector::new();
                 let engine = base_engine(collector.clone());
                 let mut scope = Scope::new();
@@ -132,6 +151,38 @@ impl Program {
             }
         }
     }
+}
+/// Format/version tag for the canonical approval-digest encoding (#490).
+const DIGEST_DOMAIN: &[u8] = b"omp-gui:script:v1";
+
+// Stable on-disk approval encoding; do not change discriminants.
+#[repr(u8)]
+enum DigestMode { Steps = 0, Inline = 1, File = 2 }
+
+/// Canonical SHA-256 hex digest of a button's compiled source (#490).
+///
+/// Encoding, in order: the [`DIGEST_DOMAIN`] tag, one mode byte, the button
+/// id as a u64 length-prefixed string, the source part count as a u64, then
+/// each part as a u64 length-prefixed byte string. Lengths and the count are
+/// fixed-width, so part boundaries are unambiguous: neither switching modes
+/// nor splitting a multiline step can collide with another source.
+fn digest<'a>(mode: DigestMode, id: &str, parts: impl ExactSizeIterator<Item = &'a [u8]>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(DIGEST_DOMAIN);
+    hasher.update([mode as u8]);
+    hasher.update((id.len() as u64).to_le_bytes());
+    hasher.update(id.as_bytes());
+    hasher.update((parts.len() as u64).to_le_bytes());
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for b in hasher.finalize() {
+        write!(hex, "{b:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 fn check_action_limit(count: usize) -> Result<(), String> {

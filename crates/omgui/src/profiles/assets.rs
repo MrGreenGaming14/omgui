@@ -14,23 +14,29 @@ pub(super) struct State {
 }
 
 pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, notices: &mut Vec<String>) -> Task<Message> {
-    let state = &mut app.profiles;
-    if all_buttons { state.programs.clear(); }
-    if all_buttons || stamps.scripts != state.assets.scripts {
-        let dir = state.store.dir(&state.slug);
-        for (index, button) in state.profile.buttons.iter().enumerate() {
-            if !all_buttons && !button.file.as_ref().is_some_and(|file| {
-                script_stamp(&stamps.scripts, file) != script_stamp(&state.assets.scripts, file)
-            }) { continue; }
-            if state.profile.buttons[..index].iter().any(|first| first.id == button.id) { continue; }
-            let program = script::compile(button, &dir);
-            if let Err(error) = &program { notices.push(format!("Button `{}`: {error}", button.label)); }
-            state.programs.insert(button.id.clone(), program);
+    let mut replaced = Vec::new();
+    {
+        let state = &mut app.profiles;
+        if all_buttons { state.programs.clear(); }
+        if all_buttons || stamps.scripts != state.assets.scripts {
+            let dir = state.store.dir(&state.slug);
+            for (index, button) in state.profile.buttons.iter().enumerate() {
+                if !all_buttons && !button.file.as_ref().is_some_and(|file| {
+                    script_stamp(&stamps.scripts, file) != script_stamp(&state.assets.scripts, file)
+                }) { continue; }
+                if state.profile.buttons[..index].iter().any(|first| first.id == button.id) { continue; }
+                let program = script::compile(button, &dir);
+                if let Err(error) = &program { notices.push(format!("Button `{}`: {error}", button.label)); }
+                state.programs.insert(button.id.clone(), program);
+                if !all_buttons { replaced.push(button.id.clone()); }
+            }
         }
+        state.assets.scripts = stamps.scripts;
     }
-    state.assets.scripts = stamps.scripts;
+    // A replaced script file invalidates any pending trust approval for its button.
+    for id in replaced { script::program_replaced(app, Some(id.as_str())); }
+    let state = &mut app.profiles;
     let previous = state.assets.fonts.get(&state.slug);
-    if previous.map_or(stamps.fonts.is_empty(), |old| *old == stamps.fonts) { return Task::none() }
     let dir = state.store.dir(&state.slug).join("fonts");
     let mut loads = Vec::new();
     for (file, stamp) in &stamps.fonts {

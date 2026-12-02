@@ -1,6 +1,6 @@
 use iced::widget::{button, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill};
-use omgui_settings::app::{Bar, Button, Origin, Place};
+use omgui_settings::app::{Bar, Button, Place};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
@@ -39,7 +39,6 @@ fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> E
     let (disabled, status_icon, tone) = match app.profiles.programs.get(&def.id) {
         Some(Err(error)) => (Some(error.as_str()), Some(Icon::TriangleAlert), Tone::Warn),
         None => (Some("No compiled program for this button"), Some(Icon::TriangleAlert), Tone::Warn),
-        Some(Ok(_)) if app.profiles.profile.origin == Origin::Imported => (Some("Imported button not yet trusted"), None, Tone::Faint),
         Some(Ok(_)) if crate::script::is_shell_running(app, &def.id) => (Some("Running"), Some(Icon::LoaderCircle), Tone::Accent),
         Some(Ok(_)) => (None, None, Tone::Muted),
     };
