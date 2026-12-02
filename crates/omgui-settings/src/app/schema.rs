@@ -262,6 +262,39 @@ pub struct NetworkSettings {
     #[serde(default = "port")] pub port: u16,
     #[serde(default)] pub relay: Relay,
     #[serde(default)] pub discovery: Discovery,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tailscale: Option<TailscaleSettings>,
+}
+
+impl NetworkSettings {
+    pub fn effective_tailscale(&self) -> TailscaleSettings {
+        self.tailscale.clone().unwrap_or_else(|| TailscaleSettings {
+            mode: if self.discovery.tailscale { TailscaleMode::System } else { TailscaleMode::Off },
+            ..TailscaleSettings::default()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TailscaleMode {
+    #[default]
+    Off,
+    System,
+    Builtin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailscaleSettings {
+    #[serde(default)] pub mode: TailscaleMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub control_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub hostname: String,
+    #[serde(default = "yes")] pub ssh_routing: bool,
+}
+
+impl Default for TailscaleSettings {
+    fn default() -> Self {
+        Self { mode: TailscaleMode::Off, control_url: String::new(), hostname: String::new(), ssh_routing: true }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,7 +313,7 @@ pub enum Relay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discovery {
     #[serde(default = "yes")] pub mdns: bool,
-    #[serde(default = "yes")] pub tailscale: bool,
+    #[serde(default)] pub tailscale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

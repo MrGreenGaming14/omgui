@@ -37,6 +37,14 @@ static RULES: &[Rule] = &[
         _ => Ok(()),
     } },
     Rule { key: "chat_line_length", check: |c| when(c.chat_line_length.is_some_and(|l| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&l)), format!("must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")) },
+    Rule { key: "network.tailscale.control_url", check: |c| when(
+        c.network.tailscale.as_ref().is_some_and(|ts| !ts.control_url.is_empty() && !is_http_url(&ts.control_url)),
+        "must be an http(s) URL",
+    ) },
+    Rule { key: "network.tailscale.hostname", check: |c| when(
+        c.network.tailscale.as_ref().is_some_and(|ts| !ts.hostname.is_empty() && !dns_label(&ts.hostname)),
+        "must be a DNS label of at most 63 ASCII alphanumeric or hyphen characters, beginning and ending with an alphanumeric character",
+    ) },
     Rule { key: "updater.check_interval_secs", check: |c| when(c.updater.check_interval_secs == 0, POSITIVE) },
     Rule { key: "unattended.*.timeout_secs", check: |c| each(unattended(c), |(d, _)| (d.timeout_secs == 0).then_some(POSITIVE)) },
     Rule { key: "unattended.*.answer", check: |c| each(unattended(c), |(d, rule)| rule.check(&d.answer).err()) },
@@ -56,6 +64,13 @@ static RULES: &[Rule] = &[
         Some(format!("must hold absolute paths without `..`, found {bad:?}"))
     }) },
 ];
+
+fn dns_label(label: &str) -> bool {
+    label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
 
 fn unattended(c: &Config) -> impl Iterator<Item = (&'static str, (&DecisionDefault, AnswerRule))> {
     let u = &c.unattended;
