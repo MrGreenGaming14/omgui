@@ -1,6 +1,7 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
+uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG_FILE"
@@ -30,6 +31,16 @@ while IFS= read -r line; do
             *) ok "$(rid "$line")" ;;
           esac
           ;;
+        *'"subtype":"background_tasks"'*)
+          case "$line" in
+            *'"tool_use_id":"toolu_foreground"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"foreground-agent","patch":{"is_backgrounded":true}}'
+              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"backgrounded":true}}}\n' "$(rid "$line")"
+              printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"isAsync":true,"status":"async_launched"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_foreground","content":"Running in the background"}]}}'
+              ;;
+            *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"backgrounded":false}}}\n' "$(rid "$line")" ;;
+          esac
+          ;;
         *'"subtype":"interrupt"'*)
           ok "$(rid "$line")"
           printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
@@ -49,6 +60,22 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'start steer fixture'*)
+          first=$(uid "$line")
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Agent","Bash"]}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"foreground-call","content":[{"type":"tool_use","id":"toolu_foreground","name":"Agent","input":{"description":"Read fixture"}},{"type":"tool_use","id":"toolu_shell","name":"Bash","input":{"command":"true"}}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"foreground-agent","description":"Read fixture","tool_use_id":"toolu_foreground","is_backgrounded":false}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"foreground-shell","description":"Shell fixture","tool_use_id":"toolu_shell","is_backgrounded":false}'
+          ;;
+        *'queue steer fixture'*)
+          steer=$(uid "$line")
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$steer"
+          printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuid":"%s"}\n' "$first"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$first"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$steer"
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"steer-answer","content":[{"type":"text","text":"Steer answered."}]}}'
+          printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuid":"%s"}\n' "$steer"
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

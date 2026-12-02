@@ -213,3 +213,30 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     }
     forked.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previous_result() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("start steer fixture")).await.unwrap();
+    sink.until("foreground tasks", |dom| find(dom, ElementKind::Job).len() == 2).await;
+    assert_eq!(session.state(), SessionState::Running);
+    session.send(prompt("queue steer fixture")).await.unwrap();
+    sink.until("second command settled", |dom| find(dom, ElementKind::Turn).len() == 2 && status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
+    let dom = sink.inner.dom();
+    let turns = find(&dom, ElementKind::Turn);
+    let steer = find(&dom, ElementKind::Message).into_iter().find(|message| message.text == "queue steer fixture").unwrap();
+    assert_eq!(steer.str_attr(attr::STATUS), Some("done"));
+    assert!(dom.children(turns[1].id).any(|node| node.id == steer.id));
+    let agent = find(&dom, ElementKind::Job).into_iter().find(|job| job.str_attr(attr::TITLE) == Some("Read fixture")).unwrap();
+    assert_eq!(agent.str_attr(attr::STATUS), Some("running"));
+    session.shutdown().await.unwrap();
+    let frames = files.stdin();
+    let detaches: Vec<_> = frames.iter().enumerate().filter(|(_, frame)| frame["request"]["subtype"] == "background_tasks").collect();
+    assert_eq!(detaches.len(), 1);
+    assert_eq!(detaches[0].1["request"]["tool_use_id"], "toolu_foreground");
+    let (at, steer) = frames.iter().enumerate().find(|(_, frame)| frame["message"]["content"] == "queue steer fixture").unwrap();
+    assert!(detaches[0].0 < at);
+    assert_eq!(steer["priority"], "next");
+}

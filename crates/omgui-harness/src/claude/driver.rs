@@ -40,7 +40,7 @@ impl ClaudeAdapter {
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None };
+        let mut session = ClaudeSession { shared, rpc, models: None, send_lock: Default::default() };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         Ok(Box::new(session))
@@ -275,9 +275,23 @@ struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: StdioRpc<ClaudeControl>,
     models: Option<Vec<HarnessModel>>,
+    send_lock: tokio::sync::Mutex<()>,
 }
 
 impl ClaudeSession {
+    async fn background_agents(&self) {
+        let agents = self.shared.mapper.locked().foreground_agents();
+        if agents.is_empty() { return }
+        let moves = agents.into_iter().map(|tool| async move {
+            if let Ok(response) = self.control("background_tasks", json!({"tool_use_id": tool})).await
+                && response["backgrounded"] == true
+            {
+                self.shared.mapper.locked().agent_backgrounded(&tool);
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(moves)).await;
+    }
+
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
@@ -317,6 +331,8 @@ impl HarnessSession for ClaudeSession {
         }
         let uuid = uuid::Uuid::new_v4().to_string();
         let message = json!({"role": "user", "content": content});
+        let _send = self.send_lock.lock().await;
+        self.background_agents().await;
         self.shared.mapped(|mapper| {
             if mapper.state() == SessionState::Closed {
                 return fail(Errc::Closed, "the session is closed");

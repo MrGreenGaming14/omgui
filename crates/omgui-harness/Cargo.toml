@@ -21,6 +21,7 @@ omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 async-trait.workspace = true
+futures.workspace = true
 base64 = { version = "0.23", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
 uuid = { version = "1.29", features = ["v4"], optional = true }
@@ -42,4 +43,3 @@ omgui-models = { path = "../omgui-models" }
 base64 = "0.23"
 axum = "0.8"
 serde_json = { workspace = true, features = ["preserve_order"] }
-futures.workspace = true
