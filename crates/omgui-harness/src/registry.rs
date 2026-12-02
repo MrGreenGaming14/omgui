@@ -92,6 +92,22 @@ pub static HARNESSES: &[Harness] = &[
         build: acp,
         account: |_| None,
     },
+    #[cfg(feature = "acp")]
+    Harness {
+        id: crate::antigravity::HARNESS,
+        label: "Antigravity",
+        icon: "harness.antigravity",
+        program: "agy (from PATH)",
+        executable: crate::antigravity::EXECUTABLE,
+        traits: PLAIN,
+        build: |_, exe| {
+            let program = exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into());
+            let mut adapter = crate::kit::EngineAdapter::new(&crate::antigravity::DIALECT, program);
+            adapter.args.push("acp".into());
+            Arc::new(adapter)
+        },
+        account: |exe| Some(Arc::new(crate::antigravity::Antigravity::new(exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into())))),
+    },
     #[cfg(feature = "omp2")]
     Harness {
         id: crate::omp2::HARNESS,

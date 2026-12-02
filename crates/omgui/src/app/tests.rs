@@ -317,7 +317,7 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert_eq!(test.composer(), "", "a new session starts empty");
     test.type_text("second");
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
-    assert_eq!(test.composer(), "queued\n\ntyped", "the queue went back into the first session's own draft");
+    assert_eq!(test.composer(), "typed", "the queue remains separate in the first session");
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 1, "Esc interrupts the harness");
@@ -331,6 +331,45 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
     assert!(!crate::sessions::busy(&test.app, Some(&omgui_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
+}
+
+#[test]
+fn prompts_queued_during_center_start_are_sent_in_order() {
+    let mut test = App::test("fake");
+    test.type_text("first");
+    let submit = Message::Chat(chat::Msg::Composer(None, composer::Message::Submit));
+    let start = test.app.update(submit.clone());
+    test.type_text("second");
+    test.send(submit);
+    test.run(start);
+    test.until("both prompts finish", |app| app.sessions.active().is_some_and(|session| {
+        session.dom.iter().filter(|node| node.kind == omgui_core::ElementKind::Turn && !node.is_open_turn()).count() == 2
+    }));
+    assert_eq!(test.harness.seen().prompts, ["first", "second"]);
+}
+
+#[test]
+fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
+    let mut test = App::test("fake");
+    let first = test.session("first");
+    let second = test.session("second");
+    let mut test = test.reopen();
+    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    let key = test.app.sessions.active.clone();
+    test.type_text("resume");
+    let submit = Message::Chat(chat::Msg::Composer(key, composer::Message::Submit));
+    let resume = test.app.update(submit.clone());
+    test.type_text("queued");
+    test.send(submit);
+    test.send(Message::Shell(shell::Msg::OpenRecent(second.clone())));
+    assert_eq!(test.active(), Some(second.as_str()));
+    assert!(!crate::sessions::busy(&test.app, test.app.sessions.active.as_ref()));
+    assert!(test.composer().is_empty());
+    test.run(resume);
+    test.until("queued prompt finishes in the original session", |app| app.sessions.get(&first).is_some_and(|session| {
+        session.dom.iter().any(|node| node.text == "queued")
+    }));
+    assert_eq!(test.active(), Some(second.as_str()));
 }
 
 #[test]
