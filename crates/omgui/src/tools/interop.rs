@@ -952,7 +952,11 @@ mod tests {
                 assert!(matches!(answer_request(&mut test, &parent, decision, "Blue"), Ok(value) if value["status"] == "answered"));
             } else {
                 assert_eq!(test.harness.seen().prompts, ["Parent prompt"]);
-                test.send(Message::Decisions(crate::decisions::Msg::Card(child.clone(), crate::decisions::CardMsg::Choose(decision, 1))));
+                let open = crate::panels::subagents::open_child(&mut test.app, child.clone());
+                test.run(open);
+                assert!(crate::decisions::focused(&test.app));
+                test.send(Message::Decisions(crate::decisions::Msg::Key(crate::decisions::Shortcut::Pick(1))));
+                test.send(Message::Decisions(crate::decisions::Msg::Key(crate::decisions::Shortcut::Confirm)));
             }
             assert_eq!(answer_request(&mut test, &parent, decision, "Red"), Err(if parent_answers { "decision_not_waiting" } else { "parent_answer_not_enabled" }));
             child_writer.with_dom(|dom| {

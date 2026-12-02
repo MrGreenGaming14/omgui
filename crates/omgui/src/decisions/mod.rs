@@ -154,7 +154,8 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
     let key = session.as_str();
     let Some((session, card)) = app.sessions.get(key).and_then(|s| Some((s, s.cards.cards.get(&node)?))) else { return plain("Decision no longer available", T::Body).into() };
     let view_only = session.remote().is_some_and(|remote| remote.view_only());
-    let focused = app.sessions.is_active(key) && focused(app) && session.cards.focused(view_only) == Some(node);
+    let focused = app.shell.screen.is_none() && crate::panels::subagents::decision_session(app) == Some(key)
+        && session.cards.focused(view_only) == Some(node);
     let t = tokens();
     let by = card.decision.by.as_deref().map(|by| crate::settings::peers::name(app, by));
     let cx = Cx { focused, view_only, by, markdown: kit::markdown(&t) };
@@ -163,12 +164,13 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
 }
 
 pub fn focused(app: &App) -> bool {
-    app.shell.screen.is_none() && app.sessions.active().is_some_and(|s| s.cards.focused(s.remote().is_some_and(|remote| remote.view_only())).is_some())
+    app.shell.screen.is_none() && crate::panels::subagents::decision_session(app).and_then(|key| app.sessions.get(key))
+        .is_some_and(|s| s.cards.focused(s.remote().is_some_and(|remote| remote.view_only())).is_some())
 }
 
 pub fn dismiss(app: &mut App) -> Task<Message> { shortcut(app, Shortcut::Dismiss) }
 fn shortcut(app: &mut App, key: Shortcut) -> Task<Message> {
-    match app.sessions.active.as_ref().map(ToString::to_string) {
+    match crate::panels::subagents::decision_session(app).map(str::to_owned) {
         Some(session) => update(app, Msg::Card(session, CardMsg::Shortcut(key))),
         None => Task::none(),
     }

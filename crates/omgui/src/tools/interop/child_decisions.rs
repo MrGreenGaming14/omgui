@@ -3,7 +3,7 @@ use crate::decisions::{self, Decision};
 use crate::sessions::{self, Change};
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionKind, Dom, ElementKind, Node, NodeId, Op, TurnStatus, attr};
+use omgui_core::{DecisionKind, Dom, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, attr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

@@ -60,6 +60,15 @@ fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {
 
 pub fn showing_child(app: &App) -> bool { active(app).is_some_and(|p| selected(app, &p).is_some()) }
 
+pub(crate) fn decision_session(app: &App) -> Option<&str> {
+    let parent = app.sessions.active.as_ref()?.as_str();
+    match selected(app, parent) {
+        Some(child) if child.delegated => Some(&child.id),
+        Some(_) => None,
+        None => Some(parent),
+    }
+}
+
 fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> {
     if app.sessions.get(parent).is_some_and(|s| s.subagents.tabs.iter().any(|tab| tab.id == child && tab.delegated))
         && let Some(session) = app.sessions.get(child)
