@@ -41,11 +41,16 @@ struct Streaming {
     finalized: usize,
 }
 
-#[derive(Clone, Copy)]
 struct Call {
     node: NodeId,
     job: Option<NodeId>,
-    task_tool: bool,
+    task: Option<TaskProjection>,
+}
+
+enum TaskProjection {
+    Create,
+    Update { id: String, status: Option<TodoState>, subject: Option<String> },
+    ReplaceTodos(Value),
 }
 
 struct Pending {
@@ -391,7 +396,7 @@ impl Mapper {
         let call = self.w().insert(turn, E::Call, attrs, "")?;
         let input = self.w().insert(call, E::Input, [(attr::FORMAT, "json")], input)?;
         self.ledger.open(Key::Call(id.to_owned()), call);
-        self.calls.insert(id.to_owned(), Call { node: call, job: None, task_tool: tool == "TaskCreate" });
+        self.calls.insert(id.to_owned(), Call { node: call, job: None, task: None });
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
@@ -403,21 +408,17 @@ impl Mapper {
         if let Some(title) = call_title(input) {
             self.w().set(call, attr::TITLE, title)?;
         }
-        if let Some(turn) = self.turn() {
-            match tool {
-                "TodoWrite" => self.write_todos(turn, input)?,
-                "TaskUpdate" => {
-                    if let Some(node) = input["taskId"].as_str().and_then(|id| self.tasks.get(id)).copied() {
-                        if let Some(status) = input["status"].as_str() {
-                            self.w().set(node, attr::STATE, Self::todo_state(Some(status)))?;
-                        }
-                        if let Some(subject) = input["subject"].as_str() {
-                            self.w().set_text(node, subject)?;
-                        }
-                    }
-                }
-                _ => {}
-            }
+        if let Some(entry) = self.calls.get_mut(id) {
+            entry.task = match tool {
+                "TodoWrite" => Some(TaskProjection::ReplaceTodos(input.clone())),
+                "TaskCreate" => Some(TaskProjection::Create),
+                "TaskUpdate" => input["taskId"].as_str().map(|id| TaskProjection::Update {
+                    id: id.to_owned(),
+                    status: input["status"].as_str().map(|status| Self::todo_state(Some(status))),
+                    subject: input["subject"].as_str().map(str::to_owned),
+                }),
+                _ => None,
+            };
         }
         if !SUBAGENT_TOOLS.contains(&tool) || self.jobs.contains_key(id) {
             return Ok(());
@@ -546,7 +547,8 @@ impl Mapper {
 
     fn on_tool_result(&mut self, block: &Value, uuid: Option<&str>) -> Result<()> {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(&Call { node, job, task_tool }) = self.calls.get(id) else { return self.ext("tool_result", block) };
+        let Some(call) = self.calls.get_mut(id) else { return self.ext("tool_result", block) };
+        let (node, job, task) = (call.node, call.job, call.task.take());
         let content = &block["content"];
         let (text, json) = match content_text(content) {
             _ if content.is_null() => (String::new(), false),
@@ -554,12 +556,22 @@ impl Mapper {
             None => (content.to_string(), true),
         };
         let is_error = block["is_error"] == true;
-        if task_tool && !is_error
-            && let Some(turn) = self.turn()
-            && let Some((id, subject)) = text.strip_prefix("Task #").and_then(|s| s.split_once(" created successfully: "))
-        {
-            let todo = self.w().insert(turn, E::Todo, [(attr::ID, V::from(id)), (attr::STATE, TodoState::Pending.into())], subject)?;
-            self.tasks.insert(id.to_owned(), todo);
+        if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
+            match task {
+                TaskProjection::ReplaceTodos(input) => self.write_todos(turn, &input)?,
+                TaskProjection::Create => {
+                    if let Some((id, subject)) = text.strip_prefix("Task #").and_then(|s| s.split_once(" created successfully: ")) {
+                        let todo = self.w().insert(turn, E::Todo, [(attr::ID, V::from(id)), (attr::STATE, TodoState::Pending.into())], subject)?;
+                        self.tasks.insert(id.to_owned(), todo);
+                    }
+                }
+                TaskProjection::Update { id, status, subject } => {
+                    if let Some(node) = self.tasks.get(&id).copied() {
+                        if let Some(status) = status { self.w().set(node, attr::STATE, status)?; }
+                        if let Some(subject) = subject { self.w().set_text(node, subject)?; }
+                    }
+                }
+            }
         }
         let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
@@ -749,6 +761,36 @@ fn permission_response(pending: &Pending) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_task_plan_updates_only_when_its_tool_succeeds() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "task-list-fixture".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn("plan", "owner", "turn").unwrap();
+        let use_tool = |mapper: &mut Mapper, id, name, input: Value| {
+            mapper.handle(json!({"type":"assistant","message":{"id":id,"content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}
+            ]}})).unwrap();
+        };
+        let tool_result = |mapper: &mut Mapper, id, text, failed| {
+            mapper.handle(json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":failed}
+            ]}})).unwrap();
+        };
+
+        use_tool(&mut mapper, "create", "TaskCreate", json!({"subject":"Test the plan"}));
+        tool_result(&mut mapper, "create", "Task #1 created successfully: Test the plan", false);
+        use_tool(&mut mapper, "update-rejected", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-rejected", "Denied", true);
+        let state = || sink.dom().iter().find(|node| node.kind == E::Todo)
+            .and_then(|node| node.str_attr(attr::STATE).map(str::to_owned)).unwrap();
+        assert_eq!(state(), TodoState::Pending.as_str());
+
+        use_tool(&mut mapper, "update-accepted", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-accepted", "Task updated", false);
+        assert_eq!(state(), TodoState::Done.as_str());
+    }
 
     #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {
