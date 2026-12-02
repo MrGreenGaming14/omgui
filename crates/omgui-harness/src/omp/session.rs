@@ -293,6 +293,7 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
+const DICTATION_DEADLINE: Duration = Duration::from_secs(600);
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
@@ -310,6 +311,18 @@ impl Shared {
         match input {
             Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) => {
                 self.emit(SessionEvent::QueueUpdate { steering, follow_up });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationState { capture_id, state })) => {
+                self.emit(SessionEvent::DictationState { capture_id, state });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationTranscript { capture_id, text })) => {
+                self.emit(SessionEvent::DictationTranscript { capture_id, text });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationEnd { capture_id, text, error })) => {
+                self.emit(SessionEvent::DictationEnd { capture_id, text, error });
                 return Ok(());
             }
             Input::Frame(Incoming::Event(Event::BtwRecord { record })) => {
@@ -416,6 +429,13 @@ struct SubagentMessages {
 impl OmpSession {
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         Ok(self.client.request(command).await?)
+    }
+
+    async fn dictation<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
+        match tokio::time::timeout(DICTATION_DEADLINE, self.request(command)).await {
+            Ok(result) => result,
+            Err(_) => fail(Errc::Timeout, format!("omp didn't answer dictation within {DICTATION_DEADLINE:?}")),
+        }
     }
 
     fn open(&self) -> Result<()> {
@@ -713,6 +733,21 @@ impl HarnessSession for OmpSession {
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
     }
 
+    async fn dictation_start(&self, capture_id: String) -> Result<()> {
+        self.open()?;
+        self.dictation::<Json>(Command::DictationStart { capture_id }).await.map(drop)
+    }
+
+    async fn dictation_stop(&self) -> Result<String> {
+        self.open()?;
+        #[derive(Deserialize, Default)]
+        struct Stop {
+            #[serde(default)]
+            text: String,
+        }
+        Ok(self.dictation::<Stop>(Command::DictationStop).await?.text)
+    }
+
     fn harness(&self) -> &'static str {
         HARNESS
     }
@@ -820,6 +855,8 @@ mod tests {
             (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
             (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
             (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),
+            (Command::DictationStart { capture_id: "cap-1".into() }, json!({"type":"dictation_start","captureId":"cap-1"})),
+            (Command::DictationStop, json!({"type":"dictation_stop"})),
             (Command::Btw { question: "why".into(), record_id: None }, json!({"type":"btw","question":"why"})),
             (Command::Btw { question: "why".into(), record_id: Some("r1".into()) }, json!({"type":"btw","question":"why","recordId":"r1"})),
             (Command::BtwCancel { record_id: None }, json!({"type":"btw_cancel"})),
@@ -831,6 +868,14 @@ mod tests {
         }
         let queue: Event = serde_json::from_value(json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]})).unwrap();
         assert_eq!(queue, Event::QueueUpdate { steering: vec!["a".into()], follow_up: vec!["b".into(), "c".into()] });
+        let state: Event = serde_json::from_value(json!({"type": "dictation_state", "captureId": "cap-1", "state": "recording"})).unwrap();
+        assert_eq!(state, Event::DictationState { capture_id: "cap-1".into(), state: "recording".into() });
+        let transcript: Event = serde_json::from_value(json!({"type": "dictation_transcript", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(transcript, Event::DictationTranscript { capture_id: "cap-1".into(), text: "hello there".into() });
+        let end: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(end, Event::DictationEnd { capture_id: "cap-1".into(), text: "hello there".into(), error: None });
+        let failed: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "", "error": "stt.enabled is false"})).unwrap();
+        assert_eq!(failed, Event::DictationEnd { capture_id: "cap-1".into(), text: String::new(), error: Some("stt.enabled is false".into()) });
         let btw: Event = serde_json::from_value(json!({"type": "btw_record", "record": {"id": "r1", "question": "why", "answer": "", "status": "running", "leafId": null}})).unwrap();
         assert_eq!(btw, Event::BtwRecord { record: BtwRecord { id: "r1".into(), question: "why".into(), answer: String::new(), status: "running".into(), ..BtwRecord::default() } });
         let delta: Event = serde_json::from_value(json!({"type": "btw_delta", "recordId": "r1", "delta": "Two "})).unwrap();
