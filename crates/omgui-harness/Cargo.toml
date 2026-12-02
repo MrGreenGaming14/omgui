@@ -1,6 +1,6 @@
 [package]
 name = "omgui-harness"
-description = "Harnesses on one engine: omp, claude, codex, opencode, acp, omp2"
+description = "Harnesses on one engine: omp, claude, codex, opencode, acp, antigravity, omp2"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

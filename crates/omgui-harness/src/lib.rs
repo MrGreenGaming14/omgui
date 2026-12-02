@@ -5,6 +5,8 @@ pub mod registry;
 
 #[cfg(feature = "acp")]
 pub mod acp;
+#[cfg(feature = "acp")]
+pub mod antigravity;
 #[cfg(feature = "claude")]
 pub mod claude;
 #[cfg(feature = "codex")]
