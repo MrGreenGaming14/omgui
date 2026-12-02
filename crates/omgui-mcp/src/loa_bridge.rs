@@ -15,9 +15,9 @@ pub async fn run_loa_bridge() -> Result<()> {
         return fail(Errc::InvalidArgument, "expected the local loa endpoint");
     }
     let headers = BTreeMap::from([("Authorization".into(), read("OMGUI_LOA_AUTH")?)]);
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+    let client = reqwest::Client::builder().tls_backend_preconfigured(omgui_util::tls::client_config()?).no_proxy().redirect(reqwest::redirect::Policy::none())
         .build().map_err(|error| Error::new(Errc::Internal, error.to_string()))?;
-    let manager = Manager::with_http(Default::default(), client)?;
+    let manager = Manager::with_http(Default::default(), client);
     manager.add(ServerSpec::new("loa", McpTransport::Http { url, headers })?)?;
     let mut status = manager.watch("loa").ok_or_else(|| Error::new(Errc::NotFound, "loa server missing"))?;
     loop {
