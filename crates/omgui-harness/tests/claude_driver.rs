@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use omgui_contracts::harness::{Adapter, Answer, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionState};
+use omgui_contracts::harness::{Adapter, Answer, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
@@ -8,6 +8,7 @@ use omgui_util::error::Errc;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 static FAKE_CLAUDE: LazyLock<(tempfile::TempDir, PathBuf)> = LazyLock::new(|| {
     let dir = tempfile::tempdir().unwrap();
@@ -35,6 +36,15 @@ impl Files {
     fn stdin(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(self.dir.path().join("stdin")).unwrap_or_default();
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    async fn wait_for_interrupt(&self) {
+        let log = self.dir.path().join("stdin");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("\"subtype\":\"interrupt\"")) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("the fixture received Stop");
     }
 
     fn config(&self, calls: Option<Calls>) -> SessionConfig {
@@ -91,6 +101,10 @@ fn root_attr(sink: &WatchSink, name: &str) -> Option<String> {
     sink.inner.with_dom(|dom| dom.root().unwrap().str_attr(name).map(str::to_owned))
 }
 
+fn sink_from(dom: &Dom) -> Arc<WatchSink> {
+    Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() })
+}
+
 #[tokio::test]
 async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     let files = Files::new();
@@ -139,6 +153,64 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
 }
 
 #[tokio::test]
+async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let (events, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = files.config(None);
+    config.session_events = Some(events);
+    let adapter = claude();
+    assert!(adapter.capabilities().has(Feature::McpAuth));
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    for _ in 0..2 {
+        session.send(prompt("test mcp auth")).await.unwrap();
+        session.wait_idle().await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), notices.recv()).await.unwrap(),
+            Some(SessionEvent::McpAuthChanged),
+        );
+    }
+    let status = session.mcp_auth_status().await.unwrap();
+    assert_eq!(status.required, ["browser"]);
+    assert!(status.connected.is_empty());
+    assert_eq!(session.start_mcp_auth("other").await.err().unwrap().code, Errc::Rejected);
+
+    let challenge = session.start_mcp_auth("browser").await.unwrap().unwrap();
+    assert_eq!(challenge.url, "https://example.test/oauth?state=sample");
+    assert!(challenge.callback_expected);
+    let missing = session.finish_mcp_auth("browser", "http://localhost:1234/callback?state=sample").await.unwrap_err();
+    assert_eq!(missing.code, Errc::Parse);
+    let rejected = session.finish_mcp_auth("browser", "http://localhost:1234/callback?code=wrong-test-code&state=sample").await.unwrap_err();
+    assert!(!rejected.msg.contains("wrong-test-code"));
+    let callback = "http://localhost:1234/callback?code=valid-test-code&state=sample";
+    session.finish_mcp_auth("browser", callback).await.unwrap();
+    session.reconnect_mcp("browser").await.unwrap();
+    let status = session.mcp_auth_status().await.unwrap();
+    assert!(status.required.is_empty());
+    assert_eq!(status.connected, ["browser"]);
+    session.shutdown().await.unwrap();
+
+    let dom = sink.inner.dom();
+    let warnings: Vec<_> = find(&dom, ElementKind::Message).into_iter().filter(|m| m.str_attr(attr::KIND) == Some("warning")).collect();
+    assert_eq!(warnings.len(), 2);
+    assert_ne!(warnings[0].parent, warnings[1].parent);
+    assert!(warnings.iter().all(|m| m.text == "MCP server browser needs sign-in"));
+    assert!(dom.iter().all(|node| !node.text.contains("test-code") && !node.text.contains("example.test")));
+
+    let stdin = files.stdin();
+    let actions: Vec<_> = stdin.iter().filter_map(|line| {
+        let request = line.get("request")?;
+        (request["subtype"].as_str()?.starts_with("mcp_") && request["subtype"] != "mcp_status").then_some(request)
+    }).collect();
+    assert_eq!(actions, [
+        &json!({"subtype": "mcp_authenticate", "serverName": "browser", "liveReply": true}),
+        &json!({"subtype": "mcp_oauth_callback_url", "serverName": "browser", "callbackUrl": "http://localhost:1234/callback?code=wrong-test-code&state=sample"}),
+        &json!({"subtype": "mcp_oauth_callback_url", "serverName": "browser", "callbackUrl": callback}),
+        &json!({"subtype": "mcp_reconnect", "serverName": "browser"}),
+    ]);
+}
+
+#[tokio::test]
 async fn interrupt_model_and_mode_go_through_control_requests() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -169,6 +241,74 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
 }
 
 #[tokio::test]
+async fn stop_ack_waits_for_terminal_and_old_results_cannot_settle_the_next_prompt() {
+    check_stop_order("hold stop result", "release-stop-result").await;
+}
+
+#[tokio::test]
+async fn stop_result_waits_for_ack_before_accepting_the_next_prompt() {
+    check_stop_order("hold stop ack", "release-stop-ack").await;
+}
+
+async fn check_stop_order(initial_prompt: &str, release: &str) {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session: Arc<dyn HarnessSession> = Arc::from(claude().start(files.config(None), sink.clone()).await.unwrap());
+    session.send(prompt(initial_prompt)).await.unwrap();
+    let stopping = session.clone();
+    let mut stopped = tokio::spawn(async move { stopping.interrupt().await });
+    files.wait_for_interrupt().await;
+    // This RPC follows the first Stop frame on stdout. The fixture
+    // holds the other frame until a separate request.
+    session.set_model(ModelSelection { model: "fixture-model".into(), role: None }).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut stopped).await.is_err());
+    assert_eq!(session.state(), SessionState::Running);
+    assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Busy);
+
+    session.set_model(ModelSelection { model: release.into(), role: None }).await.unwrap();
+    stopped.await.unwrap().unwrap();
+    assert_eq!(session.state(), SessionState::Idle);
+    session.send(prompt("next after stop")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    sink.inner.with_dom(|dom| {
+        let turns = find(dom, ElementKind::Turn);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].str_attr(attr::STATUS), Some("cancelled"));
+        assert_eq!(turns[1].str_attr(attr::STATUS), Some("done"));
+        assert!(dom.descendants(turns[1].id).any(|node| node.text == "Next turn completed."));
+    });
+    assert_eq!(files.stdin().iter().filter(|line| line["message"]["content"] == "next after stop").count(), 1);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("hold stop result")).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(8), session.interrupt()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, Errc::Timeout);
+    assert!(error.msg.contains("acknowledged the interrupt"));
+    assert_eq!(session.state(), SessionState::Closed);
+    assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Closed);
+    session.shutdown().await.unwrap();
+
+    let original = sink.inner.with_dom(Clone::clone);
+    let resumed_sink = sink_from(&original);
+    let resumed = claude().resume(files.config(None), &original, resumed_sink.clone()).await.unwrap();
+    resumed.send(prompt("next after stop")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), resumed.wait_idle()).await.unwrap().unwrap();
+    resumed_sink.inner.with_dom(|dom| {
+        let turns = find(dom, ElementKind::Turn);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].str_attr(attr::STATUS), Some("error"));
+        assert_eq!(turns[1].str_attr(attr::STATUS), Some("done"));
+    });
+    resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn crashes_and_missing_executables_fail_cleanly() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -194,8 +334,6 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
     session.shutdown().await.unwrap();
     let dom = sink.inner.dom();
-    let sink_from = |dom: &Dom| Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() });
-
     let resumed_sink = sink_from(&dom);
     let resumed = claude().resume(files.config(None), &dom, resumed_sink.clone()).await.unwrap();
     assert!(files.args().contains(&"--resume=cc-fake".to_owned()));

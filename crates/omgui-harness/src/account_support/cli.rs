@@ -73,6 +73,7 @@ async fn publish(updates: &mpsc::Sender<LoginUpdate>, line: Line, url_sent: &mut
                 *url_sent = true;
                 LoginUpdate::Url { url: url.to_owned(), launch_url: None, instructions: None }
             }
+            _ if *url_sent && text.ends_with("press Enter:") => LoginUpdate::Prompt { message: text, placeholder: None },
             _ => {
                 *last = Some(text.clone());
                 LoginUpdate::Progress(text)
@@ -206,5 +207,15 @@ mod tests {
         ]);
         let cancelled = login("printf 'Code: '\nread code", vec![LoginControl::Cancel]).await;
         assert_eq!(cancelled.last(), Some(&LoginUpdate::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn relays_a_newline_terminated_code_prompt() {
+        let script = "echo 'Visit https://example.test/login'\necho 'Paste the authorization code and press Enter:'\nread code";
+        assert_eq!(login(script, vec![LoginControl::SubmitInput("XYZ".into())]).await, [
+            LoginUpdate::Url { url: "https://example.test/login".into(), launch_url: None, instructions: None },
+            LoginUpdate::Prompt { message: "Paste the authorization code and press Enter:".into(), placeholder: None },
+            LoginUpdate::Succeeded { account: None },
+        ]);
     }
 }

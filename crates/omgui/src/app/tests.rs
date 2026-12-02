@@ -9,7 +9,7 @@ use iced::widget::text_editor::{Action, Edit};
 use iced::{Size, Task};
 use iced_futures::subscription::{Tracker, into_recipes};
 use iced_runtime::Action as RuntimeAction;
-use omgui_contracts::harness::Adapter;
+use omgui_contracts::harness::{Adapter, Answer, HarnessSession, Prompt, SessionEvent, SessionState};
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
@@ -195,6 +195,77 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
     async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
 }
 
+struct ClosedHarness;
+
+#[async_trait::async_trait]
+impl HarnessSession for ClosedHarness {
+    async fn send(&self, _: Prompt) -> Result<()> { panic!("a closed transport must never receive a prompt") }
+    async fn interrupt(&self) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
+    async fn answer(&self, _: omgui_core::NodeId, _: Answer) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
+    fn harness(&self) -> &'static str { "fake" }
+    fn state(&self) -> SessionState { SessionState::Closed }
+    async fn wait_idle(&self) -> Result<()> { Ok(()) }
+    async fn shutdown(&self) -> Result<()> { Ok(()) }
+}
+
+#[test]
+fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("before timeout"));
+    let old: Arc<dyn HarnessSession> = Arc::new(ClosedHarness);
+    let session = test.app.sessions.get_mut(id.as_str()).unwrap();
+    session.harness = Some(old.clone());
+    session.sent = true; // The old process exited before reporting the send.
+    let (_event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+    session.events = Some(Arc::new(tokio::sync::Mutex::new(event_rx)));
+    let old_events = session.events_id().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let original_turn = sessions::turns(&session.dom).next().unwrap().id;
+
+    test.prompt("after timeout");
+    test.until("the resumed session settles its second turn", |app| app.sessions.get(id.as_str()).is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 2 && !session.busy()
+    }));
+    let session = test.app.sessions.get(id.as_str()).unwrap();
+    assert_eq!(test.active(), Some(id.as_str()));
+    assert!(Arc::ptr_eq(session.writer.as_ref().unwrap(), &writer));
+    assert_eq!(sessions::turns(&session.dom).next().unwrap().id, original_turn);
+    assert_eq!(test.harness.seen().configs.len(), 2);
+    assert_eq!(test.harness.seen().prompts, ["before timeout", "after timeout"]);
+
+    test.send(Message::Sessions(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
+        steering: vec!["stale".into()], follow_up: Vec::new(),
+    })));
+    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), "old draft".into(), Err("old send failed".into()))));
+    assert!(test.app.sessions.get(id.as_str()).unwrap().queue.is_empty());
+    assert!(test.composer().is_empty());
+    assert_ne!(test.notice(), "old send failed");
+}
+
+#[test]
+fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("first"));
+    test.prompt("ask");
+    test.until("the approval is pending", |app| app.sessions.get(id.as_str())
+        .and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
+    test.prompt("followup");
+
+    let session = test.app.sessions.get(id.as_str()).unwrap();
+    let binding = Arc::downgrade(session.harness.as_ref().unwrap());
+    let decision = session.dom.iter().find(|node| node.is_waiting_decision()).unwrap().id;
+    test.send(Message::Sessions(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
+    assert_eq!(test.notice(), "Stop was rejected");
+    assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
+
+    let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+    let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    test.run(complete);
+    test.until("the queued prompt ran after the pending turn finished", |app| app.sessions.get(id.as_str())
+        .is_some_and(|session| sessions::turns(&session.dom).count() == 3 && !session.busy()));
+    assert_eq!(test.harness.seen().prompts, ["first", "ask", "followup"]);
+}
+
 #[test]
 fn keymap_chords_run_app_commands() {
     let (keymap, _) = crate::commands::keymap(Platform::Other, &[]);
@@ -237,7 +308,7 @@ fn commands_slash_names_and_windows_route() {
     test.command("nobody.here");
     assert_eq!(test.notice(), "Unknown command nobody.here");
     for (text, id) in [("/new", Some("session.new")), ("/model a/b", Some("sessions.model")), ("/nope", None)] {
-        assert_eq!(crate::commands::find_slash(text).map(|(c, _)| c.id), id, "{text}");
+        assert_eq!(crate::commands::find_slash(&test.app, text).map(|(c, _)| c.id), id, "{text}");
     }
     let cases = [
         (windows::Msg::OpenSettings(SettingsTab::General), Some(Overlay::Settings(SettingsTab::General))),
@@ -254,6 +325,20 @@ fn commands_slash_names_and_windows_route() {
     assert_eq!(test.app.shell.windows.overlay, None, "Esc closes the window");
     test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::Delete("peer:node/session".into()))));
     assert!(test.notice().starts_with("A peer's session is deleted on its own node"));
+}
+
+#[test]
+fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
+    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
+    test.prompt("ask");
+    test.until("the turn waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::busy));
+    test.type_text("/btw why");
+    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
+    assert!(test.notice().contains("side questions"), "the command ran instead of queueing: {}", test.notice());
+    assert!(tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
+    assert_eq!(test.composer(), "");
 }
 
 #[test]
@@ -303,7 +388,7 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     assert_eq!(test.composer(), "", "a new session starts empty");
     test.type_text("second");
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
-    assert_eq!(test.composer(), "queued\n\ntyped", "the queue went back into the first session's own draft");
+    assert_eq!(test.composer(), "typed", "the queue remains separate in the first session");
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 1, "Esc interrupts the harness");
@@ -317,6 +402,45 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
     assert!(!crate::sessions::busy(&test.app, Some(&omgui_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
+}
+
+#[test]
+fn prompts_queued_during_center_start_are_sent_in_order() {
+    let mut test = App::test("fake");
+    test.type_text("first");
+    let submit = Message::Chat(chat::Msg::Composer(None, composer::Message::Submit));
+    let start = test.app.update(submit.clone());
+    test.type_text("second");
+    test.send(submit);
+    test.run(start);
+    test.until("both prompts finish", |app| app.sessions.active().is_some_and(|session| {
+        session.dom.iter().filter(|node| node.kind == omgui_core::ElementKind::Turn && !node.is_open_turn()).count() == 2
+    }));
+    assert_eq!(test.harness.seen().prompts, ["first", "second"]);
+}
+
+#[test]
+fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
+    let mut test = App::test("fake");
+    let first = test.session("first");
+    let second = test.session("second");
+    let mut test = test.reopen();
+    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    let key = test.app.sessions.active.clone();
+    test.type_text("resume");
+    let submit = Message::Chat(chat::Msg::Composer(key, composer::Message::Submit));
+    let resume = test.app.update(submit.clone());
+    test.type_text("queued");
+    test.send(submit);
+    test.send(Message::Shell(shell::Msg::OpenRecent(second.clone())));
+    assert_eq!(test.active(), Some(second.as_str()));
+    assert!(!crate::sessions::busy(&test.app, test.app.sessions.active.as_ref()));
+    assert!(test.composer().is_empty());
+    test.run(resume);
+    test.until("queued prompt finishes in the original session", |app| app.sessions.get(&first).is_some_and(|session| {
+        session.dom.iter().any(|node| node.text == "queued")
+    }));
+    assert_eq!(test.active(), Some(second.as_str()));
 }
 
 #[test]

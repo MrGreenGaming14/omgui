@@ -1,11 +1,13 @@
 mod account;
 mod availability;
+mod audio;
 mod capabilities;
 
 pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
     SignInMethod, SignInState, UrlOpener,
 };
+pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
@@ -34,15 +36,61 @@ pub struct McpServerSpec {
     pub transport: McpTransport,
 }
 
+#[derive(Clone)]
+pub struct McpAuthChallenge {
+    pub url: String,
+    pub callback_expected: bool,
+}
+
+#[derive(Clone)]
+pub struct McpAuthStatus {
+    pub required: Vec<String>,
+    pub connected: Vec<String>,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum QueueKind {
     Steering,
     FollowUp,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BtwTurn {
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BtwRecord {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub follow_ups: Vec<BtwTurn>,
+    pub updated_at: f64,
+}
+
+impl BtwRecord {
+    pub fn running(&self) -> bool {
+        self.follow_ups.last().map_or(self.status.as_str(), |turn| turn.status.as_str()) == "running"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     QueueUpdate { steering: Vec<String>, follow_up: Vec<String> },
+    DictationState { capture_id: String, state: String },
+    DictationTranscript { capture_id: String, text: String },
+    DictationEnd { capture_id: String, text: String, error: Option<String> },
+    BtwRecord(BtwRecord),
+    BtwDelta { record_id: String, delta: String },
+    Notice(String),
+    McpAuthChanged,
 }
 
 #[derive(Clone, Default)]
@@ -229,6 +277,14 @@ pub trait HarnessSession: Send + Sync {
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()>;
 
+    async fn mcp_auth_status(&self) -> Result<McpAuthStatus> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn start_mcp_auth(&self, _server: &str) -> Result<Option<McpAuthChallenge>> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn finish_mcp_auth(&self, _server: &str, _callback: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn reconnect_mcp(&self, _server: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP reconnect")) }
+
     async fn set_model(&self, _selection: ModelSelection) -> Result<()> { Err(unsupported(self.harness(), "set_model")) }
 
     async fn set_mode(&self, _mode: SessionMode) -> Result<()> { Err(unsupported(self.harness(), "set_mode")) }
@@ -281,6 +337,18 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "removing queued messages"))
     }
 
+    async fn btw(&self, _question: String, _record_id: Option<String>) -> Result<BtwRecord> {
+        Err(unsupported(self.harness(), "side questions"))
+    }
+
+    async fn btw_cancel(&self, _record_id: Option<String>) -> Result<bool> {
+        Err(unsupported(self.harness(), "cancelling side questions"))
+    }
+
+    async fn btw_history(&self) -> Result<Vec<BtwRecord>> {
+        Err(unsupported(self.harness(), "side question history"))
+    }
+
     async fn goal(&self, _op: GoalOp) -> Result<Option<GoalInfo>> {
         Err(unsupported(self.harness(), "goal mode"))
     }
@@ -290,6 +358,23 @@ pub trait HarnessSession: Send + Sync {
 
     async fn export_html(&self, _output_path: Option<String>) -> Result<String> {
         Err(unsupported(self.harness(), "HTML export"))
+    }
+
+    fn supports_live_voice(&self) -> bool { false }
+
+    fn audio_events(&self) -> Option<tokio::sync::broadcast::Receiver<AudioEvent>> { None }
+
+    /// Queues the command immediately, preserving order when a stop follows a pending start.
+    fn audio_request(&self, _command: AudioCommand) -> Result<AudioRequest> {
+        Err(unsupported(self.harness(), "audio capture"))
+    }
+
+    async fn dictation_start(&self, _capture_id: String) -> Result<()> {
+        Err(unsupported(self.harness(), "dictation"))
+    }
+
+    async fn dictation_stop(&self) -> Result<String> {
+        Err(unsupported(self.harness(), "dictation"))
     }
 
     fn harness(&self) -> &'static str;

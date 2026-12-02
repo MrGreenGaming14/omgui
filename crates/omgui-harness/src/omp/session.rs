@@ -1,3 +1,4 @@
+use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
@@ -6,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MemoryMode {
@@ -186,7 +187,8 @@ impl OmpAdapter {
                 }
             }
         });
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0) })
+        let live_voice = audio::probe(&client).await;
+        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice })
     }
 }
 
@@ -201,7 +203,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -293,6 +295,7 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
 }
 
 const RENAME_ACK: Duration = Duration::from_secs(30);
+const DICTATION_DEADLINE: Duration = Duration::from_secs(600);
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
@@ -307,10 +310,41 @@ struct Shared {
 
 impl Shared {
     fn feed(self: &Arc<Self>, input: Input) -> Result<()> {
-        if let Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) = input {
-            self.emit(SessionEvent::QueueUpdate { steering, follow_up });
-            return Ok(());
+        match input {
+            Input::Frame(Incoming::Event(Event::QueueUpdate { steering, follow_up })) => {
+                self.emit(SessionEvent::QueueUpdate { steering, follow_up });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationState { capture_id, state })) => {
+                self.emit(SessionEvent::DictationState { capture_id, state });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationTranscript { capture_id, text })) => {
+                self.emit(SessionEvent::DictationTranscript { capture_id, text });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::DictationEnd { capture_id, text, error })) => {
+                self.emit(SessionEvent::DictationEnd { capture_id, text, error });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwRecord { record })) => {
+                self.emit(SessionEvent::BtwRecord(record));
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::BtwDelta { record_id, delta })) => {
+                self.emit(SessionEvent::BtwDelta { record_id, delta });
+                return Ok(());
+            }
+            Input::Frame(Incoming::Event(Event::Notice { message, source, .. })) if source.as_deref() == Some("btw-history") => {
+                self.emit(SessionEvent::Notice(message));
+                return Ok(());
+            }
+            input => self.feed_input(input)?,
         }
+        Ok(())
+    }
+
+    fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
@@ -377,6 +411,7 @@ pub struct OmpSession {
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
+    live_voice: bool,
 }
 
 #[derive(Default)]
@@ -399,6 +434,13 @@ impl OmpSession {
         Ok(self.client.request(command).await?)
     }
 
+    async fn dictation<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
+        match tokio::time::timeout(DICTATION_DEADLINE, self.request(command)).await {
+            Ok(result) => result,
+            Err(_) => fail(Errc::Timeout, format!("omp didn't answer dictation within {DICTATION_DEADLINE:?}")),
+        }
+    }
+
     fn open(&self) -> Result<()> {
         match self.state() {
             SessionState::Closed => Err(self.shared.closed()),
@@ -412,8 +454,10 @@ impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
         self.open()?;
         let mut images = Vec::new();
+        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
+        let mut remaining_image_bytes = 20 * 1024 * 1024;
         for attachment in &prompt.attachments {
-            if let Some((mime, data)) = crate::kit::image_base64(attachment).await? {
+            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await? {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
@@ -532,6 +576,21 @@ impl HarnessSession for OmpSession {
             QueueKind::FollowUp => QueuedQueue::FollowUp,
         };
         Ok(self.request::<RemoveQueuedResult>(Command::RemoveQueuedMessage { message, queue }).await?.removed)
+    }
+
+    async fn btw(&self, question: String, record_id: Option<String>) -> Result<BtwRecord> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwResult>(Command::Btw { question, record_id }).await?.record)
+    }
+
+    async fn btw_cancel(&self, record_id: Option<String>) -> Result<bool> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwCancelResult>(Command::BtwCancel { record_id }).await?.cancelled)
+    }
+
+    async fn btw_history(&self) -> Result<Vec<BtwRecord>> {
+        self.open()?;
+        Ok(self.request::<rpc::BtwHistory>(Command::GetBtwHistory).await?.records)
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {
@@ -679,6 +738,34 @@ impl HarnessSession for OmpSession {
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
     }
 
+    fn supports_live_voice(&self) -> bool {
+        self.live_voice
+    }
+
+    fn audio_events(&self) -> Option<broadcast::Receiver<AudioEvent>> {
+        Some(self.client.audio_events())
+    }
+
+    fn audio_request(&self, command: AudioCommand) -> Result<AudioRequest> {
+        self.open()?;
+        audio::request(&self.client, self.live_voice, command)
+    }
+
+    async fn dictation_start(&self, capture_id: String) -> Result<()> {
+        self.open()?;
+        self.dictation::<Json>(Command::DictationStart { capture_id }).await.map(drop)
+    }
+
+    async fn dictation_stop(&self) -> Result<String> {
+        self.open()?;
+        #[derive(Deserialize, Default)]
+        struct Stop {
+            #[serde(default)]
+            text: String,
+        }
+        Ok(self.dictation::<Stop>(Command::DictationStop).await?.text)
+    }
+
     fn harness(&self) -> &'static str {
         HARNESS
     }
@@ -786,12 +873,31 @@ mod tests {
             (Command::RemoveQueuedMessage { message: "Use the parser".into(), queue: QueuedQueue::Steering }, json!({"type":"remove_queued_message","message":"Use the parser","queue":"steering"})),
             (Command::RemoveQueuedMessage { message: "Then test".into(), queue: QueuedQueue::FollowUp }, json!({"type":"remove_queued_message","message":"Then test","queue":"followUp"})),
             (Command::PromoteQueuedMessage { message: "Then test".into() }, json!({"type":"promote_queued_message","message":"Then test"})),
+            (Command::DictationStart { capture_id: "cap-1".into() }, json!({"type":"dictation_start","captureId":"cap-1"})),
+            (Command::DictationStop, json!({"type":"dictation_stop"})),
+            (Command::Btw { question: "why".into(), record_id: None }, json!({"type":"btw","question":"why"})),
+            (Command::Btw { question: "why".into(), record_id: Some("r1".into()) }, json!({"type":"btw","question":"why","recordId":"r1"})),
+            (Command::BtwCancel { record_id: None }, json!({"type":"btw_cancel"})),
+            (Command::BtwCancel { record_id: Some("r1".into()) }, json!({"type":"btw_cancel","recordId":"r1"})),
+            (Command::GetBtwHistory, json!({"type":"get_btw_history"})),
         ];
         for (cmd, expected) in cases {
             assert_eq!(serde_json::to_value(cmd).unwrap(), *expected);
         }
         let queue: Event = serde_json::from_value(json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]})).unwrap();
         assert_eq!(queue, Event::QueueUpdate { steering: vec!["a".into()], follow_up: vec!["b".into(), "c".into()] });
+        let state: Event = serde_json::from_value(json!({"type": "dictation_state", "captureId": "cap-1", "state": "recording"})).unwrap();
+        assert_eq!(state, Event::DictationState { capture_id: "cap-1".into(), state: "recording".into() });
+        let transcript: Event = serde_json::from_value(json!({"type": "dictation_transcript", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(transcript, Event::DictationTranscript { capture_id: "cap-1".into(), text: "hello there".into() });
+        let end: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "hello there"})).unwrap();
+        assert_eq!(end, Event::DictationEnd { capture_id: "cap-1".into(), text: "hello there".into(), error: None });
+        let failed: Event = serde_json::from_value(json!({"type": "dictation_end", "captureId": "cap-1", "text": "", "error": "stt.enabled is false"})).unwrap();
+        assert_eq!(failed, Event::DictationEnd { capture_id: "cap-1".into(), text: String::new(), error: Some("stt.enabled is false".into()) });
+        let btw: Event = serde_json::from_value(json!({"type": "btw_record", "record": {"id": "r1", "question": "why", "answer": "", "status": "running", "leafId": null}})).unwrap();
+        assert_eq!(btw, Event::BtwRecord { record: BtwRecord { id: "r1".into(), question: "why".into(), answer: String::new(), status: "running".into(), ..BtwRecord::default() } });
+        let delta: Event = serde_json::from_value(json!({"type": "btw_delta", "recordId": "r1", "delta": "Two "})).unwrap();
+        assert_eq!(delta, Event::BtwDelta { record_id: "r1".into(), delta: "Two ".into() });
         let bash: BashResult = serde_json::from_value(json!({"output": "ok\n", "exitCode": 0, "cancelled": false})).unwrap();
         assert_eq!((bash.output.as_str(), bash.exit_code, bash.cancelled), ("ok\n", Some(0), false));
         let restored: RestoredQueue = serde_json::from_value(json!({"steering": [{"text": "a", "images": []}], "followUp": [{"text": "b"}]})).unwrap();
