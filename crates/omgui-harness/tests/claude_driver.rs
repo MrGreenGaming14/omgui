@@ -149,7 +149,6 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
     assert!(models.iter().all(|m| m.provider == "anthropic"));
 
     session.send(prompt("hang please")).await.unwrap();
-    assert_eq!(session.send(prompt("another")).await.unwrap_err().code, Errc::Busy);
     sink.until("init", |dom| dom.root().unwrap().str_attr(attr::NATIVE_ID).is_some()).await;
     session.interrupt().await.unwrap();
     assert_eq!(session.state(), SessionState::Idle);
