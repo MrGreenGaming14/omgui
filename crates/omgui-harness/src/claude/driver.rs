@@ -17,8 +17,10 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 const STALL_LIMIT: Duration = Duration::from_secs(5 * 60);
+const STALL_INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
@@ -37,14 +39,13 @@ impl ClaudeAdapter {
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
-        let state = watch::Sender::new(mapper.state());
-        let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), activity: Mutex::new(tokio::time::Instant::now()), config });
+        let shared = Shared::new(config, mapper, STALL_LIMIT);
         let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl, shared.clone())?);
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
-        tokio::spawn(watch_stall(Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
+        tokio::spawn(watch_stall(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         Ok(Box::new(session))
     }
 }
@@ -218,18 +219,51 @@ struct Shared {
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
     config: SessionConfig,
-    activity: Mutex<tokio::time::Instant>,
+    deadline: watch::Sender<Option<Instant>>,
+    stall_limit: Duration,
 }
 
 impl Shared {
+    fn new(config: SessionConfig, mapper: Mapper, stall_limit: Duration) -> Arc<Self> {
+        let state = watch::Sender::new(mapper.state());
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            mapper: Mutex::new(mapper),
+            state,
+            writer: OnceLock::new(),
+            config,
+            deadline: watch::Sender::new(None),
+            stall_limit,
+        })
+    }
+
     fn mapped<T>(&self, f: impl FnOnce(&mut Mapper) -> T) -> T {
+        self.map_progress(|mapper| (f(mapper), false))
+    }
+
+    fn map_progress<T>(&self, f: impl FnOnce(&mut Mapper) -> (T, bool)) -> T {
         let mut mapper = self.mapper.locked();
-        let out = f(&mut mapper);
-        let previous = self.state.send_replace(mapper.state());
-        if previous != mapper.state() {
-            *self.activity.locked() = tokio::time::Instant::now();
+        let before = mapper.state();
+        let (out, progress) = f(&mut mapper);
+        let after = mapper.state();
+        if before != after || (progress && after == SessionState::Running) {
+            let deadline = (after == SessionState::Running).then(|| Instant::now() + self.stall_limit);
+            self.deadline.send_replace(deadline);
         }
+        self.state.send_replace(after);
         out
+    }
+
+    fn expire_stall(&self, deadline: Instant) -> bool {
+        self.mapped(|mapper| {
+            if mapper.state() != SessionState::Running || *self.deadline.borrow() != Some(deadline) || Instant::now() < deadline {
+                return false;
+            }
+            if let Err(err) = mapper.fail_stalled(self.stall_limit) {
+                tracing::warn!(%err, "could not record a stalled Claude turn");
+            }
+            true
+        })
     }
 
     fn write(&self, line: &Value) -> Result<()> {
@@ -244,10 +278,12 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, kind: &str, msg: Value) {
-        if kind != "keep_alive" {
-            *self.activity.locked() = tokio::time::Instant::now();
-        }
-        match self.mapped(|m| m.handle(msg)) {
+        match self.map_progress(|mapper| {
+            let progress = mapper.is_turn_progress(kind, &msg);
+            let handled = mapper.handle(msg);
+            let progress = progress && handled.is_ok();
+            (handled, progress)
+        }) {
             Ok(Some(Output::Write(line))) => {
                 if let Err(err) = self.write(&line) {
                     tracing::warn!(%err, "writing to claude failed");
@@ -286,26 +322,29 @@ struct ClaudeSession {
     models: Option<Vec<HarnessModel>>,
 }
 
-async fn watch_stall(shared: Weak<Shared>, rpc: Weak<StdioRpc<ClaudeControl>>) {
-    let mut checks = tokio::time::interval(Duration::from_secs(1));
+async fn watch_stall(
+    mut deadline: watch::Receiver<Option<Instant>>,
+    shared: Weak<Shared>,
+    rpc: Weak<StdioRpc<ClaudeControl>>,
+) {
     loop {
-        checks.tick().await;
-        let (Some(shared), Some(rpc)) = (shared.upgrade(), rpc.upgrade()) else { return };
-        let timed_out = shared.mapped(|mapper| {
-            if mapper.state() == SessionState::Running && shared.activity.locked().elapsed() >= STALL_LIMIT {
-                return mapper.fail_stalled(STALL_LIMIT.as_secs() / 60).map(|()| true);
+        let current = *deadline.borrow_and_update();
+        if let Some(at) = current {
+            tokio::select! {
+                _ = tokio::time::sleep_until(at) => {
+                    let (Some(shared), Some(rpc)) = (shared.upgrade(), rpc.upgrade()) else { return };
+                    if shared.expire_stall(at) {
+                        let id = Value::from(format!("omgui_{}", rpc.next_id()));
+                        let _ = tokio::time::timeout(STALL_INTERRUPT_GRACE, rpc.request_as(id, "interrupt", json!({}))).await;
+                        rpc.kill();
+                        return;
+                    }
+                    continue;
+                }
+                changed = deadline.changed() => if changed.is_err() { return },
             }
-            Ok(false)
-        });
-        match timed_out {
-            Ok(true) => {
-                let id = Value::from(format!("omgui_{}", rpc.next_id()));
-                let _ = tokio::time::timeout(Duration::from_secs(5), rpc.request_as(id, "interrupt", json!({}))).await;
-                rpc.kill();
-                return;
-            }
-            Ok(false) => {}
-            Err(err) => tracing::warn!(%err, "could not record a stalled Claude turn"),
+        } else if deadline.changed().await.is_err() {
+            return;
         }
     }
 }
@@ -410,5 +449,116 @@ impl HarnessSession for ClaudeSession {
         self.shared.mapped(Mapper::interrupt)?;
         self.rpc.shutdown(EXIT_GRACE).await;
         self.shared.mapped(Mapper::exited)
+    }
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::*;
+    use omgui_core::{MemorySink, answer};
+
+    fn fixture(config: SessionConfig, limit: Duration) -> (Arc<Shared>, Arc<MemorySink>) {
+        let sink = Arc::<MemorySink>::default();
+        let mapper = Mapper::create(sink.clone(), &config).unwrap();
+        (Shared::new(config, mapper, limit), sink)
+    }
+
+    fn config() -> SessionConfig {
+        SessionConfig { session_id: "watchdog".into(), node: "fixture".into(), cwd: ".".into(), ..SessionConfig::default() }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_ignores_background_frames_and_pauses_while_waiting_for_a_person() {
+        let (shared, sink) = fixture(config(), STALL_LIMIT);
+        tokio::time::advance(STALL_LIMIT).await;
+        assert!(shared.deadline.borrow().is_none());
+        assert_eq!(*shared.state.borrow(), SessionState::Idle);
+
+        shared.mapped(|mapper| mapper.open_turn("wait for an approval", "alice", "user")).unwrap();
+        let original = shared.deadline.borrow().unwrap();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        for msg in [
+            json!({"type":"keep_alive"}),
+            json!({"type":"system","subtype":"status","permissionMode":"default"}),
+            json!({"type":"tool_progress","tool_use_id":"expired-call"}),
+            json!({"type":"user","isReplay":true,"message":{"content":"older prompt"}}),
+        ] {
+            let kind = msg["type"].as_str().unwrap().to_owned();
+            shared.on_notification(&kind, msg).await;
+            assert_eq!(*shared.deadline.borrow(), Some(original));
+        }
+
+        let request = json!({"type":"control_request","request_id":"approval","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"fixture"}}});
+        shared.on_notification("control_request", request).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Waiting);
+        assert!(shared.deadline.borrow().is_none());
+        tokio::time::advance(STALL_LIMIT).await;
+        assert!(!shared.expire_stall(original));
+        let decision = sink.with_dom(|dom| dom.iter().find(|node| node.kind == ElementKind::Decision).unwrap().id);
+        let approval = Answer { values: vec![answer::ALLOW_ONCE.into()], reason: None, by: "alice".into() };
+        shared.mapped(|mapper| mapper.answer(decision, approval)).unwrap();
+        assert_eq!(*shared.state.borrow(), SessionState::Running);
+        let restarted = Instant::now() + STALL_LIMIT;
+        assert_eq!(*shared.deadline.borrow(), Some(restarted));
+        assert!(!shared.expire_stall(restarted));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_resets_for_stream_progress_and_closes_the_stalled_turn_once() {
+        let (shared, sink) = fixture(config(), STALL_LIMIT);
+        shared.mapped(|mapper| mapper.open_turn("wait for output", "alice", "user")).unwrap();
+        let original = shared.deadline.borrow().unwrap();
+        tokio::time::advance(STALL_LIMIT - Duration::from_secs(1)).await;
+        let event = json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"model-message","model":"fixture"}}});
+        shared.on_notification("stream_event", event).await;
+        let reset = Instant::now() + STALL_LIMIT;
+        assert_eq!(*shared.deadline.borrow(), Some(reset));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!shared.expire_stall(original));
+        tokio::time::advance(STALL_LIMIT - Duration::from_secs(1)).await;
+        assert!(shared.expire_stall(reset));
+        assert!(!shared.expire_stall(reset));
+        assert_eq!(*shared.state.borrow(), SessionState::Closed);
+        assert!(shared.deadline.borrow().is_none());
+
+        let late = json!({"type":"assistant","message":{"id":"late","content":[{"type":"text","text":"late reply"}]}});
+        shared.on_notification("assistant", late).await;
+        sink.with_dom(|dom| {
+            let turns = dom.iter().filter(|node| node.kind == ElementKind::Turn).collect::<Vec<_>>();
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].str_attr(attr::STATUS), Some("error"));
+            assert_eq!(dom.iter().filter(|node| node.text == "Claude sent nothing for 5 minutes").count(), 1);
+            assert!(dom.iter().all(|node| node.text != "late reply"));
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_interrupts_and_closes_an_isolated_silent_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("claude");
+        omgui_util::exec::write_executable(&executable, include_str!("../../fixtures/claude/fake-cli.sh")).unwrap();
+        let log = dir.path().join("stdin");
+        let mut config = config();
+        config.cwd = dir.path().to_owned();
+        config.env.insert("ARGS_FILE".into(), dir.path().join("args").display().to_string());
+        config.env.insert("LOG_FILE".into(), log.display().to_string());
+        let command = crate::kit::proc::session_command(&config, &executable);
+        let (shared, _) = fixture(config, Duration::from_millis(200));
+        let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl, shared.clone()).unwrap());
+        assert!(shared.writer.set(rpc.writer()).is_ok());
+        let session = ClaudeSession { shared, rpc, models: None };
+        session.control("initialize", json!({})).await.unwrap();
+        let watchdog = tokio::spawn(watch_stall(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
+
+        session.send(Prompt { text: "hang silently".into(), attachments: Vec::new(), by: "alice".into() }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), session.rpc.closed()).await.unwrap();
+        watchdog.await.unwrap();
+        assert_eq!(session.state(), SessionState::Closed);
+        let log = tokio::fs::read_to_string(log).await.unwrap();
+        let frames: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(frames[0]["request"]["subtype"], "initialize");
+        assert_eq!(frames[1]["type"], "user");
+        assert_eq!(frames[2]["request"]["subtype"], "interrupt");
     }
 }

@@ -155,6 +155,9 @@ impl Mapper {
     }
 
     pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
+        if self.state() == SessionState::Closed {
+            return fail(Errc::Closed, "the session is closed");
+        }
         if self.turn_open() {
             return fail(Errc::Busy, "a turn is already running");
         }
@@ -229,22 +232,50 @@ impl Mapper {
         self.end_turn(TurnStatus::Cancelled)
     }
 
-    pub fn fail_stalled(&mut self, minutes: u64) -> Result<()> {
-        if let Some(turn) = self.turn() {
+    pub fn fail_stalled(&mut self, duration: std::time::Duration) -> Result<()> {
+        let notice = if let Some(turn) = self.turn() {
+            let minutes = duration.as_secs() / 60;
             self.w().insert(turn, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Claude stalled")],
-                format!("Claude sent nothing for {minutes} minutes"))?;
-        }
-        self.exited()
+                format!("Claude sent nothing for {minutes} minutes")).map(drop)
+        } else {
+            Ok(())
+        };
+        notice.and(self.exited())
     }
 
     pub fn exited(&mut self) -> Result<()> {
         self.draining = 0;
-        self.end_turn(TurnStatus::Error)?;
+        let result = self.end_turn(TurnStatus::Error);
         self.ledger.close();
-        Ok(())
+        result
+    }
+
+    pub fn is_turn_progress(&self, kind: &str, raw: &Value) -> bool {
+        let active_call = |id: &Value| id.as_str().is_some_and(|id| self.ledger.get(&Key::Call(id.to_owned())).is_some());
+        match kind {
+            "assistant" => raw["message"]["content"].is_array(),
+            "user" => raw["isReplay"] != true
+                && (raw["message"]["content"].is_array() || raw["message"]["content"].is_string()),
+            "stream_event" => matches!(raw["event"]["type"].as_str(), Some(
+                "message_start" | "message_delta" | "message_stop" | "content_block_start" | "content_block_delta" | "content_block_stop"
+            )),
+            "tool_progress" => active_call(&raw["tool_use_id"]) || active_call(&raw["parent_tool_use_id"]),
+            "system" => match raw["subtype"].as_str() {
+                Some("init") => self.native_id.is_none() && raw["session_id"].is_string(),
+                Some("api_retry" | "compact_boundary") => true,
+                Some("task_started" | "task_progress" | "task_updated" | "task_notification") => active_call(&raw["tool_use_id"]),
+                _ => false,
+            },
+            "control_request" => raw["request"]["subtype"] == "mcp_message"
+                && raw["request"]["message"]["method"] == "tools/call",
+            _ => false,
+        }
     }
 
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
+        if self.state() == SessionState::Closed {
+            return Ok(None);
+        }
         raw.sort_all_objects();
         let kind = raw["type"].as_str().unwrap_or_default();
         match kind {
