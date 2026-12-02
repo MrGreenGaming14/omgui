@@ -34,6 +34,18 @@ pub struct McpServerSpec {
     pub transport: McpTransport,
 }
 
+#[derive(Clone)]
+pub struct McpAuthChallenge {
+    pub url: String,
+    pub callback_expected: bool,
+}
+
+#[derive(Clone)]
+pub struct McpAuthStatus {
+    pub required: Vec<String>,
+    pub connected: Vec<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct SessionConfig {
     pub session_id: String,
@@ -216,6 +228,14 @@ pub trait HarnessSession: Send + Sync {
     async fn interrupt(&self) -> Result<()>;
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()>;
+
+    async fn mcp_auth_status(&self) -> Result<McpAuthStatus> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn start_mcp_auth(&self, _server: &str) -> Result<Option<McpAuthChallenge>> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn finish_mcp_auth(&self, _server: &str, _callback: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP sign-in")) }
+
+    async fn reconnect_mcp(&self, _server: &str) -> Result<()> { Err(unsupported(self.harness(), "MCP reconnect")) }
 
     async fn set_model(&self, _selection: ModelSelection) -> Result<()> { Err(unsupported(self.harness(), "set_model")) }
 

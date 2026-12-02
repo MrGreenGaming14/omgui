@@ -139,6 +139,55 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
 }
 
 #[tokio::test]
+async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    for _ in 0..2 {
+        session.send(prompt("test mcp auth")).await.unwrap();
+        session.wait_idle().await.unwrap();
+    }
+    let status = session.mcp_auth_status().await.unwrap();
+    assert_eq!(status.required, ["browser"]);
+    assert!(status.connected.is_empty());
+    assert_eq!(session.start_mcp_auth("other").await.err().unwrap().code, Errc::Rejected);
+
+    let challenge = session.start_mcp_auth("browser").await.unwrap().unwrap();
+    assert_eq!(challenge.url, "https://example.test/oauth?state=sample");
+    assert!(challenge.callback_expected);
+    let missing = session.finish_mcp_auth("browser", "http://localhost:1234/callback?state=sample").await.unwrap_err();
+    assert_eq!(missing.code, Errc::Parse);
+    let rejected = session.finish_mcp_auth("browser", "http://localhost:1234/callback?code=wrong-test-code&state=sample").await.unwrap_err();
+    assert!(!rejected.msg.contains("wrong-test-code"));
+    let callback = "http://localhost:1234/callback?code=valid-test-code&state=sample";
+    session.finish_mcp_auth("browser", callback).await.unwrap();
+    session.reconnect_mcp("browser").await.unwrap();
+    let status = session.mcp_auth_status().await.unwrap();
+    assert!(status.required.is_empty());
+    assert_eq!(status.connected, ["browser"]);
+    session.shutdown().await.unwrap();
+
+    let dom = sink.inner.dom();
+    let warnings: Vec<_> = find(&dom, ElementKind::Message).into_iter().filter(|m| m.str_attr(attr::KIND) == Some("warning")).collect();
+    assert_eq!(warnings.len(), 2);
+    assert_ne!(warnings[0].parent, warnings[1].parent);
+    assert!(warnings.iter().all(|m| m.text == "MCP server browser needs sign-in"));
+    assert!(dom.iter().all(|node| !node.text.contains("test-code") && !node.text.contains("example.test")));
+
+    let stdin = files.stdin();
+    let actions: Vec<_> = stdin.iter().filter_map(|line| {
+        let request = line.get("request")?;
+        (request["subtype"].as_str()?.starts_with("mcp_") && request["subtype"] != "mcp_status").then_some(request)
+    }).collect();
+    assert_eq!(actions, [
+        &json!({"subtype": "mcp_authenticate", "serverName": "browser", "liveReply": true}),
+        &json!({"subtype": "mcp_oauth_callback_url", "serverName": "browser", "callbackUrl": "http://localhost:1234/callback?code=wrong-test-code&state=sample"}),
+        &json!({"subtype": "mcp_oauth_callback_url", "serverName": "browser", "callbackUrl": callback}),
+        &json!({"subtype": "mcp_reconnect", "serverName": "browser"}),
+    ]);
+}
+
+#[tokio::test]
 async fn interrupt_model_and_mode_go_through_control_requests() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();

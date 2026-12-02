@@ -4,8 +4,8 @@ use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection,
-    ModelSwitch, Prompt, SessionConfig, SessionState,
+    Adapter, Answer, Attachment, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
+    McpTransport, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
@@ -15,12 +15,14 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
+const PRIVATE_REQUEST: &str = "omgui_mcp_";
 
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
@@ -38,7 +40,7 @@ impl ClaudeAdapter {
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
-        let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
+        let rpc = StdioRpc::spawn(command, ClaudeControl::default(), shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
@@ -139,10 +141,16 @@ impl Adapter for ClaudeAdapter {
     }
 }
 
-struct ClaudeControl;
+#[derive(Default)]
+struct ClaudeControl {
+    auth_started: AtomicBool,
+}
 
 impl Framing for ClaudeControl {
     fn request(&self, id: &Value, method: &str, mut params: Value) -> Value {
+        if matches!(method, "mcp_authenticate" | "mcp_oauth_callback_url") {
+            self.auth_started.store(true, Ordering::Relaxed);
+        }
         params["subtype"] = method.into();
         json!({"type": "control_request", "request_id": id, "request": params})
     }
@@ -175,6 +183,15 @@ impl Framing for ClaudeControl {
             _ => Ok(response["response"].take()),
         };
         Some(Incoming::Response { id, result })
+    }
+
+    fn trace_frame(&self, frame: &Value) -> bool {
+        ![&frame["request_id"], &frame["response"]["request_id"]].into_iter()
+            .any(|id| id.as_str().is_some_and(|id| id.starts_with(PRIVATE_REQUEST)))
+    }
+
+    fn retain_stderr(&self) -> bool {
+        !self.auth_started.load(Ordering::Relaxed)
     }
 }
 
@@ -285,6 +302,30 @@ impl ClaudeSession {
             other => other.into(),
         })
     }
+
+    async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
+        let id = Value::from(format!("{PRIVATE_REQUEST}{}", self.rpc.next_id()));
+        self.rpc.request_as(id, subtype, request).await.map_err(|err| Error::new(Error::from(err).code, error))
+    }
+
+    async fn mcp_status(&self) -> Result<Value> {
+        const ERROR: &str = "Claude could not report MCP server status";
+        let mut response = self.mcp_control("mcp_status", json!({"liveReply": true}), ERROR).await?;
+        if !response["mcpServers"].is_array() {
+            return fail(Errc::Protocol, ERROR);
+        }
+        let servers = response["mcpServers"].take();
+        self.shared.mapped(|m| m.record_mcp_status(&servers))?;
+        Ok(servers)
+    }
+}
+
+fn web_url(text: &str) -> Option<url::Url> {
+    if !omgui_util::text::is_http_url(text) {
+        return None;
+    }
+    let url = url::Url::parse(text).ok()?;
+    (url.host().is_some() && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
 fn model(model: &Value) -> Option<HarnessModel> {
@@ -335,6 +376,51 @@ impl HarnessSession for ClaudeSession {
         match self.shared.mapped(|m| m.answer(decision, answer))? {
             Some(line) => self.shared.write(&line),
             None => Ok(()),
+        }
+    }
+
+    async fn mcp_auth_status(&self) -> Result<McpAuthStatus> {
+        let servers = self.mcp_status().await?;
+        Ok(McpAuthStatus {
+            required: super::servers_with_status(&servers, "needs-auth").into_iter().collect(),
+            connected: super::servers_with_status(&servers, "connected").into_iter().collect(),
+        })
+    }
+
+    async fn start_mcp_auth(&self, server: &str) -> Result<Option<McpAuthChallenge>> {
+        let status = self.mcp_auth_status().await?;
+        if !status.required.iter().any(|name| name == server) {
+            return fail(Errc::Rejected, "This MCP server is no longer reporting that it needs sign-in");
+        }
+        let result = self.mcp_control("mcp_authenticate", json!({"serverName": server, "liveReply": true}), "Claude could not start MCP sign-in").await?;
+        match result["authUrl"].as_str() {
+            Some(url) if web_url(url).is_some() => Ok(Some(McpAuthChallenge {
+                url: url.to_owned(),
+                callback_expected: result["callbackExpected"].as_bool().unwrap_or(true),
+            })),
+            None if result["requiresUserAction"] == false => Ok(None),
+            _ => fail(Errc::Protocol, "Claude did not provide a valid MCP sign-in URL"),
+        }
+    }
+
+    async fn finish_mcp_auth(&self, server: &str, callback: &str) -> Result<()> {
+        let has_result = web_url(callback).is_some_and(|url| url.query_pairs().any(|(name, value)| matches!(name.as_ref(), "code" | "error") && !value.is_empty()));
+        if !has_result {
+            return fail(Errc::Parse, "Paste the full redirect URL from the browser");
+        }
+        self.mcp_control("mcp_oauth_callback_url", json!({"serverName": server, "callbackUrl": callback}),
+            "Claude could not complete MCP sign-in. Paste the redirect URL from this attempt or start again").await?;
+        Ok(())
+    }
+
+    async fn reconnect_mcp(&self, server: &str) -> Result<()> {
+        const ERROR: &str = "Claude could not reconnect the MCP server";
+        self.mcp_control("mcp_reconnect", json!({"serverName": server}), ERROR).await?;
+        let status = self.mcp_auth_status().await?;
+        if status.connected.iter().any(|name| name == server) {
+            Ok(())
+        } else {
+            fail(Errc::Rejected, ERROR)
         }
     }
 

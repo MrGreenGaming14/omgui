@@ -346,7 +346,10 @@ pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
 
 fn restart(app: &mut App) -> Task<Message> {
     app.sessions.restart_for_access = false;
-    app.sessions.active_mut().and_then(|s| s.harness.take()).map_or_else(Task::none, release)
+    app.sessions.active_mut().and_then(|s| {
+        s.mcp_auth = Default::default();
+        s.harness.take()
+    }).map_or_else(Task::none, release)
 }
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -447,6 +450,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
     session.harness = Some(harness);
+    session.mcp_auth = Default::default();
     session.hooks = hooks.or(session.hooks.take());
     session.dom = session.with_journal(Dom::clone);
     let mut tasks = vec![if app.sessions.is_active(id.as_str()) { react(app, &Change::Loaded(id.clone())) } else { activate(app, Some(id.clone())) }];

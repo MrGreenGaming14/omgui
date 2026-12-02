@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
 omp = ["dep:base64"]
-claude = ["dep:base64", "dep:uuid"]
+claude = ["dep:base64", "dep:url", "dep:uuid"]
 codex = []
 opencode = ["dep:reqwest"]
 acp = []
@@ -32,6 +32,7 @@ thiserror.workspace = true
 toml_edit = "0.25"
 tokio.workspace = true
 tracing.workspace = true
+url = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }

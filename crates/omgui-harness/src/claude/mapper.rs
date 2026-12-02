@@ -1,4 +1,4 @@
-use crate::claude::{HARNESS, USAGE, call_title};
+use crate::claude::{HARNESS, MCP_AUTH_NOTICE_ATTR, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
 use omgui_core::{
@@ -8,7 +8,7 @@ use omgui_core::{
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
@@ -69,6 +69,8 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    mcp_auth_required: BTreeSet<String>,
+    mcp_announced: BTreeSet<String>,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +133,8 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -161,6 +164,7 @@ impl Mapper {
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
+        self.announce_mcp_auth()?;
         Ok(turn)
     }
 
@@ -171,7 +175,28 @@ impl Mapper {
             self.w().set(node, attr::ID, id)?;
         }
         self.uncompacted.push(node);
+        self.mcp_announced.clear();
         Ok(node)
+    }
+
+    pub fn record_mcp_status(&mut self, servers: &Value) -> Result<()> {
+        if servers.is_array() {
+            self.mcp_auth_required = super::servers_with_status(servers, "needs-auth");
+            self.announce_mcp_auth()?;
+        }
+        Ok(())
+    }
+
+    fn announce_mcp_auth(&mut self) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let pending: Vec<_> = self.mcp_auth_required.difference(&self.mcp_announced).cloned().collect();
+        for server in pending {
+            let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into()), (attr::STATUS, MessageStatus::Done.into()),
+                (MCP_AUTH_NOTICE_ATTR, V::Bool(true))];
+            self.w().insert(turn, E::Message, attrs, format!("MCP server {server} needs sign-in"))?;
+            self.mcp_announced.insert(server);
+        }
+        Ok(())
     }
 
     fn current_turn(&mut self) -> Result<Option<NodeId>> {
@@ -265,6 +290,7 @@ impl Mapper {
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
+                self.record_mcp_status(&raw["mcp_servers"])?;
                 mode.map_or(Ok(()), |m| self.record_mode(m))
             }
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),

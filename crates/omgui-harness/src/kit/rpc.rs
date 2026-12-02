@@ -77,6 +77,8 @@ pub trait Framing: Send + Sync + 'static {
     fn notification(&self, method: &str, params: Json) -> Json;
     fn response(&self, id: Json, method: &str, result: Result<Json>) -> Json;
     fn classify(&self, msg: Json) -> Option<Incoming>;
+    fn trace_frame(&self, _frame: &Json) -> bool { true }
+    fn retain_stderr(&self) -> bool { true }
 }
 
 impl Framing for &'static dyn Framing {
@@ -84,6 +86,8 @@ impl Framing for &'static dyn Framing {
     fn notification(&self, method: &str, params: Json) -> Json { (**self).notification(method, params) }
     fn response(&self, id: Json, method: &str, result: Result<Json>) -> Json { (**self).response(id, method, result) }
     fn classify(&self, msg: Json) -> Option<Incoming> { (**self).classify(msg) }
+    fn trace_frame(&self, frame: &Json) -> bool { (**self).trace_frame(frame) }
+    fn retain_stderr(&self) -> bool { (**self).retain_stderr() }
 }
 
 #[async_trait]
@@ -156,7 +160,9 @@ const FRAMES: &str = "omgui_harness::frames";
 
 impl<F: Framing> Core<F> {
     fn send(&self, frame: &Json) -> Result<()> {
-        tracing::trace!(target: FRAMES, %frame, "to harness");
+        if self.framing.trace_frame(frame) {
+            tracing::trace!(target: FRAMES, %frame, "to harness");
+        }
         let mut line = serde_json::to_vec(frame)?;
         line.push(b'\n');
         match self.out.locked().as_ref() {
@@ -174,11 +180,13 @@ impl<F: Framing> Core<F> {
         if line.is_empty() {
             return;
         }
-        tracing::trace!(target: FRAMES, frame = %String::from_utf8_lossy(line), "from harness");
         let msg = match serde_json::from_slice(line) {
             Ok(msg) => msg,
             Err(err) => return tracing::warn!(%err, "the harness wrote a line that isn't JSON"),
         };
+        if self.framing.trace_frame(&msg) {
+            tracing::trace!(target: FRAMES, frame = %String::from_utf8_lossy(line), "from harness");
+        }
         match self.framing.classify(msg) {
             None => {}
             Some(Incoming::Response { id, result }) => {
@@ -268,7 +276,8 @@ impl<F: Framing> StdioRpc<F> {
             }
             let status = proc::reap(child, (!killed).then_some(kill_rx)).await;
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
-            let exit = Exit { status, stderr: stderr.joined().trim().to_owned() };
+            let stderr = if reader.framing.retain_stderr() { stderr.joined().trim().to_owned() } else { String::new() };
+            let exit = Exit { status, stderr };
             reader.exited(&exit);
             exit_tx.send_replace(Some(exit.clone()));
             inbound.on_closed(exit.status, &exit.stderr).await;
