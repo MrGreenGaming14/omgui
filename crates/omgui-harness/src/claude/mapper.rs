@@ -1,7 +1,7 @@
 mod tasks;
 use tasks::{TaskOutcome, TaskProjection};
 
-use crate::claude::{HARNESS, USAGE, call_title};
+use crate::claude::{HARNESS, USAGE, call_title, workflow::{self, Workflow}};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
@@ -128,6 +128,13 @@ struct PendingStop {
     phase: StopPhase,
 }
 
+struct Steer {
+    node: NodeId,
+    turn: NodeId,
+    prompt: Prompt,
+    queued: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum StartupRetry {
     FreshSession,
@@ -164,6 +171,8 @@ pub struct Mapper {
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
+    steers: HashMap<String, Steer>,
+    foreground_agents: HashMap<String, String>,
     open_compaction: Option<NodeId>,
     context: Option<NodeId>,
     context_usage: Value,
@@ -171,6 +180,10 @@ pub struct Mapper {
     compact_window: Option<i64>,
     compact_percent: Option<i64>,
     todos: Vec<NodeId>,
+    subagents: HashMap<String, Option<String>>,
+    terminal_tasks: HashMap<String, JobStatus>,
+    workflows: HashMap<String, Workflow>,
+    shell_tasks: HashMap<String, ShellTask>,
     prompt_uuid: Option<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
@@ -178,6 +191,19 @@ pub struct Mapper {
     mcp_announced: BTreeSet<String>,
     endpoint: Option<String>,
     version_warning: bool,
+}
+
+struct ShellTask {
+    node: NodeId,
+    text: String,
+    ended: bool,
+    summary: Option<String>,
+}
+
+pub(super) struct ShellPoll {
+    pub task: String,
+    pub final_read: bool,
+    node: NodeId,
 }
 
 fn foreground_response(kind: &str, raw: &Value) -> bool {
@@ -191,6 +217,10 @@ fn foreground_response(kind: &str, raw: &Value) -> bool {
         )),
         _ => false,
     }
+}
+
+fn user_attrs(uuid: &str, by: &str, status: MessageStatus) -> [(&'static str, V); 4] {
+    [(attr::ROLE, Role::User.into()), (attr::STATUS, status.into()), (attr::ID, uuid.into()), (attr::BY, by.into())]
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -288,7 +318,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
+        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -367,12 +397,66 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, prompt.by.as_str().into())];
-        let user = self.w().commit(prompt.journal_message(turn, attrs)?)?;
+        let user = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Done))?)?;
         self.native.cursors.insert(uuid.to_owned(), turn);
         self.native.user_nodes.insert(uuid.to_owned(), user);
         self.announce_mcp_auth()?;
         Ok(turn)
+    }
+
+    pub fn steer(&mut self, prompt: Prompt, uuid: &str) -> Result<()> {
+        let turn = self.turn().ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
+        let node = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
+        self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt, queued: false });
+        Ok(())
+    }
+
+    pub(super) fn has_pending_steers(&self) -> bool {
+        !self.steers.is_empty()
+    }
+
+    pub fn finish_steer(&mut self, uuid: &str, status: MessageStatus) -> Result<()> {
+        let Some(steer) = self.steers.remove(uuid) else { return Ok(()) };
+        let (turn, user) = if status == MessageStatus::Done && self.turn() != Some(steer.turn) {
+            // The CLI can drain a queued steer as its next turn after the old result has arrived.
+            let turn = match self.turn() {
+                Some(turn) => turn,
+                None => self.begin_turn(uuid)?,
+            };
+            let user = self.w().commit(steer.prompt.journal_message(turn, user_attrs(uuid, &steer.prompt.by, status))?)?;
+            self.w().remove(steer.node)?;
+            (turn, user)
+        } else {
+            self.w().set(steer.node, attr::STATUS, status)?;
+            (steer.turn, steer.node)
+        };
+        if status == MessageStatus::Done {
+            self.native.cursors.insert(uuid.to_owned(), turn);
+            self.native.user_nodes.insert(uuid.to_owned(), user);
+        }
+        Ok(())
+    }
+
+    fn command_lifecycle(&mut self, raw: &Value) -> Result<()> {
+        let Some(uuid) = raw["command_uuid"].as_str() else { return Ok(()) };
+        match raw["state"].as_str() {
+            Some("queued") => {
+                if let Some(steer) = self.steers.get_mut(uuid) { steer.queued = true }
+                Ok(())
+            }
+            Some("started" | "completed") => self.finish_steer(uuid, MessageStatus::Done),
+            Some("cancelled" | "discarded" | "refused") => self.finish_steer(uuid, MessageStatus::Cancelled),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn foreground_agents(&self) -> Vec<String> {
+        self.foreground_agents.values().filter(|tool| self.calls.contains_key(tool.as_str())).cloned().collect()
+    }
+
+    pub fn agent_backgrounded(&mut self, tool: &str) {
+        self.foreground_agents.retain(|_, id| id != tool);
+        if let Some(call) = self.calls.get_mut(tool) { call.job = None; }
     }
 
     fn begin_turn(&mut self, id: &str) -> Result<NodeId> {
@@ -415,7 +499,7 @@ impl Mapper {
         }
     }
 
-    fn end_turn(&mut self, status: TurnStatus) -> Result<()> {
+    fn end_turn(&mut self, status: TurnStatus, retain_queued: bool) -> Result<()> {
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
             let messages: Vec<_> = open.filter_map(|(key, node)| matches!(key, Key::Message(_)).then_some(*node)).collect();
@@ -436,6 +520,13 @@ impl Mapper {
         self.stopping = None;
         self.prompt_uuid = None;
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
+        for (id, steer) in std::mem::take(&mut self.steers) {
+            if retain_queued && steer.queued {
+                self.steers.insert(id, steer);
+            } else {
+                self.w().set(steer.node, attr::STATUS, MessageStatus::Cancelled)?;
+            }
+        }
         self.pending.clear();
         self.stream = None;
         Ok(())
@@ -466,10 +557,14 @@ impl Mapper {
 
     pub(super) fn rewind_target(&self, entry: &str, target: NodeId, user_index: usize) -> Option<NodeId> {
         let turn = *self.native.cursors.get(entry)?;
-        let matches_target = target == turn || self.native.user_nodes.get(entry) == Some(&target);
         let user = *self.native.user_nodes.get(entry)?;
-        let index = self.native.user_nodes.values().filter(|&&node| node < user).count();
-        (matches_target && index == user_index).then_some(turn)
+        let matches_target = target == turn || target == user;
+        let mut earlier = self.native.user_nodes.iter().filter(|(_, node)| **node < user);
+        // Only a turn boundary can be reconciled with the mapper's turn-scoped state.
+        let starts_a_turn = !earlier.clone().any(|(id, _)| self.native.cursors.get(id) == Some(&turn));
+        // Rejected steers can be visible in the desktop history without a native entry.
+        let is_first = earlier.next().is_none();
+        (matches_target && starts_a_turn && is_first == (user_index == 0)).then_some(turn)
     }
 
     pub(super) fn after_rewind(&mut self, turn: NodeId, cursor: String) {
@@ -483,6 +578,13 @@ impl Mapper {
             !versions.is_empty()
         });
         self.jobs.retain(|_, node| *node < turn);
+        for id in self.subagents.keys().chain(self.shell_tasks.keys()).filter(|id| !self.jobs.contains_key(*id)) {
+            self.terminal_tasks.entry(id.clone()).or_insert(JobStatus::Cancelled);
+        }
+        self.subagents.retain(|id, _| self.jobs.contains_key(id));
+        self.shell_tasks.retain(|id, _| self.jobs.contains_key(id));
+        self.workflows.retain(|id, _| self.jobs.contains_key(id));
+        self.foreground_agents.clear();
         self.calls.clear();
         self.open_compaction = None;
         self.clear_turn_reporting();
@@ -491,6 +593,12 @@ impl Mapper {
     pub(super) fn after_reset(&mut self, id: String) {
         self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
+        self.subagents.clear();
+        self.shell_tasks.clear();
+        self.workflows.clear();
+        self.terminal_tasks.clear();
+        self.foreground_agents.clear();
+        self.steers.clear();
         self.calls.clear();
         self.pending.clear();
         self.stream = None;
@@ -536,7 +644,7 @@ impl Mapper {
     pub(super) fn acknowledge_stop(&mut self, turn: NodeId) -> Result<()> {
         let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) else { return Ok(()) };
         match stop.phase {
-            StopPhase::Result(status) => self.end_turn(status),
+            StopPhase::Result(status) => self.end_turn(status, false),
             _ => {
                 stop.phase = StopPhase::AwaitingResult;
                 Ok(())
@@ -547,7 +655,7 @@ impl Mapper {
     pub(super) fn reject_stop(&mut self, turn: NodeId) -> Result<bool> {
         let Some(stop) = self.stopping.take_if(|stop| stop.turn == turn) else { return Ok(false) };
         if let StopPhase::Result(status) = stop.phase {
-            self.end_turn(status)?;
+            self.end_turn(status, status != TurnStatus::Cancelled)?;
             return Ok(false);
         }
         Ok(true)
@@ -572,12 +680,21 @@ impl Mapper {
         self.close(TurnStatus::Error)
     }
 
+    fn settle_jobs(&mut self) -> Result<()> {
+        let live: Vec<_> = self.subagents.keys().chain(self.shell_tasks.keys())
+            .filter(|id| !self.terminal_tasks.contains_key(*id)).cloned().collect();
+        for id in live {
+            self.end_task(Some(&id), JobStatus::Cancelled, None)?;
+        }
+        Ok(())
+    }
+
     fn close(&mut self, fallback: TurnStatus) -> Result<()> {
         let status = match self.stopping.as_ref().map(|stop| stop.phase) {
             Some(StopPhase::Result(status)) => status,
             _ => fallback,
         };
-        let result = self.end_turn(status);
+        let result = self.settle_jobs().and(self.end_turn(status, false));
         self.ledger.close();
         result
     }
@@ -625,6 +742,7 @@ impl Mapper {
             "user" => self.on_user(&raw),
             "result" => self.on_result(&raw),
             "rate_limit_event" => self.record_rate_limit(&raw["rate_limit_info"], None),
+            "command_lifecycle" => self.command_lifecycle(&raw),
             "control_request" => return self.on_control(&raw),
             "control_cancel_request" => raw["request_id"].as_str().map_or(Ok(()), |id| self.on_cancel(id)),
             "stream_event" | "keep_alive" | "tool_progress" => Ok(()),
@@ -680,13 +798,24 @@ impl Mapper {
                 Ok(())
             }
             "task_started" if task.is_some() => self.on_task_started(task.unwrap_or_default(), raw),
-            "task_notification" => self.end_task(task, job_status(raw["status"].as_str()).unwrap_or(JobStatus::Cancelled), raw["summary"].as_str()),
-            "task_updated" => match job_status(raw["patch"]["status"].as_str()) {
-                Some(status) => self.end_task(task, status, None),
-                None => Ok(()),
-            },
+            "task_notification" => {
+                if let Some(task) = task { self.on_workflow_progress(task, raw)?; }
+                self.end_task(task, job_status(raw["status"].as_str()).unwrap_or(JobStatus::Cancelled), raw["summary"].as_str())
+            }
+            "task_updated" => {
+                let patch = &raw["patch"];
+                if patch["is_backgrounded"] == true
+                    && let Some(tool) = task.and_then(|task| self.foreground_agents.remove(task))
+                {
+                    self.agent_backgrounded(&tool);
+                }
+                match job_status(patch["status"].as_str()) {
+                    Some(status) => self.end_task(task, status, None),
+                    None => Ok(()),
+                }
+            }
             "api_retry" => self.on_retry(raw),
-            "task_progress" => Ok(()),
+            "task_progress" => task.map_or(Ok(()), |task| self.on_workflow_progress(task, raw)),
             _ => self.ext("system", raw),
         }
     }
@@ -714,33 +843,130 @@ impl Mapper {
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
-        let tool_use_id = raw["tool_use_id"].as_str();
-        if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
-            self.jobs.insert(task.to_owned(), job);
+        if self.terminal_tasks.contains_key(task) || self.subagents.contains_key(task) || self.shell_tasks.contains_key(task) {
             return Ok(());
+        }
+        let tool_use_id = raw["tool_use_id"].as_str();
+        if raw["task_type"] == "local_agent" && raw["parent_task_id"].is_null() && raw["owned_by_subagent"] != true
+            && let Some(tool) = tool_use_id
+        {
+            match raw["is_backgrounded"].as_bool() {
+                Some(false) => { self.foreground_agents.insert(task.to_owned(), tool.to_owned()); }
+                Some(true) => self.agent_backgrounded(tool),
+                None => {}
+            }
+        }
+        let scope = tool_use_id.and_then(|id| self.calls.get(id)).map(|call| call.node).or(self.turn()).unwrap_or(self.ledger.session);
+        if raw["task_type"] == workflow::TASK_TYPE && workflow::safe_id(task) {
+            self.workflows.entry(task.to_owned()).or_insert_with(|| Workflow::new(scope, raw));
         }
         let kind = match raw["task_type"].as_str() {
             Some(t) if t.contains("bash") || t.contains("shell") => JobKind::Shell,
             _ => JobKind::Subagent,
         };
+        if kind == JobKind::Subagent {
+            self.subagents.insert(task.to_owned(), tool_use_id.map(str::to_owned));
+            if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
+                self.w().set(job, attr::ID, task)?;
+                self.jobs.insert(task.to_owned(), job);
+                return Ok(());
+            }
+        }
         let call = tool_use_id.and_then(|id| self.calls.get(id)).map(|c| c.node);
         let mut attrs = vec![(attr::KIND, V::from(kind)), (attr::STATUS, JobStatus::Running.into()), (attr::ID, task.into()), (attr::STARTED, V::Int(now_ms()))];
         attrs.extend(raw["description"].as_str().map(|d| (attr::TITLE, d.into())));
         attrs.extend(call.map(|call| (attr::CALL, V::from(call))));
-        let job = self.w().insert(call.or(self.turn()).unwrap_or(self.ledger.session), E::Job, attrs, "")?;
+        if kind == JobKind::Shell {
+            attrs.push((attr::CANCELLABLE, false.into()));
+        }
+        let job = self.w().insert(scope, E::Job, attrs, "")?;
         self.jobs.insert(task.to_owned(), job);
+        if kind == JobKind::Shell {
+            self.shell_tasks.insert(task.to_owned(), ShellTask { node: job, text: String::new(), ended: false, summary: None });
+        }
         if let Some(id) = tool_use_id {
             self.jobs.insert(id.to_owned(), job);
         }
         Ok(())
     }
 
+    pub(super) fn shell_tasks(&self, force_final: bool) -> Vec<ShellPoll> {
+        self.shell_tasks.iter().map(|(task, shell)| ShellPoll { task: task.clone(), node: shell.node, final_read: force_final || shell.ended }).collect()
+    }
+
+    pub(super) fn shell_output(&mut self, poll: ShellPoll, text: Option<String>) -> Result<()> {
+        let Some(shell) = self.shell_tasks.get_mut(&poll.task).filter(|shell| shell.node == poll.node) else { return Ok(()) };
+        let writer = DomWriter::new(&*self.sink);
+        if poll.final_read {
+            let mut text = text.unwrap_or_else(|| shell.text.clone());
+            if let Some(summary) = &shell.summary {
+                if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+                text.push_str(summary);
+            }
+            if text != shell.text { writer.set_text(shell.node, text)?; }
+            if !shell.ended { writer.close(shell.node, JobStatus::Cancelled)?; }
+            self.shell_tasks.remove(&poll.task);
+        } else if !shell.ended && let Some(text) = text.filter(|text| text != &shell.text) {
+            writer.set_text(shell.node, text.clone())?;
+            shell.text = text;
+        }
+        Ok(())
+    }
+
+    pub fn subagent_status(&self, id: &str) -> Option<JobStatus> {
+        self.subagents.contains_key(id).then(|| self.terminal_tasks.get(id).copied().unwrap_or(JobStatus::Running))
+    }
+
+    pub fn workflow_member(&self, id: &str) -> Option<workflow::Snapshot> {
+        let (task, index) = id.split_once('#')?;
+        self.workflows.get(task)?.member(index.parse().ok()?)
+    }
+
+    fn on_workflow_progress(&mut self, task: &str, raw: &Value) -> Result<()> {
+        if let Some(workflow) = self.workflows.get_mut(task) {
+            workflow.progress(&DomWriter::new(&*self.sink), task, raw)?;
+        }
+        Ok(())
+    }
+
+    fn workflow_launch(&mut self, raw: &Value, blocks: &[Value]) {
+        let output = &raw["tool_use_result"];
+        if output["taskType"] != workflow::TASK_TYPE { return }
+        let (Some(task), Some(run)) = (output["taskId"].as_str(), output["runId"].as_str().filter(|run| workflow::safe_id(run))) else { return };
+        let Some(workflow) = self.workflows.get_mut(task) else { return };
+        if let Some(tool) = workflow.tool.as_deref() && blocks.iter().any(|block| {
+            block["type"] == "tool_result" && block["tool_use_id"] == tool && block["is_error"] != true
+        }) {
+            workflow.run = Some(run.to_owned());
+        }
+    }
+
+    pub fn subagent_tool(&self, id: &str) -> Option<&str> {
+        self.subagents.get(id)?.as_deref()
+    }
+
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
-        let Some(job) = task.and_then(|id| self.jobs.get(id)).copied() else { return Ok(()) };
-        if let Some(summary) = summary.filter(|s| !s.is_empty()) {
+        let Some(task) = task else { return Ok(()) };
+        let Some(job) = self.jobs.get(task).copied() else { return Ok(()) };
+        if let Some(tool) = self.foreground_agents.remove(task) && let Some(call) = self.calls.get_mut(&tool) {
+            call.job = None;
+        }
+        let first_terminal = !self.terminal_tasks.contains_key(task);
+        if first_terminal {
+            if let Some(workflow) = self.workflows.get_mut(task) {
+                workflow.close(&DomWriter::new(&*self.sink), status)?;
+            }
+            self.w().close(job, status)?;
+            self.terminal_tasks.insert(task.to_owned(), status);
+        }
+        let summary = summary.filter(|s| !s.is_empty());
+        if let Some(shell) = self.shell_tasks.get_mut(task) {
+            shell.ended = true;
+            if let Some(summary) = summary { shell.summary = Some(summary.to_owned()); }
+        } else if let Some(summary) = summary {
             self.w().append(job, summary)?;
         }
-        self.w().close(job, status)
+        Ok(())
     }
 
     fn on_stream(&mut self, event: &Value) -> Result<()> {
@@ -917,6 +1143,11 @@ impl Mapper {
     }
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
+        if raw["parent_tool_use_id"].is_null()
+            && let Some(uuid) = raw["uuid"].as_str().filter(|uuid| self.steers.contains_key(*uuid))
+        {
+            return self.finish_steer(uuid, MessageStatus::Done);
+        }
         let content = &raw["message"]["content"];
         if !raw["parent_tool_use_id"].is_null() || raw["isReplay"] == true || content.is_null() {
             return Ok(());
@@ -930,8 +1161,15 @@ impl Mapper {
         let single_result = blocks.iter().filter(|block| block["type"] == "tool_result").count() == 1;
         let structured = if single_result { &raw["tool_use_result"] } else { &Value::Null };
         let mut rest = Vec::new();
+        self.workflow_launch(raw, blocks);
         for block in blocks {
             if block["type"] == "tool_result" {
+                if blocks.len() == 1 && raw["tool_use_result"]["status"] == "async_launched" && raw["tool_use_result"]["isAsync"] == true
+                    && let Some(tool) = block["tool_use_id"].as_str()
+                    && self.foreground_agents.values().any(|id| id == tool)
+                {
+                    self.agent_backgrounded(tool);
+                }
                 self.on_tool_result(block, structured, raw["uuid"].as_str())?;
             } else {
                 rest.push(block.clone());
@@ -965,10 +1203,11 @@ impl Mapper {
         self.w().insert(node, E::Result, attrs, text)?;
         self.w().close(node, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         self.ledger.take(&Key::Call(id.to_owned()));
-        match job {
-            Some(job) => self.w().close(job, if is_error { JobStatus::Error } else { JobStatus::Done }),
-            None => Ok(()),
+        let status = if is_error { JobStatus::Error } else { JobStatus::Done };
+        if let Some(task) = self.foreground_agents.iter().find_map(|(task, tool)| (tool == id).then(|| task.clone())) {
+            return self.end_task(Some(&task), status, None);
         }
+        job.map_or(Ok(()), |job| self.w().close(job, status))
     }
 
     fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
@@ -1112,7 +1351,6 @@ impl Mapper {
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
-        let Some(turn) = self.turn() else { return Ok(()) };
         if matches!(self.stopping.as_ref().map(|stop| stop.phase), Some(StopPhase::Result(_))) {
             return Ok(());
         }
@@ -1124,6 +1362,14 @@ impl Mapper {
                 return Ok(());
             }
         }
+        let single = raw["user_message_uuid"].as_str();
+        let group = raw["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        if !self.stopping() {
+            for uuid in single.into_iter().chain(group) {
+                self.finish_steer(uuid, MessageStatus::Done)?;
+            }
+        }
+        let Some(turn) = self.turn() else { return Ok(()) };
         let info = &raw["rate_limit_info"];
         let result_error = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
         let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str)
@@ -1166,7 +1412,7 @@ impl Mapper {
             stop.phase = StopPhase::Result(status);
             return Ok(());
         }
-        self.end_turn(status)
+        self.end_turn(status, !self.stopping() && status != TurnStatus::Cancelled)
     }
 
     fn on_control(&mut self, raw: &Value) -> Result<Option<Output>> {
@@ -1559,6 +1805,29 @@ mod tests {
         let notices: Vec<_> = dom.iter().filter(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).collect();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].str_attr("failure"), Some("rate_limited"));
+    }
+
+    #[test]
+    fn claude_steer_echoes_are_acknowledged_and_unconsumed_steers_are_cancelled() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "steer-fixture".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&owner_prompt("initial prompt"), "initial").unwrap();
+        mapper.steer(owner_prompt("accepted steer"), "steer-one").unwrap();
+        mapper.steer(owner_prompt("unconsumed steer"), "steer-two").unwrap();
+
+        mapper.handle(json!({
+            "type": "user", "uuid": "steer-one", "isReplay": true,
+            "message": { "role": "user", "content": "accepted steer" }
+        })).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+
+        let dom = sink.dom();
+        let statuses = |id| dom.iter().filter(|node| {
+            node.kind == E::Message && node.str_attr(attr::ID) == Some(id)
+        }).map(|node| node.str_attr(attr::STATUS)).collect::<Vec<_>>();
+        assert_eq!(statuses("steer-one"), [Some(MessageStatus::Done.as_str())]);
+        assert_eq!(statuses("steer-two"), [Some(MessageStatus::Cancelled.as_str())]);
     }
 
     #[test]

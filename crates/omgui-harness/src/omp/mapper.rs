@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::TEXT;
@@ -183,6 +183,7 @@ impl Mapper {
             Event::AgentStart | Event::TurnStart => self.ensure_turn(w).map(drop),
             Event::SessionSettled => {
                 tracing::info!("omp session settled");
+                self.cancel_subagents(w)?;
                 self.finish(w, TurnStatus::Done)
             }
             Event::PromptResult { id, agent_invoked, status, error } => {
@@ -198,7 +199,7 @@ impl Mapper {
             Event::TodoReminder { todos } => self.update_todos(w, todos),
             Event::TodoAutoClear => self.todos.values().try_for_each(|id| w.set(*id, attr::STATE, TodoState::Cancelled)),
             Event::SubagentLifecycle(l) => self.subagent(w, l),
-            Event::SubagentProgress(_) => Ok(()),
+            Event::SubagentProgress(progress) => self.subagent_progress(w, progress),
             Event::AutoCompactionStart { reason, .. } => self.compaction_start(w, Some(reason.as_str())),
             Event::ManualCompactionStart { mode } => self.compaction_start(w, mode.as_deref()),
             Event::CompactionEnd { result, aborted, skipped, error_message } => self.compaction_end(w, result.as_ref(), *aborted, *skipped, error_message.as_deref()),
@@ -455,6 +456,15 @@ impl Mapper {
         }
         self.open.subagents.insert(l.id.clone(), node);
         Ok(())
+    }
+
+    fn subagent_progress(&self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
+        let Some(id) = update.progress["id"].as_str() else { return Ok(()) };
+        let Some(node) = self.open.subagents.get(id).copied().filter(|node| !self.open.closed.contains(node)) else { return Ok(()) };
+        match update.progress.get("currentTool") {
+            Some(tool) => w.set(node, attr::CURRENT_TOOL, tool.as_str().unwrap_or_default()),
+            None => Ok(()),
+        }
     }
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {

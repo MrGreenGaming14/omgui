@@ -1,14 +1,14 @@
 use crate::claude::mapper::{Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, control_response};
-use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume};
+use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -186,6 +186,7 @@ impl ClaudeAdapter {
         }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
+        tokio::spawn(tail_shell_tasks(Arc::downgrade(&session.shared)));
         Ok(Box::new(session))
     }
 }
@@ -312,9 +313,9 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::McpAuth]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
-        caps.host_tools().mcp_servers().effort().import().export().build()
+        caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -672,10 +673,51 @@ impl Inbound for Shared {
 
     async fn on_closed(&self, status: Option<ExitStatus>, _stderr: &str) {
         self.delivery.locked().take();
+        let _ = tokio::time::timeout(Duration::from_secs(2), read_shell_tasks(self, true)).await;
         tracing::debug!(target: "claude", ?status, "Claude Code exited");
         if let Err(err) = self.mapped(Mapper::exited) {
             tracing::warn!(%err, "recording the claude exit failed");
         }
+    }
+}
+
+async fn read_shell_tasks(shared: &Shared, final_read: bool) {
+    let (session, tasks) = {
+        let mapper = shared.mapper.locked();
+        (mapper.native_id().map(str::to_owned), mapper.shell_tasks(final_read))
+    };
+    if tasks.is_empty() { return }
+    let root = task_output::Root::discover(&shared.config);
+    let reads = tokio::task::spawn_blocking(move || {
+        tasks.into_iter().map(|poll| {
+            let text = root.as_ref().zip(session.as_deref()).and_then(|(root, session)| {
+                let read = || root.read(session, &poll.task, poll.final_read);
+                match read() {
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && poll.final_read => read().ok(),
+                    result => result.ok(),
+                }
+            });
+            (poll, text)
+        }).collect::<Vec<_>>()
+    }).await;
+    if let Ok(reads) = reads {
+        let mut mapper = shared.mapper.locked();
+        for (poll, text) in reads {
+            if let Err(err) = mapper.shell_output(poll, text) {
+                tracing::warn!(%err, "could not record Claude background output");
+            }
+        }
+    }
+}
+
+async fn tail_shell_tasks(shared: Weak<Shared>) {
+    let mut ticks = tokio::time::interval(Duration::from_millis(250));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticks.tick().await;
+        let Some(shared) = shared.upgrade() else { return };
+        if *shared.state.borrow() == SessionState::Closed { return }
+        read_shell_tasks(&shared, false).await;
     }
 }
 
@@ -720,6 +762,19 @@ impl ClaudeSession {
         self.rpc.request_as(id, subtype, request).await
     }
 
+    async fn background_agents(&self) {
+        let agents = self.shared.mapper.locked().foreground_agents();
+        if agents.is_empty() { return }
+        let moves = agents.into_iter().map(|tool| async move {
+            if let Ok(response) = self.control("background_tasks", json!({"tool_use_id": tool})).await
+                && response["backgrounded"] == true
+            {
+                self.shared.mapper.locked().agent_backgrounded(&tool);
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(moves)).await;
+    }
+
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         self.request(subtype, request).await.map_err(|error| {
             let mut error = match error {
@@ -756,23 +811,45 @@ impl ClaudeSession {
             content = Value::Array(blocks);
         }
         let message = json!({"role": "user", "content": content});
+        if completion.is_some() && self.shared.mapper.locked().turn_open() {
+            return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
+        }
+        if self.shared.mapper.locked().stopping() {
+            return fail(Errc::Busy, "the current turn is stopping");
+        }
+        self.background_agents().await;
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
             return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
         }
-        self.shared.mapped(|m| {
-            m.open_turn(&prompt, uuid)?;
+        self.shared.mapped(|mapper| {
+            if mapper.state() == SessionState::Closed {
+                return fail(Errc::Closed, "the session is closed");
+            }
+            if mapper.stopping() {
+                return fail(Errc::Busy, "the current turn is stopping");
+            }
+            let session_id = mapper.input_session_id();
+            let mut line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
+            if mapper.turn_open() {
+                line["priority"] = "next".into();
+                mapper.steer(prompt, uuid)?;
+                if let Err(error) = self.shared.write(&line) {
+                    mapper.finish_steer(uuid, MessageStatus::Error)?;
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            mapper.open_turn(&prompt, uuid)?;
             if let Some(completion) = completion {
-                let destination = m.input_session_id();
                 *self.shared.delivery.locked() = Some(PromptReceipt {
-                    uuid: uuid.to_owned(), destination: (destination != "default").then_some(destination), completion,
+                    uuid: uuid.to_owned(), destination: (session_id != "default").then_some(session_id), completion,
                 });
             }
-            let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": m.input_session_id(), "uuid": uuid});
             if let Err(error) = self.shared.write(&line) {
                 self.shared.delivery.locked().take();
-                m.exited()?;
+                mapper.exited()?;
                 return Err(error);
             }
             Ok(())
@@ -828,6 +905,24 @@ fn web_url(text: &str) -> Option<url::Url> {
     }
     let url = url::Url::parse(text).ok()?;
     (url.host().is_some() && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
+fn subagent_path(dir: &Path, id: &str, tool: Option<&str>) -> Result<PathBuf> {
+    let path = dir.join(format!("agent-{id}.jsonl"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    if let Some(tool) = tool {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().filter(|name| name.starts_with("agent-")).and_then(|name| name.strip_suffix(".meta.json")) else { continue };
+            let Some(meta) = std::fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue };
+            if meta["toolUseId"] == tool {
+                return Ok(dir.join(format!("{stem}.jsonl")));
+            }
+        }
+    }
+    fail(Errc::NotFound, "Claude has not written a transcript for this subagent")
 }
 
 fn model(model: &Value) -> Option<HarnessModel> {
@@ -971,10 +1066,13 @@ impl HarnessSession for ClaudeSession {
         if !binding.matches_session(source, &self.shared.config.session_id) {
             return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
-        match self.state() {
-            SessionState::Idle => {}
-            SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
-            _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
+        {
+            let mapper = self.shared.mapper.locked();
+            match mapper.state() {
+                SessionState::Idle if !mapper.has_pending_steers() => {}
+                SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
+                _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
+            }
         }
         if self.shared.mapper.locked().fork_pending() {
             return RewindOutcome::Unchanged(Error::new(Errc::Busy, "The Claude recovery fork has no distinct destination session yet"));
@@ -1045,6 +1143,68 @@ impl HarnessSession for ClaudeSession {
         }
         self.shared.mapped(|mapper| mapper.after_rewind(turn, cursor));
         RewindOutcome::Confirmed(receipt)
+    }
+
+    async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
+        let (session, tool, member) = {
+            let mapper = self.shared.mapper.locked();
+            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.subagent_tool(id).map(str::to_owned), mapper.workflow_member(id))
+        };
+        if member.is_none() && !workflow::safe_id(id) {
+            return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
+        }
+        let config = &self.shared.config;
+        let home = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+            .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)));
+        let dir = home.zip(session).map(|(home, session)| {
+            let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+            home.join("projects").join(project).join(session.to_string()).join("subagents")
+        });
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let path = match member {
+                Some(member) => match dir.as_deref().and_then(|dir| member.transcript_path(dir)) {
+                    Some(path) => path,
+                    None => return member.preview(id),
+                },
+                None => {
+                    let dir = dir.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the native transcript folder"))?;
+                    subagent_path(&dir, &id, tool.as_deref())?
+                }
+            };
+            let sink = MemorySink::new();
+            ClaudeNative::import(&path, &sink)?;
+            Ok(SubagentTranscript { dom: sink.dom(), addressable: false })
+        }).await.map_err(|err| Error::new(Errc::Io, err.to_string()))?
+    }
+
+    async fn cancel_subagent(&self, id: &str) -> Result<bool> {
+        let mut changes = self.shared.state.subscribe();
+        if self.shared.mapper.locked().subagent_status(id) != Some(JobStatus::Running) {
+            return Ok(false);
+        }
+        let stop = async {
+            self.control("stop_task", json!({"task_id": id})).await?;
+            loop {
+                let (state, status) = {
+                    let mapper = self.shared.mapper.locked();
+                    (mapper.state(), mapper.subagent_status(id))
+                };
+                if state == SessionState::Closed {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+                match status {
+                    Some(JobStatus::Cancelled) => return Ok(true),
+                    Some(JobStatus::Running) => {},
+                    _ => return Ok(false),
+                }
+                if changes.changed().await.is_err() {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), stop).await
+            .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

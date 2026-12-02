@@ -233,7 +233,6 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
     assert!(models.iter().all(|m| m.provider == "anthropic"));
 
     session.send(prompt("hang please")).await.unwrap();
-    assert_eq!(session.send(prompt("another")).await.unwrap_err().code, Errc::Busy);
     sink.until("init", |dom| dom.root().unwrap().str_attr(attr::NATIVE_ID).is_some()).await;
     session.interrupt().await.unwrap();
     assert_eq!(session.state(), SessionState::Idle);
@@ -797,4 +796,127 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
         resumed.shutdown().await.unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
     }
+}
+
+#[tokio::test]
+async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previous_result() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("start steer fixture")).await.unwrap();
+    sink.until("foreground tasks", |dom| find(dom, ElementKind::Job).len() == 2).await;
+    assert_eq!(session.state(), SessionState::Running);
+    let steer_text = "queue steer fixture [Image #1]";
+    let image = files.dir.path().join("steer.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\nsteer").unwrap();
+    let mut input = prompt(steer_text);
+    input.attachments.push(omgui_contracts::harness::Attachment { path: image.clone(), mime: Some("image/png".into()) });
+    input.editor_files.images.insert(1, image.clone());
+    session.send(input).await.unwrap();
+    sink.until("second command settled", |dom| find(dom, ElementKind::Turn).len() == 2 && status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
+    let dom = sink.inner.dom();
+    let turns = find(&dom, ElementKind::Turn);
+    let steer = find(&dom, ElementKind::Message).into_iter().find(|message| message.text == steer_text).unwrap();
+    assert_eq!(steer.str_attr(attr::STATUS), Some("done"));
+    assert!(dom.children(turns[1].id).any(|node| node.id == steer.id));
+    let editor = omgui_contracts::harness::DraftAttachments::from_message(steer).unwrap();
+    assert_eq!(editor.images.get(&1), Some(&image));
+    assert!(dom.children(turns[1].id).any(|node| node.text == "Steer answered."));
+    assert_eq!(turns.len(), 2);
+
+    let agent = find(&dom, ElementKind::Job).into_iter().find(|job| job.str_attr(attr::TITLE) == Some("Read fixture")).unwrap();
+    assert_eq!(agent.str_attr(attr::STATUS), Some("running"));
+    assert!(session.cancel_subagent("foreground-agent").await.unwrap());
+    assert!(!session.cancel_subagent("foreground-agent").await.unwrap());
+    let settled = sink.inner.dom();
+    let jobs = find(&settled, ElementKind::Job);
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(settled.get(agent.id).unwrap().str_attr(attr::STATUS), Some("cancelled"));
+    assert_eq!(jobs.iter().find(|job| job.str_attr(attr::ID) == Some("foreground-shell")).unwrap().str_attr(attr::STATUS), Some("running"));
+    session.shutdown().await.unwrap();
+    let frames = files.stdin();
+    assert!(!frames.iter().any(|frame| frame["request"]["subtype"] == "interrupt"));
+    let detaches: Vec<_> = frames.iter().enumerate().filter(|(_, frame)| frame["request"]["subtype"] == "background_tasks").collect();
+    assert_eq!(detaches.len(), 1);
+    assert_eq!(detaches[0].1["request"]["tool_use_id"], "toolu_foreground");
+    let (at, steer) = frames.iter().enumerate().find(|(_, frame)| frame["message"]["content"][0]["text"] == steer_text).unwrap();
+    assert!(detaches[0].0 < at);
+    assert_eq!(steer["priority"], "next");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_tail_streams_live_text_and_drains_the_last_line() {
+    use std::os::unix::fs::MetadataExt;
+
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let mut config = files.config(None);
+    let temp = files.dir.path().join("native-temp");
+    let uid = files.dir.path().metadata().unwrap().uid();
+    let tasks = temp.join(format!("claude-{uid}")).join("native-project-slug").join("11111111-2222-4333-8444-555555555555").join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let output = tasks.join("shell-live.output");
+    std::fs::write(&output, "first line\n").unwrap();
+    config.env.insert("CLAUDE_CODE_TMPDIR".into(), temp.to_string_lossy().into_owned());
+    config.env.insert("SHELL_TASK_OUTPUT".into(), output.to_string_lossy().into_owned());
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("start shell fixture")).await.unwrap();
+    sink.until("live shell output", |dom| find(dom, ElementKind::Job).iter().any(|node| node.text == "first line\n")).await;
+    session.wait_idle().await.unwrap();
+    session.send(prompt("finish shell fixture")).await.unwrap();
+    sink.until("final shell output", |dom| find(dom, ElementKind::Job).iter().any(|node| {
+        node.str_attr(attr::STATUS) == Some("done") && node.text.contains("last line\nCommand finished")
+    })).await;
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_confirmed() {
+    use omgui_contracts::harness::Feature;
+
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let mut config = files.config(None);
+    let home = files.dir.path().join("claude-config");
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), home.to_string_lossy().into_owned());
+    let project: String = config.cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let subagents = home.join("projects").join(project).join("11111111-2222-4333-8444-555555555555").join("subagents");
+    let members = subagents.join("workflows").join("run-demo");
+    std::fs::create_dir_all(&members).unwrap();
+    let fixture = include_str!("../fixtures/claude/native/11111111-2222-4333-8444-555555555555/subagents/agent-sub-7.jsonl");
+    std::fs::write(members.join("agent-agent_read.jsonl"), fixture).unwrap();
+    std::fs::write(subagents.join("agent-agent-other.jsonl"), fixture).unwrap();
+
+    assert!(claude().capabilities().has(Feature::SubagentTranscripts));
+    assert!(!claude().capabilities().has(Feature::SubagentMessages));
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("test workflow")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let job_status = |id: &str| sink.inner.with_dom(|dom| {
+        find(dom, ElementKind::Job).into_iter().find(|job| job.str_attr(attr::ID) == Some(id)).and_then(|job| job.str_attr(attr::STATUS)).map(str::to_owned)
+    });
+    assert_eq!(job_status("wf-demo#1").as_deref(), Some("running"));
+    assert_eq!(job_status("wf-demo#2").as_deref(), Some("done"));
+    let parent = sink.inner.dom();
+    assert_eq!(find(&parent, ElementKind::Job).iter().filter(|n| n.bool_attr(attr::CANCELLABLE) == Some(false)).count(), 2);
+    let read = session.subagent_transcript("wf-demo#1").await.unwrap();
+    assert!(!read.addressable);
+    assert!(!find(&read.dom, ElementKind::Message).is_empty());
+    assert_ne!(read.dom.root().unwrap().str_attr(attr::TITLE), Some("Review · Reader"));
+    let preview = session.subagent_transcript("wf-demo#2").await.unwrap();
+    assert_eq!(preview.dom.root().unwrap().str_attr(attr::TITLE), Some("Review · Writer"));
+    assert_eq!(find(&preview.dom, ElementKind::Message).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Summarize findings", "Summary ready"]);
+    assert!(!session.subagent_transcript("agent-other").await.unwrap().addressable);
+    assert_eq!(session.message_subagent("agent-other", "hello".into()).await.unwrap_err().code, Errc::Unsupported);
+    assert!(!session.cancel_subagent("wf-demo#1").await.unwrap());
+    assert!(session.cancel_subagent("wf-demo").await.unwrap());
+    assert_eq!(job_status("wf-demo#1").as_deref(), Some("cancelled"));
+    assert_eq!(job_status("wf-demo#2").as_deref(), Some("done"));
+    assert_eq!(job_status("agent-other").as_deref(), Some("running"));
+    assert!(session.cancel_subagent("agent-other").await.unwrap());
+    session.shutdown().await.unwrap();
+    let frames = files.stdin();
+    let stops: Vec<_> = frames.iter().filter(|frame| frame["request"]["subtype"] == "stop_task").map(|frame| frame["request"]["task_id"].as_str().unwrap()).collect();
+    assert_eq!(stops, ["wf-demo", "agent-other"]);
 }

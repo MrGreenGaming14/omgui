@@ -114,6 +114,31 @@ while IFS= read -r line; do
             *) ok "$(rid "$line")" ;;
           esac
           ;;
+        *'"subtype":"background_tasks"'*)
+          case "$line" in
+            *'"tool_use_id":"toolu_foreground"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"foreground-agent","patch":{"is_backgrounded":true}}'
+              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"backgrounded":true}}}\n' "$(rid "$line")"
+              printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"isAsync":true,"status":"async_launched"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_foreground","content":"Running in the background"}]}}'
+              ;;
+            *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"backgrounded":false}}}\n' "$(rid "$line")" ;;
+          esac
+          ;;
+        *'"subtype":"stop_task"'*)
+          ok "$(rid "$line")"
+          case "$line" in
+            *'"task_id":"wf-demo"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"wf-demo","status":"stopped","summary":"Workflow stopped"}'
+              ;;
+            *'"task_id":"foreground-agent"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"foreground-agent","status":"stopped","summary":"Agent stopped"}'
+              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"foreground-agent","patch":{"status":"completed"}}'
+              ;;
+            *'"task_id":"agent-other"'*)
+              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","patch":{"status":"killed"}}'
+              ;;
+          esac
+          ;;
         *'"subtype":"interrupt"'*)
           if [ "$stop_mode" = hold-ack ]; then
             stopped_request=$(rid "$line")
@@ -212,6 +237,43 @@ while IFS= read -r line; do
           ;;
         *'reject version'*)
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"terminal_reason":"api_error","result":"Claude Code version 2.1.320 is required. Run claude update.","session_id":"cc-fake"}'
+          ;;
+        *'start steer fixture'*)
+          first=$(uid "$line")
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Agent","Bash"]}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"foreground-call","content":[{"type":"tool_use","id":"toolu_foreground","name":"Agent","input":{"description":"Read fixture"}},{"type":"tool_use","id":"toolu_shell","name":"Bash","input":{"command":"true"}}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"foreground-agent","description":"Read fixture","tool_use_id":"toolu_foreground","is_backgrounded":false}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_bash","task_id":"foreground-shell","description":"Shell fixture","tool_use_id":"toolu_shell","is_backgrounded":false}'
+          ;;
+        *'queue steer fixture'*)
+          steer=$(uid "$line")
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$steer"
+          printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuid":"%s"}\n' "$first"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$first"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$steer"
+          printf '{"type":"result","subtype":"success","user_message_uuid":"%s"}\n' "$first"
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"steer-answer","content":[{"type":"text","text":"Steer answered."}]}}'
+          printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuid":"%s"}\n' "$steer"
+          ;;
+        *'start shell fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","permissionMode":"default"}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"shell-live","task_type":"local_bash","description":"Build output"}'
+          printf '%s\n' '{"type":"result","subtype":"success","session_id":"11111111-2222-4333-8444-555555555555"}'
+          ;;
+        *'finish shell fixture'*)
+          printf '%s\n' 'last line' >> "$SHELL_TASK_OUTPUT"
+          printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"shell-live","patch":{"status":"completed"}}'
+          printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"shell-live","status":"completed","summary":"Command finished"}'
+          printf '%s\n' '{"type":"result","subtype":"success","session_id":"11111111-2222-4333-8444-555555555555"}'
+          ;;
+        *'test workflow'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","model":"fake-model","permissionMode":"default","tools":["Workflow"]}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"wf-call-message","content":[{"type":"tool_use","id":"wf-call","name":"Workflow","input":{}}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"wf-demo","task_type":"local_workflow","description":"Review work","workflow_name":"Review","tool_use_id":"wf-call"}'
+          printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"status":"async_launched","taskId":"wf-demo","taskType":"local_workflow","runId":"run-demo","transcriptDir":"/ignored/outside"},"message":{"content":[{"type":"tool_result","tool_use_id":"wf-call","content":"Workflow launched"}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_progress","task_id":"wf-demo","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Review"},{"type":"workflow_agent","index":1,"label":"Reader","state":"start","agentId":"agent_read","startedAt":1780000000000,"promptPreview":"Read the guide"},{"type":"workflow_agent","index":2,"label":"Writer","state":"done","agentId":"writer","promptPreview":"Summarize findings","resultPreview":"Summary ready"}]}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"agent-other","task_type":"local_agent","description":"Separate agent"}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-2222-4333-8444-555555555555"}'
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

@@ -19,6 +19,7 @@ pub enum Feature {
     SessionExtras,
     LiveVoice,
     McpAuth,
+    SubagentTranscripts,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
