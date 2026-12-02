@@ -106,7 +106,7 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     }
     let mcp: Value = serde_json::from_str(&pair("--mcp-config").unwrap()).unwrap();
     assert_eq!(mcp["mcpServers"][HOST_SERVER]["type"], "sdk");
-    assert_eq!((&mcp["mcpServers"]["browser"]["command"], &mcp["mcpServers"]["browser"]["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
+    assert!(mcp["mcpServers"].get("browser").is_none());
 
     session.send(prompt("please use the tool")).await.unwrap();
     sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
@@ -128,6 +128,8 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     session.shutdown().await.unwrap();
     assert_eq!(session.state(), SessionState::Closed);
     let stdin = files.stdin();
+    let register = &stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap()["request"]["servers"]["browser"];
+    assert_eq!((&register["command"], &register["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
     let user = stdin.iter().find(|l| l["type"] == "user").unwrap();
     assert_eq!(user["message"]["content"], "please use the tool");
     assert_eq!(user["uuid"].as_str(), find(&dom, ElementKind::Turn)[0].str_attr(attr::ID));
@@ -164,7 +166,7 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
 
     let stdin = files.stdin();
     let subtypes: Vec<&str> = stdin.iter().filter_map(|l| l["request"]["subtype"].as_str()).collect();
-    assert_eq!(subtypes, ["initialize", "interrupt", "set_model", "set_model", "set_permission_mode"]);
+    assert_eq!(subtypes, ["initialize", "mcp_set_servers", "interrupt", "set_model", "set_model", "set_permission_mode"]);
     assert_eq!(stdin.iter().find(|l| l["request"]["subtype"] == "set_permission_mode").unwrap()["request"]["mode"], "plan");
 }
 
@@ -183,6 +185,46 @@ async fn crashes_and_missing_executables_fail_cleanly() {
     config.executable = Some(files.dir.path().join("no-such-claude"));
     let started = claude().start(config, Arc::<WatchSink>::default()).await;
     assert_eq!(started.err().map(|e| e.code), Some(Errc::NotFound));
+}
+
+#[tokio::test]
+async fn startup_errors_are_specific_and_exclude_claude_output() {
+    let rows = [
+        ("root", Errc::PermissionDenied, "regular user"),
+        ("exit", Errc::Closed, "23"),
+        ("control-error", Errc::Rejected, "claude doctor"),
+    ];
+    for (kind, code, guidance) in rows {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.env.insert("STARTUP_KIND".into(), kind.into());
+        let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
+        assert_eq!(error.code, code, "{kind}");
+        assert!(error.msg.contains(guidance), "{kind}: {error}");
+        assert!(!error.msg.contains("private-startup-value"), "{kind}: {error}");
+    }
+    #[cfg(unix)]
+    {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.env.insert("STARTUP_KIND".into(), "signal".into());
+        let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
+        assert_eq!(error.code, Errc::Closed);
+        assert!(error.msg.contains("signal"), "{error}");
+    }
+
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("hang please")).await.unwrap();
+    sink.until("native session id", |dom| dom.root().unwrap().str_attr(attr::NATIVE_ID).is_some()).await;
+    session.shutdown().await.unwrap();
+    let mut config = files.config(None);
+    config.env.insert("STARTUP_KIND".into(), "missing".into());
+    let error = claude().resume(config, &sink.inner.dom(), sink.clone()).await.err().unwrap();
+    assert_eq!(error.code, Errc::NotFound);
+    assert!(error.msg.contains("Claude conversation was not found"), "{error}");
+    assert!(!error.msg.contains("private-startup-value"));
 }
 
 #[tokio::test]

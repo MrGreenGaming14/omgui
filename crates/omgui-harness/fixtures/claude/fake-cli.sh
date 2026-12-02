@@ -1,5 +1,21 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+if [ -n "$STARTUP_ATTEMPTS" ]; then
+  if [ -f "$STARTUP_ATTEMPTS" ]; then first=no; else first=yes; fi
+  printf '%s\n' "$*" >> "$STARTUP_ATTEMPTS"
+fi
+case "$STARTUP_KIND" in
+  root)
+    echo 'Cannot use --dangerously-skip-permissions as root; private-startup-value' >&2
+    exit 1 ;;
+  missing)
+    echo 'No conversation found with session ID: private-startup-value' >&2
+    exit 1 ;;
+  exit)
+    echo 'Configured tool failed: private-startup-value' >&2
+    exit 23 ;;
+  signal) kill -TERM "$$" ;;
+esac
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
 while IFS= read -r line; do
@@ -20,7 +36,21 @@ while IFS= read -r line; do
     *'"type":"control_request"'*)
       case "$line" in
         *'"subtype":"initialize"'*)
-          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+          case "$STARTUP_KIND" in
+            boot-timeout) ;;
+            control-error)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"private-startup-value"}}\n' "$(rid "$line")"
+              ;;
+            *)
+              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+              ;;
+          esac
+          ;;
+        *'"subtype":"mcp_set_servers"'*)
+          case "$STARTUP_KIND:$first" in
+            mcp-timeout:yes|mcp-repeat:*) ;;
+            *) ok "$(rid "$line")" ;;
+          esac
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
