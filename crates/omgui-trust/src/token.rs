@@ -212,7 +212,7 @@ impl VerifiedGrant {
             Target::Sandbox => facts.push(fact("sandbox", &[string(SANDBOX)])),
             Target::Folder { path } => facts.extend(folder_ancestors(path).ok_or_else(not_granted)?.iter().map(|folder| fact("folder", &[string(folder)]))),
         }
-        let limits = AuthorizerLimits { max_facts: 1000, max_iterations: 100, max_time: Duration::from_millis(250) };
+        let limits = AuthorizerLimits { max_facts: 1000, max_iterations: 100, max_time: Duration::from_secs(10) };
         let mut builder = AuthorizerBuilder::new().code(RULES.as_str()).map_err(engine)?.set_limits(limits);
         for f in facts {
             builder = builder.fact(f).map_err(engine)?;
