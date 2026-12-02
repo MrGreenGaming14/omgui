@@ -26,12 +26,21 @@ pub enum Msg {
     Reply { token: String, command: AudioCommand, result: Result<AudioResponse, Error> },
     Event { token: String, event: AudioEvent },
     Lagged { token: String },
+    Released { harness: usize, error: Option<String> },
 }
 
 #[derive(Default)]
 pub(super) struct State {
     pending: Option<Pending>,
     capture: Option<Capture>,
+    /// Sessions closed while their dictation was live; the microphone stays taken until that harness is torn down.
+    closing: Vec<Closing>,
+}
+
+/// A closed session's harness, kept alive so its microphone guard cannot be confused with a later harness.
+struct Closing {
+    _harness: Arc<dyn HarnessSession>,
+    key: usize,
 }
 
 struct Pending {
@@ -41,10 +50,11 @@ struct Pending {
 
 struct Capture {
     id: SessionId,
+    key: usize,
     token: String,
     harness: Arc<dyn HarnessSession>,
     stopping: bool,
-    terminal: Option<Option<String>>,
+    closed: bool,
     _events: iced::task::Handle,
     live: LivePhase,
     muted: bool,
@@ -75,17 +85,45 @@ fn available(app: &App, key: Option<&SessionId>) -> bool {
     harness.is_some_and(|h| app.services.harnesses.has(h, Feature::LiveVoice))
 }
 
-pub(super) fn live_voice_engaged(app: &App) -> bool {
-    app.chat.audio.capture.is_some() || app.chat.audio.pending.is_some()
+/// The app-wide microphone guard: one omp process owns the microphone at a time.
+pub(super) fn mic_busy(app: &App) -> bool {
+    held(app) || app.chat.audio.pending.is_some()
 }
 
-fn can_start(app: &App) -> bool {
-    !live_voice_engaged(app) && app.sessions.starting.is_none()
-        && !app.sessions.open.values().any(|session| session.dictation.is_some())
+fn held(app: &App) -> bool {
+    app.chat.audio.capture.is_some()
+        || !app.chat.audio.closing.is_empty()
+        || app.sessions.open.values().any(|session| session.dictation.is_some())
+}
+
+fn can_start(app: &App) -> bool { !mic_busy(app) && app.sessions.starting.is_none() }
+
+pub(crate) fn dictation_closing(app: &mut App, harness: &Arc<dyn HarnessSession>) {
+    let key = instance(harness);
+    if !app.chat.audio.closing.iter().any(|closing| closing.key == key) {
+        app.chat.audio.closing.push(Closing { _harness: Arc::clone(harness), key });
+    }
+}
+
+/// Identifies one harness instance: a session's guard never outlives the process it belongs to.
+pub(crate) fn instance(harness: &Arc<dyn HarnessSession>) -> usize { Arc::as_ptr(harness) as *const () as usize }
+
+/// Whether this harness instance is the one currently recording.
+pub(crate) fn owns(app: &App, harness: &Arc<dyn HarnessSession>) -> bool {
+    let key = instance(harness);
+    app.chat.audio.capture.as_ref().is_some_and(|capture| capture.key == key)
+}
+
+pub(crate) fn released(harness: usize, error: Option<String>) -> Message {
+    Message::Chat(super::Msg::Audio(Msg::Released { harness, error }))
 }
 
 fn start(app: &mut App, key: Key) -> Task<Message> {
-    if key != app.sessions.active || !can_start(app) || !available(app, key.as_ref()) {
+    if key != app.sessions.active || !available(app, key.as_ref()) {
+        return Task::none();
+    }
+    if !can_start(app) {
+        if held(app) { app.notify("The microphone is in use by another session") }
         return Task::none();
     }
     let task = match &key {
@@ -107,6 +145,7 @@ fn begin(app: &mut App, id: SessionId) -> Task<Message> {
         return Task::none();
     }
     let Some(events) = harness.audio_events() else { return Task::none() };
+    let key = instance(&harness);
     let token = sessions::new_session_id();
     let stream = stream::unfold(events, |mut events| async move {
         match events.recv().await {
@@ -121,7 +160,7 @@ fn begin(app: &mut App, id: SessionId) -> Task<Message> {
         Err(()) => Msg::Lagged { token: event_token.clone() },
     })).abortable();
     let capture = Capture {
-        id, token, harness, stopping: false, terminal: None, _events: handle.abort_on_drop(),
+        id, key, token, harness, stopping: false, closed: false, _events: handle.abort_on_drop(),
         live: LivePhase::Connecting, muted: false, levels: (0.0, 0.0), turns: Vec::new(),
     };
     match issue(&capture, AudioCommand::StartLive) {
@@ -145,9 +184,15 @@ fn issue(capture: &Capture, command: AudioCommand) -> Result<Task<Message>, Erro
 fn stop(app: &mut App) -> Task<Message> {
     let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| !c.stopping) else { return Task::none() };
     capture.stopping = true;
+    let closed = capture.closed;
     match issue(capture, AudioCommand::StopLive) {
         Ok(task) => task,
-        Err(error) => finish(app, Some(error.msg)),
+        Err(error) => {
+            // The request never reached omp: keep the microphone until teardown, and allow a retry.
+            capture.stopping = closed;
+            if !closed { app.notify(error.msg) }
+            Task::none()
+        }
     }
 }
 
@@ -173,9 +218,10 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         }
         Change::Closed(id) => {
             start_failed(app, id);
-            if app.chat.audio.capture.as_ref().is_some_and(|c| c.id == *id) {
-                // Closing the session also closes the RPC process and its microphone.
-                return finish(app, None);
+            if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.id == *id) {
+                // Harness shutdown is asynchronous: hold the microphone until omp confirms it.
+                capture.closed = true;
+                return stop(app);
             }
         }
         Change::Loaded(_) => {}
@@ -205,8 +251,8 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.token == token) {
                 match event {
                     AudioEvent::Closed => {
-                        let error = capture.terminal.take().flatten();
-                        let error = error.or_else(|| Some("omp closed the audio session".into()));
+                        // A stop we asked for, or a closing session, ends without a notice.
+                        let error = (!capture.closed && !capture.stopping).then(|| "omp closed the audio session".to_owned());
                         return finish(app, error);
                     }
                     AudioEvent::LivePhase { phase } => {
@@ -218,7 +264,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     AudioEvent::LiveTranscript { role, turn, text, is_final } => {
                         capture.transcript(role, turn, text, is_final);
                     }
-                    AudioEvent::LiveEnd { error } => return terminal(app, error),
+                    AudioEvent::LiveEnd { error } => return finish(app, error),
                 }
             }
             Task::none()
@@ -231,24 +277,19 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::Released { harness, error } => {
+            app.chat.audio.closing.retain(|closing| closing.key != harness);
+            if let Some(error) = error { app.notify(error) }
+            if !app.chat.audio.capture.as_ref().is_some_and(|capture| capture.key == harness) {
+                return Task::none();
+            }
+            finish(app, None)
+        }
     }
-}
-
-fn terminal(app: &mut App, error: Option<String>) -> Task<Message> {
-    if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.stopping) {
-        capture.terminal = Some(error);
-        return Task::none();
-    }
-    finish(app, error)
 }
 
 fn reply(app: &mut App, token: String, command: AudioCommand, result: Result<AudioResponse, Error>) -> Task<Message> {
     let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.token == token) else { return Task::none() };
-    if command == AudioCommand::StopLive
-        && let Some(error) = capture.terminal.take()
-    {
-        return finish(app, error);
-    }
     match result {
         Ok(AudioResponse::LiveStopped) => return finish(app, None),
         Ok(AudioResponse::LiveMuted { muted }) => capture.muted = muted,
@@ -265,8 +306,9 @@ fn reply(app: &mut App, token: String, command: AudioCommand, result: Result<Aud
                 }
             }
             AudioCommand::StopLive => {
-                capture.stopping = false;
-                app.notify(error.msg);
+                // While the harness shuts down, its Closed event or release confirmation frees the microphone.
+                capture.stopping = capture.closed;
+                if !capture.closed { app.notify(error.msg) }
             }
             AudioCommand::MuteLive(_) => app.notify(error.msg),
         }
@@ -287,14 +329,17 @@ impl Capture {
 }
 
 pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Option<Element<'a, Message>> {
-    if let Some(capture) = app.chat.audio.capture.as_ref().filter(|c| key == Some(&c.id)) {
-        return Some(capture.view());
+    if let Some(capture) = app.chat.audio.capture.as_ref() {
+        if key == Some(&capture.id) {
+            return Some(capture.view());
+        }
+        return (key == app.sessions.active.as_ref()).then(|| capture.away(app));
     }
     if app.chat.audio.pending.as_ref().is_some_and(|p| key == p.from.as_ref()) {
         return Some(label("Opening omp for live voice…", TextRole::Caption, Tone::Muted).into());
     }
     if key != app.sessions.active.as_ref() { return None }
-    available(app, key).then(|| control("Live voice", can_start(app).then(|| Msg::Start(key.cloned()))).into())
+    available(app, key).then(|| control("Live voice", Some(Msg::Start(key.cloned()))).into())
 }
 
 fn control<'a>(text: &'static str, msg: Option<Msg>) -> iced::widget::Button<'a, Message> {
@@ -302,6 +347,16 @@ fn control<'a>(text: &'static str, msg: Option<Msg>) -> iced::widget::Button<'a,
 }
 
 impl Capture {
+    /// Shown in another session's composer while this capture still owns the microphone.
+    fn away<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
+        let name = app.sessions.summary(self.id.as_str()).map_or_else(|| self.id.to_string(), |summary| summary.title.clone());
+        let status = if self.stopping { "Ending live voice…" } else { "Live voice recording" };
+        row![
+            label(format!("{status} in {name}"), TextRole::Caption, Tone::Normal),
+            control("End live voice", (!self.stopping).then(|| Msg::Stop(self.id.clone()))),
+        ].spacing(sp(SpaceRole::S)).align_y(iced::Alignment::Center).into()
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let status = if self.stopping {
             "Ending live voice…"

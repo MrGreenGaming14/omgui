@@ -328,7 +328,12 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     }
     if let Some(successor) = successor { chat::succeeded(app, &id, successor.as_ref()) }
     tasks.push(react(app, &Change::Closed(id)));
-    tasks.extend(session.harness.map(release));
+    let harness = session.harness.take();
+    if session.dictation.is_some() && let Some(harness) = &harness {
+        // The dictation capture lives until its harness is torn down.
+        chat::audio::dictation_closing(app, harness);
+    }
+    tasks.extend(harness.map(release_closed));
     shell::sidebar::reorder(app);
     Task::batch(tasks)
 }
@@ -346,6 +351,12 @@ fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
     fallible(async move { harness.shutdown().await })
 }
 
+/// Releases a harness whose session is gone and reports the teardown to the microphone guard.
+fn release_closed(harness: Arc<dyn HarnessSession>) -> Task<Message> {
+    let instance = chat::audio::instance(&harness);
+    Task::perform(async move { harness.shutdown().await }, move |result| chat::audio::released(instance, result.err().map(|error| error.msg)))
+}
+
 pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
     let busy = app.sessions.active().filter(|s| s.harness.is_some()).map(|session| session.turn_busy() || session.btw_running());
     let deferred = busy == Some(true);
@@ -358,11 +369,13 @@ pub(super) fn restart(app: &mut App) -> Task<Message> {
     session.restart_for_access = false;
     session.events = None;
     session.queue = super::Queue::default();
-    session.dictation = None;
+    let dictated = session.dictation.take().is_some();
     session.btw_draft.clear();
     session.btw_target = None;
     session.interrupt_btw();
-    session.harness.take().map_or_else(Task::none, release)
+    let harness = session.harness.take();
+    if dictated && let Some(harness) = &harness { chat::audio::dictation_closing(app, harness) }
+    harness.map_or_else(Task::none, release_closed)
 }
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -426,13 +439,18 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::QueueEnded(token, id) => {
-            if let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) {
-                session.events = None;
-                session.queue = super::Queue::default();
-                session.dictation = None;
-                session.interrupt_btw();
-            }
-            Task::none()
+            let Some(session) = app.sessions.get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) else { return Task::none() };
+            session.events = None;
+            session.queue = super::Queue::default();
+            let dictated = session.dictation.take().is_some();
+            let harness = session.harness.clone();
+            session.interrupt_btw();
+            // The stream ending is not proof the process exited: a harness that owns the microphone is torn down.
+            let Some(harness) = harness else { return Task::none() };
+            if !dictated && !chat::audio::owns(app, &harness) { return Task::none() }
+            if let Some(session) = app.sessions.get_mut(id.as_str()) { session.harness = None; }
+            if dictated { chat::audio::dictation_closing(app, &harness); }
+            release_closed(harness)
         }
         Msg::Started { id, attempt, how, prompt, events, result } => {
             if !crate::script::current_session_attempt(app, attempt) {

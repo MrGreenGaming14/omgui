@@ -406,7 +406,11 @@ fn dictation_live(app: &App, key: Option<&SessionId>) -> bool {
 fn rejected(error: &Error) -> bool { matches!(error.code, Errc::Rejected | Errc::Busy) }
 
 fn start_dictation(app: &mut App, key: &Key) -> Task<AppMessage> {
-    if super::audio::live_voice_engaged(app) || !dictation_live(app, key.as_ref()) {
+    if !dictation_live(app, key.as_ref()) {
+        return Task::none();
+    }
+    if super::audio::mic_busy(app) {
+        app.notify("The microphone is in use by another session");
         return Task::none();
     }
     let Some(id) = key.clone() else { return Task::none() };
@@ -906,7 +910,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let mic = dictation_ready.then(|| {
         let (glyph, hint, tone, press) = match dictation {
             Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
-            None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, (!super::audio::live_voice_engaged(app)).then(|| own(Message::DictationStart))),
+            None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
         };
         tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
     });
