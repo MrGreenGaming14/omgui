@@ -31,7 +31,6 @@ pub(crate) async fn peer_with(name: &str, configure: impl FnOnce(&mut NodeConfig
     let mut config = NodeConfig::new(dir.path().join("node"), name, "0.4.2");
     config.bind = SocketAddr::from(([127, 0, 0, 1], 0));
     config.mdns = false;
-    config.tailscale = None;
     config.presence_interval = Duration::from_secs(3600);
     configure(&mut config);
     let identity = NodeIdentity::generate().unwrap();

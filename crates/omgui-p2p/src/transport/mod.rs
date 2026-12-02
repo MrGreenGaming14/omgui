@@ -1,3 +1,5 @@
+use crate::BuiltinTailscaleState;
+use omgui_settings::app::TailscaleSettings;
 use crate::discovery::{Availability, NearbyPeer, NearbySource};
 use crate::wire;
 use crate::{NodeId, protocol};
@@ -23,6 +25,8 @@ const MAX_CLOSED: usize = 256;
 pub enum TransportKind {
     Quic,
     Tcp,
+    TailscaleDirect,
+    TailscaleRelay,
 }
 
 pub(crate) type SendHalf = Box<dyn AsyncWrite + Send + Unpin>;
@@ -36,6 +40,8 @@ pub struct Stream {
 pub(crate) enum Discovery {
     Nearby(NearbyPeer),
     Mdns(Availability),
+    Tailscale(BuiltinTailscaleState),
+    TailscalePeers,
 }
 
 pub(crate) type OnDiscovery = Arc<dyn Fn(Discovery) + Send + Sync>;
@@ -239,6 +245,8 @@ async fn run_events(
                 let kind = match event.data.get("transport_kind").and_then(Value::as_str) {
                     Some("quic") => TransportKind::Quic,
                     Some("tcp") => TransportKind::Tcp,
+                    Some("tailscale_direct") => TransportKind::TailscaleDirect,
+                    Some("tailscale_relay") => TransportKind::TailscaleRelay,
                     _ => continue,
                 };
                 let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
@@ -281,6 +289,12 @@ async fn run_events(
                 Some(peer) => on_discovery(Discovery::Nearby(peer)),
                 None => tracing::debug!(data = %event.data, "unparsable nearby peer"),
             },
+            "tsnet.state_changed" => {
+                if let Ok(status) = serde_json::from_value(event.data) {
+                    on_discovery(Discovery::Tailscale(status));
+                }
+            }
+            "tsnet.peers_changed" => on_discovery(Discovery::TailscalePeers),
             "p2p.mdns_status" => {
                 let state = event.data.get("state").and_then(Value::as_str).unwrap_or_default();
                 let reason = event.data.get("reason").and_then(Value::as_str).unwrap_or_default();
@@ -358,14 +372,16 @@ impl Net {
         let kind = match resp.get("transport_kind").and_then(Value::as_str) {
             Some("quic") => TransportKind::Quic,
             Some("tcp") => TransportKind::Tcp,
+            Some("tailscale_direct") => TransportKind::TailscaleDirect,
+            Some("tailscale_relay") => TransportKind::TailscaleRelay,
             _ => return fail(Errc::Protocol, "p2p.dial returned an unknown transport kind"),
         };
         Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, &self.conns, &self.closed_ids))
     }
 
-    pub async fn scan_tailscale(&self, cli: &Path, port: u16) -> Result<Vec<NearbyPeer>> {
+    pub async fn scan_tailscale(&self, cli: Option<&Path>, port: u16) -> Result<Vec<NearbyPeer>> {
         let peers: Value = self.netd.call("p2p.scan_tailscale", &json!({
-            "cli_path": cli.to_string_lossy(),
+            "cli_path": cli.map(Path::to_string_lossy),
             "port": port,
             "alpn": String::from_utf8_lossy(wire::CONTROL),
         })).await?;
@@ -377,6 +393,25 @@ impl Net {
             }
         }
         Ok(found)
+    }
+
+    pub async fn tsnet_start(&self, dir: &Path, settings: &TailscaleSettings, auth_key: Option<String>, port: u16) -> Result<()> {
+        self.netd.call::<_, Value>("tsnet.start", &json!({
+            "state_dir": dir,
+            "hostname": settings.hostname,
+            "control_url": settings.control_url,
+            "auth_key": auth_key,
+            "p2p_port": port,
+            "ssh_routing": settings.ssh_routing,
+        })).await.map(drop)
+    }
+
+    pub async fn tsnet_stop(&self) -> Result<()> {
+        self.netd.call::<_, Value>("tsnet.stop", &json!({})).await.map(drop)
+    }
+
+    pub async fn tsnet_logout(&self) -> Result<()> {
+        self.netd.call::<_, Value>("tsnet.logout", &json!({})).await.map(drop)
     }
 
     pub async fn close(&self) {
