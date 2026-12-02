@@ -231,7 +231,7 @@ pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<
 }
 
 fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
-    crate::app::task(workspace::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
+    crate::app::task(crate::kit::dialogs::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
 }
 
 fn save(app: &mut App) -> Task<Message> {

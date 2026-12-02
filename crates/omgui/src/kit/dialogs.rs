@@ -1,0 +1,98 @@
+use std::path::PathBuf;
+
+use tokio::process::Command;
+
+type Selection = Result<Option<PathBuf>, String>;
+
+enum Picker<'a> { Folder, Open(&'a str), Save(&'a str) }
+
+pub(crate) async fn pick_folder(start: PathBuf) -> Selection { pick(start, Picker::Folder).await }
+pub(crate) async fn open_file(start: PathBuf, pattern: &str) -> Selection { pick(start, Picker::Open(pattern)).await }
+pub(crate) async fn save_file(start: PathBuf, name: &str) -> Selection { pick(start, Picker::Save(name)).await }
+
+#[cfg(windows)]
+async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
+    use omgui_util::exec::NoWindow;
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+switch ($env:OMGUI_DIALOG_KIND) {
+    'folder' {
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = 'Choose a folder'
+        $dialog.SelectedPath = $env:OMGUI_DIALOG_START
+    }
+    'open' {
+        $dialog = New-Object System.Windows.Forms.OpenFileDialog
+        $dialog.Filter = 'Files|' + $env:OMGUI_DIALOG_DATA
+    }
+    'save' {
+        $dialog = New-Object System.Windows.Forms.SaveFileDialog
+        $dialog.FileName = $env:OMGUI_DIALOG_DATA
+        $dialog.DefaultExt = [IO.Path]::GetExtension($dialog.FileName).TrimStart('.')
+        $dialog.OverwritePrompt = $true
+    }
+}
+if ($env:OMGUI_DIALOG_KIND -ne 'folder') { $dialog.InitialDirectory = $env:OMGUI_DIALOG_START }
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+try {
+    if ($dialog.ShowDialog($owner) -eq 'OK') {
+        if ($env:OMGUI_DIALOG_KIND -eq 'folder') { [Console]::Out.Write($dialog.SelectedPath) }
+        else { [Console]::Out.Write($dialog.FileName) }
+    }
+} finally { $dialog.Dispose(); $owner.Dispose() }";
+    let (kind, data) = match picker { Picker::Folder => ("folder", ""), Picker::Open(pattern) => ("open", pattern), Picker::Save(name) => ("save", name) };
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
+        .env("OMGUI_DIALOG_KIND", kind).env("OMGUI_DIALOG_START", start).env("OMGUI_DIALOG_DATA", data)
+        .no_window().output().await.map_err(|error| format!("The file dialog failed: {error}"))?;
+    if !output.status.success() { return Err(dialog_error("PowerShell", &output)); }
+    let path = String::from_utf8(output.stdout).map_err(|error| format!("The file dialog returned an invalid path: {error}"))?;
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+#[cfg(not(windows))]
+async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let mut zenity = Command::new("zenity");
+    let mut kdialog = Command::new("kdialog");
+    zenity.arg("--file-selection");
+    match picker {
+        Picker::Folder => {
+            zenity.args(["--directory", "--title=Choose a folder"]);
+            kdialog.arg("--getexistingdirectory").arg(&start).args(["--title", "Choose a folder"]);
+            zenity.arg("--filename").arg(start.join(""));
+        }
+        Picker::Open(pattern) => {
+            zenity.arg(format!("--file-filter={pattern}")).arg("--filename").arg(start.join(""));
+            kdialog.arg("--getopenfilename").arg(start).arg(pattern);
+        }
+        Picker::Save(name) => {
+            let path = start.join(name);
+            zenity.args(["--save", "--confirm-overwrite", "--filename"]).arg(&path);
+            kdialog.arg("--getsavefilename").arg(path);
+        }
+    }
+    for (program, mut command) in [("zenity", zenity), ("kdialog", kdialog)] {
+        match command.output().await {
+            Ok(mut output) if output.status.success() => {
+                // Strip the dialog's record terminator, not whitespace in the path itself.
+                if output.stdout.last() == Some(&b'\n') { output.stdout.pop(); }
+                return Ok((!output.stdout.is_empty()).then(|| PathBuf::from(OsString::from_vec(output.stdout))));
+            }
+            Ok(output) if output.status.code() == Some(1) && output.stderr.is_empty() => return Ok(None),
+            Ok(output) => return Err(dialog_error(program, &output)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("The {program} dialog failed: {error}")),
+        }
+    }
+    Err("No file dialog found: install zenity or kdialog".to_owned())
+}
+
+fn dialog_error(program: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr.trim();
+    if detail.is_empty() { format!("The {program} dialog failed ({})", output.status) }
+    else { format!("The {program} dialog failed: {detail}") }
+}

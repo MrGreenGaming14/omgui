@@ -344,7 +344,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let frame = tiles::view(app);
+    let frame = column![settings::profiles::import_notice(app), tiles::view(app)].height(Fill).into();
     let frame: Element<'_, Message> = match app.shell.windows.overlay {
         Some(overlay) => {
             let window = windows::overlay_view(app, overlay);

@@ -103,53 +103,8 @@ pub fn git_branch(dir: &Path) -> Option<String> {
     }
 }
 
-#[cfg(windows)]
-pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
-    const SCRIPT: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'Choose a folder'
-$dialog.SelectedPath = $env:OMGUI_FOLDER_START
-$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
-if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }";
-    use omgui_util::exec::NoWindow;
-    let output = tokio::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
-        .env("OMGUI_FOLDER_START", start)
-        .no_window()
-        .output()
-        .await
-        .map_err(|error| format!("The folder dialog failed: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("The folder dialog failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)))
-}
-
-#[cfg(not(windows))]
-pub async fn pick_folder(start: PathBuf) -> Result<Option<PathBuf>, String> {
-    let start = format!("{}/", start.display());
-    let dialogs: [(&str, Vec<&str>); 2] = [
-        ("zenity", vec!["--file-selection", "--directory", "--title=Choose a folder", "--filename", start.as_str()]),
-        ("kdialog", vec!["--getexistingdirectory", start.as_str(), "--title", "Choose a folder"]),
-    ];
-    for (program, args) in dialogs {
-        match tokio::process::Command::new(program).args(&args).output().await {
-            Ok(output) if output.status.success() => {
-                let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                return Ok((!chosen.is_empty()).then(|| PathBuf::from(chosen)));
-            }
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("The folder dialog failed: {error}")),
-        }
-    }
-    Err("No folder dialog found: install zenity or kdialog, or pick a recent folder".to_owned())
-}
-
 pub fn browse(app: &App) -> Task<Message> {
-    crate::app::task(pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
+    crate::app::task(crate::kit::dialogs::pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
 }
 
 pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {

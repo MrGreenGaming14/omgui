@@ -1,3 +1,4 @@
+pub mod dialogs;
 pub mod icons;
 pub mod style;
 pub mod text;

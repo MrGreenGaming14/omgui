@@ -266,7 +266,13 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             resized(app, id, size);
             Task::none()
         }
-        window::Event::FileDropped(path) => crate::chat::file_dropped(app, path),
+        window::Event::FileDropped(path) => {
+            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
+                settings::profiles::import_path(app, path)
+            } else {
+                crate::chat::file_dropped(app, path)
+            }
+        }
         window::Event::Focused => {
             app.shell.windows.focused = Some(id);
             Task::none()
@@ -424,7 +430,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
         .spacing(sp(SpaceRole::S))
         .align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
-    container(column![header, rule::horizontal(1).style(style::rule), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill).into()
+    container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill).into()
 }
 
 fn window_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
