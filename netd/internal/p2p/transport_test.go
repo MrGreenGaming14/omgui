@@ -11,7 +11,6 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -237,8 +236,8 @@ func TestWrongPeerKey(t *testing.T) {
 	if err == nil {
 		t.Fatal("Dial succeeded with a wrong expected key")
 	}
-	if !strings.Contains(err.Error(), "expected peer key") {
-		t.Fatalf("error %q does not mention the expected peer key", err)
+	if !errors.Is(err, ErrWrongIdentity) {
+		t.Fatalf("Dial error = %v, want ErrWrongIdentity", err)
 	}
 }
 
