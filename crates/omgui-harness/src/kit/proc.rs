@@ -42,6 +42,16 @@ fn spawn_error(err: std::io::Error, cmd: &Command) -> RpcError {
     }
 }
 
+pub fn kill_group(group: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(group) = group.and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0) {
+        // The PID comes from a child we created as a new process group leader.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = group;
+}
+
 pub async fn reap(mut child: Child, kill: Option<oneshot::Receiver<()>>) -> Option<std::process::ExitStatus> {
     if let Some(kill) = kill {
         tokio::select! {

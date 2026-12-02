@@ -38,7 +38,7 @@ impl ClaudeAdapter {
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
-        let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
+        let rpc = StdioRpc::spawn_grouped(command, ClaudeControl, shared.clone())?;
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession { shared, rpc, models: None };
         let init = session.control("initialize", json!({"hooks": null})).await?;
