@@ -114,7 +114,7 @@ struct Inner {
     signatures: Mutex<BTreeMap<(String, Version), SignatureStatus>>,
     errors: Mutex<BTreeMap<String, String>>,
     rate_limit: Mutex<Option<RateLimit>>,
-    claude_installation: RwLock<()>,
+    installations: BTreeMap<String, RwLock<()>>,
 }
 
 #[derive(Clone)]
@@ -148,7 +148,7 @@ impl Updater {
             signatures: Mutex::default(),
             errors: Mutex::default(),
             rate_limit: Mutex::default(),
-            claude_installation: RwLock::default(),
+            installations: config.products.iter().map(|p| (p.id.clone(), RwLock::new(()))).collect(),
             config,
         })))
     }
@@ -218,17 +218,17 @@ impl Updater {
     }
 
     /// Keep this lease until startup has finished so activation cannot race with the launch.
-    pub async fn claude_launch(&self) -> (RwLockReadGuard<'_, ()>, Option<PathBuf>) {
-        let lease = self.0.claude_installation.read().await;
-        let executable = self.active("claude").ok().flatten().and_then(|active| {
-            let product = self.product("claude").ok()?;
-            staged_executable(product, &self.staged("claude", &active.current).ok()?).ok()
-        });
-        (lease, executable)
+    pub async fn launch(&self, id: &str) -> Result<(RwLockReadGuard<'_, ()>, Option<PathBuf>)> {
+        let lease = self.installation(id)?.read().await;
+        let executable = match self.active(id)? {
+            Some(active) => Some(staged_executable(self.product(id)?, &self.staged(id, &active.current)?)?),
+            None => None,
+        };
+        Ok((lease, executable))
     }
 
-    async fn installation_update(&self, id: &str) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
-        if id == "claude" { Some(self.0.claude_installation.write().await) } else { None }
+    fn installation(&self, id: &str) -> Result<&RwLock<()>> {
+        self.0.installations.get(id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
     }
 
     fn staged(&self, id: &str, version: &Version) -> Result<Staged> {
@@ -287,7 +287,7 @@ impl Updater {
     }
 
     pub async fn stage(&self, id: &str) -> Result<Version> {
-        let _installation = self.installation_update(id).await;
+        let _installation = self.installation(id)?.write().await;
         let result = async {
             let p = self.product(id)?;
             let release = self.offered(p).await?.ok_or_else(|| nothing_offered(id))?;
@@ -400,7 +400,11 @@ impl Updater {
     pub async fn apply_pending(&self, turns: &TurnGate) -> Vec<(String, Result<SwapOutcome>)> {
         let pending: Vec<String> = self.0.state.locked().pending_swap.keys().cloned().collect();
         futures::future::join_all(pending.into_iter().map(|id| async move {
-            let _installation = self.installation_update(&id).await;
+            let lock = match self.installation(&id) {
+                Ok(lock) => lock,
+                Err(error) => return Some((id, Err(error))),
+            };
+            let _installation = lock.write().await;
             if !self.0.state.locked().pending_swap.contains_key(&id) {
                 return None;
             }
@@ -410,7 +414,7 @@ impl Updater {
     }
 
     pub async fn swap(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
-        let _installation = self.installation_update(id).await;
+        let _installation = self.installation(id)?.write().await;
         self.swap_locked(id, turns)
     }
 
@@ -444,7 +448,7 @@ impl Updater {
     }
 
     pub async fn rollback(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
-        let _installation = self.installation_update(id).await;
+        let _installation = self.installation(id)?.write().await;
         let result = (|| {
             let p = self.product(id)?;
             if turns.busy() {

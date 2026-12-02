@@ -145,34 +145,39 @@ async fn check_stage_gate_swap_rollback() {
 }
 
 #[tokio::test]
-async fn claude_launch_waits_for_an_activation_and_resolves_its_executable() {
+async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_executable() {
     let dir = tempfile::tempdir().unwrap();
     let site = Site::serve().await;
     let key = SigningKey::from_bytes(&[7; 32]);
-    let installed = dir.path().join("claude");
+    let installed = dir.path().join("managed");
     omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
-    let products = vec![product("claude", ProductKind::Harness("claude".into()), Installed::Executable(installed), Gates::None)];
+    let products = vec![
+        product("other", ProductKind::Harness("other".into()), Installed::Executable(installed.clone()), Gates::None),
+        product("managed", ProductKind::Harness("managed".into()), Installed::Executable(installed), Gates::None),
+    ];
     let mut config = UpdaterConfig::new(dir.path().join("updates"), products);
     config.github_api = site.base.clone();
     let updater = Updater::open(config).unwrap();
-    site.release("claude", "1.1.0", "", tool("1.1.0"), &key);
+    site.release("managed", "1.1.0", "", tool("1.1.0"), &key);
     updater.detect().await;
-    updater.check("claude").await.unwrap();
-    updater.stage("claude").await.unwrap();
-    updater.gate("claude").await.unwrap();
+    updater.check("managed").await.unwrap();
+    updater.stage("managed").await.unwrap();
+    updater.gate("managed").await.unwrap();
 
-    let (first_launch, path) = updater.claude_launch().await;
+    let (first_launch, path) = updater.launch("managed").await.unwrap();
     assert!(path.is_none());
     let turns = TurnGate::default();
-    let mut update = std::pin::pin!(updater.swap("claude", &turns));
+    let mut update = std::pin::pin!(updater.swap("managed", &turns));
     assert!(futures::poll!(&mut update).is_pending());
-    let mut next_launch = std::pin::pin!(updater.claude_launch());
+    let mut next_launch = std::pin::pin!(updater.launch("managed"));
     assert!(futures::poll!(&mut next_launch).is_pending());
 
+    // A pending writer on the managed product cannot block a different installation.
+    assert!(matches!(futures::poll!(std::pin::pin!(updater.launch("other"))), std::task::Poll::Ready(Ok(_))));
     drop(first_launch);
     assert!(matches!(update.await.unwrap(), SwapOutcome::Swapped { .. }));
-    let (_lease, path) = next_launch.await;
-    assert_eq!(path.unwrap(), updater.executable("claude").unwrap());
+    let (_lease, path) = next_launch.await.unwrap();
+    assert_eq!(path.unwrap(), updater.executable("managed").unwrap());
 }
 
 #[cfg(target_os = "linux")]
@@ -224,7 +229,7 @@ done
     let startup = tokio::spawn({
         let updater = updater.clone();
         async move {
-            let (_lease, executable) = updater.claude_launch().await;
+            let (_lease, executable) = updater.launch("claude").await.unwrap();
             let config = SessionConfig {
                 executable,
                 cwd,
@@ -250,7 +255,7 @@ done
 
     let mut update = std::pin::pin!(updater.swap("claude", &turns));
     assert!(futures::poll!(&mut update).is_pending());
-    let mut next_launch = std::pin::pin!(updater.claude_launch());
+    let mut next_launch = std::pin::pin!(updater.launch("claude"));
     assert!(futures::poll!(&mut next_launch).is_pending());
     std::fs::write(dir.path().join("release"), "").unwrap();
     let session = timeout(Duration::from_secs(5), startup).await.unwrap().unwrap().expect("legacy MCP startup recovers");
@@ -272,7 +277,7 @@ done
     session.shutdown().await.unwrap();
 
     assert_eq!(update.await.unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
-    let (_lease, executable) = next_launch.await;
+    let (_lease, executable) = next_launch.await.unwrap();
     assert_ne!(executable.as_ref(), Some(&old_path));
     assert_eq!(executable, updater.executable("claude"));
 }

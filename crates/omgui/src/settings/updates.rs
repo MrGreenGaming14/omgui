@@ -5,7 +5,7 @@ use std::time::Duration;
 use iced::widget::{Column, Space, button, column, container, row, rule};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Prompt, SessionConfig};
+use omgui_contracts::harness::Prompt;
 use omgui_updater::model::{GateReport, HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 use omgui_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_products, peers};
 use omgui_util::error::Result;
@@ -17,7 +17,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::sessions::{Change, Target};
+use crate::sessions::Change;
 
 const DETAIL_LINES: usize = 12;
 const NOTE_LINES: usize = 16;
@@ -213,19 +213,10 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-pub fn claude_updater(app: &App, harness: &str) -> Option<Updater> {
-    (harness == omgui_harness::claude::HARNESS).then(|| app.updates.updater.as_ref().ok()).flatten().cloned()
-}
-
-pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if claude_updater(app, target.harness).is_some() {
-        return;
-    }
-    if let Some(p) = app.updates.overview.as_ref().and_then(|o| o.products.iter().find(|p| harness_of(&p.id) == target.harness))
-        && let InstalledStatus::Managed(path) = &p.installed
-    {
-        config.executable = Some(path.clone());
-    }
+pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> {
+    let updater = app.updates.updater.as_ref().ok()?;
+    let product = updater.config().products.iter().find(|p| harness_of(&p.id) == harness && p.kind != ProductKind::App)?;
+    Some((updater.clone(), product.id.clone()))
 }
 
 fn harness_of(product: &str) -> &str { if product == "claude" { omgui_harness::claude::HARNESS } else { product } }

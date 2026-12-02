@@ -41,9 +41,13 @@ pub fn spawn_piped(mut cmd: Command, grouped: bool) -> Result<Piped, RpcError> {
         _ => RpcError::Io(err),
     };
     #[cfg(unix)]
-    if grouped {
-        cmd.process_group(0);
-    }
+    let guardian = if grouped {
+        let (guardian, pgid) = group_guardian().map_err(RpcError::Io)?;
+        cmd.process_group(pgid);
+        Some(guardian)
+    } else {
+        None
+    };
     #[cfg(not(windows))]
     let inner = spawn(&mut cmd).map_err(error)?;
     #[cfg(windows)]
@@ -55,12 +59,10 @@ pub fn spawn_piped(mut cmd: Command, grouped: bool) -> Result<Piped, RpcError> {
     } else {
         Box::new(spawn(&mut cmd).map_err(error)?)
     };
-    #[cfg(unix)]
-    let group = inner.id().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| grouped && *pid > 0);
     let mut child = RpcChild {
         inner,
         #[cfg(unix)]
-        group,
+        guardian,
         #[cfg(windows)]
         grouped,
     };
@@ -80,7 +82,7 @@ pub struct RpcChild {
     #[cfg(windows)]
     inner: Box<dyn ChildWrapper>,
     #[cfg(unix)]
-    group: Option<libc::pid_t>,
+    guardian: Option<Child>,
     #[cfg(windows)]
     grouped: bool,
 }
@@ -88,23 +90,11 @@ pub struct RpcChild {
 impl RpcChild {
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         #[cfg(unix)]
-        if let Some(group) = self.group {
-            loop {
-                match exited_unreaped(group) {
-                    Ok(true) => {
-                        self.kill_group();
-                        break;
-                    }
-                    Ok(false) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) => {
-                        // Without a waitable leader, never signal a potentially reused group ID.
-                        self.group = None;
-                        tracing::debug!(%err, "couldn't watch the harness process group");
-                        break;
-                    }
-                }
-            }
+        if let Some(guardian) = &mut self.guardian {
+            let status = self.inner.wait().await?;
+            // wait closes guardian stdin, terminating descendants even if they hold stdout.
+            guardian.wait().await?;
+            return Ok(status);
         }
         #[cfg(windows)]
         if self.grouped {
@@ -117,35 +107,24 @@ impl RpcChild {
 
     pub fn stop(&mut self) {
         #[cfg(unix)]
-        self.kill_group();
+        if let Some(guardian) = &mut self.guardian { drop(guardian.stdin.take()); }
         let _ = self.inner.start_kill();
     }
-
-    #[cfg(unix)]
-    fn kill_group(&mut self) {
-        if let Some(group) = self.group.take() {
-            // Only signal while the group leader is still ours and has not been reaped.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
-        }
-    }
 }
 
+// The guardian is the process group leader. The desktop owns the only writable end
+// of its stdin pipe (close-on-exec). Even SIGKILL of the desktop delivers EOF.
+// Signalling group 0 from inside it avoids storing or trusting a reusable PID.
 #[cfg(unix)]
-impl Drop for RpcChild {
-    fn drop(&mut self) {
-        self.kill_group();
-    }
-}
-
-#[cfg(unix)]
-fn exited_unreaped(pid: libc::pid_t) -> io::Result<bool> {
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    // WNOWAIT keeps the leader's PID reserved until the group has been stopped.
-    let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
-    if result == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { info.assume_init().si_pid() } != 0)
+fn group_guardian() -> io::Result<(Child, i32)> {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "read -r owner; kill -KILL 0"])
+        .env_clear().current_dir("/").process_group(0)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let guardian = retry_busy(|| command.spawn())?;
+    let pgid = guardian.id().and_then(|id| i32::try_from(id).ok())
+        .ok_or_else(|| io::Error::other("could not identify the new harness process group"))?;
+    Ok((guardian, pgid))
 }
 
 pub async fn reap(mut child: Child, kill: Option<oneshot::Receiver<()>>) -> Option<std::process::ExitStatus> {
@@ -194,6 +173,57 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn grouped_processes_do_not_survive_their_desktop() {
+        use tokio::net::{UnixListener, UnixStream};
+        use tokio::time::{sleep, timeout};
+
+        const CASE: &str = "kit::proc::tests::grouped_processes_do_not_survive_their_desktop";
+        const ROLE: &str = "OMGUI_TEST_GROUP_ROLE";
+        const SOCKET: &str = "OMGUI_TEST_GROUP_SOCKET";
+        let exe = std::env::current_exe().unwrap();
+        match std::env::var(ROLE).as_deref() {
+            Ok("worker") => {
+                let _connection = UnixStream::connect(std::env::var_os(SOCKET).unwrap()).await.unwrap();
+                sleep(Duration::from_secs(20)).await;
+            }
+            Ok("desktop") => {
+                let mut cli = Command::new("/bin/sh");
+                cli.args(["-c", "\"$0\" --exact \"$1\" & exec \"$0\" --exact \"$1\""])
+                    .arg(exe).arg(CASE).env(ROLE, "worker");
+                let _session = spawn_piped(cli, true).unwrap();
+                sleep(Duration::from_secs(20)).await;
+            }
+            _ => {
+                let dir = tempfile::tempdir().unwrap();
+                let socket = dir.path().join("live");
+                let listener = UnixListener::bind(&socket).unwrap();
+                let start = || async {
+                    let host = Command::new(&exe).args(["--exact", CASE])
+                        .env(ROLE, "desktop").env(SOCKET, &socket).kill_on_drop(true)
+                        .stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap();
+                    let (cli, _) = listener.accept().await.unwrap();
+                    let (descendant, _) = listener.accept().await.unwrap();
+                    (host, [cli, descendant])
+                };
+                timeout(Duration::from_secs(10), async {
+                    let (mut crashed, old_group) = start().await;
+                    let (mut peer, peer_group) = start().await;
+                    crashed.kill().await.unwrap(); // SIGKILL bypasses Rust destructors.
+                    let (mut restarted, new_group) = start().await;
+                    for mut connection in old_group {
+                        assert_eq!(connection.read(&mut [0]).await.unwrap(), 0);
+                    }
+                    for connection in peer_group.iter().chain(&new_group) {
+                        assert_eq!(connection.try_read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                    }
+                    peer.kill().await.unwrap();
+                    restarted.kill().await.unwrap();
+                }).await.expect("the crashed desktop's entire group should exit promptly");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn grouped_child_cleanup_closes_inherited_pipes_after_leader_exit_or_stop() {
