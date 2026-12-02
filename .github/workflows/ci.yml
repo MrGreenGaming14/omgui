@@ -34,12 +34,21 @@ jobs:
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
+      - name: Test omgui-netd with the race detector
+        working-directory: netd
+        run: go test -race -count=1 -tags omgui_netd_test ./...
+      - name: Enforce SSH agent-only authentication
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13
+          working-directory: netd
+          args: --enable-only=forbidigo --build-tags=omgui_netd_test
       - name: Build omgui-netd for workspace tests
         run: |
           go build -C netd -tags omgui_netd_test -o "$GITHUB_WORKSPACE/target/ci/omgui-netd" ./cmd/omgui-netd
           echo "OMGUI_NETD=$GITHUB_WORKSPACE/target/ci/omgui-netd" >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --profile ci
-      - run: xvfb-run -a cargo test --workspace --profile ci
+      - run: xvfb-run -a cargo test --workspace --no-fail-fast --profile ci
       - name: Remote video (default-off feature)
         run: |
           cargo test -p omgui-surfaces --features remote-video --profile ci
@@ -89,6 +98,15 @@ jobs:
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
+      - name: Test omgui-netd with the race detector
+        working-directory: netd
+        run: go test -race -count=1 -tags omgui_netd_test ./...
+      - name: Enforce SSH agent-only authentication
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13
+          working-directory: netd
+          args: --enable-only=forbidigo --build-tags=omgui_netd_test
       - name: Build omgui-netd for workspace tests
         shell: pwsh
         run: |
@@ -98,6 +116,8 @@ jobs:
           "OMGUI_NETD=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build workspace test targets
         run: cargo test --workspace --lib --tests --no-run --profile ci --timings --locked
+      - name: Build desktop release companions
+        run: cargo build -p omgui -p omgui-sandbox-stub --profile ci --locked --offline
       - name: Check workspace binaries
         shell: pwsh
         run: cargo check --workspace --bins --profile ci --locked --offline
