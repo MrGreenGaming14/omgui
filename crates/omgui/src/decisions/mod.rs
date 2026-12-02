@@ -124,7 +124,8 @@ fn sync_cards(session: &mut Session) -> Vec<Decision> {
 }
 
 fn sync(app: &mut App, session: &SessionId) -> Task<Message> {
-    let background = crate::shell::windows::background(app);
+    // A focused detached tile must not hide the pending prompt while the main window sits in the tray.
+    let background = crate::shell::windows::in_tray(app) || crate::shell::windows::background(app);
     let Some(open) = app.sessions.get_mut(session.as_str()) else { return Task::none() };
     let fresh = sync_cards(open);
     if !background || !open.is_local() {
@@ -154,15 +155,25 @@ fn notification(session: &SessionId, title: &str, body: &str) -> Task<Message> {
 
 async fn show(n: notify_rust::Notification) -> Result<bool, String> {
     let failed = |e: &dyn fmt::Display| format!("system notification failed: {e}");
-    #[cfg(unix)]
+    // `show_async` only exists on macOS behind the `preview-macos-un` feature.
+    #[cfg(all(unix, not(target_os = "macos")))]
     let shown = n.show_async().await.map(|_| false);
+    #[cfg(target_os = "macos")]
+    let shown = {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || drop(sender.send(n.show().map(|_| false))));
+        receiver.await.map_err(|e| failed(&e))?
+    };
     #[cfg(windows)]
     let shown = {
         let (sender, receiver) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let shown = n.show().and_then(|handle| {
                 let activated = std::cell::Cell::new(false);
-                handle.wait_for_response(|response: &notify_rust::NotificationResponse| activated.set(response.is_default_action()))?;
+                // notify-rust 4.19 can't route clicks after the banner expires.
+                handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                    activated.set(!matches!(response, notify_rust::NotificationResponse::Closed(_)));
+                })?;
                 Ok(activated.into_inner())
             });
             let _ = sender.send(shown);
@@ -361,7 +372,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) | Change::Loaded(id) => sync(app, id),
         #[cfg(windows)]
-        Change::TurnEnded { session, .. } if app.shell.windows.main.is_none() => {
+        Change::TurnEnded { session, .. } if crate::shell::windows::in_tray(app) => {
             let Some(open) = app.sessions.get(session.as_str()).filter(|s| s.is_local()) else { return Task::none() };
             let title = open.summary().map_or("A session", |s| s.title.as_str());
             notification(session, &format!("{title} finished a turn"), "")

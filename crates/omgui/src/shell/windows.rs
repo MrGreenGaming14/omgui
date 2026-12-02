@@ -106,6 +106,7 @@ pub struct Windows {
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
+    pub tray: bool,
 }
 
 impl Windows {
@@ -131,6 +132,8 @@ pub enum Msg {
     TrayPoll,
     #[cfg(windows)]
     TrayReady(window::Id, Result<(), String>),
+    #[cfg(windows)]
+    TrayHint(bool),
     #[cfg(windows)]
     SetCloseToTray(bool),
     #[cfg(windows)]
@@ -189,6 +192,9 @@ pub fn background(app: &App) -> bool {
     w.focused.is_none() && (cfg!(windows) || w.main.is_some())
 }
 
+/// True while the main window is hidden in the system tray.
+pub fn in_tray(app: &App) -> bool { app.shell.windows.tray }
+
 pub fn close_overlay(app: &mut App) {
     if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
         script::cancel_pending(app);
@@ -209,13 +215,25 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.shell.windows.main != Some(id) { return Task::none() }
             if let Err(error) = result {
                 app.notify(format!("Can't open the system tray icon: {error}"));
-                return Task::none();
+                return if app.shell.windows.tray { super::tray::restore(app) } else { Task::none() };
             }
-            app.shell.windows.main = None;
-            if app.shell.windows.focused == Some(id) { app.shell.windows.focused = None }
-            let first = app.services.config.load().is_ok_and(|config| !config.tray_hint_seen)
-                && app.edit_config("system tray settings", |config| !std::mem::replace(&mut config.tray_hint_seen, true)).unwrap_or_default();
-            Task::batch([window::close(id), if first { super::tray::first_close() } else { Task::none() }])
+            let first = !app.shell.windows.tray
+                && app.services.config.load().map_or(true, |config| !config.tray_hint_seen);
+            app.shell.windows.tray = true;
+            app.shell.windows.focused = None;
+            let mut tasks: Vec<Task<Message>> = app.shell.windows.detached.iter()
+                .map(|(detached, _)| window::set_mode(*detached, window::Mode::Hidden))
+                .collect();
+            tasks.push(window::set_mode(id, window::Mode::Hidden));
+            if first { tasks.push(super::tray::first_close()) }
+            Task::batch(tasks)
+        }
+        #[cfg(windows)]
+        Msg::TrayHint(shown) => {
+            if shown {
+                app.edit_config("system tray settings", |config| config.tray_hint_seen = true);
+            }
+            Task::none()
         }
         #[cfg(windows)]
         Msg::SetCloseToTray(keep) => {
@@ -358,7 +376,8 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     }
     let (id, open) = window::open(settings_for(size));
     app.shell.windows.detached.push((id, what));
-    open.discard()
+    let open: Task<Message> = open.discard();
+    if app.shell.windows.tray { open.chain(window::set_mode(id, window::Mode::Hidden)) } else { open }
 }
 
 pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
