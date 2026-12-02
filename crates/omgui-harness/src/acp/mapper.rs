@@ -185,7 +185,7 @@ impl AcpMapper {
         w.set(self.root(), attr::MODEL, model)
     }
 
-    fn config_changed(&mut self, w: &DomWriter, options: &Json) -> Result<()> {
+    fn config_changed(&mut self, w: &DomWriter, options: Json) -> Result<()> {
         if !options.is_array() {
             return Ok(());
         }
@@ -193,7 +193,7 @@ impl AcpMapper {
             if key == attr::MODEL && self.models.is_some() {
                 continue;
             }
-            let value = select_option(options, category).and_then(|o| o["currentValue"].as_str());
+            let value = select_option(&options, category).and_then(|o| o["currentValue"].as_str());
             let previous = select_option(&self.config_options, category).and_then(|o| o["currentValue"].as_str());
             if value == previous {
                 continue;
@@ -206,7 +206,7 @@ impl AcpMapper {
                 self.model = value.map(str::to_owned);
             }
         }
-        self.config_options = options.clone();
+        self.config_options = options;
         Ok(())
     }
 
@@ -247,7 +247,7 @@ impl AcpMapper {
                 if result["models"]["currentModelId"].is_string() {
                     self.models = Some(result["models"].clone());
                 }
-                self.config_changed(w, &result["configOptions"])?;
+                self.config_changed(w, result["configOptions"].clone())?;
             }
             return Ok(Vec::new());
         }
@@ -357,7 +357,7 @@ impl AcpMapper {
             Update::ToolCall(call) | Update::ToolCallUpdate(call) if self.turn_node().is_some() => self.tool_call(w, call).map(drop),
             Update::Plan { entries } => self.plan(w, entries),
             Update::CurrentModeUpdate { current_mode_id } => self.mode_changed(w, &current_mode_id),
-            Update::ConfigOptionUpdate { config_options } => self.config_changed(w, &config_options),
+            Update::ConfigOptionUpdate { config_options } => self.config_changed(w, config_options),
             Update::SessionInfoUpdate { title: Some(title) } => w.set(self.root(), attr::TITLE, title),
             Update::Other => {
                 update.as_object_mut().map(|o| o.remove("sessionUpdate"));

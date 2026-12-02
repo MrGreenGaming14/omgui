@@ -674,6 +674,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Patch(id, patch) => app.sessions.is_active(id.as_str()) && !matches!(patch.op, Op::Append { .. }) && root_of(id) == Some(patch.node),
         _ => false,
     };
+    let stale = match change { Change::Patch(_, patch) => matches!(&patch.op, Op::Set { name, .. } if name == attr::MODEL), _ => true };
+    if list && stale && !has_roles(app, harness_id(app)) {
+        let harness = harness_id(app).to_owned();
+        app.models.listed.remove(&harness);
+    }
     if list { list_models(app) } else { Task::none() }
 }
 

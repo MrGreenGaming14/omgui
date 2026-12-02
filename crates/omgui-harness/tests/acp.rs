@@ -1,7 +1,7 @@
 use omgui_contracts::harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
 use omgui_core::{ElementKind as K, answer, attr};
 use omgui_harness::acp::DIALECT;
-use omgui_harness::kit::EngineAdapter;
+use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
 use omgui_harness::testing::{FakeProcess, WatchSink};
 use std::sync::Arc;
 
@@ -97,7 +97,7 @@ async fn config_options_drive_model_and_effort() {
     .replace("@efforts@", r#"{"id":"reasoning","name":"Reasoning","type":"select","category":"thought_level","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]"#);
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
-    let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+    let adapter = EngineAdapter::new(const { &Dialect { harness: "test-acp", probe: Probe::Handshake, ..DIALECT } }, fake.executable());
     let sink = Arc::new(WatchSink::default());
     let config = SessionConfig { session_id: "app-3".into(), cwd: dir.path().to_owned(), model: Some("smart".into()), effort: Some("high".into()), ..Default::default() };
     let session = adapter.start(config, sink.clone()).await.unwrap();
@@ -106,8 +106,9 @@ async fn config_options_drive_model_and_effort() {
     assert_eq!(caps.model_switch, ModelSwitch::PerTurn);
     assert!(caps.effort);
     let models = session.models().await.unwrap();
-    assert_eq!(models.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect::<Vec<_>>(), [("quick", "Quick"), ("smart", "Smart")]);
-    assert!(models.iter().all(|m| m.efforts == ["low", "high"]));
+    assert_eq!(models.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.provider.as_str())).collect::<Vec<_>>(), [("quick", "Quick", session.harness()), ("smart", "Smart", session.harness())]);
+    assert!(models[0].efforts.is_empty());
+    assert_eq!(models[1].efforts, ["low", "high"]);
     let settings = |model, effort| sink.inner.with_dom(|dom| {
         let root = dom.root().unwrap();
         assert_eq!(root.str_attr(attr::MODEL), Some(model));

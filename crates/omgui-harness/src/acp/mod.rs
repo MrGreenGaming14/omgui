@@ -3,7 +3,7 @@ mod mapper;
 
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, Start};
 use host::Host;
-use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use mapper::{AcpMapper, X_AGENT, select_option, select_values};
@@ -168,12 +168,12 @@ fn legacy_model_values(models: &Json) -> impl Iterator<Item = &Json> {
 }
 
 fn offered_models(offered: &Json) -> Vec<HarnessModel> {
-    let options = &offered["configOptions"];
-    let efforts: Vec<_> = select_option(options, "thought_level").into_iter().flat_map(select_values).filter_map(|o| o["value"].as_str().map(str::to_owned)).collect();
+    let (options, provider) = (&offered["configOptions"], offered["harness"].as_str().unwrap_or(HARNESS));
     let model = |m: &Json, key: &str| {
         let id = m[key].as_str()?;
         let name = m["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);
-        Some(HarnessModel { name: name.to_owned(), id: id.to_owned(), provider: HARNESS.to_owned(), efforts: efforts.clone() })
+        let efforts = select_option(options, "thought_level").filter(|_| offered["current"] == id).into_iter().flat_map(select_values).filter_map(|o| o["value"].as_str().map(str::to_owned)).collect();
+        Some(HarnessModel { name: name.to_owned(), id: id.to_owned(), provider: provider.to_owned(), efforts })
     };
     if !offered["models"].is_null() {
         return legacy_model_values(&offered["models"]).filter_map(|m| model(m, "modelId")).collect();
@@ -217,7 +217,7 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
             Cmd::Interrupt => e.feed(|m, w| m.interrupt(w))?,
             Cmd::Answer(decision, answer) => e.feed(|m, w| Ok(vec![m.answer(decision, &answer, w)?]))?,
             Cmd::SetModel(selection) => {
-                let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model.as_str()))))?;
+                let offered = e.with(|m, _| Ok(m.models.as_ref().map(|models| legacy_model_values(models).any(|m| m["modelId"] == selection.model))))?;
                 match (offered, &selection.role) {
                     (_, Some(_)) => return Err(unsupported(HARNESS, "model roles")),
                     (None, None) => set_config_option(&e, "model", &selection.model).await?,
@@ -240,7 +240,7 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                 if m.models.is_none() && select_option(&m.config_options, "model").is_none() {
                     return Err(unsupported(HARNESS, "listing models"));
                 }
-                Ok(json!({ "models": m.models, "configOptions": m.config_options }))
+                Ok(json!({ "harness": e.harness(), "current": m.model, "models": m.models, "configOptions": m.config_options }))
             }),
             Cmd::SetEffort(effort) => set_config_option(&e, "thought_level", &effort).await?,
             Cmd::Compact(_) => return Err(unsupported(HARNESS, "compact")),
