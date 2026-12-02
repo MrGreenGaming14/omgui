@@ -629,8 +629,18 @@ pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
         app.tools.interop.register(config, target, parent);
-        config.host_tools.extend(app.tools.interop.tools(app.services.config.clone()));
+        let settings = app.services.config.clone();
+        let tools = if interop::starting_child(app, target.session.as_str()) {
+            app.tools.interop.delegated_tools(settings)
+        } else {
+            app.tools.interop.tools(settings)
+        };
+        config.host_tools.extend(tools);
     }
+}
+
+pub(crate) fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
+    interop::child_decisions::answer_card(app, id, decision, answer)
 }
 
 pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {

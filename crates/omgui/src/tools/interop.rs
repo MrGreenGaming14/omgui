@@ -1,4 +1,4 @@
-mod child_decisions;
+pub(super) mod child_decisions;
 mod session_tools;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -52,12 +52,12 @@ struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
+enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
 
 type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
 #[derive(Clone, Debug)]
-enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
+enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery { Waiting, Wake, Acknowledged }
@@ -71,8 +71,12 @@ pub struct Request {
 }
 
 impl Request {
-    fn reply(&self, value: Reply) {
-        if let Some(reply) = self.reply.locked().take() { let _ = reply.send(value); }
+    fn reply(&self, value: Reply) -> bool {
+        self.reply.locked().take().is_some_and(|reply| reply.send(value).is_ok())
+    }
+
+    fn has_listener(&self) -> bool {
+        self.reply.locked().as_ref().is_some_and(|reply| !reply.is_closed())
     }
 }
 
@@ -91,6 +95,7 @@ struct Child {
     delivery: Arc<Mutex<Delivery>>,
     answer_by: child_decisions::AnswerBy,
     announced: HashSet<NodeId>,
+    question: Option<(NodeId, Request)>,
 }
 
 struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
@@ -231,6 +236,12 @@ impl Interop {
         tools
     }
 
+    pub fn delegated_tools(&self, config: ConfigStore) -> Vec<ToolSpec> {
+        let mut tools = self.tools(config);
+        tools.push(child_decisions::question_spec(&self.send));
+        tools
+    }
+
     pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
         let ctx = CallCtx {
@@ -302,6 +313,14 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
             Err(code) => { request.reply(Reply::Answer(Err(code))); Task::none() }
         };
     }
+    if let Operation::Question(args) = &request.operation {
+        if let Err(code) = caller_access(app, &request.session, config.as_ref())
+            .and_then(|_| child_decisions::raise(app, &request, args))
+        {
+            request.reply(Reply::Question(Err(code)));
+        }
+        return Task::none();
+    }
     let result = (|| {
         let access = caller_access(app, &request.session, config.as_ref())?;
         let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
@@ -320,7 +339,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) => unreachable!(),
         }
     })();
     match result {
@@ -336,7 +355,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
                 Operation::Status(_) => Reply::Status(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) => unreachable!(),
             });
             Task::none()
         }
@@ -396,7 +415,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, announced: HashSet::new() });
+    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, announced: HashSet::new(), question: None });
     let start = start_child(app, args, parent_id, call, title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
@@ -575,6 +594,7 @@ pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: Strin
     }
     let text = text.trim();
     if !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, text)); }
+    child_decisions::cancel_question(app, id, child.question.as_ref());
     child_decisions::set_notice(&child, false);
     let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
     let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
@@ -967,6 +987,50 @@ mod tests {
             test.until("the notice clears", |app| app.sessions.get(&parent).unwrap().dom.get(job)
                 .is_some_and(|job| job.str_attr(attr::STATUS) == Some("done") && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(false)));
         }
+    }
+
+    #[test]
+    fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
+        let mut test = App::test("claude");
+        let adapter = target(&mut test.app).with_question();
+        test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+        let parent = test.session("Parent prompt");
+        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let args = json!({"harness":"omp","task":"Pick a color","answer_by":"parent"});
+        call(&writer, &args);
+        let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+        test.send(message);
+        let Reply::Delegate(Ok((child, _, _))) = reply.try_recv().unwrap() else { panic!("expected a child") };
+        assert!(adapter.seen().configs[0].host_tools.iter().any(|tool| tool.name == "task_question"));
+
+        let ask = || Operation::Question(serde_json::from_value(json!({"question":"Which format?","options":["Text","JSON"]})).unwrap());
+        let (message, mut reply) = request(&parent, ask());
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("task_not_found"))));
+
+        let (message, mut answer) = request(&child, ask());
+        test.send(message);
+        assert!(matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        let decision = test.app.tools.interop.live.get(&child).unwrap().question.as_ref().unwrap().0;
+        let (message, mut reply) = request(&child, ask());
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
+        test.until("the tool question has a decision card", |app| crate::decisions::is_open(app.sessions.get(&child).unwrap(), decision));
+
+        let (message, mut reply) = request(&parent, Operation::Answer(serde_json::from_value(
+            json!({"id":child,"decision":decision,"answer":"JSON"})
+        ).unwrap()));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Answer(Ok(value)) if value["status"] == "answered"));
+        assert!(matches!(answer.try_recv().unwrap(), Reply::Question(Ok(value)) if value["answers"] == json!(["JSON"])));
+        assert!(test.app.tools.interop.live.get(&child).unwrap().question.is_none());
+
+        let (message, mut answer) = request(&child, ask());
+        test.send(message);
+        let (message, mut reply) = request(&parent, Operation::Cancel(child));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(_))));
+        assert!(matches!(answer.try_recv().unwrap(), Reply::Question(Err("question_cancelled"))));
     }
 
     #[test]

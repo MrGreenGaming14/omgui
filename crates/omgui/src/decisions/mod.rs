@@ -197,6 +197,9 @@ pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answe
     if let Some(card) = app.sessions.get_mut(&key).and_then(|s| s.cards.cards.get_mut(&decision)) {
         card.pending = true;
     }
+    if let Some(result) = crate::tools::answer_delegated_question(app, &session, decision, &answer) {
+        return Task::done(own(Msg::Answered { session: key, decision, result }));
+    }
     match crate::tools::answer_card(app, &session, decision, &answer) {
         Some(Err(_)) => answer_failed(app, &key, decision, None),
         Some(Ok(())) => {}

@@ -3,7 +3,7 @@ use crate::decisions::{self, Decision};
 use crate::sessions::{self, Change};
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionKind, Dom, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, Value, attr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -31,6 +31,92 @@ pub(super) fn spec(send: &mpsc::Sender<Request>) -> ToolSpec {
             _ => problem("interop_busy"),
         }) }
     })
+}
+
+const QUESTION_REQUEST: &str = "loa-question";
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct QuestionArgs {
+    question: String,
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default)]
+    multi: bool,
+}
+
+pub(super) fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
+    let send = send.clone();
+    ToolSpec::typed("task_question", "Ask a question when you need input to finish your delegated task. The tool waits for the user or your authorized parent to answer.", move |ctx, args: QuestionArgs| {
+        let send = send.clone();
+        async move { Ok(match submit(send, ctx.session_id, Operation::Question(args)).await {
+            Some(Reply::Question(Ok(value))) => response(value),
+            Some(Reply::Question(Err(code))) => problem(code),
+            _ => problem("interop_busy"),
+        }) }
+    })
+}
+
+pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
+    let child = app.tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
+    if !request.has_listener() { return Err("question_cancelled"); }
+    if child.question.as_ref().is_some_and(|(_, previous)| previous.has_listener()) { return Err("question_already_waiting"); }
+    if args.question.trim().is_empty() || args.question.len() > 16 * 1024 || args.options.len() > 32
+        || args.options.iter().enumerate().any(|(index, option)| {
+            option.trim().is_empty() || option.len() > 1024 || args.options[..index].contains(option)
+        })
+    { return Err("invalid_question"); }
+    let session = app.sessions.get(&request.session).filter(|session| session.is_local()).ok_or("task_not_active")?;
+    let turn = session.with_journal(|dom| sessions::turns(dom).last().filter(|turn| turn.is_open_turn()).map(|turn| turn.id))
+        .ok_or("task_not_active")?;
+    if let Some((node, _)) = child.question.take() {
+        let _ = session.commit(Draft::set(node, attr::STATUS, DecisionStatus::Cancelled));
+    }
+    let attrs = [
+        (attr::KIND, Value::from(DecisionKind::Question)),
+        (attr::STATUS, DecisionStatus::Waiting.into()),
+        (attr::REQUEST_ID, QUESTION_REQUEST.into()),
+        (attr::OPTIONS, args.options.clone().into()),
+        (attr::MULTI, args.multi.into()),
+    ];
+    let node = session.commit(Draft::insert(turn, ElementKind::Decision, attrs, args.question.trim()))
+        .map_err(|_| "child_journal_unavailable")?.node;
+    child.question = Some((node, request.clone()));
+    Ok(())
+}
+
+pub(super) fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>) {
+    if let Some((node, request)) = question {
+        if let Some(session) = app.sessions.get(id) {
+            let _ = session.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
+        }
+        request.reply(Reply::Question(Err("question_cancelled")));
+    }
+}
+
+pub(in crate::tools) fn answer_card(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
+    let session = app.sessions.get(id.as_str())?;
+    let writer = session.writer.as_ref()?;
+    let owned = writer.with_dom(|dom| dom.get(decision).is_some_and(|node| {
+        node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID) == Some(QUESTION_REQUEST)
+    }));
+    if !owned { return None; }
+    let result = (|| {
+        let child = app.tools.interop.live.get_mut(id.as_str()).ok_or("The delegated task has ended")?;
+        let (_, request) = child.question.as_ref().filter(|(node, _)| *node == decision)
+            .ok_or("The question is no longer waiting")?;
+        if !request.has_listener() {
+            child.question.take();
+            let _ = writer.commit(Draft::set(decision, attr::STATUS, DecisionStatus::Cancelled));
+            return Err("The question was cancelled");
+        }
+        DomWriter::new(writer.as_ref()).answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())
+            .map_err(|_| "The answer could not be saved")?;
+        let (_, request) = child.question.take().expect("waiting question");
+        request.reply(Reply::Question(Ok(json!({"answers": answer.values})))).then_some(())
+            .ok_or("The question was cancelled")
+    })();
+    Some(result.map_err(str::to_owned))
 }
 
 fn waiting(dom: &Dom) -> impl Iterator<Item = &Node> {
