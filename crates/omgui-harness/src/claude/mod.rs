@@ -1,6 +1,7 @@
 pub mod account;
 mod driver;
 mod mapper;
+mod task_output;
 pub mod native;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;

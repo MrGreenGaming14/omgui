@@ -50,6 +50,17 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
           ;;
+        *'start shell fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","permissionMode":"default"}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"shell-live","task_type":"local_bash","description":"Build output"}'
+          printf '%s\n' '{"type":"result","subtype":"success","session_id":"11111111-2222-4333-8444-555555555555"}'
+          ;;
+        *'finish shell fixture'*)
+          printf '%s\n' 'last line' >> "$SHELL_TASK_OUTPUT"
+          printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"shell-live","patch":{"status":"completed"}}'
+          printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"shell-live","status":"completed","summary":"Command finished"}'
+          printf '%s\n' '{"type":"result","subtype":"success","session_id":"11111111-2222-4333-8444-555555555555"}'
+          ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'
           ;;

@@ -69,7 +69,20 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
-    shell_tasks: HashMap<String, (NodeId, String)>,
+    shell_tasks: HashMap<String, ShellTask>,
+}
+
+struct ShellTask {
+    node: NodeId,
+    text: String,
+    ended: bool,
+    summary: Option<String>,
+}
+
+pub(super) struct ShellPoll {
+    pub task: String,
+    pub final_read: bool,
+    node: NodeId,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -232,9 +245,9 @@ impl Mapper {
 
     pub fn exited(&mut self) -> Result<()> {
         self.draining = 0;
-        self.end_turn(TurnStatus::Error)?;
+        let result = self.end_turn(TurnStatus::Error);
         self.ledger.close();
-        Ok(())
+        result
     }
 
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
@@ -306,7 +319,7 @@ impl Mapper {
         let job = self.w().insert(call.or(self.turn()).unwrap_or(self.ledger.session), E::Job, attrs, "")?;
         self.jobs.insert(task.to_owned(), job);
         if kind == JobKind::Shell {
-            self.shell_tasks.insert(task.to_owned(), (job, String::new()));
+            self.shell_tasks.insert(task.to_owned(), ShellTask { node: job, text: String::new(), ended: false, summary: None });
         }
         if let Some(id) = tool_use_id {
             self.jobs.insert(id.to_owned(), job);
@@ -314,28 +327,37 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn shell_tasks(&self) -> Vec<String> {
-        self.shell_tasks.keys().cloned().collect()
+    pub(super) fn shell_tasks(&self, force_final: bool) -> Vec<ShellPoll> {
+        self.shell_tasks.iter().map(|(task, shell)| ShellPoll { task: task.clone(), node: shell.node, final_read: force_final || shell.ended }).collect()
     }
 
-    pub fn shell_output(&mut self, task: &str, text: String) -> Result<()> {
-        let Some((node, previous)) = self.shell_tasks.get(task) else { return Ok(()) };
-        if *previous == text {
-            return Ok(());
-        }
-        self.w().set_text(*node, text.clone())?;
-        if let Some((_, previous)) = self.shell_tasks.get_mut(task) {
-            *previous = text;
+    pub(super) fn shell_output(&mut self, poll: ShellPoll, text: Option<String>) -> Result<()> {
+        let Some(shell) = self.shell_tasks.get_mut(&poll.task).filter(|shell| shell.node == poll.node) else { return Ok(()) };
+        let writer = DomWriter::new(&*self.sink);
+        if poll.final_read {
+            let mut text = text.unwrap_or_else(|| shell.text.clone());
+            if let Some(summary) = &shell.summary {
+                if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+                text.push_str(summary);
+            }
+            if text != shell.text { writer.set_text(shell.node, text)?; }
+            if !shell.ended { writer.close(shell.node, JobStatus::Cancelled)?; }
+            self.shell_tasks.remove(&poll.task);
+        } else if !shell.ended && let Some(text) = text.filter(|text| text != &shell.text) {
+            writer.set_text(shell.node, text.clone())?;
+            shell.text = text;
         }
         Ok(())
     }
 
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
-        if let Some(id) = task {
-            self.shell_tasks.remove(id);
-        }
-        let Some(job) = task.and_then(|id| self.jobs.get(id)).copied() else { return Ok(()) };
-        if let Some(summary) = summary.filter(|s| !s.is_empty()) {
+        let Some(task) = task else { return Ok(()) };
+        let Some(job) = self.jobs.get(task).copied() else { return Ok(()) };
+        let summary = summary.filter(|s| !s.is_empty());
+        if let Some(shell) = self.shell_tasks.get_mut(task) {
+            shell.ended = true;
+            if let Some(summary) = summary { shell.summary = Some(summary.to_owned()); }
+        } else if let Some(summary) = summary {
             self.w().append(job, summary)?;
         }
         self.w().close(job, status)

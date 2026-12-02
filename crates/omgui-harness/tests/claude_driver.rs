@@ -213,3 +213,30 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     }
     forked.shutdown().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_tail_streams_live_text_and_drains_the_last_line() {
+    use std::os::unix::fs::MetadataExt;
+
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let mut config = files.config(None);
+    let temp = files.dir.path().join("native-temp");
+    let uid = files.dir.path().metadata().unwrap().uid();
+    let tasks = temp.join(format!("claude-{uid}")).join("native-project-slug").join("11111111-2222-4333-8444-555555555555").join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let output = tasks.join("shell-live.output");
+    std::fs::write(&output, "first line\n").unwrap();
+    config.env.insert("CLAUDE_CODE_TMPDIR".into(), temp.to_string_lossy().into_owned());
+    config.env.insert("SHELL_TASK_OUTPUT".into(), output.to_string_lossy().into_owned());
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("start shell fixture")).await.unwrap();
+    sink.until("live shell output", |dom| find(dom, ElementKind::Job).iter().any(|node| node.text == "first line\n")).await;
+    session.wait_idle().await.unwrap();
+    session.send(prompt("finish shell fixture")).await.unwrap();
+    sink.until("final shell output", |dom| find(dom, ElementKind::Job).iter().any(|node| {
+        node.str_attr(attr::STATUS) == Some("done") && node.text.contains("last line\nCommand finished")
+    })).await;
+    session.shutdown().await.unwrap();
+}
