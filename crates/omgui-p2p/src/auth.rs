@@ -105,7 +105,7 @@ impl GrantService {
         let challenge = Challenge::random()?;
         let reply: Frame = wire::call(stream, &Frame::from(Body::Challenge(WireChallenge { nonce: challenge.0.to_vec() }))).await?;
         let Some(Body::Present(present)) = reply.body else { return Err(protocol("expected the requester's grants")) };
-        let (requester, root, now) = (PublicKey::from(peer), self.key(), now_ms());
+        let (requester, root, now) = (peer, self.key(), now_ms());
         let proven = present.grants.iter().filter_map(|grant| {
             let proof = Proof(grant.proof.as_slice().try_into().ok()?);
             self.store.verify(&root, &grant.token, &proof, &requester, &challenge, now)
@@ -120,7 +120,7 @@ impl GrantService {
             return Err(protocol("expected a challenge"));
         };
         let challenge = Challenge(challenge.nonce.as_slice().try_into().map_err(|_| protocol("challenge is not 32 bytes"))?);
-        let (root, now) = (PublicKey::from(peer), now_ms());
+        let (root, now) = (peer, now_ms());
         let grants = self.store.received_all()?.into_iter().filter(|g| g.root == root && g.live(now));
         let grants = grants.map(|g| PresentedGrant { proof: prove(&self.identity, &challenge, &g.token).0.to_vec(), token: g.token }).collect();
         wire::send(&mut stream.send, &Frame::from(Body::Present(Present { grants }))).await
@@ -134,17 +134,17 @@ impl GrantService {
             Resource::Folder { path } => Request::folder(action, path),
             _ => return false,
         };
-        self.access.allows(&PublicKey::from(peer).into(), &request, now_ms())
+        self.access.allows(&peer.into(), &request, now_ms())
     }
 
     pub fn infos(&self) -> Vec<GrantInfo> {
         let issued = self.store.issued().unwrap_or_default().into_iter().filter_map(|r| {
             let (scopes, ended) = (r.scopes.unwrap_or_default(), r.revoked_ms.is_some());
-            let peer = NodeId::try_from(r.holder).ok()?;
+            let peer = r.holder;
             Some(GrantInfo { id: r.id, peer, direction: GrantDirection::Given, scopes, until_ms: r.until_ms, expires_ms: None, renews_at_ms: None, reshare: r.reshare, ended })
         });
         let received = self.store.received_all().unwrap_or_default().into_iter().filter_map(|r| {
-            let (peer, scopes, ended) = (NodeId::try_from(r.issuer).ok()?, r.scopes().unwrap_or_default(), r.refused_ms.is_some());
+            let (peer, scopes, ended) = (r.issuer, r.scopes().unwrap_or_default(), r.refused_ms.is_some());
             let renews_at_ms = (!ended).then(|| r.expires_ms - self.renew_margin_ms);
             Some(GrantInfo { id: r.id, peer, direction: GrantDirection::Received, scopes, until_ms: None, expires_ms: Some(r.expires_ms), renews_at_ms, reshare: r.reshare, ended })
         });
@@ -152,17 +152,17 @@ impl GrantService {
     }
 
     pub fn holds_from(&self, peer: &NodeId) -> bool {
-        let root = PublicKey::from(*peer);
+        let root = *peer;
         self.store.received_all().unwrap_or_default().iter().any(|g| g.root == root && g.refused_ms.is_none())
     }
 
     pub fn receive(&self, sender: NodeId, token: &[u8], root: &[u8]) -> Result<()> {
         let root = match root {
-            [] => PublicKey::from(sender),
+            [] => sender,
             bytes => PublicKey(bytes.try_into().map_err(|_| protocol("root key is not 32 bytes"))?),
         };
         let received = self.store.receive(&self.key(), &root, token)?;
-        if received.issuer != PublicKey::from(sender) {
+        if received.issuer != sender {
             return Err(refused("only a grant's issuer may deliver it"));
         }
         Ok(())
@@ -170,7 +170,7 @@ impl GrantService {
 
     pub fn revoked_by(&self, sender: NodeId, id: &GrantId) -> Result<()> {
         let Some(held) = self.store.received(id)? else { return Ok(()) };
-        if held.issuer != PublicKey::from(sender) {
+        if held.issuer != sender {
             return Err(refused("only a grant's issuer may revoke it"));
         }
         self.store.record_revocation(id, &held.issuer, now_ms())?;

@@ -7,7 +7,7 @@ use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, Prompt};
-use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RelayConfig, RemoteView};
+use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RemoteView};
 use omgui_settings::app::Relay;
 use omgui_trust::{GrantId, Resource};
 use omgui_util::error::{Errc, Error, Result};
@@ -120,10 +120,10 @@ fn node_config(app: &mut App) -> NodeConfig {
     let network = app.read_config("network settings, using the defaults").unwrap_or_default().network;
     let mut config = NodeConfig::new(omgui_p2p::data_dir(&app.services.dirs.data), app.services.node.label.clone(), env!("CARGO_PKG_VERSION"));
     config.bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, network.port));
-    config.relay = match &network.relay {
-        Relay::Url(url) => RelayConfig::SelfHosted(url.clone()),
-        Relay::Default | Relay::Off => RelayConfig::Off,
-    };
+    if let Relay::Url(_) = &network.relay {
+        app.notify("Self-hosted relays are no longer used; peers connect directly (QUIC, TCP fallback)");
+    }
+    config.netd = app.services.netd.clone();
     config.mdns = network.discovery.mdns;
     if !network.discovery.tailscale {
         config.tailscale = None;
@@ -175,7 +175,7 @@ pub fn name(app: &App, key: &str) -> String {
     if key == local.key && !local.label.is_empty() {
         return local.label.clone();
     }
-    Node::parse_key(key).map_or_else(|_| key.to_owned(), |key| app.services.peer.get().map_or_else(|| key.fmt_short().to_string(), |node| node.peer_name(&key)))
+    Node::parse_key(key).map_or_else(|_| key.to_owned(), |key| app.services.peer.get().map_or_else(|| key.fmt_short(), |node| node.peer_name(&key)))
 }
 
 pub fn node(app: &App, key: &str) -> NodeStatus {
