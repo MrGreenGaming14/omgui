@@ -6094,6 +6094,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "tracing-subscriber",
  "unicode-segmentation",
 ]
 
