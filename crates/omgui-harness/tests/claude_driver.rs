@@ -1541,3 +1541,50 @@ async fn offline_title_requires_the_expected_native_id_and_yields_to_newer_nativ
     assert!(!files.stdin().iter().any(|frame| frame["request"]["subtype"] == "rename_session"));
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn mcp_apps_capture_trusted_resources_and_run_only_permitted_direct_calls() {
+    for (rules, permitted) in [("[]", true), (r#"[{"behavior":"deny","rule":"mcp__alias__*"}]"#, false)] {
+        let files = Files::new();
+        let sink = Arc::<WatchSink>::default();
+        let mut config = files.config(None);
+        config.env.insert("APP_TEST".into(), "yes".into());
+        config.env.insert("APP_RULES".into(), rules.into());
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        let mut apps = session.mcp_apps().unwrap();
+        session.send(prompt("test mcp app")).await.unwrap();
+        let snapshot = tokio::time::timeout(std::time::Duration::from_secs(5), apps.wait_for(|apps| !apps.is_empty())).await.unwrap().unwrap()[0].clone();
+        session.wait_idle().await.unwrap();
+        assert_eq!(snapshot.uri, "ui://example/weather");
+        assert_eq!(snapshot.html, "<b>Forecast</b>");
+        assert_eq!(snapshot.input, json!({"region": "TX"}));
+        assert_eq!(snapshot.output["structuredContent"], json!({"weather": "cloudy"}));
+        let dom = sink.inner.dom();
+        let result = find(&dom, ElementKind::Result)[0];
+        assert_eq!(snapshot.result, result.id);
+        assert_eq!(result.text, "Forecast");
+        let hidden = session.call_mcp_app_tool(snapshot.result, "hidden", json!({})).await.unwrap_err();
+        assert_eq!(hidden.code, Errc::Rejected);
+        let result = session.call_mcp_app_tool(snapshot.result, "refresh.weather", json!({"region": "TX"})).await;
+        if permitted {
+            let result = result.unwrap();
+            assert_eq!(result["structuredContent"], json!({"weather": "sunny"}));
+            assert!(result["_meta"].get("t3McpApp").is_none());
+        } else {
+            assert_eq!(result.unwrap_err().code, Errc::Rejected);
+        }
+        assert_eq!(find(&sink.inner.dom(), ElementKind::Turn).len(), 1);
+        session.shutdown().await.unwrap();
+        let frames = files.stdin();
+        let read = frames.iter().find(|frame| frame["request"]["subtype"] == "mcp_read_resource").unwrap();
+        assert_eq!(read["request"]["serverName"], "example");
+        assert_eq!(read["request"]["uri"], "ui://example/weather");
+        let calls: Vec<_> = frames.iter().filter(|frame| frame["request"]["subtype"] == "mcp_call").collect();
+        assert_eq!(calls.len(), usize::from(permitted));
+        if let Some(call) = calls.first() {
+            assert_eq!(call["request"]["tool"], "mcp__example__refresh_weather");
+            assert_eq!(call["request"]["result_not_for_model"], true);
+            assert!(call["request_id"].as_str().unwrap().starts_with("omgui_mcp_"));
+        }
+    }
+}

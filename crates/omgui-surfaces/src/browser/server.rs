@@ -59,7 +59,7 @@ const HEADED_ARGS: [&str; 26] = [
 ];
 
 impl Instance {
-    async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>) -> Result<Arc<Self>> {
+    async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>, app: bool) -> Result<Arc<Self>> {
         let mut profile = tempfile::Builder::new();
         profile.prefix("omgui-chrome-");
         let profile = match &config.profile_root {
@@ -73,6 +73,13 @@ impl Instance {
             .window_size(TAB_SIZE.0, TAB_SIZE.1);
         if !config.sandbox {
             builder = builder.no_sandbox();
+        }
+        if app {
+            builder = builder.args([
+                "proxy-server=http://omgui-mcp-app.invalid:9", "proxy-bypass-list=<-loopback>",
+                "host-resolver-rules=MAP * ~NOTFOUND", "disable-quic", "disable-extensions",
+                "force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ]);
         }
         if let Some(display) = &display {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
@@ -134,9 +141,17 @@ pub struct BrowserServer {
 impl BrowserServer {
     pub async fn launch(config: BrowserConfig) -> Result<Self> {
         let shared = match config.xvfb {
-            None => Some(Instance::launch(&config, None).await?),
+            None => Some(Instance::launch(&config, None, false).await?),
             Some(_) => None,
         };
+        Ok(Self { config, shared, tabs: Mutex::default(), next: AtomicU64::new(0), closed: AtomicBool::new(false) })
+    }
+
+    pub(super) async fn launch_app(mut config: BrowserConfig) -> Result<Self> {
+        // MCP app documents always get a fresh, sandboxed headless browser.
+        config.xvfb = None;
+        config.sandbox = true;
+        let shared = Some(Instance::launch(&config, None, true).await?);
         Ok(Self { config, shared, tabs: Mutex::default(), next: AtomicU64::new(0), closed: AtomicBool::new(false) })
     }
 
@@ -196,7 +211,7 @@ impl BrowserServer {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
-        let instance = Instance::launch(&self.config, Some(display)).await?;
+        let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;

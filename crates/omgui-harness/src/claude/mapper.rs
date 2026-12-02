@@ -1,6 +1,7 @@
 mod tasks;
 use tasks::{TaskOutcome, TaskProjection};
 
+use crate::claude::apps::{self, Candidate};
 use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
 use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
@@ -18,6 +19,7 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq)]
 pub enum Output {
     Write(Value),
+    Apps(Vec<Candidate>),
     Mcp { request_id: String, server: String, message: Value },
 }
 
@@ -137,6 +139,8 @@ struct Streaming {
 
 struct Call {
     node: NodeId,
+    tool: String,
+    input: Value,
     job: Option<NodeId>,
     task: Option<TaskProjection>,
 }
@@ -264,6 +268,7 @@ pub struct Mapper {
     stopping: Option<PendingStop>,
     mcp_auth_required: BTreeSet<String>,
     mcp_announced: BTreeSet<String>,
+    app_capabilities: apps::Capabilities,
     endpoint: Option<String>,
     version_warning: bool,
 }
@@ -448,7 +453,7 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
@@ -1131,7 +1136,7 @@ impl Mapper {
             "system" => self.on_system(&raw),
             "stream_event" if raw["parent_tool_use_id"].is_null() => self.on_stream(&raw["event"]),
             "assistant" => self.on_assistant(&raw),
-            "user" => self.on_user(&raw),
+            "user" => return self.on_user(&raw),
             "result" => self.on_result(&raw),
             "rate_limit_event" => self.record_rate_limit(&raw["rate_limit_info"], None),
             "command_lifecycle" => self.command_lifecycle(&raw),
@@ -1208,6 +1213,7 @@ impl Mapper {
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
+                self.app_capabilities.add(&raw["capabilities"]);
                 self.record_mcp_status(&raw["mcp_servers"])?;
                 Ok(())
             }
@@ -1555,7 +1561,7 @@ impl Mapper {
         let call = self.w().insert(turn, E::Call, attrs, "")?;
         let input = self.w().insert(call, E::Input, [(attr::FORMAT, "json")], input)?;
         self.ledger.open(Key::Call(id.to_owned()), call);
-        self.calls.insert(id.to_owned(), Call { node: call, job: None, task: None });
+        self.calls.insert(id.to_owned(), Call { node: call, tool: tool.into(), input: Value::Null, job: None, task: None });
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
@@ -1563,6 +1569,9 @@ impl Mapper {
         let (id, tool, input) = (block["id"].as_str().unwrap_or_default(), block["name"].as_str().unwrap_or_default(), &block["input"]);
         if let Some(uuid) = uuid {
             self.w().set(call, UUID_ATTR, uuid)?;
+        }
+        if self.app_capabilities.capture && tool.starts_with("mcp__") && let Some(entry) = self.calls.get_mut(id) {
+            entry.input = input.clone();
         }
         if let Some(title) = call_title(input) {
             self.w().set(call, attr::TITLE, title)?;
@@ -1653,25 +1662,27 @@ impl Mapper {
         Some(block)
     }
 
-    fn on_user(&mut self, raw: &Value) -> Result<()> {
+    fn on_user(&mut self, raw: &Value) -> Result<Option<Output>> {
         if raw["parent_tool_use_id"].is_null()
             && let Some(uuid) = raw["uuid"].as_str().filter(|uuid| self.steers.contains_key(*uuid) && acknowledged_prompt("user", raw, uuid))
         {
-            return self.finish_steer(uuid, MessageStatus::Done);
+            return self.finish_steer(uuid, MessageStatus::Done).map(|()| None);
         }
         let content = &raw["message"]["content"];
         if !raw["parent_tool_use_id"].is_null() || raw["isReplay"] == true || content.is_null() {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(compaction) = self.open_compaction.filter(|_| raw["isCompactSummary"] == true) {
             self.open_compaction = None;
-            return self.w().set_text(compaction, content_text(content).unwrap_or_else(|| content.to_string()));
+            self.w().set_text(compaction, content_text(content).unwrap_or_else(|| content.to_string()))?;
+            return Ok(None);
         }
-        let Some(blocks) = content.as_array() else { return self.ext("user", raw) };
+        let Some(blocks) = content.as_array() else { return self.ext("user", raw).map(|()| None) };
         // The structured output belongs to a single tool call. Batched results carry their own text.
         let single_result = blocks.iter().filter(|block| block["type"] == "tool_result").count() == 1;
         let structured = if single_result { &raw["tool_use_result"] } else { &Value::Null };
         let mut rest = Vec::new();
+        let mut candidates = Vec::new();
         self.workflow_launch(raw, blocks)?;
         for block in blocks {
             if block["type"] == "tool_result" {
@@ -1681,22 +1692,26 @@ impl Mapper {
                 {
                     self.agent_backgrounded(tool);
                 }
-                self.on_tool_result(block, structured, raw["uuid"].as_str())?;
+                if let Some(candidate) = self.on_tool_result(block, structured, raw["uuid"].as_str())? { candidates.push(candidate); }
             } else {
                 rest.push(block.clone());
             }
         }
-        if rest.is_empty() {
-            return Ok(());
+        if !rest.is_empty() {
+            let mut raw = raw.clone();
+            raw["message"]["content"] = Value::Array(rest);
+            if let Some(output) = raw.get_mut("tool_use_result") { apps::strip_reference(output); }
+            self.ext("user", &raw)?;
         }
-        let mut raw = raw.clone();
-        raw["message"]["content"] = Value::Array(rest);
-        self.ext("user", &raw)
+        Ok((!candidates.is_empty()).then_some(Output::Apps(candidates)))
     }
 
-    fn on_tool_result(&mut self, block: &Value, structured: &Value, uuid: Option<&str>) -> Result<()> {
+    fn on_tool_result(&mut self, block: &Value, structured: &Value, uuid: Option<&str>) -> Result<Option<Candidate>> {
+        let mut block = block.clone();
+        apps::strip_reference(&mut block);
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(call) = self.calls.get_mut(id) else { return self.ext("tool_result", block) };
+        let Some(call) = self.calls.get_mut(id) else { return self.ext("tool_result", &block).map(|()| None) };
+        let candidate = (self.app_capabilities.capture && call.tool.starts_with("mcp__")).then(|| (call.tool.clone(), std::mem::take(&mut call.input)));
         let (node, job, task) = (call.node, call.job, call.task.take());
         let content = &block["content"];
         let (text, json) = match content_text(content) {
@@ -1717,10 +1732,18 @@ impl Mapper {
         self.ledger.take(&Key::Call(id.to_owned()));
         let status = if is_error { JobStatus::Error } else { JobStatus::Done };
         if let Some(task) = self.foreground_agents.iter().find_map(|(task, tool)| (tool == id).then(|| task.clone())) {
-            return self.end_task(Some(&task), status, None);
-        }
-        job.map_or(Ok(()), |job| self.w().close(job, status))
+            self.end_task(Some(&task), status, None)?;
+        } else if let Some(job) = job { self.w().close(job, status)?; }
+        Ok(candidate.filter(|_| !is_error).map(|(tool, input)| Candidate {
+            result, tool, input, output: apps::tool_output(if structured.is_null() { content } else { structured }),
+        }))
     }
+
+    pub fn app_capabilities(&self) -> apps::Capabilities { self.app_capabilities }
+
+    pub fn seed_app_capabilities(&mut self, capabilities: &Value) { self.app_capabilities.add(capabilities); }
+
+    pub fn in_plan(&self) -> bool { self.session.mode == Some(SessionMode::Plan) }
 
     fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
         let overage_allowed = matches!(info["overageStatus"].as_str(), Some("allowed" | "allowed_warning"))

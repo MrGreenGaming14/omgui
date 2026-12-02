@@ -1,3 +1,4 @@
+pub(crate) mod mcp_app;
 mod pixel;
 mod tab;
 
@@ -32,6 +33,7 @@ const MCP: &str = "mcp";
 #[derive(Clone, Debug)]
 pub enum Msg {
     Tab(SurfaceUri, tab::Message),
+    McpApp(mcp_app::Msg),
     Select(SurfaceUri),
     Launcher,
     Close(SurfaceUri),
@@ -66,6 +68,7 @@ struct Video { enabled: bool, encoder: Option<omgui_contracts::surface::StreamIn
 #[derive(Default)]
 pub struct State {
     hub: Option<Arc<SurfaceHub>>,
+    mcp_app: mcp_app::State,
     endpoint: Option<Arc<McpEndpoint>>,
     tabs: Vec<OpenTab>,
     active: Option<SurfaceUri>,
@@ -235,6 +238,7 @@ fn pick(s: &mut State, pick: Pick) -> Option<PathBuf> {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    if let Msg::McpApp(message) = msg { return mcp_app::update(app, message) }
     let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
     let owner = app.sessions.active.as_ref().map(|id| id.to_string());
     let s = &mut app.surfaces;
@@ -249,7 +253,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return task.map(move |msg| m(Msg::Tab(uri.clone(), msg)));
         }
         Msg::Select(uri) | Msg::OpenAvailable(uri) if s.tabs.iter().any(|t| t.state.uri() == &uri) => s.active = Some(uri),
-        Msg::Select(_) => {}
+        Msg::Select(_) | Msg::McpApp(_) => {}
         Msg::Launcher => s.active = None,
         Msg::Close(uri) => {
             detach(s, &uri, owner.as_deref());
@@ -335,6 +339,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    mcp_app::changed(app);
     if let Change::Activated(_) = change {
         let active = active_id(&app.sessions);
         let s = &mut app.surfaces;
@@ -356,6 +361,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let Some(shared) = &app.surfaces.hub else { return Subscription::none() };
     let (hub, mcp, key) = (Arc::clone(shared), app.services.node.mcp.clone(), PtrKey(shared));
     Subscription::batch([
+        mcp_app::subscription(app),
         watch(key, move || hub.events(), |event| Some(m(event.map_or(Msg::Resync, Msg::Hub)))),
         watch("surfaces.mcp", move || mcp.events(), |event| match event {
             Ok(omgui_mcp::Event::Status { status: omgui_mcp::Status::Starting, .. } | omgui_mcp::Event::ToolsChanged { .. }) => None,
@@ -366,6 +372,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
+    if let Some(view) = mcp_app::view(app) { return Some(view) }
     let (s, active) = (&app.surfaces, active_id(&app.sessions));
     let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active))) {
         Some(t) => {

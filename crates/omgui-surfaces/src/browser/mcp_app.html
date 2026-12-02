@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCP app</title>
+<style>
+  html, body, iframe { width: 100%; height: 100%; margin: 0; }
+  iframe { display: block; border: 0; }
+</style>
+<iframe title="MCP app" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script>
+  (() => {
+    const frame = document.querySelector('iframe');
+    const protocolVersion = '2026-01-26';
+    const maxArguments = 1024 * 1024;
+    let options;
+    let initialized = false;
+    let ready = false;
+    let pending;
+
+    const send = payload => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...payload }, '*');
+    const error = (id, code, message) => send({ id, error: { code, message } });
+    const notify = (method, params) => send({ method, params });
+    const validId = id => typeof id === 'string' ? id.length <= 256 : Number.isSafeInteger(id);
+    const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+    window.addEventListener('message', ({ source, origin, data }) => {
+      if (!options || source !== frame.contentWindow || origin !== 'null' || !object(data) || data.jsonrpc !== '2.0') return;
+      const { id, method, params } = data;
+      if (method === 'ui/notifications/initialized' && initialized && !ready) {
+        ready = true;
+        notify('ui/notifications/tool-input', { arguments: options.input ?? {} });
+        if (options.output !== null) notify('ui/notifications/tool-result', options.output);
+        return;
+      }
+      if (!validId(id)) return;
+      if (method === 'ui/initialize' && !initialized) {
+        initialized = true;
+        send({ id, result: {
+          protocolVersion,
+          hostInfo: { name: 'OMP GUI', version: '0.1.0' },
+          hostCapabilities: { serverTools: {} },
+          hostContext: {
+            theme: options.theme, platform: 'desktop', displayMode: 'inline', availableDisplayModes: ['inline'],
+            toolInfo: { tool: { name: options.tool, inputSchema: { type: 'object' } } },
+          },
+        } });
+        return;
+      }
+      if (method !== 'tools/call' || !ready) {
+        error(id, -32601, 'This MCP app host method is unavailable');
+        return;
+      }
+      if (pending) {
+        if (id !== pending.id) error(id, -32000, 'Finish the pending tool request first');
+        return;
+      }
+      const name = params?.name;
+      const args = params?.arguments ?? {};
+      if (typeof name !== 'string' || !name.length || name.length > 256 || !object(args)) {
+        error(id, -32602, 'Invalid tool arguments');
+        return;
+      }
+      // JSON transport also rejects cyclic values, ports and other structured-clone-only types.
+      try {
+        const text = JSON.stringify(args);
+        if (new TextEncoder().encode(text).length > maxArguments) throw new Error();
+        pending = { id, name, arguments: JSON.parse(text), taken: false };
+      } catch {
+        error(id, -32602, 'Invalid tool arguments');
+      }
+    });
+
+    window.omgui = Object.freeze({
+      mount(payload) {
+        if (options) return true;
+        options = payload;
+        document.documentElement.style.colorScheme = payload.theme;
+        frame.srcdoc = payload.html;
+        return true;
+      },
+      poll() {
+        if (!pending || pending.taken) return false;
+        pending.taken = true;
+        const { id, name, arguments: args } = pending;
+        return { id, name, arguments: args };
+      },
+      reply(payload) {
+        if (!pending || pending.id !== payload.id) return false;
+        pending = undefined;
+        send(payload);
+        return true;
+      },
+    });
+  })();
+</script>

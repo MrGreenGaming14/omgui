@@ -171,6 +171,28 @@ impl<F: Framing> Core<F> {
         }
     }
 
+    fn begin_request_as(self: &Arc<Self>, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
+        let key = id_key(&id);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut state = self.state.locked();
+            if let Some(exit) = &state.exited {
+                return Err(exit.error());
+            }
+            match state.pending.entry(key.clone()) {
+                std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(Some(tx)); }
+                std::collections::hash_map::Entry::Occupied(_) => return Err(RpcError::Protocol("duplicate outgoing request ID".to_owned())),
+            }
+        }
+        let pending = PendingRequest { core: Arc::downgrade(self), key };
+        self.send(&self.framing.request(&id, method, params))?;
+        Ok(async move {
+            let result = rx.await.map_err(|_| pending.core.upgrade().map_or(RpcError::Closed, |core| core.gone()))?;
+            drop(pending);
+            result
+        })
+    }
+
     fn gone(&self) -> RpcError {
         self.state.locked().exited.as_ref().map_or(RpcError::Closed, Exit::error)
     }
@@ -337,25 +359,7 @@ impl<F: Framing> StdioRpc<F> {
     }
 
     pub fn begin_request_as(&self, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
-        let key = id_key(&id);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut state = self.core.state.locked();
-            if let Some(exit) = &state.exited {
-                return Err(exit.error());
-            }
-            match state.pending.entry(key.clone()) {
-                std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(Some(tx)); }
-                std::collections::hash_map::Entry::Occupied(_) => return Err(RpcError::Protocol("duplicate outgoing request ID".to_owned())),
-            }
-        }
-        let pending = PendingRequest { core: Arc::downgrade(&self.core), key };
-        self.core.send(&self.core.framing.request(&id, method, params))?;
-        Ok(async move {
-            let result = rx.await.map_err(|_| pending.core.upgrade().map_or(RpcError::Closed, |core| core.gone()))?;
-            drop(pending);
-            result
-        })
+        self.core.begin_request_as(id, method, params)
     }
 
     pub fn notify(&self, method: &str, params: Json) -> Result<()> {
@@ -410,6 +414,10 @@ impl<F> Clone for Writer<F> {
 }
 
 impl<F: Framing> Writer<F> {
+    pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
+        self.0.upgrade().ok_or(RpcError::Closed)?.begin_request_as(id, method, params)?.await
+    }
+
     pub fn send(&self, frame: &Json) -> Result<()> {
         self.0.upgrade().ok_or(RpcError::Closed)?.send(frame)
     }

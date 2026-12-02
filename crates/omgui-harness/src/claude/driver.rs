@@ -1,10 +1,10 @@
 use crate::claude::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
-use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume, task_output, workflow};
+use crate::claude::{HARNESS, activity::{Activity, Deadline}, apps, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
+    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAuthChallenge, McpAuthStatus,
     McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
@@ -25,7 +25,7 @@ const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
-const PRIVATE_REQUEST: &str = "omgui_mcp_";
+pub(super) const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
 use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
@@ -204,6 +204,7 @@ impl ClaudeAdapter {
             session.abort_startup().await;
             return Err((error, None));
         }
+        session.shared.mapped(|m| m.seed_app_capabilities(&init["capabilities"]));
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         tokio::spawn(tail_shell_tasks(Arc::downgrade(&session.shared)));
@@ -597,13 +598,13 @@ impl Adapter for ClaudeAdapter {
 }
 
 #[derive(Default)]
-struct ClaudeControl {
+pub(super) struct ClaudeControl {
     auth_started: AtomicBool,
 }
 
 impl Framing for ClaudeControl {
     fn request(&self, id: &Value, method: &str, mut params: Value) -> Value {
-        if matches!(method, "mcp_authenticate" | "mcp_oauth_callback_url") {
+        if matches!(method, "mcp_authenticate" | "mcp_oauth_callback_url" | "mcp_read_resource" | "mcp_call") {
             self.auth_started.store(true, Ordering::Relaxed);
         }
         params["subtype"] = method.into();
@@ -712,6 +713,8 @@ struct Shared {
     me: Weak<Shared>,
     mapper: Mutex<Mapper>,
     state: watch::Sender<SessionState>,
+    apps: watch::Sender<Vec<Arc<McpApp>>>,
+    app_gate: tokio::sync::Mutex<()>,
     writer: OnceLock<Writer<ClaudeControl>>,
     reset: Mutex<Option<Reset>>,
     delivery: Mutex<Option<PromptReceipt>>,
@@ -739,7 +742,7 @@ impl Shared {
     fn new(config: SessionConfig, mapper: Mapper) -> Arc<Self> {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
-            me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config,
+            me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), writer: OnceLock::new(), config,
             reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
@@ -853,6 +856,19 @@ impl Inbound for Shared {
                 if let Err(err) = self.write(&line) {
                     tracing::warn!(%err, "writing to claude failed");
                 }
+            }
+            Ok(Some(Output::Apps(candidates))) => {
+                let Some(shared) = self.me.upgrade() else { return };
+                tokio::spawn(async move {
+                    let Some(writer) = shared.writer.get() else { return };
+                    for candidate in candidates {
+                        let Some(app) = apps::capture(writer, candidate).await else { continue };
+                        shared.apps.send_modify(|apps| {
+                            if apps.len() >= 12 { apps.remove(0); }
+                            apps.push(Arc::new(app));
+                        });
+                    }
+                });
             }
             Ok(Some(Output::Mcp { request_id, server, message })) => {
                 let Some(shared) = self.me.upgrade() else { return };
@@ -1059,6 +1075,7 @@ impl ClaudeSession {
     }
 
     async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
         let _switch = self.shared.mode_switch.lock().await;
         let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": requested })).await;
         let (response, revision, fallback, rejected) = match response {
@@ -1148,6 +1165,7 @@ impl ClaudeSession {
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
@@ -1436,6 +1454,26 @@ impl HarnessSession for ClaudeSession {
         } else {
             fail(Errc::Rejected, ERROR)
         }
+    }
+
+    fn mcp_apps(&self) -> Option<watch::Receiver<Vec<Arc<McpApp>>>> { Some(self.shared.apps.subscribe()) }
+
+    async fn call_mcp_app_tool(&self, result: NodeId, tool: &str, arguments: Value) -> Result<Value> {
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
+        let app = self.shared.apps.borrow().iter().find(|app| app.result == result).cloned()
+            .ok_or_else(|| Error::new(Errc::NotFound, "This MCP app is no longer available"))?;
+        if self.state() != SessionState::Idle {
+            return fail(Errc::Busy, "Wait for Claude to finish before calling an MCP app tool");
+        }
+        let allowed = {
+            let mapper = self.shared.mapper.locked();
+            mapper.app_capabilities().direct_call && !mapper.in_plan()
+        };
+        if !allowed {
+            return fail(Errc::Rejected, "Claude cannot run MCP app tools in this session mode");
+        }
+        let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
+        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools).await
     }
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {

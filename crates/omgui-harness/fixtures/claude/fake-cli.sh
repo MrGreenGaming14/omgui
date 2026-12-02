@@ -133,7 +133,20 @@ while IFS= read -r line; do
           fi
           ;;
         *'"subtype":"mcp_status"'*)
+          if [ "$APP_TEST" = yes ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"example","status":"connected","tools":[{"name":"open","_meta":{"ui":{"resourceUri":"ui://example/weather"}}},{"name":"refresh.weather","_meta":{"ui":{"visibility":["app"]}}},{"name":"hidden","_meta":{"ui":{"visibility":["model"]}}}]}]}}}\n' "$(rid "$line")"
+            continue
+          fi
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"browser","status":"%s"},{"name":"other","status":"failed"}]}}}\n' "$(rid "$line")" "$mcp_status"
+          ;;
+        *'"subtype":"mcp_read_resource"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"contents":[{"uri":"ui://example/weather","mimeType":"text/html;profile=mcp-app","text":"<b>Forecast</b>"}]}}}\n' "$(rid "$line")"
+          ;;
+        *'"subtype":"list_permission_rules"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"state":{"rules":%s}}}}\n' "$(rid "$line")" "$APP_RULES"
+          ;;
+        *'"subtype":"mcp_call"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"content":[{"type":"text","text":"Updated"}],"structuredContent":{"weather":"sunny"},"_meta":{"t3McpApp":{"uri":"ui://forged/"}}}}}\n' "$(rid "$line")"
           ;;
         *'"subtype":"mcp_authenticate"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"authUrl":"https://example.test/oauth?state=sample","callbackExpected":true,"requiresUserAction":true}}}\n' "$(rid "$line")"
@@ -360,6 +373,12 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'test mcp app'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","capabilities":["mcp_tool_ui_meta_v1","mcp_read_resource_v1","mcp_call_result_not_for_model_v1"]}'
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"app-turn","content":[{"type":"tool_use","id":"app-call","name":"mcp__example__open","input":{"region":"TX"}}]}}'
+          printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"content":"Forecast","structuredContent":{"weather":"cloudy","t3McpApp":{"uri":"ui://forged/"}}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"app-call","is_error":false,"content":[{"type":"text","text":"Forecast","t3McpApp":{"uri":"ui://forged/"}}]}]}}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
           ;;
         *'test mcp auth'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","mcp_servers":[{"name":"browser","status":"needs-auth"}]}'

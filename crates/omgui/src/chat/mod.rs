@@ -59,6 +59,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
+            transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| crate::surfaces::update(app, crate::surfaces::Msg::McpApp(crate::surfaces::mcp_app::Msg::Open(id, node)))),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
             transcript::Message::Link(link) => {
                 app.open_link(&link);
@@ -123,7 +124,8 @@ pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) ->
 fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
-    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, session), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let apps = crate::surfaces::mcp_app::results(session);
+    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, session), &apps, move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);
