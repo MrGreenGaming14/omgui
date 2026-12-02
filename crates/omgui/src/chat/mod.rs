@@ -118,9 +118,13 @@ pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) ->
 fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
-    conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
-    })
+    });
+    match sessions::mcp_auth::view(app, session, id) {
+        Some(auth) => column![auth, container(transcript).height(Fill)].into(),
+        None => transcript,
+    }
 }
 
 pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {

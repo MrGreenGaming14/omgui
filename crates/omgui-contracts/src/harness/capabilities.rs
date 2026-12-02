@@ -17,6 +17,7 @@ pub enum Feature {
     AdvisorRules,
     RewindInPlace,
     SessionExtras,
+    McpAuth,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
