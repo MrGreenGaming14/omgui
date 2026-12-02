@@ -17,6 +17,8 @@ pub struct Command {
     pub section: Section,
     pub keys: &'static [Key],
     pub slash: Option<(&'static str, &'static str)>,
+    /// Only offered and dispatched while this holds; it then runs mid-turn instead of queueing.
+    pub when: Option<fn(&App) -> bool>,
     pub shown: fn(&App) -> bool,
     pub each: Option<fn(&App) -> Vec<(String, String)>>,
     pub run: fn(&mut App, &str) -> Task<Message>,
@@ -24,10 +26,11 @@ pub struct Command {
 
 impl Command {
     pub const fn new(id: &'static str, title: &'static str, section: Section, run: fn(&mut App, &str) -> Task<Message>) -> Self {
-        Self { id, title, section, keys: &[], slash: None, shown: |_| true, each: None, run }
+        Self { id, title, section, keys: &[], slash: None, when: None, shown: |_| true, each: None, run }
     }
     pub const fn keys(self, keys: &'static [Key]) -> Self { Self { keys, ..self } }
     pub const fn slash(self, name: &'static str, description: &'static str) -> Self { Self { slash: Some((name, description)), ..self } }
+    pub const fn when(self, when: fn(&App) -> bool) -> Self { Self { when: Some(when), ..self } }
     pub const fn shown(self, shown: fn(&App) -> bool) -> Self { Self { shown, ..self } }
     pub const fn hidden(self) -> Self { Self { shown: |_| false, ..self } }
     pub const fn session(self) -> Self { Self { shown: |app| app.sessions.active.is_some(), ..self } }
@@ -65,10 +68,10 @@ pub fn find(id: &str) -> Option<(&'static Command, &str)> {
     all().find(|c| c.id == id).map(|c| (c, "")).or_else(|| all().find_map(|c| c.matches(id).map(|arg| (c, arg))))
 }
 
-pub fn find_slash(text: &str) -> Option<(&'static Command, &str)> {
+pub fn find_slash<'a>(app: &App, text: &'a str) -> Option<(&'static Command, &'a str)> {
     let rest = text.trim().strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    all().find(|c| c.slash.is_some_and(|(slash, _)| slash == name)).map(|c| (c, args.trim()))
+    all().find(|c| c.slash.is_some_and(|(slash, _)| slash == name) && c.when.is_none_or(|when| when(app))).map(|c| (c, args.trim()))
 }
 
 pub fn run(app: &mut App, id: &str) -> Task<Message> {
@@ -83,9 +86,9 @@ pub fn unknown(app: &mut App, prefix: &str, arg: &str) -> Task<Message> {
     Task::none()
 }
 
-pub fn slash_rows() -> impl Iterator<Item = (&'static str, &'static str)> {
+pub fn slash_rows(app: &App) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
     let mut seen = BTreeSet::new();
-    all().filter_map(move |c| c.slash.filter(|(name, _)| seen.insert(*name)))
+    all().filter(|c| c.when.is_none_or(|when| when(app))).filter_map(move |c| c.slash.filter(|(name, _)| seen.insert(*name)))
 }
 
 const KEYS_SECTION: &str = "Keyboard shortcuts";

@@ -237,7 +237,7 @@ fn commands_slash_names_and_windows_route() {
     test.command("nobody.here");
     assert_eq!(test.notice(), "Unknown command nobody.here");
     for (text, id) in [("/new", Some("session.new")), ("/model a/b", Some("sessions.model")), ("/nope", None)] {
-        assert_eq!(crate::commands::find_slash(text).map(|(c, _)| c.id), id, "{text}");
+        assert_eq!(crate::commands::find_slash(&test.app, text).map(|(c, _)| c.id), id, "{text}");
     }
     let cases = [
         (windows::Msg::OpenSettings(SettingsTab::General), Some(Overlay::Settings(SettingsTab::General))),
@@ -257,12 +257,48 @@ fn commands_slash_names_and_windows_route() {
 }
 
 #[test]
+fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
+    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
+    test.prompt("ask");
+    test.until("the turn waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::busy));
+    test.type_text("/btw why");
+    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
+    assert!(test.notice().contains("side questions"), "the command ran instead of queueing: {}", test.notice());
+    assert!(tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
+    assert_eq!(test.composer(), "");
+}
+
+#[test]
 fn prompt_round_trip_renders_the_reply() {
     let mut test = App::test("omp");
     test.session("hi");
     assert_eq!(test.harness.seen().prompts, ["hi"]);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), shell::view(&test.app));
     assert!(ui.find("ok").is_ok(), "the transcript shows the reply");
+}
+
+fn predicting_test() -> TestApp {
+    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    TestApp::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
+}
+
+#[test]
+fn ghost_text_is_never_sent_and_tab_accepts_it() {
+    let mut test = predicting_test();
+    test.session("hi");
+    let key = test.app.sessions.active.clone();
+    test.type_text("hello");
+    assert_eq!(test.composer(), "hello", "the prediction is painted, not part of the draft");
+    test.send(Message::Chat(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
+    assert_eq!(test.harness.seen().prompts, ["hi", "hello"], "Submit never sends the ghost");
+    test.type_text("well");
+    assert_eq!(test.composer(), "well");
+    test.send(Message::Chat(chat::Msg::Composer(key, composer::Message::GhostAccept)));
+    assert_eq!(test.composer(), "well there", "Tab turns the ghost into text");
 }
 
 #[test]
@@ -346,6 +382,15 @@ fn a_child_without_a_live_feed_is_read_only() {
     let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
     test.run(load);
     assert!(crate::sessions::can_send(&test.app, Some(&child)).is_err());
+}
+
+#[test]
+fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
+    let mut test = App::test("fake");
+    let id = test.session("hello");
+    test.app.sessions.get_mut(id.as_str()).expect("the session").sent = true;
+    test.command("session.interrupt");
+    test.until("the stuck send is released", |app| !crate::sessions::busy(app, Some(&omgui_bus::SessionId::from(id.as_str()))));
 }
 
 #[test]
