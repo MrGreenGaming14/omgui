@@ -8,7 +8,7 @@ pub use button_validation::valid_control_id;
 pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
 pub use schema::{
     ActiveProject, Appearance, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
-    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
+    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
 };
 
 use std::path::{Path, PathBuf};

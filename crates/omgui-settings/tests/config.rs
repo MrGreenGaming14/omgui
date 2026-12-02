@@ -1,6 +1,6 @@
 use omgui_contracts::harness::McpTransport;
 use omgui_core::DecisionKind;
-use omgui_settings::app::{Config, ConfigStore, Relay, ThemeRef};
+use omgui_settings::app::{Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef};
 use omgui_util::error::Errc;
 use std::fs;
 use std::path::Path;
@@ -161,4 +161,60 @@ fn profile_and_approved_scripts_round_trip() {
     assert_eq!((c.profile.as_str(), c.approved_scripts.iter().next().map(String::as_str)), ("second", Some("x.rhai")));
     let saved = raw(&store);
     assert_eq!((saved["profile"].as_str(), saved["approved_scripts"].as_array().map(|a| a.len())), (Some("second"), Some(1)));
+}
+
+
+#[test]
+fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
+    let defaults = Config::default().network.effective_tailscale();
+    assert_eq!(defaults.mode, TailscaleMode::Off);
+    assert!(defaults.ssh_routing);
+
+    let legacy = "version = 1\n[network.discovery]\ntailscale = true\n";
+    let (_dir, store) = store_with(legacy);
+    assert_eq!(store.load().unwrap().network.effective_tailscale().mode, TailscaleMode::System);
+    let (_dir, store) = store_with(&format!("{legacy}[network.tailscale]\nmode = 'off'\n"));
+    assert_eq!(store.load().unwrap().network.effective_tailscale().mode, TailscaleMode::Off);
+
+    let settings = "version = 1\n[network.tailscale]\nmode = 'builtin'\ncontrol_url = 'https://headscale.example.com'\nhostname = 'omgui-dev'\nssh_routing = false\nx-future = 42\n";
+    let (_dir, store) = store_with(settings);
+    let config = store.load().unwrap();
+    let expected = TailscaleSettings {
+        mode: TailscaleMode::Builtin,
+        control_url: "https://headscale.example.com".into(),
+        hostname: "omgui-dev".into(),
+        ssh_routing: false,
+    };
+    assert_eq!(config.network.effective_tailscale(), expected);
+    store.save(&config).unwrap();
+    assert_eq!(load_from_disk(&store).network.effective_tailscale(), expected);
+    assert_eq!(raw(&store)["network"]["tailscale"]["x-future"].as_integer(), Some(42));
+}
+
+#[test]
+fn validates_headscale_url_and_hostname() {
+    let long_hostname = "a".repeat(64);
+    let max_hostname = "a".repeat(63);
+    for (key, value, valid) in [
+        ("control_url", "ftp://bad", false),
+        ("control_url", "https://headscale.example.com", true),
+        ("control_url", "", true),
+        ("hostname", "-bad", false),
+        ("hostname", "bad-", false),
+        ("hostname", "bad host", false),
+        ("hostname", long_hostname.as_str(), false),
+        ("hostname", max_hostname.as_str(), true),
+        ("hostname", "omgui-dev", true),
+        ("hostname", "", true),
+    ] {
+        let (_dir, store) = store_with(&format!("version = 1\n[network.tailscale]\n{key} = '{value}'\n"));
+        let result = store.load();
+        if valid {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert_eq!(err.code, Errc::InvalidArgument);
+            assert!(err.msg.starts_with(&format!("`network.tailscale.{key}` ")));
+        }
+    }
 }
