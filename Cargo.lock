@@ -6086,6 +6086,7 @@ dependencies = [
  "rhai",
  "semver",
  "serde_json",
+ "sha2 0.11.1",
  "similar",
  "tempfile",
  "tokio",
@@ -6334,6 +6335,7 @@ dependencies = [
  "tokio",
  "toml",
  "yaml-rust2",
+ "zip 9.7.2",
 ]
 
 [[package]]

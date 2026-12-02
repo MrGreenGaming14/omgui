@@ -2,11 +2,12 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use omgui_settings::app::{Button, ConfigStore, Layout, Origin, ThemeRef, Tile, WindowTab};
+use omgui_settings::app::{Bar, Button, ConfigStore, Layout, Origin, Place, ThemeRef, Tile, WindowTab};
 
 use super::*;
 use crate::app::tests::TestApp;
 use crate::shell::{self, windows::Detached};
+use crate::shell::palette::CommandId;
 
 fn tick(test: &mut TestApp) { test.send(Message::Shell(shell::Msg::CheckProfile)); }
 
@@ -25,6 +26,13 @@ fn button(id: &str, file: Option<&str>) -> Button {
         steps: if file.is_none() { vec!["notify: inline".into()] } else { Vec::new() },
     }
 }
+fn gated(id: &str, file: Option<&str>) -> Button {
+    Button {
+        id: id.into(), label: id.into(), icon: None, tooltip: None,
+        keys: None, icon_only: false, script: None, file: file.map(PathBuf::from),
+        steps: if file.is_none() { vec!["prompt: hi".into(), "shell: echo hi".into()] } else { Vec::new() },
+    }
+}
 
 fn other() -> Profile {
     Profile {
@@ -37,6 +45,21 @@ fn other() -> Profile {
         },
         buttons: vec![button("new", None), button("bad", Some("absent.rhai"))],
         ..Profile::default()
+    }
+}
+fn bar(id: &str, buttons: &[&str]) -> Bar {
+    Bar { id: id.into(), place: Place::Topbar, buttons: buttons.iter().map(|s| s.to_string()).collect() }
+}
+
+fn key_button(id: &str) -> Button {
+    let mut button = button(id, None);
+    button.keys = Some("ctrl+shift+r".into());
+    button
+}
+fn pending_run(app: &App) -> u64 {
+    match app.shell.windows.overlay.as_ref() {
+        Some(shell::windows::Overlay::ConfirmScript { run }) => *run,
+        other => panic!("expected a ConfirmScript overlay, got {other:?}"),
     }
 }
 
@@ -364,4 +387,237 @@ fn script_stamp_falls_back_to_case_insensitive_keys_on_windows() {
     assert_eq!(stamp("scripts/one.rhai"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("SCRIPTS/ONE.RHAI"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("missing.rhai"), None);
+}
+#[test]
+fn edit_button_adds_recompiles_and_rebuilds_the_keymap() {
+    let mut test = App::test("edit-button-add");
+    test.app.profiles.profile.bars = vec![bar("main", &[]), bar("side", &["keep"])];
+    test.app.profiles.profile.buttons.push(button("keep", None));
+    let result = edit_button(&mut test.app, None, key_button("review"), &["main".into()]);
+    assert_eq!(result, Ok(()));
+    assert!(test.app.profiles.dirty.is_some());
+    assert_eq!(test.app.profiles.profile.buttons.last().unwrap().id, "review");
+    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["review"]);
+    assert_eq!(test.app.profiles.profile.bars[1].buttons, ["keep"]);
+    assert!(test.app.profiles.programs["review"].is_ok());
+    assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.review")).is_some());
+}
+
+#[test]
+fn edit_button_renames_and_updates_bar_refs_in_place() {
+    let mut test = App::test("edit-button-rename");
+    test.app.profiles.profile.bars = vec![bar("main", &[])];
+    edit_button(&mut test.app, None, key_button("one"), &["main".into()]).unwrap();
+    edit_button(&mut test.app, None, button("two", None), &["main".into()]).unwrap();
+    let renamed = Button { id: "three".into(), ..key_button("one") };
+    assert_eq!(edit_button(&mut test.app, Some("one"), renamed, &["main".into()]), Ok(()));
+    assert_eq!(test.app.profiles.profile.buttons[0].id, "three");
+    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["three", "two"]);
+    assert!(test.app.profiles.programs.get("one").is_none());
+    assert!(test.app.profiles.programs["three"].is_ok());
+    assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.one")).is_none());
+    assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.three")).is_some());
+    // Unchecking the bar drops the reference without touching the button.
+    edit_button(&mut test.app, Some("three"), button("three", None), &[]).unwrap();
+    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["two"]);
+}
+
+#[test]
+fn edit_button_rejects_invalid_edits_without_mutating() {
+    let mut test = App::test("edit-button-reject");
+    test.app.profiles.profile.buttons.push(button("exists", None));
+    test.app.profiles.profile.bars.push(bar("main", &[]));
+    let before = test.app.profiles.profile.clone();
+    assert!(edit_button(&mut test.app, None, Button { id: "Bad".into(), ..button("new", None) }, &[]).is_err());
+    assert!(edit_button(&mut test.app, None, button("exists", None), &[]).unwrap_err().contains("duplicate"));
+    assert!(edit_button(&mut test.app, None, button("new", None), &["missing".into()]).unwrap_err().contains("no such bar"));
+    assert!(edit_button(&mut test.app, Some("ghost"), button("new", None), &[]).unwrap_err().contains("does not exist"));
+    assert_eq!(test.app.profiles.profile, before);
+    assert!(test.app.profiles.dirty.is_none());
+}
+
+#[test]
+fn remove_button_clears_every_trace() {
+    let mut test = App::test("remove-button");
+    test.app.profiles.profile.buttons = vec![button("b", None)];
+    test.app.profiles.profile.bars = vec![bar("main", &["b"])];
+    edit_button(&mut test.app, None, key_button("a"), &["main".into()]).unwrap();
+    remove_button(&mut test.app, "a");
+    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["b"]);
+    assert!(test.app.profiles.programs.get("a").is_none());
+    assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.a")).is_none());
+    assert!(test.app.profiles.dirty.is_some());
+    remove_button(&mut test.app, "a");
+    assert_eq!(test.app.profiles.profile.buttons.len(), 1);
+}
+#[test]
+fn stale_pending_is_invalidated_by_replacing_or_removing_the_button() {
+    for remove in [false, true] {
+        let mut test = App::test("stale-pending-editor");
+        test.app.profiles.profile.origin = Origin::Imported;
+        test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+        edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+        test.command("button.danger");
+        let run = pending_run(&test.app);
+        assert!(script::pending(&test.app, run).is_some());
+        if remove {
+            remove_button(&mut test.app, "danger");
+        } else {
+            edit_button(&mut test.app, Some("danger"), gated("danger", None), &["main".into()]).unwrap();
+        }
+        assert!(script::pending(&test.app, run).is_none(), "replacing or removing the program must drop its pending approval");
+    }
+}
+
+#[test]
+fn rejected_edits_keep_pending_approval() {
+    let mut test = App::test("rejected-edit-keeps-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    let invalid = Button { id: "Bad".into(), ..gated("x", None) };
+    assert!(edit_button(&mut test.app, Some("danger"), invalid, &[]).is_err());
+    assert!(script::pending(&test.app, run).is_some(), "a rejected edit must not drop the pending approval");
+}
+
+#[test]
+fn stale_pending_is_invalidated_by_file_replacement() {
+    let mut test = App::test("stale-pending-file");
+    let store = test.app.profiles.store.clone();
+    let scripts = store.dir("default").join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    let mut profile = store.load("default").unwrap();
+    profile.origin = Origin::Imported;
+    profile.buttons = vec![gated("read", Some("read.rhai"))];
+    fs::write(scripts.join("read.rhai"), "prompt(\"hi\"); shell(\"echo hi\");").unwrap();
+    store.save("default", &profile).unwrap();
+    tick(&mut test);
+    test.command("button.read");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    fs::write(scripts.join("read.rhai"), "prompt(\"hi\"); shell(\"echo hi\"); // longer lines change the stamp").unwrap();
+    tick(&mut test);
+    assert!(script::pending(&test.app, run).is_none(), "a changed script file must drop the pending approval");
+}
+
+#[test]
+fn editing_another_button_keeps_pending_approval() {
+    let mut test = App::test("unrelated-edit-keeps-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &[])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    edit_button(&mut test.app, None, button("other", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    edit_button(&mut test.app, Some("other"), button("other", None), &["main".into()]).unwrap();
+    assert!(script::pending(&test.app, run).is_some(), "editing a different button must not drop this pending approval");
+}
+
+#[test]
+fn applying_another_profile_invalidates_pending_approval() {
+    let mut test = App::test("switch-invalidates-pending");
+    test.app.profiles.profile.origin = Origin::Imported;
+    test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+    edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
+    test.command("button.danger");
+    let run = pending_run(&test.app);
+    assert!(script::pending(&test.app, run).is_some());
+    let _ = with_other(&mut test);
+    let _ = switch(&mut test.app, "other", false);
+    assert!(script::pending(&test.app, run).is_none(), "applying another profile must drop pending approvals");
+}
+
+#[test]
+fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
+    let mut test = App::test("apply-validate");
+    let store = test.app.profiles.store.clone();
+    let mut profile = store.load("default").unwrap();
+    profile.buttons = vec![
+        button("bad id", None),
+        button("dup", None),
+        button("dup", None),
+        button("gone", Some("absent.rhai")),
+        button("ok", None),
+    ];
+    profile.bars = vec![bar("main", &["dup", "gone", "ok"]), bar("dangling", &["nope"])];
+    store.save("default", &profile).unwrap();
+    tick(&mut test);
+    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["dup", "gone", "ok"]);
+    assert_eq!(test.app.profiles.profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
+    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["dup", "gone", "ok"]);
+    assert!(test.app.profiles.programs["gone"].is_err(), "compile failure retained as an alert");
+    assert!(test.app.profiles.programs["ok"].is_ok());
+    assert_eq!(store.load("default").unwrap().buttons.len(), 5, "validation alone never saves destructively");
+    let notice = test.app.shell.notice.as_deref().unwrap_or_default();
+    assert!(notice.contains("Button `bad id` skipped"), "{notice}");
+    assert!(notice.contains("Button `dup` skipped: duplicate id"), "{notice}");
+    assert!(notice.contains("Bar `dangling` skipped"), "{notice}");
+}
+
+#[test]
+fn load_skips_malformed_control_entries_with_notices() {
+    let mut test = App::test("profile-malformed-controls");
+    let store = test.app.profiles.store.clone();
+    let path = store.path("default");
+    fs::write(&path, r#"version = 1
+name = "Default"
+[[buttons]]
+id = "ok"
+label = "OK"
+steps = ["notify: hi"]
+[[buttons]]
+id = "bad"
+label = "Bad"
+steps = "notify"
+[[bars]]
+id = "main"
+place = "topbar"
+buttons = ["ok"]
+[[bars]]
+id = "weird"
+place = "sideways"
+buttons = ["ok"]
+"#).unwrap();
+    let before = fs::read(&path).unwrap();
+    tick(&mut test);
+    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+    assert_eq!(test.app.profiles.profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
+    assert!(test.app.profiles.programs["ok"].is_ok());
+    assert!(!test.app.profiles.programs.contains_key("bad"));
+    let notice = test.app.shell.notice.as_deref().unwrap_or_default();
+    assert!(notice.contains("Button #1 `bad` skipped"), "{notice}");
+    assert!(notice.contains("Bar #1 `weird` skipped"), "{notice}");
+    assert_eq!(fs::read(&path).unwrap(), before, "load alone never writes");
+}
+
+#[test]
+fn load_reports_structural_control_warnings_at_boot() {
+    let data = tempfile::tempdir().unwrap();
+    let config = ConfigStore::in_dir(data.path());
+    fs::create_dir_all(data.path().join("profiles/default")).unwrap();
+    let path = data.path().join("profiles/default/profile.toml");
+    fs::write(&path, r#"version = 1
+name = "Seed"
+[[buttons]]
+id = "ok"
+label = "OK"
+steps = ["notify: hi"]
+[[buttons]]
+id = "bad"
+label = "Bad"
+steps = "notify"
+"#).unwrap();
+    let before = fs::read(&path).unwrap();
+    let saved = config.load().unwrap();
+    let (state, notice) = State::load(data.path(), &saved);
+    assert!(!state.broken);
+    assert_eq!(state.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+    let notice = notice.unwrap_or_default();
+    assert!(notice.contains("Button #1 `bad` skipped"), "{notice}");
+    assert_eq!(fs::read(&path).unwrap(), before, "load alone never writes");
 }

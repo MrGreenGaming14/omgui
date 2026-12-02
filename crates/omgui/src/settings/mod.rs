@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod buttons;
 pub mod harness;
 pub mod models;
 pub mod peers;

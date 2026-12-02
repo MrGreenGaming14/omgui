@@ -1,6 +1,9 @@
+mod button_validation;
 mod profile;
 mod schema;
 mod validate;
+
+pub use button_validation::valid_control_id;
 
 pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
 pub use schema::{

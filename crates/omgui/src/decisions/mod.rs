@@ -279,7 +279,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let fresh = |answer: &str| DecisionDefault { timeout_secs: timeout, answer: answer.to_owned(), reason: None };
     match msg {
         Msg::Card(key, msg) => return card_msg(app, key, msg),
-        Msg::Key(key) => return shortcut(app, key),
+        Msg::Key(key) if !crate::shell::confirming_script(app) => return shortcut(app, key),
+        Msg::Key(_) => return Task::none(),
         Msg::Close => return crate::shell::close_screen(app, "decisions"),
         Msg::Tick(now) => {
             let mut due = Vec::new();
@@ -344,7 +345,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let keys = if focused(app) { keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k)))) } else { Subscription::none() };
+    let keys = if focused(app) && !crate::shell::confirming_script(app) {
+        keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k))))
+    } else {
+        Subscription::none()
+    };
     let policy = &app.decisions.policy;
     let pending = app.sessions.open.values().flat_map(|s| s.cards.cards.values()).any(|c| deadline(c, policy).is_some());
     let clock = if pending { time::every(TICK).map(|_| own(Msg::Tick(omgui_util::time::now_ms()))) } else { Subscription::none() };
