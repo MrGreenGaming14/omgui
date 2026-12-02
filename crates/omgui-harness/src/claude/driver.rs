@@ -318,11 +318,13 @@ fn attachment_type(header: &[u8]) -> Option<(&'static str, &'static str)> {
 }
 
 fn estimated_pages(bytes: &[u8]) -> usize {
-    bytes.split(|&byte| byte == b'/').skip(1).filter(|token| {
-        token.strip_prefix(b"Type").is_some_and(|rest| rest.iter().all(u8::is_ascii_whitespace))
-    }).count().min(bytes.split(|&byte| byte == b'/').skip(1).filter(|token| {
-        token.strip_prefix(b"Page").is_some_and(|rest| rest.first().is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'>'))
-    }).count())
+    let names = bytes.split(|&byte| byte == b'/').skip(1);
+    names.clone().zip(names.skip(1)).filter(|(key, value)| {
+        key.strip_prefix(b"Type").is_some_and(|rest| rest.iter().all(u8::is_ascii_whitespace))
+            && value.strip_prefix(b"Page").is_some_and(|rest| {
+                rest.first().is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+            })
+    }).count()
 }
 
 async fn attachment_block(attachment: &Attachment, pdf_bytes: &mut usize) -> Result<Value> {
@@ -432,5 +434,37 @@ impl HarnessSession for ClaudeSession {
         self.shared.mapped(Mapper::interrupt)?;
         self.rpc.shutdown(EXIT_GRACE).await;
         self.shared.mapped(Mapper::exited)
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn claude_attachment_uses_file_bytes_and_counts_pdf_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("wrong-extension.jpg");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbytes").unwrap();
+        let mut total = 0;
+        let block = attachment_block(&Attachment { path: png, mime: Some("image/jpeg".into()) }, &mut total).await.unwrap();
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["source"]["media_type"], "image/png");
+        assert_eq!(total, 0);
+
+        let pdf = dir.path().join("document.bin");
+        let data = b"%PDF-1.7\n<</Type /Pages /Count 1>><</Type /Page>> <</Title /Page>>";
+        std::fs::write(&pdf, data).unwrap();
+        assert_eq!(estimated_pages(data), 1);
+        let block = attachment_block(&Attachment { path: pdf.clone(), mime: None }, &mut total).await.unwrap();
+        assert_eq!(block["type"], "document");
+        assert_eq!(block["source"]["media_type"], "application/pdf");
+        assert_eq!(total, data.len());
+
+        let mut oversized_page_count = b"%PDF-1.7\n".to_vec();
+        for _ in 0..101 { oversized_page_count.extend_from_slice(b"<</Type /Page>>"); }
+        std::fs::write(&pdf, oversized_page_count).unwrap();
+        let error = attachment_block(&Attachment { path: pdf, mime: None }, &mut total).await.unwrap_err();
+        assert!(error.msg.contains("100 pages"));
     }
 }
