@@ -495,7 +495,9 @@ async fn watch_activity(
 
 impl ClaudeSession {
     async fn request(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
-        let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
+        // MCP registration can carry credentials in headers and environment values.
+        let prefix = if subtype == "mcp_set_servers" { PRIVATE_REQUEST } else { "omgui_" };
+        let id = Value::from(format!("{prefix}{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await
     }
 

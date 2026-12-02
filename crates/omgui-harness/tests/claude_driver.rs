@@ -147,7 +147,9 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     session.shutdown().await.unwrap();
     assert_eq!(session.state(), SessionState::Closed);
     let stdin = files.stdin();
-    let servers = &stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap()["request"]["servers"];
+    let registration = stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap();
+    assert!(registration["request_id"].as_str().unwrap().starts_with("omgui_mcp_"));
+    let servers = &registration["request"]["servers"];
     assert!(servers.get(HOST_SERVER).is_none(), "external registration preserves the app-owned SDK server");
     let register = &servers["browser"];
     assert_eq!((&register["command"], &register["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
@@ -209,7 +211,7 @@ async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
     let stdin = files.stdin();
     let actions: Vec<_> = stdin.iter().filter_map(|line| {
         let request = line.get("request")?;
-        (request["subtype"].as_str()?.starts_with("mcp_") && request["subtype"] != "mcp_status").then_some(request)
+        matches!(request["subtype"].as_str()?, "mcp_authenticate" | "mcp_oauth_callback_url" | "mcp_reconnect").then_some(request)
     }).collect();
     assert_eq!(actions, [
         &json!({"subtype": "mcp_authenticate", "serverName": "browser", "liveReply": true}),
