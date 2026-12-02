@@ -309,6 +309,29 @@ mod tests {
     fn key() -> ProviderKey { ProviderKey::new("omp", "anthropic") }
 
     #[test]
+    fn refreshing_provider_rows_keeps_confirmation_and_reports_remaining_sign_in() {
+        let provider = |key| ProviderEntry {
+            key, name: "Anthropic".into(), harness_name: "OMP".into(),
+            auth: Auth::Login { signed_in: true, account: None },
+        };
+        let mut state = State::new(vec![provider(key())]);
+        let sign_out = Msg::SignOut(key());
+        assert_eq!(state.reduce(sign_out.clone()), Some(sign_out));
+        state.credentials(&key(), Ok(vec![Credential {
+            id: Some(7), label: "Saved account".into(), detail: "OAuth".into(), active: true,
+        }]));
+
+        state.set_providers(vec![provider(ProviderKey::new("codex", "openai")), provider(key())]);
+        let remove = Msg::Remove(key(), Some(7));
+        assert_eq!(state.reduce(remove.clone()), Some(remove));
+        state.signed_out(&key(), &Ok(Some("an environment variable".into())));
+        assert_eq!(state.sign_outs.get(&key()), Some(&SignOut::Done {
+            message: "Sign in removed; still signed in through an environment variable".into(),
+            tone: Tone::Warn,
+        }));
+    }
+
+    #[test]
     fn logins_and_sign_outs_reduce_to_intents() {
         let entry = |harness: &str, signed_in| ProviderEntry { key: ProviderKey::new(harness, "anthropic"), name: "anthropic".into(), harness_name: harness.into(), auth: Auth::Login { signed_in, account: None } };
         let url = LoginUpdate::Url { url: "https://auth.example".into(), launch_url: Some("http://localhost/go".into()), instructions: None };
