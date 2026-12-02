@@ -131,7 +131,7 @@ schema! {
     }
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
-        opt SESSION: Str, opt AGENT: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
+        opt SESSION: Str, opt AGENT: Str, opt HARNESS: Str, opt MODEL: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
         opt TRUNCATED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str }

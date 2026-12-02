@@ -311,6 +311,32 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     assert!(test.app.shell.sidebar.pinned_projects.contains("outside"), "the app's save picks up the edit before it");
 }
 
+#[test]
+fn delegation_limits_save_together_and_reject_invalid_values() {
+    use windows::InteropLimit::{Children, Depth, Live};
+
+    let mut test = App::test("omp");
+    let config = test.app.services.config.clone();
+    let window = |msg| Message::Shell(shell::Msg::Window(msg));
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(windows::Msg::EditInteropLimit(Depth, "0".into())));
+    test.send(window(windows::Msg::EditInteropLimit(Children, "-1".into())));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    assert_eq!(config.load().unwrap().interop, Default::default());
+
+    config.edit(|config| config.interop.max_live = 16).unwrap();
+    test.send(window(windows::Msg::EditInteropLimit(Children, "5".into())));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    let saved = config.load().unwrap().interop;
+    assert_eq!((saved.max_depth, saved.max_children, saved.max_live), (0, 5, 16));
+
+    test.send(window(windows::Msg::EditInteropLimit(Live, "12".into())));
+    test.send(window(windows::Msg::CloseOverlay));
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    assert_eq!(config.load().unwrap().interop, saved);
+}
+
 fn stack(tabs: &[&str]) -> Tile {
     Tile::Stack { tabs: tabs.iter().map(|tab| tab.to_string()).collect(), active: 0 }
 }

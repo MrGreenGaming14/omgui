@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -5,7 +6,7 @@ use iced::widget::{button, column, container, row, rule, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
-use omgui_core::{ElementKind, JobKind, JobStatus, attr};
+use omgui_core::{ElementKind, JobKind, JobStatus, Node, Op, attr};
 use omgui_util::error::Errc;
 
 use super::agents::{job_label, job_status, subagent};
@@ -26,19 +27,46 @@ pub enum Msg {
 
 struct Child {
     id: String, generation: u64, title: String, tab_label: String, status: Option<JobStatus>,
+    harness: Option<String>, model: Option<String>, waiting: bool,
     delegated: bool, addressable: bool, addressable_stale: bool, loading: bool, refetch: bool, fetch_error: Option<String>,
 }
 
 impl Child {
+    fn new(id: String, job: Option<&Node>) -> Self {
+        let mut child = Self {
+            title: String::new(), tab_label: String::new(), generation: 0,
+            status: job.map(job_status),
+            harness: job.and_then(|job| job.str_attr(attr::HARNESS)).map(str::to_owned),
+            model: job.and_then(|job| job.str_attr(attr::MODEL)).map(str::to_owned),
+            waiting: job.and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)).unwrap_or_default(),
+            delegated: job.is_some_and(is_delegation), addressable: false, addressable_stale: false,
+            loading: false, refetch: false, fetch_error: None,
+            id,
+        };
+        child.set_title(job.map_or(child.id.as_str(), job_label).to_owned());
+        child
+    }
+
     fn set_title(&mut self, title: String) {
-        self.tab_label = format!("{title} · {}", self.id);
+        self.tab_label = if self.delegated { omgui_util::text::ellipsize(&title, 48) } else { format!("{title} · {}", self.id) };
         self.title = title;
     }
     fn live(&self) -> bool { self.addressable || self.status == Some(JobStatus::Running) }
+
+    fn status_badge(&self) -> Option<Element<'_, Message>> {
+        let status = self.status?;
+        let (caption, tone) = match status {
+            JobStatus::Running if self.waiting => ("Waiting for input", Tone::Warn),
+            JobStatus::Done => (status.as_str(), Tone::Ok),
+            JobStatus::Error => (status.as_str(), Tone::Danger),
+            _ => (status.as_str(), Tone::Muted),
+        };
+        Some(badge(caption, tone))
+    }
 }
 
 #[derive(Default)]
-pub struct Tabs { tabs: Vec<Child>, selected: Option<String> }
+pub struct Tabs { tabs: Vec<Child>, selected: Option<String>, dismissed: HashSet<String> }
 
 #[derive(Default)]
 pub struct State { next_generation: u64 }
@@ -110,29 +138,43 @@ fn refresh_selected(app: &mut App, poll: bool) -> Task<Message> {
     due.map_or_else(Task::none, |id| fetch(app, &parent, &id))
 }
 
+fn is_delegation(job: &Node) -> bool {
+    job.kind == ElementKind::Job && job.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && job.attr(attr::DELEGATED_ACCESS).is_some()
+}
+
+fn track(app: &mut App, parent: &str, mut child: Child) {
+    app.subagents.next_generation += 1;
+    child.generation = app.subagents.next_generation;
+    let Some(tabs) = tabs_mut(app, parent) else { return };
+    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == child.id) {
+        tab.set_title(child.title);
+        tab.status = child.status.or(tab.status);
+        tab.waiting = child.waiting;
+    } else if !tabs.dismissed.contains(&child.id) {
+        tabs.tabs.push(child);
+    }
+}
+
+fn restore(app: &mut App, parent: &str) {
+    let Some(session) = app.sessions.get(parent) else { return };
+    let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job)).filter_map(|job| {
+        let id = job.str_attr(attr::ID)?.to_owned();
+        let mut child = Child::new(id, Some(job));
+        if child.live() && !crate::tools::starting_delegation(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
+        Some(child)
+    }).collect();
+    for child in children { track(app, parent, child); }
+}
+
 pub fn open_child(app: &mut App, id: String) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
     let job = subagent(app, |n| n.str_attr(attr::ID) == Some(id.as_str()));
-    let delegated = job.is_some_and(|job| job.attr(attr::DELEGATED_ACCESS).is_some());
-    let (title, status) = job.map_or_else(|| (id.clone(), None), |job| (job_label(job).to_owned(), Some(job_status(job))));
-    app.subagents.next_generation += 1;
-    let generation = app.subagents.next_generation;
+    let mut child = Child::new(id.clone(), job);
+    if child.delegated && child.live() && !crate::tools::starting_delegation(app, &id) { child.status = Some(JobStatus::Cancelled); }
     let Some(tabs) = tabs_mut(app, &parent) else { return Task::none() };
-    match tabs.tabs.iter_mut().find(|t| t.id == id) {
-        Some(tab) => {
-            tab.set_title(title);
-            tab.status = status.or(tab.status);
-        }
-        None => {
-            let mut tab = Child {
-                id: id.clone(), generation, title: String::new(), tab_label: String::new(), status,
-                delegated, addressable: false, addressable_stale: false, loading: false, refetch: false, fetch_error: None,
-            };
-            tab.set_title(title);
-            tabs.tabs.push(tab);
-        }
-    }
+    tabs.dismissed.remove(&id);
     tabs.selected = Some(id.clone());
+    track(app, &parent, child);
     fetch(app, &parent, &id)
 }
 
@@ -146,6 +188,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Close(id) => {
             let Some(parent) = active(app) else { return Task::none() };
             if let Some(tabs) = tabs_mut(app, &parent) {
+                if tabs.tabs.iter().any(|tab| tab.id == id && tab.delegated) { tabs.dismissed.insert(id.clone()); }
                 tabs.tabs.retain(|t| t.id != id);
                 tabs.selected = tabs.selected.take().filter(|s| *s != id);
             }
@@ -243,12 +286,20 @@ pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Activated(_) => refresh_selected(app, false),
-        Change::Loaded(id) | Change::Closed(id)
-            if active(app).and_then(|parent| selected(app, &parent)).is_some_and(|tab| tab.delegated && tab.id == id.as_str()) =>
-        {
+        Change::Activated(Some(id)) => {
+            restore(app, id.as_str());
             refresh_selected(app, false)
         }
+        Change::Activated(_) => refresh_selected(app, false),
+        Change::Loaded(id) => {
+            restore(app, id.as_str());
+            if app.sessions.is_active(id.as_str()) || shows_delegation(app, id) {
+                refresh_selected(app, false)
+            } else {
+                Task::none()
+            }
+        }
+        Change::Closed(id) if shows_delegation(app, id) => refresh_selected(app, false),
         Change::TurnStarted { session, .. } if app.sessions.is_active(session.as_str()) => refresh_selected(app, false),
         Change::Patch(session, patch) => {
             let Some(node) = app.sessions.get(session.as_str()).and_then(|s| s.dom.get(patch.node)) else { return Task::none() };
@@ -256,7 +307,13 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
                 return Task::none();
             }
             let Some(id) = node.str_attr(attr::ID).filter(|id| !id.is_empty()).map(str::to_owned) else { return Task::none() };
+            if is_delegation(node) && matches!(patch.op, Op::Insert { .. }) {
+                let child = Child::new(id, Some(node));
+                track(app, session.as_str(), child);
+                return Task::none();
+            }
             let status = job_status(node);
+            let waiting = node.bool_attr(attr::WAITING_FOR_INPUT).unwrap_or_default();
             let title = node.str_attr(attr::TITLE).or_else(|| node.str_attr(attr::AGENT)).filter(|t| !t.is_empty()).map(str::to_owned);
             let Some(tab) = child(app, session.as_str(), &id) else { return Task::none() };
             if let Some(title) = title {
@@ -265,10 +322,15 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             let ended = |s: Option<JobStatus>| matches!(s, Some(JobStatus::Done | JobStatus::Error | JobStatus::Cancelled));
             let just_ended = !ended(tab.status) && ended(Some(status));
             tab.status = Some(status);
+            tab.waiting = waiting;
             if just_ended { fetch(app, session.as_str(), &id) } else { Task::none() }
         }
         _ => Task::none(),
     }
+}
+
+fn shows_delegation(app: &App, id: &SessionId) -> bool {
+    active(app).and_then(|parent| selected(app, &parent)).is_some_and(|tab| tab.delegated && tab.id == id.as_str())
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
@@ -295,7 +357,16 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
     let tab = Tab { label: title, icon: Some(Icon::Bot), active: tabs.selected.is_none(), on: select(None), id: None, trailing: None };
     let children = tabs.tabs.iter().map(|c| {
         let close = button(tinted(Icon::X, T::Caption, Tone::Muted)).on_press(own(Msg::Close(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding(sp(Sp::Xs) / 2.0);
-        Tab { label: c.tab_label.as_str(), icon: Some(Icon::Cpu), active: tabs.selected.as_deref() == Some(c.id.as_str()), on: select(Some(c.id.clone())), id: None, trailing: Some(close.into()) }
+        let trailing = if c.delegated {
+            let (harness, model) = app.sessions.harness_model(&c.id);
+            let harness = harness.or(c.harness.as_deref()).map(|id| app.services.harnesses.label(id)).unwrap_or("Delegated");
+            let model = model.or(c.model.as_deref()).unwrap_or("Default model");
+            let target = badge(format!("{harness} · {model}"), Tone::Muted);
+            row![target, c.status_badge(), close].spacing(sp(Sp::Xs)).align_y(Alignment::Center).into()
+        } else {
+            close.into()
+        };
+        Tab { label: c.tab_label.as_str(), icon: Some(Icon::Cpu), active: tabs.selected.as_deref() == Some(c.id.as_str()), on: select(Some(c.id.clone())), id: None, trailing: Some(trailing) }
     });
     let strip = tab_scroll(tab_strip(std::iter::once(tab).chain(children)));
     let strip = container(strip).style(style::container(Surface::Side)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
@@ -305,16 +376,11 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
 
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
     let messaging = !c.delegated && capability(app, parent_id, Feature::SubagentMessages).is_some();
-    let tone = match c.status {
-        Some(JobStatus::Done) => Tone::Ok,
-        Some(JobStatus::Error) => Tone::Danger,
-        _ => Tone::Muted,
-    };
     let syncing = (messaging && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
     let stop = (c.live() && (c.delegated || capability(app, parent_id, Feature::CancelSubagent).is_some())).then(|| {
         button(label("Stop", T::Caption, Tone::Danger)).on_press(own(Msg::Cancel(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::S)])
     });
-    let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing, stop];
+    let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status_badge(), space().width(Fill), syncing, stop];
     let header = container(header.spacing(sp(Sp::S)).align_y(Alignment::Center)).padding([sp(Sp::Xs), sp(Sp::M)]).width(Fill);
     let note = |title: &'a str, body: String| -> Element<'a, Message> {
         container(card(column![label(title, T::Label, Tone::Normal), label(body, T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)))).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).into()

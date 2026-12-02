@@ -90,6 +90,9 @@ pub struct Stored {
     pub summary: SessionSummary,
     pub parent: Option<String>,
     pub forked_at: Option<u64>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub delegated: bool,
     pub turns: Option<Turns>,
 }
 
@@ -98,7 +101,10 @@ impl Stored {
         let root = dom.root();
         let parent = root.and_then(|r| r.str_attr(attr::PARENT_SESSION)).map(str::to_owned);
         let forked_at = root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|s| u64::try_from(s).ok());
-        Self { summary, parent, forked_at, turns: None }
+        let harness = root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
+        let model = root.and_then(|r| r.str_attr(attr::MODEL)).map(str::to_owned);
+        let delegated = root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some());
+        Self { summary, parent, forked_at, harness, model, delegated, turns: None }
     }
 }
 
@@ -176,6 +182,18 @@ impl State {
     pub fn is_active(&self, id: &str) -> bool { self.active.as_ref().is_some_and(|active| active.as_str() == id) }
     pub fn starting(&self) -> Option<&Session> { self.open.get(self.starting.as_ref()?) }
     pub fn summary(&self, id: &str) -> Option<&SessionSummary> { self.open.get(id).filter(|s| s.is_local()).and_then(Session::summary).or_else(|| self.stored.get(id).map(|s| &s.summary)) }
+    pub fn is_delegated(&self, id: &str) -> bool {
+        self.get(id).filter(|s| s.is_local()).map_or_else(
+            || self.stored.get(id).is_some_and(|s| s.delegated),
+            |s| s.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()),
+        )
+    }
+    pub fn harness_model(&self, id: &str) -> (Option<&str>, Option<&str>) {
+        if let Some(session) = self.get(id).filter(|s| s.is_local()) {
+            return (session.harness_id(), session.dom.root().and_then(|root| root.str_attr(attr::MODEL)));
+        }
+        self.stored.get(id).map_or((None, None), |s| (s.harness.as_deref(), s.model.as_deref()))
+    }
     pub fn rows(&self) -> impl Iterator<Item = &SessionSummary> {
         let open = self.open.values().filter(|s| s.is_local()).filter_map(Session::summary);
         let stored = self.stored.iter().filter(|(id, _)| !self.open.get(id.as_str()).is_some_and(Session::is_local)).map(|(_, s)| &s.summary);

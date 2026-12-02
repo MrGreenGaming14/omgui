@@ -489,6 +489,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, resul
     session.hooks = hooks.or(session.hooks.take());
     session.dom = session.with_journal(Dom::clone);
     if how == How::Delegated {
+        shell::sidebar::reorder(app);
         let loaded = react(app, &Change::Loaded(id.clone()));
         let first_prompt = prompt.map_or_else(Task::none, |prompt| send(app, id, prompt));
         return (Task::batch([loaded, first_prompt]), Ok(()));

@@ -10,14 +10,17 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{icon_button, label, plain, text_button};
+use crate::kit::widgets::{badge, icon_button, label, plain, text_button};
 use crate::sessions::{self, Change};
 
 #[derive(Clone, Debug)]
 pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Info { id: String, parent: Option<String>, forked_at: Option<u64>, title: String, turns: Vec<(NodeId, u64, String)> }
+struct Info {
+    id: String, parent: Option<String>, forked_at: Option<u64>, title: String,
+    harness: Option<String>, delegated: bool, turns: Vec<(NodeId, u64, String)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot { Session(usize), ForkPoint { session: usize, seq: u64, turn: Option<usize> }, Turn { session: usize, turn: usize } }
@@ -67,6 +70,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(_) | Change::Closed(_) => refresh(app),
+        Change::Loaded(id) if app.sessions.is_delegated(id.as_str()) => refresh(app),
         Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions.is_active(id.as_str()) => refresh(app),
         Change::Patch(id, patch) if app.sessions.is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove { .. }) => refresh(app),
         _ => Task::none(),
@@ -123,7 +127,9 @@ pub fn refresh(app: &mut App) -> Task<Message> {
             Vec::new()
         };
         let title = s.summary(id).map(|summary| summary.title.clone()).unwrap_or_default();
-        Info { id: id.to_owned(), parent: parent.map(str::to_owned), forked_at, title, turns }
+        let harness = s.harness_model(id).0.map(str::to_owned);
+        let delegated = s.is_delegated(id);
+        Info { id: id.to_owned(), parent: parent.map(str::to_owned), forked_at, title, harness, delegated, turns }
     }).collect();
     app.tree.set_family(infos, &current);
     if missing.is_empty() || app.tree.loading { return Task::none() }
@@ -142,7 +148,7 @@ impl State {
         let parent: Vec<_> = (0..n).map(|i| if (0..=n).try_fold(i, |at, _| declared[at]).is_some() { None } else { declared[i] }).collect();
         let mut children = vec![Vec::new(); n];
         (0..n).for_each(|i| if let Some(p) = parent[i] { children[p].push(i) });
-        children.iter_mut().for_each(|l| l.sort_by_key(|&c| (sessions[c].forked_at.unwrap_or(0), &sessions[c].id)));
+        children.iter_mut().for_each(|l| l.sort_by_key(|&c| (!sessions[c].delegated, sessions[c].forked_at.unwrap_or(0), &sessions[c].id)));
         let current = by_id.get(current).copied();
         let mut on_path = vec![false; n];
         std::iter::successors(current, |&i| parent[i]).for_each(|i| on_path[i] = true);
@@ -169,6 +175,9 @@ impl State {
 
 fn emit(sessions: &[Info], children: &[Vec<usize>], current: Option<usize>, session: usize, depth: u16, out: &mut Vec<(u16, Slot)>) {
     out.push((depth, Slot::Session(session)));
+    let branches = &children[session];
+    let (delegated, forks) = branches.split_at(branches.partition_point(|&c| sessions[c].delegated));
+    for &child in delegated { emit(sessions, children, current, child, depth + 1, out); }
     let turns = &sessions[session].turns;
     let point = |c: usize| {
         let at = sessions[c].forked_at.unwrap_or(0);
@@ -177,7 +186,7 @@ fn emit(sessions: &[Info], children: &[Vec<usize>], current: Option<usize>, sess
             after => (Some(after - 1), turns[after - 1].1),
         }
     };
-    let mut groups = children[session].chunk_by(|&a, &b| point(a) == point(b)).map(|run| (point(run[0]), run)).peekable();
+    let mut groups = forks.chunk_by(|&a, &b| point(a) == point(b)).map(|run| (point(run[0]), run)).peekable();
     let group = |((turn, seq), run): ((Option<usize>, u64), &[usize]), out: &mut Vec<(u16, Slot)>| {
         out.push((depth + 1, Slot::ForkPoint { session, seq, turn }));
         run.iter().for_each(|&c| emit(sessions, children, current, c, depth + 2, out));
@@ -224,7 +233,8 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
                 if t.on_path[s] {
                     name = name.color(tokens().color(C::Accent));
                 }
-                row![lead, chevron, pick(name), (!current).then(|| action("Open", Msg::Open(i)))].spacing(sp(Sp::Xs)).align_y(Center).into()
+                let harness = info.harness.as_deref().map(|id| badge(app.services.harnesses.label(id), Tone::Muted));
+                row![lead, chevron, pick(name), harness, (!current).then(|| action("Open", Msg::Open(i)))].spacing(sp(Sp::Xs)).align_y(Center).into()
             }
             Slot::ForkPoint { session, seq, turn } => {
                 let line = turn.map_or_else(|| format!("at #{seq}"), |turn| t.family[session].turns[turn].2.clone());
@@ -245,7 +255,7 @@ mod tests {
 
     fn info(id: &str, parent: Option<(&str, u64)>, turns: &[(u64, u64, &str)]) -> Info {
         let turns = turns.iter().map(|&(n, seq, l)| (NodeId(n), seq, l.to_owned())).collect();
-        Info { id: id.into(), parent: parent.map(|(p, _)| p.into()), forked_at: parent.map(|(_, at)| at), title: String::new(), turns }
+        Info { id: id.into(), parent: parent.map(|(p, _)| p.into()), forked_at: parent.map(|(_, at)| at), title: String::new(), harness: None, delegated: false, turns }
     }
 
     fn outline(s: &State) -> Vec<String> {
@@ -258,6 +268,17 @@ mod tests {
             };
             format!("{}{body}", "  ".repeat(usize::from(depth)))
         }).collect()
+    }
+
+    #[test]
+    fn delegated_children_appear_directly_under_the_parent_session() {
+        let parent = info("parent", None, &[(10, 1, "first")]);
+        let mut child = info("child", Some(("parent", 0)), &[]);
+        child.delegated = true;
+        let fork = info("fork", Some(("parent", 1)), &[]);
+        let mut state = State::default();
+        state.set_family(vec![parent, child, fork], "parent");
+        assert_eq!(outline(&state), ["S parent*", "  S child", "  T first", "  F first", "    S fork"]);
     }
 
     #[test]

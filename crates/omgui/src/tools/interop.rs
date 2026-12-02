@@ -411,6 +411,8 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     );
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()), (attr::CALL, call.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
+    attrs.push((attr::HARNESS, args.harness.as_str().into()));
+    attrs.extend(args.model.as_deref().map(|model| (attr::MODEL, model.into())));
     attrs.extend(args.request_id.as_deref().map(|value| (attr::REQUEST_ID, value.into())));
     let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
@@ -787,7 +789,7 @@ mod tests {
         let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
         let parent_root = writer.with_dom(|dom| dom.root().unwrap().id);
         writer.commit(Draft::set(parent_root, attr::PROJECT, "original-project")).unwrap();
-        let args = json!({"harness":"omp","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
+        let args = json!({"harness":"omp","model":"test-model","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
         let call = call(&writer, &args);
         let args: Delegate = serde_json::from_value(args).unwrap();
         let (capabilities, mut recv) = request(parent.as_str(), Operation::Capabilities);
@@ -822,6 +824,18 @@ mod tests {
         let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
         assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
+        test.send(Message::Sessions(sessions::Msg::Feed(parent.clone(), sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+        {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
+            assert!(ui.find("omp · test-model").is_ok(), "the parent shows the delegated tab and target");
+        }
+        assert!(!crate::panels::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
+        test.send(Message::Subagents(crate::panels::subagents::Msg::Select(Some(child.clone()))));
+        assert!(crate::panels::subagents::showing_child(&test.app));
+        let in_recents = |app: &App| crate::shell::sidebar::recents(app).iter().any(|row| row.id == child);
+        assert!(!in_recents(&test.app));
+        test.send(Message::Shell(crate::shell::Msg::Sidebar(crate::shell::sidebar::Msg::ShowDelegated(true))));
+        assert!(in_recents(&test.app));
         let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
         test.run(completion);
         assert_eq!(status.borrow()["text"], "ok");
