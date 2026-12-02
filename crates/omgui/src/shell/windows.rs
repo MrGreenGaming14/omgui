@@ -186,7 +186,7 @@ pub fn main_blurred(app: &App) -> bool {
 
 pub fn background(app: &App) -> bool {
     let w = &app.shell.windows;
-    w.focused.is_none()
+    w.focused.is_none() && (cfg!(windows) || w.main.is_some())
 }
 
 pub fn close_overlay(app: &mut App) {
@@ -213,7 +213,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             app.shell.windows.main = None;
             if app.shell.windows.focused == Some(id) { app.shell.windows.focused = None }
-            let first = app.edit_config("system tray settings", |config| !std::mem::replace(&mut config.tray_hint_seen, true)).unwrap_or_default();
+            let first = app.services.config.load().is_ok_and(|config| !config.tray_hint_seen)
+                && app.edit_config("system tray settings", |config| !std::mem::replace(&mut config.tray_hint_seen, true)).unwrap_or_default();
             Task::batch([window::close(id), if first { super::tray::first_close() } else { Task::none() }])
         }
         #[cfg(windows)]
@@ -498,7 +499,6 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
             dialog_frame(crate::kit::widgets::confirm(&detail, "Quit OMGUI", "Keep running",
                 Some(own(Msg::QuitConfirmed)), own(Msg::CloseOverlay)))
         }
-
     }
 }
 

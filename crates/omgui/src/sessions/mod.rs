@@ -452,7 +452,7 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     settings::updates::before_send(app, session, prompt);
 }
 
-fn running_subagents(app: &App, id: &SessionId) -> usize {
+pub(crate) fn running_subagents(app: &App, id: &SessionId) -> usize {
     app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
 }
 
