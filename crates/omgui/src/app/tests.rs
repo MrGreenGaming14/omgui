@@ -316,9 +316,7 @@ fn prompts_queued_during_center_start_are_sent_in_order() {
 fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
     let mut test = App::test("fake");
     let first = test.session("first");
-    test.command("session.new");
-    test.until("second session opens", |app| app.sessions.active.as_ref().is_some_and(|id| id.as_str() != first));
-    let second = test.active().unwrap().to_owned();
+    let second = test.session("second");
     let mut test = test.reopen();
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
     let key = test.app.sessions.active.clone();
@@ -328,6 +326,7 @@ fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
     test.type_text("queued");
     test.send(submit);
     test.send(Message::Shell(shell::Msg::OpenRecent(second.clone())));
+    assert_eq!(test.active(), Some(second.as_str()));
     assert!(!crate::sessions::busy(&test.app, test.app.sessions.active.as_ref()));
     assert!(test.composer().is_empty());
     test.run(resume);
