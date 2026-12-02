@@ -496,7 +496,7 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
             let detail = if agents > 0 { format!("{agents} {noun} still running. Quit anyway?") }
                 else if turns == 1 { "A session is still running. Quit anyway?".into() }
                 else { format!("{turns} sessions are still running. Quit anyway?") };
-            dialog_frame(crate::kit::widgets::confirm(&detail, "Quit OMGUI", "Keep running",
+            dialog_frame(crate::kit::widgets::confirm(detail, "Quit OMGUI", "Keep running",
                 Some(own(Msg::QuitConfirmed)), own(Msg::CloseOverlay)))
         }
     }
