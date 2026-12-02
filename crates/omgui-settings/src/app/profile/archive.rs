@@ -124,6 +124,64 @@ fn collect(root: &Path, want_ext: &str, out: &mut Vec<PathBuf>) {
 fn zip_path(rel: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
+/// Adds one entry to `zip`, refusing once the entry/size caps are hit.
+fn bundle(
+    zip: &mut zip::ZipWriter<&mut std::fs::File>,
+    name: String,
+    bytes: &[u8],
+    options: zip::write::SimpleFileOptions,
+    entries: &mut u64,
+    total: &mut u64,
+) -> Result<bool> {
+    if *entries >= MAX_ENTRIES as u64 || total.saturating_add(bytes.len() as u64) > MAX_BYTES {
+        return Ok(false);
+    }
+    zip.start_file(name, options).map_err(zip_error)?;
+    zip.write_all(bytes).map_err(io_error)?;
+    *entries += 1;
+    *total += bytes.len() as u64;
+    Ok(true)
+}
+
+/// Bundles `rels` (relative to `root`) under `prefix/`, sharing the cap
+/// enforcement and skip notices between scripts, fonts, and themes. When
+/// `bundled` is supplied, successfully written rels are recorded there.
+fn bundle_collected(
+    zip: &mut zip::ZipWriter<&mut std::fs::File>,
+    root: &Path,
+    prefix: &str,
+    kind: &str,
+    rels: &[PathBuf],
+    options: zip::write::SimpleFileOptions,
+    entries: &mut u64,
+    total: &mut u64,
+    mut bundled: Option<&mut HashSet<PathBuf>>,
+    notices: &mut Vec<String>,
+) -> Result<()> {
+    for rel in rels {
+        let path = root.join(rel);
+        let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
+            notices.push(format!("{kind} `{}` could not be read and was skipped", rel.display()));
+            continue;
+        };
+        if *entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
+            notices.push(format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            notices.push(format!("{kind} `{}` could not be read and was skipped", rel.display()));
+            continue;
+        };
+        if !bundle(zip, format!("{prefix}/{}", zip_path(rel)), &bytes, options, entries, total)? {
+            notices.push(format!("{kind} `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
+            continue;
+        }
+        if let Some(set) = bundled.as_deref_mut() {
+            set.insert(rel.clone());
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: &Path) -> Result<Vec<String>> {
     let mut notices = Vec::new();
@@ -139,16 +197,6 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
     if total > MAX_BYTES {
         return fail(Errc::Rejected, "profile.toml exceeds the portable archive size limit");
     }
-    let bundle = |zip: &mut zip::ZipWriter<&mut std::fs::File>, name: String, bytes: &[u8], entries: &mut u64, total: &mut u64| -> Result<bool> {
-        if *entries >= MAX_ENTRIES as u64 || total.saturating_add(bytes.len() as u64) > MAX_BYTES {
-            return Ok(false);
-        }
-        zip.start_file(name, options).map_err(zip_error)?;
-        zip.write_all(bytes).map_err(io_error)?;
-        *entries += 1;
-        *total += bytes.len() as u64;
-        Ok(true)
-    };
 
     {
         let mut zip = zip::ZipWriter::new(out.as_file_mut());
@@ -157,52 +205,16 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
 
         let mut scripts = Vec::new();
         collect(&dir.join("scripts"), SCRIPT_EXT, &mut scripts);
+        let mut bundled_scripts = HashSet::new();
+        bundle_collected(&mut zip, &dir.join("scripts"), "scripts", "Script", &scripts, options, &mut entries, &mut total, Some(&mut bundled_scripts), &mut notices)?;
+
         let mut fonts = Vec::new();
         for ext in FONT_EXTS {
             collect(&dir.join("fonts"), ext, &mut fonts);
         }
         fonts.sort();
         fonts.dedup();
-
-        let mut bundled_scripts = HashSet::new();
-        for rel in &scripts {
-            let path = dir.join("scripts").join(rel);
-            let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
-                notices.push(format!("Script `{}` could not be read and was skipped", rel.display()));
-                continue;
-            };
-            if entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
-                notices.push(format!("Script `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
-                notices.push(format!("Script `{}` could not be read and was skipped", rel.display()));
-                continue;
-            };
-            if bundle(&mut zip, format!("scripts/{}", zip_path(rel)), &bytes, &mut entries, &mut total)? {
-                bundled_scripts.insert(rel.clone());
-            } else {
-                notices.push(format!("Script `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
-            }
-        }
-        for rel in &fonts {
-            let path = dir.join("fonts").join(rel);
-            let Some(len) = std::fs::metadata(&path).ok().map(|m| m.len()) else {
-                notices.push(format!("Font `{}` could not be read and was skipped", rel.display()));
-                continue;
-            };
-            if entries >= MAX_ENTRIES as u64 || total.saturating_add(len) > MAX_BYTES {
-                notices.push(format!("Font `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
-                notices.push(format!("Font `{}` could not be read and was skipped", rel.display()));
-                continue;
-            };
-            if !bundle(&mut zip, format!("fonts/{}", zip_path(rel)), &bytes, &mut entries, &mut total)? {
-                notices.push(format!("Font `{}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", rel.display(), MAX_BYTES / (1024 * 1024)));
-            }
-        }
+        bundle_collected(&mut zip, &dir.join("fonts"), "fonts", "Font", &fonts, options, &mut entries, &mut total, None, &mut notices)?;
 
         for button in &profile.buttons {
             if let Some(file) = &button.file {
@@ -222,7 +234,7 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
                     Ok(meta) if meta.file_type().is_file() => {
                         match std::fs::read(&theme_path) {
                             Ok(bytes) => {
-                                if !bundle(&mut zip, format!("themes/{theme_id}.toml"), &bytes, &mut entries, &mut total)? {
+                                if !bundle(&mut zip, format!("themes/{theme_id}.toml"), &bytes, options, &mut entries, &mut total)? {
                                     notices.push(format!("Theme `{theme_id}` was skipped: the archive has reached its {MAX_ENTRIES}-entry / {} MiB limits", MAX_BYTES / (1024 * 1024)));
                                 }
                             }
@@ -266,10 +278,10 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
     std::fs::create_dir_all(dir).with_context(|| dir.display())?;
     let mut candidate = dir.join(format!("{id}.toml"));
     for _ in 0..100 {
-        let reuse = || std::fs::read(&candidate).is_ok_and(|existing| existing == bytes);
+        let installed = || candidate.file_stem().and_then(|s| s.to_str()).unwrap_or(id).to_owned();
         if std::fs::symlink_metadata(&candidate).is_ok() {
-            if reuse() {
-                return Ok(candidate.file_stem().and_then(|s| s.to_str()).unwrap_or(id).to_owned());
+            if same_bytes(&candidate, bytes) {
+                return Ok(installed());
             }
             candidate = dir.join(format!("{}.toml", free_theme_id(dir, id, slug)));
             continue;
@@ -278,12 +290,10 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
         tmp.write_all(bytes).map_err(|e| Error::new(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
         tmp.as_file().sync_all().map_err(|e| Error::new(Errc::Io, format!("can't write {}: {e}", candidate.display())))?;
         match tmp.persist_noclobber(&candidate) {
-            Ok(_) => {
-                return Ok(candidate.file_stem().and_then(|s| s.to_str()).unwrap_or(id).to_owned());
-            }
+            Ok(_) => return Ok(installed()),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if reuse() {
-                    return Ok(candidate.file_stem().and_then(|s| s.to_str()).unwrap_or(id).to_owned());
+                if same_bytes(&candidate, bytes) {
+                    return Ok(installed());
                 }
                 candidate = dir.join(format!("{}.toml", free_theme_id(dir, id, slug)));
             }
@@ -291,6 +301,10 @@ fn install_theme_exclusive(dir: &Path, id: &str, slug: &str, bytes: &[u8]) -> Re
         }
     }
     fail(Errc::Io, format!("can't find a free theme file name in {}", dir.display()))
+}
+
+fn same_bytes(path: &Path, want: &[u8]) -> bool {
+    std::fs::read(path).is_ok_and(|existing| existing == want)
 }
 
 enum Kind {
@@ -418,35 +432,21 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     profile.origin = Origin::Imported;
     let slug = store.free_slug(&slug_from_name(&profile.name));
 
+    // The profile's own user theme (when it names one) is installed after the
+    // profile lands; `install_theme_exclusive` reuses identical bytes or picks
+    // a collision-proof name, and the reference is rewritten when it changed.
     let theme_id = profile.appearance.theme.0.clone();
-    let mut theme_install: Option<(String, Vec<u8>)> = None;
-    if !BUILTIN_THEMES.contains(&theme_id.as_str()) {
-        if let Some(pos) = themes.iter().position(|(id, _)| *id == theme_id) {
-            let (_, bytes) = themes.swap_remove(pos);
-            let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
-            let dest = themes_dir.join(format!("{theme_id}.toml"));
-            match std::fs::symlink_metadata(&dest) {
-                Ok(meta) if meta.file_type().is_file() => {
-                    match std::fs::read(&dest) {
-                        Ok(existing) if existing == bytes => {}
-                        _ => {
-                            let new_id = free_theme_id(&themes_dir, &theme_id, &slug);
-                            profile.appearance.theme = ThemeRef(new_id.clone());
-                            theme_install = Some((new_id, bytes));
-                        }
-                    }
-                }
-                Ok(_) => {
-                    let new_id = free_theme_id(&themes_dir, &theme_id, &slug);
-                    profile.appearance.theme = ThemeRef(new_id.clone());
-                    theme_install = Some((new_id, bytes));
-                }
-                Err(_) => theme_install = Some((theme_id.clone(), bytes)),
+    let theme_bytes = if !BUILTIN_THEMES.contains(&theme_id.as_str()) {
+        match themes.iter().position(|(id, _)| *id == theme_id) {
+            Some(pos) => Some(themes.swap_remove(pos).1),
+            None => {
+                notices.push(format!("Theme `{theme_id}` is not in the archive; the profile still references it"));
+                None
             }
-        } else {
-            notices.push(format!("Theme `{theme_id}` is not in the archive; the profile still references it"));
         }
-    }
+    } else {
+        None
+    };
     for (id, _) in &themes {
         if id != &theme_id || BUILTIN_THEMES.contains(&id.as_str()) {
             notices.push(format!("Ignored archive theme `{id}`; only the profile's own user theme is imported"));
@@ -479,11 +479,10 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
     }
     let _ = staging.keep();
 
-    if let Some((planned_id, bytes)) = theme_install {
+    if let Some(bytes) = theme_bytes {
         let themes_dir = store.root.parent().map(Path::to_path_buf).unwrap_or_default().join("themes");
-        match install_theme_exclusive(&themes_dir, &planned_id, &slug, &bytes) {
-            Ok(installed) if installed == planned_id => {}
-            Ok(installed) => {
+        match install_theme_exclusive(&themes_dir, &theme_id, &slug, &bytes) {
+            Ok(installed) if installed != theme_id => {
                 profile.appearance.theme = ThemeRef(installed.clone());
                 if let Err(err) = store.save(&slug, &profile) {
                     let _ = std::fs::remove_dir_all(&store.dir(&slug));
@@ -494,6 +493,7 @@ pub(super) fn import(store: &ProfileStore, src: &Path) -> Result<(String, Vec<St
                 let _ = std::fs::remove_dir_all(&store.dir(&slug));
                 return Err(err);
             }
+            Ok(_) => {}
         }
     }
     Ok((slug, notices))

@@ -40,15 +40,13 @@ impl Button {
         if !valid_control_id(&self.id) {
             return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
         }
-        let has_steps = !self.steps.is_empty();
-        let has_script = self.script.as_deref().is_some_and(|script| !script.trim().is_empty());
-        let has_file = self.file.is_some();
-        match (has_steps, has_script, has_file) {
-            (false, false, false) => return Err("exactly one of steps, script, or file must be set".into()),
-            (true, true, _) | (true, _, true) | (_, true, true) => {
-                return Err("only one of steps, script, or file may be set".into());
-            }
-            _ => {}
+        let actions = usize::from(!self.steps.is_empty())
+            + usize::from(self.script.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            + usize::from(self.file.is_some());
+        match actions {
+            0 => return Err("exactly one of steps, script, or file must be set".into()),
+            1 => {}
+            _ => return Err("only one of steps, script, or file may be set".into()),
         }
         if let Some(file) = &self.file {
             if !portable_script_path(file) {
@@ -67,38 +65,34 @@ impl Profile {
     pub fn validate_controls(&mut self) -> Vec<String> {
         let mut reasons = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut buttons = Vec::with_capacity(self.buttons.len());
-        for button in self.buttons.drain(..) {
+        self.buttons.retain(|button| {
             if let Err(reason) = button.validate() {
                 reasons.push(format!("Button `{}` skipped: {reason}", button.id));
-                continue;
+                return false;
             }
             if !seen.insert(button.id.clone()) {
                 reasons.push(format!("Button `{}` skipped: duplicate id", button.id));
-                continue;
+                return false;
             }
-            buttons.push(button);
-        }
-        self.buttons = buttons;
-        let valid: std::collections::HashSet<_> = self.buttons.iter().map(|button| button.id.clone()).collect();
+            true
+        });
+        let valid: std::collections::HashSet<_> = self.buttons.iter().map(|button| button.id.as_str()).collect();
         let mut seen_bars = std::collections::HashSet::new();
-        let mut bars = Vec::with_capacity(self.bars.len());
-        for bar in self.bars.drain(..) {
+        self.bars.retain(|bar| {
             if !valid_control_id(&bar.id) {
                 reasons.push(format!("Bar `{}` skipped: invalid id, must match [a-z0-9-]+", bar.id));
-                continue;
+                return false;
             }
             if !seen_bars.insert(bar.id.clone()) {
                 reasons.push(format!("Bar `{}` skipped: duplicate id", bar.id));
-                continue;
+                return false;
             }
-            if let Some(missing) = bar.buttons.iter().find(|id| !valid.contains(*id)) {
+            if let Some(missing) = bar.buttons.iter().find(|id| !valid.contains(id.as_str())) {
                 reasons.push(format!("Bar `{}` skipped: references missing button `{missing}`", bar.id));
-                continue;
+                return false;
             }
-            bars.push(bar);
-        }
-        self.bars = bars;
+            true
+        });
         reasons
     }
 }

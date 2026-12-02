@@ -274,18 +274,9 @@ impl Tiles {
             if self.focus == Some(pane) {
                 self.focus = sibling.or_else(|| self.grid.panes.keys().next().copied());
             }
-            self.dock_mru.retain(|p| *p != pane);
-            if let Some((p, _)) = self.menu
-                && p == pane
-            {
-                self.menu = None;
-            }
+            self.clear_pane_state(pane);
         } else if let Some(stack) = self.grid.get_mut(pane) {
-            if stack.active >= stack.tabs.len() {
-                stack.active = stack.tabs.len() - 1;
-            } else if index < stack.active {
-                stack.active -= 1;
-            }
+            stack.active = active_after_remove(stack.active, index, stack.tabs.len());
         }
         self.touch();
         Some(removed)
@@ -377,6 +368,14 @@ impl Tiles {
             !stack.tabs.iter().any(|t| t == CHAT || t == SIDEBAR)
         })
     }
+    fn clear_pane_state(&mut self, pane: Pane) {
+        self.dock_mru.retain(|p| *p != pane);
+        if let Some((p, _)) = self.menu
+            && p == pane
+        {
+            self.menu = None;
+        }
+    }
 
 
     fn hide(&mut self, pane: Pane) {
@@ -408,12 +407,7 @@ impl Tiles {
         if self.focus == Some(pane) {
             self.focus = Some(sibling);
         }
-        self.dock_mru.retain(|p| *p != pane);
-        if let Some((p, _)) = self.menu
-            && p == pane
-        {
-            self.menu = None;
-        }
+        self.clear_pane_state(pane);
     }
 
     pub(in crate::shell) fn remove_hidden_tab(&mut self, id: &str) {
@@ -444,26 +438,14 @@ impl Tiles {
         let end = hidden.beside_end.as_deref().and_then(|id| self.find(id).map(|(pane, _)| pane));
         let Some(start) = start else {
             let target = self.dock().or_else(|| self.grid.panes.keys().next().copied());
-            if let Some(target) = target
-                && let Some((new_pane, split)) = self.grid.split(axis, target, stack)
-            {
-                if !hidden.after {
-                    self.grid.swap(target, new_pane);
-                }
-                self.grid.resize(split, hidden.ratio);
-                self.set_focus(new_pane);
+            if let Some(target) = target {
+                self.split_off_stack(axis, target, stack, hidden.after, hidden.ratio);
             }
             return;
         };
         let end = end.unwrap_or(start);
         if start == end {
-            if let Some((new_pane, split)) = self.grid.split(axis, start, stack) {
-                if !hidden.after {
-                    self.grid.swap(start, new_pane);
-                }
-                self.grid.resize(split, hidden.ratio);
-                self.set_focus(new_pane);
-            }
+            self.split_off_stack(axis, start, stack, hidden.after, hidden.ratio);
             return;
         }
         // The sibling is a subtree: rebuild the grid around its lowest common
@@ -497,6 +479,17 @@ impl Tiles {
             && let Some((pane, _)) = self.find(&tab)
         {
             self.set_focus(pane);
+        }
+    }
+    /// Splits `stack` off `anchor`, placing it before the anchor when `after`
+    /// is false, and focuses the new pane.
+    fn split_off_stack(&mut self, axis: GridAxis, anchor: Pane, stack: Stack, after: bool, ratio: f32) {
+        if let Some((new_pane, split)) = self.grid.split(axis, anchor, stack) {
+            if !after {
+                self.grid.swap(anchor, new_pane);
+            }
+            self.grid.resize(split, ratio);
+            self.set_focus(new_pane);
         }
     }
 }
@@ -701,6 +694,25 @@ mod tests {
     fn placement_of(tiles: &Tiles, pane: Pane) -> Placement {
         placement(tiles.grid.layout(), pane).unwrap()
     }
+    fn mk_layout(main: Tile) -> Layout {
+        Layout { main, hidden: Vec::new(), windows: Vec::new() }
+    }
+
+    fn split_tile(axis: Axis, ratio: f32, a: Tile, b: Tile) -> Tile {
+        Tile::Split { split: axis, ratio, a: Box::new(a), b: Box::new(b) }
+    }
+
+    fn hidden(tabs: &[&str], active: usize, beside: &str, axis: Axis, after: bool, ratio: f32) -> HiddenStack {
+        HiddenStack {
+            tabs: s(tabs),
+            active,
+            beside: beside.to_owned(),
+            beside_end: None,
+            axis,
+            after,
+            ratio,
+        }
+    }
 
     #[test]
     fn default_layout_roundtrip() {
@@ -711,21 +723,12 @@ mod tests {
 
     #[test]
     fn load_sanitizes_and_reports_first_duplicate() {
-        let layout = Layout {
-            main: Tile::Split {
-                split: Axis::Row,
-                ratio: 2.0,
-                a: Box::new(stack(&["sidebar", "sidebar"], 0)),
-                b: Box::new(Tile::Split {
-                    split: Axis::Column,
-                    ratio: 0.0,
-                    a: Box::new(stack(&["nope"], 0)),
-                    b: Box::new(stack(&[], 0)),
-                }),
-            },
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        };
+        let layout = mk_layout(split_tile(
+            Axis::Row,
+            2.0,
+            stack(&["sidebar", "sidebar"], 0),
+            split_tile(Axis::Column, 0.0, stack(&["nope"], 0), stack(&[], 0)),
+        ));
         let mut tiles = Tiles::from_layout(&layout);
         assert_eq!(tiles.take_duplicates(), s(&["sidebar"]));
         assert_eq!(
@@ -742,21 +745,13 @@ mod tests {
             }
         );
         // all-empty layout falls back to a chat stack
-        let layout = Layout { main: stack(&[], 0), hidden: Vec::new(), windows: Vec::new() };
+        let layout = mk_layout(stack(&[], 0));
         let tiles = Tiles::from_layout(&layout);
         assert!(tiles.contains("chat"));
         // dedup keeps the first occurrence and clamps active to the kept tabs
         let layout = Layout {
             main: Tile::Stack { tabs: s(&["a", "b", "a"]), active: 2 },
-            hidden: vec![HiddenStack {
-                tabs: s(&["c", "c", "d"]),
-                active: 5,
-                beside: "a".to_owned(),
-                beside_end: None,
-                axis: Axis::Row,
-                after: true,
-                ratio: 3.0,
-            }],
+            hidden: vec![hidden(&["c", "c", "d"], 5, "a", Axis::Row, true, 3.0)],
             windows: Vec::new(),
         };
         let mut tiles = Tiles::from_layout(&layout);
@@ -773,15 +768,7 @@ mod tests {
     fn window_rows_dedup_keep_first_and_inline_placeholder() {
         let layout = Layout {
             main: stack(&["files", "chat"], 0),
-            hidden: vec![HiddenStack {
-                tabs: s(&["diff"]),
-                active: 0,
-                beside: "chat".to_owned(),
-                beside_end: None,
-                axis: Axis::Row,
-                after: true,
-                ratio: 0.5,
-            }],
+            hidden: vec![hidden(&["diff"], 0, "chat", Axis::Row, true, 0.5)],
             windows: vec![
                 // duplicate rows with distinct sizes: only the first survives
                 WindowTab { tab: "diff".to_owned(), width: 320.0, height: 240.0 },
@@ -822,11 +809,7 @@ mod tests {
         assert_eq!(tiles.find("jobs").unwrap().0, dock);
         assert_eq!(tiles.grid.get(dock).unwrap().active, 4);
 
-        let mut tiles = Tiles::from_layout(&Layout {
-            main: stack(&["chat"], 0),
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        });
+        let mut tiles = Tiles::from_layout(&mk_layout(stack(&["chat"], 0)));
         tiles.open("jobs", true);
         assert!(tiles.contains("jobs"));
         let (jobs, _) = tiles.find("jobs").unwrap();
@@ -890,15 +873,7 @@ mod tests {
         assert_eq!(reloaded.hidden.len(), 0);
         assert_eq!(reloaded.to_layout(), Layout::default());
 
-        let layout = Layout {
-            main: Tile::Split {
-                split: Axis::Column, ratio: 0.23,
-                a: Box::new(stack(&["files", "tools"], 1)),
-                b: Box::new(stack(&["chat"], 0)),
-            },
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        };
+        let layout = mk_layout(split_tile(Axis::Column, 0.23, stack(&["files", "tools"], 1), stack(&["chat"], 0)));
         let mut tiles = Tiles::from_layout(&layout);
         tiles.toggle_dock();
         tiles.toggle_dock();
@@ -914,7 +889,7 @@ mod tests {
 
     #[test]
     fn close_adjusts_active_and_prunes_stale_state() {
-        let layout = Layout { main: stack(&["a", "b", "c"], 2), hidden: Vec::new(), windows: Vec::new() };
+        let layout = mk_layout(stack(&["a", "b", "c"], 2));
         let mut tiles = Tiles::from_layout(&layout);
         let pane = tiles.find("a").unwrap().0;
         tiles.menu = Some((pane, Some(GridAxis::Vertical)));
@@ -933,16 +908,7 @@ mod tests {
         assert!(tiles.contains("b"));
 
         // closing panes prunes stale focus/menu/dock state
-        let layout = Layout {
-            main: Tile::Split {
-                split: Axis::Row,
-                ratio: 0.5,
-                a: Box::new(stack(&["a"], 0)),
-                b: Box::new(stack(&["b"], 0)),
-            },
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        };
+        let layout = mk_layout(split_tile(Axis::Row, 0.5, stack(&["a"], 0), stack(&["b"], 0)));
         let mut tiles = Tiles::from_layout(&layout);
         let a = tiles.find("a").unwrap().0;
         let b = tiles.find("b").unwrap().0;
@@ -958,26 +924,17 @@ mod tests {
 
     #[test]
     fn hide_save_load_restore_nested_layout_roundtrip() {
-        let layout = Layout {
-            main: Tile::Split {
-                split: Axis::Row,
-                ratio: 0.5,
-                a: Box::new(stack(&["chat"], 0)),
-                b: Box::new(Tile::Split {
-                    split: Axis::Row,
-                    ratio: 0.45,
-                    a: Box::new(stack(&["files", "tools"], 0)),
-                    b: Box::new(Tile::Split {
-                        split: Axis::Column,
-                        ratio: 0.6,
-                        a: Box::new(stack(&["diff"], 0)),
-                        b: Box::new(stack(&["terminal"], 0)),
-                    }),
-                }),
-            },
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        };
+        let layout = mk_layout(split_tile(
+            Axis::Row,
+            0.5,
+            stack(&["chat"], 0),
+            split_tile(
+                Axis::Row,
+                0.45,
+                stack(&["files", "tools"], 0),
+                split_tile(Axis::Column, 0.6, stack(&["diff"], 0), stack(&["terminal"], 0)),
+            ),
+        ));
         let mut tiles = Tiles::from_layout(&layout);
         let files = tiles.find("files").unwrap().0;
         tiles.focus_pane(files);
@@ -1000,16 +957,7 @@ mod tests {
     }
     #[test]
     fn rendered_tracks_active_tab_and_maximize_shadowing() {
-        let layout = Layout {
-            main: Tile::Split {
-                split: Axis::Row,
-                ratio: 0.5,
-                a: Box::new(stack(&["sidebar"], 0)),
-                b: Box::new(stack(&["chat", "jobs"], 0)),
-            },
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        };
+        let layout = mk_layout(split_tile(Axis::Row, 0.5, stack(&["sidebar"], 0), stack(&["chat", "jobs"], 0)));
         let mut tiles = Tiles::from_layout(&layout);
         let (chat, _) = tiles.find("chat").unwrap();
         let (sidebar, _) = tiles.find("sidebar").unwrap();
@@ -1038,11 +986,7 @@ mod tests {
 
     #[test]
     fn layout_revision_tracks_serialized_changes_only() {
-        let mut tiles = Tiles::from_layout(&Layout {
-            main: stack(&["chat", "jobs"], 0),
-            hidden: Vec::new(),
-            windows: Vec::new(),
-        });
+        let mut tiles = Tiles::from_layout(&mk_layout(stack(&["chat", "jobs"], 0)));
         let (chat, _) = tiles.find("chat").unwrap();
         assert_eq!(tiles.layout_revision(), 0);
         // selection changes bump; reselecting the active tab does not
@@ -1076,14 +1020,14 @@ mod tests {
         tiles.toggle_dock();
         assert_eq!(tiles.layout_revision(), rev + 4);
         // toggling with nothing to hide does not bump
-        let mut tiles = Tiles::from_layout(&Layout { main: stack(&["chat"], 0), hidden: Vec::new(), windows: Vec::new() });
+        let mut tiles = Tiles::from_layout(&mk_layout(stack(&["chat"], 0)));
         tiles.toggle_dock();
         tiles.toggle_dock();
         assert_eq!(tiles.layout_revision(), 0);
         // removing a hidden tab bumps; a miss does not
         let mut tiles = Tiles::from_layout(&Layout {
             main: stack(&["chat"], 0),
-            hidden: vec![HiddenStack { tabs: s(&["files", "tools"]), active: 0, beside: "chat".to_owned(), beside_end: None, axis: Axis::Row, after: true, ratio: 0.5 }],
+            hidden: vec![hidden(&["files", "tools"], 0, "chat", Axis::Row, true, 0.5)],
             windows: Vec::new(),
         });
         tiles.remove_hidden_tab("files");

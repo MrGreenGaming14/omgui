@@ -27,8 +27,8 @@ fn portable_profile(name: &str) -> Profile {
         layout: Layout::default(),
         bars: vec![Bar { id: "main".to_owned(), place: Place::Topbar, buttons: vec!["run".to_owned()] }],
         buttons: vec![
-            Button { id: "run".to_owned(), label: "Run".to_owned(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: None, file: Some(PathBuf::from("play.rhai")) },
-            Button { id: "deep".to_owned(), label: "Deep".to_owned(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: None, file: Some(PathBuf::from("sub/helper.rhai")) },
+            button("run", "Run", &[], Some("play.rhai")),
+            button("deep", "Deep", &[], Some("sub/helper.rhai")),
         ],
     }
 }
@@ -50,18 +50,18 @@ fn write_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     }
     buf.into_inner()
 }
-
-fn write_archive_owned(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut buf);
-        for (name, bytes) in entries {
-            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        zip.finish().unwrap();
+fn button(id: &str, label: &str, steps: &[&str], file: Option<&str>) -> Button {
+    Button {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        icon: None,
+        tooltip: None,
+        keys: None,
+        icon_only: false,
+        steps: steps.iter().map(|s| s.to_string()).collect(),
+        script: None,
+        file: file.map(PathBuf::from),
     }
-    buf.into_inner()
 }
 
 #[test]
@@ -101,32 +101,21 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
 }
 
 #[test]
-fn import_rejects_unsafe_entries_and_writes_nothing() {
-    let (tmp, store) = store();
-    let zip_path = tmp.path().join("evil.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"X\"\nversion = 1\n"),
-        ("../evil", b"boom"),
-        ("/abs", b"nope"),
-        ("a\\b", b"backslash"),
-    ])).unwrap();
-    assert!(store.import(&zip_path).is_err());
-    assert!(!store.dir("x").exists());
-    assert_eq!(profile_entries(&tmp), 0);
-    assert!(!themes_dir(&tmp).exists());
-}
-
-#[test]
-fn import_rejects_case_colliding_entries() {
-    let (tmp, store) = store();
-    let zip_path = tmp.path().join("case.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"X\"\nversion = 1\n"),
-        ("scripts/A.rhai", b"a"),
-        ("scripts/a.rhai", b"a"),
-    ])).unwrap();
-    assert!(store.import(&zip_path).is_err());
-    assert_eq!(profile_entries(&tmp), 0);
+fn import_rejects_unsafe_entry_names_and_writes_nothing() {
+    let cases: &[&[(&str, &[u8])]] = &[
+        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("../evil", b"boom"), ("/abs", b"nope"), ("a\\b", b"backslash")],
+        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("scripts/A.rhai", b"a"), ("scripts/a.rhai", b"a")],
+        &[("profile.toml", b"name = \"X\"\nversion = 1\n"), ("scripts/CON.rhai", b"print(1);"), ("themes/LPT1.toml", b"theme")],
+    ];
+    for (i, entries) in cases.iter().enumerate() {
+        let (tmp, store) = store();
+        let zip_path = tmp.path().join(format!("bad{i}.omgui-profile"));
+        fs::write(&zip_path, write_archive(entries)).unwrap();
+        assert!(store.import(&zip_path).is_err());
+        assert!(!store.dir("x").exists());
+        assert_eq!(profile_entries(&tmp), 0);
+        assert!(!themes_dir(&tmp).exists());
+    }
 }
 
 #[test]
@@ -143,52 +132,63 @@ fn import_twice_gives_suffixed_slugs() {
 }
 
 #[test]
-fn import_theme_clash_renames_theme_and_rewrites_reference() {
-    let (tmp, store) = store();
-    fs::create_dir_all(themes_dir(&tmp)).unwrap();
-    fs::write(themes_dir(&tmp).join("nord.toml"), b"existing-theme").unwrap();
-    fs::write(themes_dir(&tmp).join("nord-portable.toml"), b"occupied").unwrap();
-    let zip_path = tmp.path().join("clash.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"Portable\"\nversion = 1\n[theme]\nname = \"nord\"\n"),
-        ("themes/nord.toml", b"new-theme"),
-    ])).unwrap();
-    let (slug, notices) = store.import(&zip_path).unwrap();
-    assert_eq!(slug, "portable");
-    assert!(notices.is_empty(), "expected no notices, got {notices:?}");
-    let profile = store.load(&slug).unwrap();
-    assert_eq!(profile.appearance.theme.0, "nord-portable-2");
-    assert_eq!(fs::read(themes_dir(&tmp).join("nord.toml")).unwrap(), b"existing-theme");
-    assert_eq!(fs::read(themes_dir(&tmp).join("nord-portable.toml")).unwrap(), b"occupied");
-    assert_eq!(fs::read(themes_dir(&tmp).join("nord-portable-2.toml")).unwrap(), b"new-theme");
-}
-
-#[test]
-fn import_theme_with_identical_bytes_is_reused() {
-    let (tmp, store) = store();
-    fs::create_dir_all(themes_dir(&tmp)).unwrap();
-    fs::write(themes_dir(&tmp).join("nord.toml"), b"same").unwrap();
-    let zip_path = tmp.path().join("reuse.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"Portable\"\nversion = 1\n[theme]\nname = \"nord\"\n"),
-        ("themes/nord.toml", b"same"),
-    ])).unwrap();
-    let (slug, notices) = store.import(&zip_path).unwrap();
-    assert_eq!(slug, "portable");
-    assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(store.load(&slug).unwrap().appearance.theme.0, "nord");
-    assert_eq!(fs::read_dir(themes_dir(&tmp)).unwrap().count(), 1);
+fn import_theme_collisions_rename_or_reuse() {
+    #[derive(Clone, Copy)]
+    enum Dest {
+        Missing,
+        SameBytes,
+        OtherBytes,
+        Dir,
+    }
+    // (dest state, archive theme bytes, expected final theme ref, entry count
+    // in themes/, pre-existing files that must stay untouched)
+    let cases: &[(Dest, &str, &str, usize, &[(&str, &[u8])])] = &[
+        (Dest::Missing, "new-theme", "nord", 1, &[]),
+        (Dest::SameBytes, "same", "nord", 1, &[]),
+        (Dest::OtherBytes, "new-theme", "nord-portable-2", 3, &[("nord.toml", b"existing-theme"), ("nord-portable.toml", b"occupied")]),
+        (Dest::Dir, "new-theme", "nord-portable", 2, &[]),
+    ];
+    for (i, (dest, archive_theme, expected_ref, want_files, kept)) in cases.iter().enumerate() {
+        let (tmp, store) = store();
+        fs::create_dir_all(themes_dir(&tmp)).unwrap();
+        match dest {
+            Dest::Missing => {}
+            Dest::SameBytes => fs::write(themes_dir(&tmp).join("nord.toml"), b"same").unwrap(),
+            Dest::OtherBytes => {
+                fs::write(themes_dir(&tmp).join("nord.toml"), b"existing-theme").unwrap();
+                fs::write(themes_dir(&tmp).join("nord-portable.toml"), b"occupied").unwrap();
+            }
+            Dest::Dir => fs::create_dir_all(themes_dir(&tmp).join("nord.toml")).unwrap(),
+        }
+        let zip_path = tmp.path().join(format!("theme{i}.omgui-profile"));
+        fs::write(&zip_path, write_archive(&[
+            ("profile.toml", b"name = \"Portable\"\nversion = 1\n[theme]\nname = \"nord\"\n"),
+            ("themes/nord.toml", archive_theme.as_bytes()),
+        ])).unwrap();
+        let (slug, notices) = store.import(&zip_path).unwrap();
+        assert_eq!(slug, "portable");
+        assert!(notices.is_empty(), "{notices:?}");
+        let profile = store.load(&slug).unwrap();
+        assert_eq!(profile.appearance.theme.0, *expected_ref);
+        assert_eq!(fs::read(themes_dir(&tmp).join(format!("{expected_ref}.toml"))).unwrap(), archive_theme.as_bytes());
+        for (name, bytes) in *kept {
+            assert_eq!(fs::read(themes_dir(&tmp).join(name)).unwrap(), *bytes);
+        }
+        assert_eq!(fs::read_dir(themes_dir(&tmp)).unwrap().count(), *want_files);
+        if matches!(dest, &Dest::Dir) {
+            assert!(themes_dir(&tmp).join("nord.toml").is_dir());
+        }
+    }
 }
 
 #[test]
 fn import_rejects_too_many_entries() {
     let (tmp, store) = store();
-    let mut entries: Vec<(String, Vec<u8>)> = vec![("profile.toml".to_owned(), b"name = \"Many\"\nversion = 1\n".to_vec())];
-    for i in 0..501 {
-        entries.push((format!("scripts/s{i}.rhai"), Vec::new()));
-    }
+    let names: Vec<String> = (0..501).map(|i| format!("scripts/s{i}.rhai")).collect();
+    let mut entries: Vec<(&str, &[u8])> = vec![("profile.toml", b"name = \"Many\"\nversion = 1\n".as_slice())];
+    entries.extend(names.iter().map(|n| (n.as_str(), [].as_slice())));
     let zip_path = tmp.path().join("many.omgui-profile");
-    fs::write(&zip_path, write_archive_owned(&entries)).unwrap();
+    fs::write(&zip_path, write_archive(&entries)).unwrap();
     assert!(matches!(store.import(&zip_path), Err(e) if e.code == Errc::Rejected));
     assert_eq!(profile_entries(&tmp), 0);
 }
@@ -245,8 +245,8 @@ fn export_skips_missing_scripts_with_warnings() {
     let (tmp_a, store_a) = store();
     let mut p = portable_profile("Warny");
     p.buttons = vec![
-        Button { id: "present".to_owned(), label: "Present".to_owned(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: None, file: Some(PathBuf::from("present.rhai")) },
-        Button { id: "gone".to_owned(), label: "Gone".to_owned(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec![], script: None, file: Some(PathBuf::from("gone.rhai")) },
+        button("present", "Present", &[], Some("present.rhai")),
+        button("gone", "Gone", &[], Some("gone.rhai")),
     ];
     let slug = store_a.create("Warny", &p).unwrap();
     fs::create_dir_all(store_a.dir(&slug).join("scripts")).unwrap();
@@ -274,7 +274,7 @@ fn export_snapshot_archives_the_live_profile() {
         appearance: Appearance { theme: ThemeRef(ThemeRef::SYSTEM.to_owned()), overrides: toml::Table::new() },
         layout: Layout::default(),
         bars: vec![],
-        buttons: vec![Button { id: "hi".to_owned(), label: "Hi".to_owned(), icon: None, tooltip: None, keys: None, icon_only: false, steps: vec!["notify(\"hi\")".to_owned()], script: None, file: None }],
+        buttons: vec![button("hi", "Hi", &["notify(\"hi\")"], None)],
     };
     let zip_path = tmp_a.path().join("live.omgui-profile");
     let notices = store_a.export_snapshot(&slug, &live, &zip_path).unwrap();
@@ -338,20 +338,6 @@ fn builtin_themes_are_never_exported_or_imported() {
 }
 
 #[test]
-fn import_rejects_windows_reserved_basename_with_extension() {
-    let (tmp, store) = store();
-    let zip_path = tmp.path().join("reserved.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"X\"\nversion = 1\n"),
-        ("scripts/CON.rhai", b"print(1);"),
-        ("themes/LPT1.toml", b"theme"),
-    ])).unwrap();
-    assert!(store.import(&zip_path).is_err());
-    assert_eq!(profile_entries(&tmp), 0);
-    assert!(!themes_dir(&tmp).exists());
-}
-
-#[test]
 fn export_overwrites_existing_destination() {
     let (tmp_a, store_a) = store();
     let slug = store_a.create("Portable", &portable_profile("Portable")).unwrap();
@@ -400,19 +386,3 @@ fn export_skips_symlink_roots_with_warnings() {
     assert!(!store_b.dir(&slug2).join("scripts/play.rhai").exists());
 }
 
-#[test]
-fn import_theme_target_not_regular_is_conflict_not_overwrite() {
-    let (tmp, store) = store();
-    fs::create_dir_all(themes_dir(&tmp).join("nord.toml")).unwrap();
-    let zip_path = tmp.path().join("dir-theme.omgui-profile");
-    fs::write(&zip_path, write_archive(&[
-        ("profile.toml", b"name = \"Portable\"\nversion = 1\n[theme]\nname = \"nord\"\n"),
-        ("themes/nord.toml", b"new-theme"),
-    ])).unwrap();
-    let (slug, notices) = store.import(&zip_path).unwrap();
-    assert_eq!(slug, "portable");
-    assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(store.load(&slug).unwrap().appearance.theme.0, "nord-portable");
-    assert!(themes_dir(&tmp).join("nord.toml").is_dir());
-    assert_eq!(fs::read(themes_dir(&tmp).join("nord-portable.toml")).unwrap(), b"new-theme");
-}

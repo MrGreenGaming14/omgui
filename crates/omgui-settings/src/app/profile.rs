@@ -1,4 +1,5 @@
 use crate::app::schema::{Appearance, CURRENT_VERSION};
+use super::button_validation::valid_control_id;
 use super::{Stamp, invalid};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::fs::write_atomic;
@@ -131,9 +132,7 @@ const RESERVED: &[&str] = &[
 /// Whether `slug` is a safe profile directory name: lowercase `[a-z0-9-]+`
 /// and not a Windows-reserved device name.
 pub fn valid_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !RESERVED.contains(&slug)
+    valid_control_id(slug) && !RESERVED.contains(&slug)
 }
 
 fn slug_from_name(name: &str) -> String {
@@ -338,12 +337,11 @@ impl ProfileStore {
     /// or unreadable files simply stamp as empty.
     pub fn stamps(&self, slug: &str) -> ProfileStamps {
         let mut stamps = ProfileStamps::default();
-        if !valid_slug(slug) {
-            return stamps;
+        if valid_slug(slug) {
+            stamps.profile = self.profile_stamp(slug);
+            let _ = scan_dir(&self.dir(slug).join("scripts"), &mut stamps.scripts);
+            let _ = scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts);
         }
-        stamps.profile = profile_file_stamp(&self.path(slug));
-        let _ = scan_dir(&self.dir(slug).join("scripts"), &mut stamps.scripts);
-        let _ = scan_dir(&self.dir(slug).join("fonts"), &mut stamps.fonts);
         stamps
     }
 
@@ -379,9 +377,8 @@ impl ProfileStore {
     /// user theme it references when it names one. Missing referenced scripts
     /// and a missing theme are skipped and reported as notice strings.
     pub fn export(&self, slug: &str, dest: &Path) -> Result<Vec<String>> {
-        Self::check_slug(slug)?;
         let profile = self.load(slug)?;
-        archive::export(self, slug, &profile, dest)
+        self.export_snapshot(slug, &profile, dest)
     }
 
     /// Like [`Self::export`], but archives `profile` as it is live in memory
