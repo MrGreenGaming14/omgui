@@ -1,6 +1,8 @@
 mod account;
 mod availability;
 mod capabilities;
+mod delegation;
+pub use delegation::AccessLevel;
 
 pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
