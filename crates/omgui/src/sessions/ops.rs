@@ -1,5 +1,5 @@
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
@@ -82,7 +82,11 @@ pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> {
 
 pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
     match load(app, &id) {
-        _ if app.sessions.is_active(id.as_str()) => Task::none(),
+        _ if app.sessions.is_active(id.as_str()) => {
+            // Reopening the active session still reveals its chat over a full-screen view.
+            app.shell.screen = None;
+            Task::none()
+        }
         Ok(()) => activate(app, Some(id)),
         Err(error) => {
             if crate::script::transition_failed(app, &error) { return Task::none() }
@@ -228,16 +232,17 @@ pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
 pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
     session.sent = true;
-    let Some(harness) = session.harness.clone() else { return resume(app, id, Some(prompt)) };
+    let Some(harness) = session.live_harness().cloned() else { return resume(app, id, Some(prompt)) };
+    let binding = Arc::downgrade(&harness);
     if app.services.harnesses.has(harness.harness(), Feature::Shell)
         && let Some((cmd, exclude)) = parse_shell_command(prompt.text.trim())
     {
         let (cmd, text) = (cmd.to_owned(), prompt.text);
-        return Task::perform(async move { harness.shell(cmd, exclude).await.map_err(|e| e.msg) }, move |r| own(Msg::ShellDone(id.clone(), text.clone(), r)));
+        return Task::perform(async move { harness.shell(cmd, exclude).await.map_err(|e| e.msg) }, move |r| own(Msg::ShellDone(id.clone(), binding.clone(), text.clone(), r)));
     }
     super::before_send(app, &id, &mut prompt);
     let text = prompt.text.clone();
-    Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), text.clone(), r)))
+    Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), binding.clone(), text.clone(), r)))
 }
 
 pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
@@ -245,9 +250,10 @@ pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Ta
         unsend(app, &id);
         return refuse(app, Some(&id), "A session is already starting".to_owned(), prompt);
     }
-    let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
     let harness = session.harness_id().map(str::to_owned);
     let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| app.services.harnesses.runnable(h))) else {
+        unsend(app, &id);
         if let Some(prompt) = prompt {
             app.notify("This session's harness isn't available here; continuing in a new session");
             return start(app, Some(prompt));
@@ -258,17 +264,30 @@ pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Ta
         unsend(app, &id);
         return refuse(app, Some(&id), "The session can't be resumed without its journal".to_owned(), prompt);
     };
-    let dom = session.dom.clone();
+    // Keep the previous feed identity allocated until any new feed is created.
+    let _retired_events = session.events.clone();
+    let dictated = session.dictation.is_some();
+    let retired = if session.harness.is_some() { detach_harness(session) } else { None };
+    // A retired harness may still hold the microphone; release it through the guarded path.
+    if dictated && let Some(old) = &retired { chat::audio::dictation_closing(app, old) }
+    let retire = retired.map_or_else(Task::none, release_closed);
+    let dom = sink.with_dom(Dom::clone);
     app.harness.default = Some(harness.clone());
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     let (config, events) = session_config(app, &id, &harness, true, Some(&dom));
-    Task::perform(async move { adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
+    let resumed = Task::perform(async move { adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from) }, move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), result })
-    })
+    });
+    Task::batch([retire, resumed])
 }
 
 fn unsend(app: &mut App, id: &SessionId) { if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false } }
+
+fn has_binding(app: &App, id: &SessionId, binding: &Weak<dyn HarnessSession>) -> bool {
+    app.sessions.get(id.as_str()).and_then(|session| session.harness.as_ref())
+        .is_some_and(|harness| Weak::ptr_eq(binding, &Arc::downgrade(harness)))
+}
 
 pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
@@ -290,9 +309,10 @@ pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
-    let Some(harness) = app.sessions.get(id.as_str()).and_then(|s| s.harness.clone()) else { return Task::none() };
+    let Some(harness) = app.sessions.get(id.as_str()).and_then(Session::live_harness).cloned() else { return Task::none() };
+    let binding = Arc::downgrade(&harness);
     let id = id.clone();
-    Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), r)))
+    Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), binding.clone(), r)))
 }
 
 pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for(app, id, delete, None) }
@@ -366,16 +386,23 @@ pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
 
 pub(super) fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
+    let dictated = session.dictation.is_some();
+    let Some(harness) = detach_harness(session) else { return Task::none() };
+    if dictated { chat::audio::dictation_closing(app, &harness) }
+    release_closed(harness)
+}
+
+fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
     session.restart_for_access = false;
+    session.stop = false;
+    session.mcp_auth = Default::default();
     session.events = None;
     session.queue = super::Queue::default();
-    let dictated = session.dictation.take().is_some();
+    session.dictation = None;
     session.btw_draft.clear();
     session.btw_target = None;
     session.interrupt_btw();
-    let harness = session.harness.take();
-    if dictated && let Some(harness) = &harness { chat::audio::dictation_closing(app, harness) }
-    harness.map_or_else(Task::none, release_closed)
+    session.harness.take()
 }
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -420,6 +447,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     session.btw_delta(&record_id, &delta);
                     Task::none()
                 }
+                SessionEvent::McpAuthChanged => super::mcp_auth::check(app, &id),
                 SessionEvent::Notice(text) => {
                     app.notify(text);
                     Task::none()
@@ -445,10 +473,10 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let dictated = session.dictation.take().is_some();
             let harness = session.harness.clone();
             session.interrupt_btw();
-            // The stream ending is not proof the process exited: a harness that owns the microphone is torn down.
+            // The stream ending is not proof the process exited: shut down a harness that owns the microphone.
+            // It stays on the session so a pending send's failure still settles against it; resume retires it.
             let Some(harness) = harness else { return Task::none() };
             if !dictated && !chat::audio::owns(app, &harness) { return Task::none() }
-            if let Some(session) = app.sessions.get_mut(id.as_str()) { session.harness = None; }
             if dictated { chat::audio::dictation_closing(app, &harness); }
             release_closed(harness)
         }
@@ -458,22 +486,24 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, result))
         }
-        Msg::Sent(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
+        Msg::Sent(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
+            super::undelivered(app, &id, &text, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
-        Msg::ShellDone(id, _, Ok(())) => {
+        Msg::ShellDone(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
-        Msg::ShellDone(id, text, Err(error)) => super::undelivered(app, &id, &text, error),
-        Msg::Interrupted(id, Ok(())) => {
+        Msg::ShellDone(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
+            super::undelivered(app, &id, &text, error),
+        Msg::Interrupted(id, binding, result) if has_binding(app, &id, &binding) => {
+            if let Err(error) = result {
+                app.notify(error);
+                if let Some(session) = app.sessions.get_mut(id.as_str()) { session.stop = false }
+            }
             let open = |dom: &Dom| turns(dom).any(omgui_core::Node::is_open_turn);
-            let idle = |s: &Session| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Idle) && !open(&s.dom) && !s.with_journal(open);
-            if !app.sessions.get(id.as_str()).is_some_and(idle) { return Task::none() }
-            unsend(app, &id);
-            super::turn_ended(app, &id)
-        }
-        Msg::Interrupted(id, Err(error)) => {
-            app.notify(error);
+            let settled = |s: &Session| s.harness.as_ref().is_some_and(|h| matches!(h.state(), SessionState::Idle | SessionState::Closed))
+                && !open(&s.dom) && !s.with_journal(open);
+            if !app.sessions.get(id.as_str()).is_some_and(settled) { return Task::none() }
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
@@ -555,6 +585,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
     session.harness = Some(harness);
+    session.mcp_auth = Default::default();
     session.events = events;
     session.queue = super::Queue::default();
     session.hooks = hooks.or(session.hooks.take());
@@ -616,10 +647,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
                 Errc::Unsupported | Errc::Parse => format!("Can't resume this session ({error}); continuing in a new session"),
                 Errc::NotFound => "This session's harness history is gone; continuing in a new session".to_owned(),
                 _ if error.msg.contains("not found") => "This session's harness history is gone; continuing in a new session".to_owned(),
-                _ => {
-                    app.notify(error.msg);
-                    return super::turn_ended(app, &id);
-                }
+                _ => return super::undelivered(app, &id, &prompt.text, error.msg),
             };
             app.notify(continued);
             let cwd = &app.shell.workspace.cwd;

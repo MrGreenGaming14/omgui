@@ -454,8 +454,10 @@ impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
         self.open()?;
         let mut images = Vec::new();
+        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
+        let mut remaining_image_bytes = 20 * 1024 * 1024;
         for attachment in &prompt.attachments {
-            if let Some((mime, data)) = crate::kit::image_base64(attachment).await? {
+            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await? {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }

@@ -49,6 +49,8 @@ ratex-types = "0.1.16"
 pulldown-cmark = { version = "0.12", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.24", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 image = { version = "0.25", default-features = false, features = ["ico"] }
 
 [build-dependencies]
