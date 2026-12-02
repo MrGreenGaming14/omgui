@@ -9,6 +9,15 @@ macro_rules! icons {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),+ }
         const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../icons/", $file, ".svg"))),+];
+        impl Icon {
+            pub const NAMES: &'static [&'static str] = &[$($file),+];
+            pub fn parse(name: &str) -> Option<Self> {
+                match name {
+                    $($file => Some(Icon::$name),)+
+                    _ => None,
+                }
+            }
+        }
     };
 }
 
@@ -22,6 +31,7 @@ icons! {
     Pin = "pin", Plus = "plus", Search = "search", Settings = "settings-2", Shield = "shield",
     SlidersHorizontal = "sliders-horizontal", Sparkles = "sparkles", Square = "square", Terminal = "terminal",
     TriangleAlert = "triangle-alert", Wrench = "wrench", X = "x",
+    Play = "play", Zap = "zap", Eye = "eye", GripVertical = "grip-vertical",
 }
 
 static HANDLES: LazyLock<Vec<Handle>> = LazyLock::new(|| SVGS.iter().map(|svg| Handle::from_memory(*svg)).collect());

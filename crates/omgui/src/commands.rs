@@ -142,27 +142,11 @@ fn reference_keys(keymap: &Keymap) -> Vec<palette::Command> {
     rows.into_iter().map(|(id, title, keys)| palette::Command::new(CommandId::new(format!("keys.{id}")), title, KEYS_SECTION).keys(keys).enabled(false)).collect()
 }
 
-pub fn keymap(platform: Platform) -> Keymap {
-    Keymap::new(platform, base_bindings(platform))
-}
-
-fn base_bindings(_platform: Platform) -> Vec<(CommandId, Key)> {
-    let rows = all().flat_map(|c| c.keys.iter().map(|key| (CommandId::from_static(c.id), *key)));
-    let digits = (1..=9u8).flat_map(|n| {
-        let digit = ChordKey::Char(char::from(b'0' + n));
-        [
-            (CommandId::new(format!("session.goto.{n}")), (digit, PRIMARY)),
-            (CommandId::new(format!("panel.tab.{n}")), (digit, PRIMARY | Modifiers::ALT)),
-        ]
-    });
-    rows.chain(digits).collect()
-}
-
 /// The built-in keymap plus per-profile button bindings (#489). Built-ins win
 /// over buttons; among buttons the first duplicate wins. Returns the keymap
 /// and notices for invalid shortcuts and clashes.
-pub fn profile_keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<String>) {
-    let mut map = keymap(platform);
+pub fn keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<String>) {
+    let mut map = Keymap::new(platform, base_bindings(platform));
     let mut titles: HashMap<Chord, String> = map.bindings().map(|(chord, id)| (*chord, command_title(id))).collect();
     let mut reports = Vec::new();
     for button in buttons {
@@ -181,6 +165,18 @@ pub fn profile_keymap(platform: Platform, buttons: &[Button]) -> (Keymap, Vec<St
         map.bind_raw(chord, id);
     }
     (map, reports)
+}
+
+fn base_bindings(_platform: Platform) -> Vec<(CommandId, Key)> {
+    let rows = all().flat_map(|c| c.keys.iter().map(|key| (CommandId::from_static(c.id), *key)));
+    let digits = (1..=9u8).flat_map(|n| {
+        let digit = ChordKey::Char(char::from(b'0' + n));
+        [
+            (CommandId::new(format!("session.goto.{n}")), (digit, PRIMARY)),
+            (CommandId::new(format!("panel.tab.{n}")), (digit, PRIMARY | Modifiers::ALT)),
+        ]
+    });
+    rows.chain(digits).collect()
 }
 
 fn command_title(id: &CommandId) -> String {
@@ -206,27 +202,36 @@ mod tests {
     fn id(map: &Keymap, event: &keyboard::Event) -> Option<String> { map.resolve(event).map(|id| id.as_str().to_owned()) }
 
     #[test]
-    fn profile_keymap_resolves_primary_per_platform_and_cmd_stays_logo() {
+    fn keymap_resolves_primary_per_platform_and_cmd_stays_logo() {
         let buttons = [button("review", "primary+r"), button("hotkey", "cmd+t")];
-        let (linux, reports) = profile_keymap(Platform::Other, &buttons);
+        let (linux, reports) = keymap(Platform::Other, &buttons);
         assert!(reports.is_empty(), "{reports:?}");
         assert_eq!(id(&linux, &ch("r", Code::KeyR, Modifiers::CTRL)), Some("button.review".into()));
         assert_eq!(id(&linux, &ch("r", Code::KeyR, Modifiers::LOGO)), None);
         assert_eq!(id(&linux, &ch("t", Code::KeyT, Modifiers::LOGO)), Some("button.hotkey".into()));
-        let (mac, _) = profile_keymap(Platform::MacOs, &buttons);
+        let (mac, _) = keymap(Platform::MacOs, &buttons);
         assert_eq!(id(&mac, &ch("r", Code::KeyR, Modifiers::LOGO)), Some("button.review".into()));
         assert_eq!(id(&mac, &ch("t", Code::KeyT, Modifiers::LOGO)), Some("button.hotkey".into()));
     }
 
     #[test]
-    fn profile_keymap_builtin_wins_and_reports_clashes_and_invalid_shortcuts() {
-        let (map, reports) = profile_keymap(Platform::Other, &[button("clash", "ctrl+k")]);
+    fn keymap_builtin_wins_and_reports_clashes_and_invalid_shortcuts() {
+        let (map, reports) = keymap(Platform::Other, &[button("clash", "ctrl+k")]);
         assert!(reports.iter().any(|r| r.contains("Button `clash`") && r.contains("already Command palette")), "{reports:?}");
         assert_eq!(id(&map, &ch("k", Code::KeyK, Modifiers::CTRL)), Some("palette.toggle".into()));
-        let (map, reports) = profile_keymap(Platform::Other, &[button("first", "shift+f1"), button("second", "shift+f1"), button("bad", "bogus")]);
+        let (map, reports) = keymap(Platform::Other, &[button("first", "shift+f1"), button("second", "shift+f1"), button("bad", "bogus")]);
         assert!(reports.iter().any(|r| r.contains("Button `second`") && r.contains("already Button: first")), "{reports:?}");
         assert!(reports.iter().any(|r| r.contains("Button `bad`") && r.contains("not a valid shortcut")), "{reports:?}");
         let event = press(K::Named(Named::F1), Code::F1, Modifiers::SHIFT);
         assert_eq!(id(&map, &event), Some("button.first".into()));
+    }
+
+    #[test]
+    fn keymap_ctrl_shift_r_binds_button_review() {
+        let buttons = [button("review", "ctrl+shift+r")];
+        let (map, reports) = keymap(Platform::Other, &buttons);
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL | Modifiers::SHIFT)), Some("button.review".into()));
+        assert_eq!(id(&map, &ch("r", Code::KeyR, Modifiers::CTRL)), None);
     }
 }

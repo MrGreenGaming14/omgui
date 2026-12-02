@@ -30,6 +30,7 @@ pub enum Message {
     Updates(settings::updates::Msg),
     Appearance(settings::appearance::Msg),
     Profiles(settings::profiles::Msg),
+    Buttons(settings::buttons::Msg),
     Script(script::Msg),
     Tools(tools::Msg),
     Sandbox(sandbox::Msg),
@@ -64,6 +65,7 @@ pub struct App {
     pub appearance: settings::appearance::State,
     pub(crate) profiles: profiles::State,
     pub(crate) profile_ui: settings::profiles::State,
+    pub buttons: settings::buttons::State,
     pub(crate) script: script::State,
     pub tools: tools::State,
     pub sandbox: sandbox::State,
@@ -128,6 +130,7 @@ impl App {
             shell,
             profiles,
             profile_ui: Default::default(),
+            buttons: Default::default(),
             script: Default::default(),
             sessions: sessions::State::default(),
             chat: chat::State::default(),
@@ -231,6 +234,7 @@ impl App {
             Message::Updates(msg) => settings::updates::update(self, msg),
             Message::Appearance(msg) => settings::appearance::update(self, msg),
             Message::Profiles(msg) => settings::profiles::update(self, msg),
+            Message::Buttons(msg) => settings::buttons::update(self, msg),
             Message::Script(msg) => script::update(self, msg),
             Message::Tools(msg) => tools::update(self, msg),
             Message::Sandbox(msg) => sandbox::update(self, msg),
@@ -319,7 +323,7 @@ pub const COMMANDS: &[Command] = &[
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|_| tiles::KINDS.iter().filter(|(id, ..)| *id != "agents").map(|(id, title, ..)| ((*id).to_owned(), format!("Open {title} tab"))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| id.as_ref() != "agents").map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !crate::kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);

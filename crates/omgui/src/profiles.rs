@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use iced::Task;
-use omgui_settings::app::{Config, Profile, ProfileStamp, ProfileStore, valid_slug};
+use omgui_settings::app::{Button, Config, Profile, ProfileStamp, ProfileStore, valid_slug};
 
 use crate::app::{App, Message, sync_config};
 use crate::shell::{keymap::Platform, windows};
@@ -53,9 +53,9 @@ impl State {
         })().err().map(|e| format!("Can't seed {}: {e}", store.path("default").display()));
         let slug = saved.profile.clone();
         let stamp = store.profile_stamp(&slug);
-        let (profile, load_error) = match read(&store, &slug) {
-            Ok(profile) => (profile, None),
-            Err(error) => (Profile::default(), Some(error)),
+        let (profile, warnings, load_error) = match read(&store, &slug) {
+            Ok((profile, warnings)) => (profile, warnings, None),
+            Err(error) => (Profile::default(), Vec::new(), Some(error)),
         };
         let state = Self {
             configured_slug: slug.clone(),
@@ -72,16 +72,16 @@ impl State {
             requested_slug: None,
             assets: assets::State::default(),
         };
-        let notices: Vec<_> = [seed_error, load_error].into_iter().flatten().collect();
+        let notices: Vec<_> = seed_error.into_iter().chain(load_error).chain(warnings).collect();
         (state, (!notices.is_empty()).then(|| notices.join("; ")))
     }
 }
 
-fn read(store: &ProfileStore, slug: &str) -> Result<Profile, String> {
+fn read(store: &ProfileStore, slug: &str) -> Result<(Profile, Vec<String>), String> {
     if !valid_slug(slug) {
         return Err(format!("Invalid profile slug {slug:?}"));
     }
-    store.load(slug).map_err(|error| format!("Can't load {}: {error}", store.path(slug).display()))
+    store.load_with_warnings(slug).map_err(|error| format!("Can't load {}: {error}", store.path(slug).display()))
 }
 
 pub(crate) fn refresh_rows(app: &mut App) {
@@ -96,21 +96,27 @@ pub(crate) fn refresh_rows(app: &mut App) {
 
 pub(crate) fn boot(app: &mut App) -> Task<Message> {
     let profile = std::mem::take(&mut app.profiles.profile);
-    apply(app, profile)
+    apply(app, profile, Vec::new())
 }
 
-pub(crate) fn apply(app: &mut App, profile: Profile) -> Task<Message> {
+pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) -> Task<Message> {
+    let mut profile = profile;
+    let mut notices = structural;
+    notices.extend(profile.validate_controls());
+    if profile.buttons != app.profiles.profile.buttons || profile.bars != app.profiles.profile.bars {
+        app.buttons = Default::default();
+    }
     app.shell.appearance.clone_from(&profile.appearance);
     app.appearance = Default::default();
     app.shell.screen = None;
-    let mut notices = theme_errors(app);
+    notices.extend(theme_errors(app));
     let layout = windows::apply_layout(app, &profile.layout);
     let duplicates = app.shell.tiles.take_duplicates();
     if !duplicates.is_empty() { notices.push(format!("Duplicate tiles removed: {}", duplicates.join(", "))); }
     app.profiles.layout_revision = app.shell.tiles.layout_revision();
     app.profiles.dirty = None;
     app.profiles.discard_target = None;
-    let (keymap, key_errors) = commands::profile_keymap(Platform::current(), &profile.buttons);
+    let (keymap, key_errors) = commands::keymap(Platform::current(), &profile.buttons);
     app.shell.keymap = keymap;
     notices.extend(key_errors);
     app.profiles.profile = profile;
@@ -150,6 +156,79 @@ pub(crate) fn observe_layout(app: &mut App) {
 
 pub(crate) fn mark_dirty(app: &mut App) {
     app.profiles.dirty = Some(Instant::now());
+}
+
+/// Adds or replaces a button in the live profile (`previous` is the id being
+/// renamed, if any). Validates before mutating anywhere, then recompiles only
+/// this button, rebuilds the keymap and marks the profile dirty for the usual
+/// debounced save.
+pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button, bars: &[String]) -> Result<(), String> {
+    button.validate()?;
+    let state = &mut app.profiles;
+    let index = match previous {
+        Some(prev) => state.profile.buttons.iter().position(|existing| existing.id == prev)
+            .ok_or_else(|| format!("Button `{prev}` does not exist"))?,
+        None => state.profile.buttons.len(),
+    };
+    if state.profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
+        return Err(format!("duplicate button id `{}`", button.id));
+    }
+    for bar in bars {
+        if !state.profile.bars.iter().any(|existing| &existing.id == bar) {
+            return Err(format!("no such bar `{bar}`"));
+        }
+    }
+    let dir = state.store.dir(&state.slug);
+    if let Some(prev) = previous {
+        for bar in &mut state.profile.bars {
+            for slot in &mut bar.buttons {
+                if slot == prev { *slot = button.id.clone(); }
+            }
+            if prev != button.id.as_str() {
+                let mut seen = false;
+                bar.buttons.retain(|id| {
+                    if id == &button.id && seen { return false; }
+                    if id == &button.id { seen = true; }
+                    true
+                });
+            }
+        }
+        state.profile.buttons[index] = button.clone();
+    } else {
+        state.profile.buttons.push(button.clone());
+    }
+    for bar in &mut state.profile.bars {
+        if bars.iter().any(|id| id == &bar.id) {
+            if !bar.buttons.contains(&button.id) { bar.buttons.push(button.id.clone()); }
+        } else {
+            bar.buttons.retain(|id| id != &button.id);
+        }
+    }
+    if let Some(prev) = previous {
+        if prev != button.id { state.programs.remove(prev); }
+    }
+    state.programs.insert(button.id.clone(), script::compile(&button, &dir));
+    let (keymap, mut notices) = commands::keymap(Platform::current(), &state.profile.buttons);
+    app.shell.keymap = keymap;
+    mark_dirty(app);
+    notify(app, &mut notices);
+    Ok(())
+}
+
+/// Removes a button everywhere: from the profile, from every bar's button
+/// list, from compiled programs and from the keymap. A missing id is a no-op.
+pub(crate) fn remove_button(app: &mut App, id: &str) {
+    let state = &mut app.profiles;
+    if state.profile.buttons.iter().all(|button| button.id != id) { return }
+    state.profile.buttons.retain(|button| button.id != id);
+    for bar in &mut state.profile.bars {
+        bar.buttons.retain(|button| button != id);
+    }
+    state.programs.remove(id);
+    let (keymap, mut notices) = commands::keymap(Platform::current(), &state.profile.buttons);
+    app.shell.keymap = keymap;
+    mark_dirty(app);
+    notify(app, &mut notices);
 }
 
 pub(crate) fn rename_active(app: &mut App, name: &str) {
@@ -206,6 +285,7 @@ pub(crate) fn check(app: &mut App) -> Task<Message> {
 struct External {
     profile: Profile,
     recovered: Option<String>,
+    warnings: Vec<String>,
 }
 
 type Reconcile = Result<Option<External>, String>;
@@ -213,7 +293,7 @@ type Reconcile = Result<Option<External>, String>;
 fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
     let state = &app.profiles;
     if stamp == state.stamp { return Ok(None) }
-    let profile = match read(&state.store, &state.slug) {
+    let (profile, warnings) = match read(&state.store, &state.slug) {
         Ok(profile) => profile,
         Err(error) => {
             app.profiles.stamp = stamp;
@@ -229,12 +309,12 @@ fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
     };
     app.profiles.stamp = stamp;
     app.profiles.broken = false;
-    Ok(Some(External { profile, recovered }))
+    Ok(Some(External { profile, recovered, warnings }))
 }
 
 fn accept(app: &mut App, update: External) -> Task<Message> {
     if update.recovered.is_some() { app.shell.notice = None; }
-    let task = apply(app, update.profile);
+    let task = apply(app, update.profile, update.warnings);
     if let Some(notice) = update.recovered { prepend_notice(app, notice) }
     task
 }
@@ -273,7 +353,7 @@ pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> 
     if slug == app.profiles.slug { return Task::none() }
     app.profiles.discard_target = None;
     let stamp = app.profiles.store.profile_stamp(slug);
-    let incoming = match read(&app.profiles.store, slug) {
+    let (incoming, warnings) = match read(&app.profiles.store, slug) {
         Ok(profile) => profile,
         Err(error) => {
             app.notify(error);
@@ -304,10 +384,11 @@ pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> 
     state.requested_slug = None;
     state.broken = false;
     state.stamp = stamp;
+    app.buttons = Default::default();
     script::context_changed(app);
     let recovered = displaced.and_then(|update| update.recovered);
     if recovered.is_some() { app.shell.notice = None; }
-    let task = apply(app, incoming);
+    let task = apply(app, incoming, warnings);
     if let Some(notice) = recovered { prepend_notice(app, notice) }
     task
 }

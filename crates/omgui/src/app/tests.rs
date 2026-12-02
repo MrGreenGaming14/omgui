@@ -197,7 +197,7 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
 
 #[test]
 fn keymap_chords_run_app_commands() {
-    let keymap = crate::commands::keymap(Platform::Other);
+    let (keymap, _) = crate::commands::keymap(Platform::Other, &[]);
     let char = |c: &str, m| key_event(Key::Character(c.into()), m);
     let named = |n, m| key_event(Key::Named(n), m);
     let table = [

@@ -395,7 +395,7 @@ pub(crate) fn apply_layout(app: &mut App, layout: &Layout) -> Task<Message> {
 
 fn detached_title(app: &App, what: &Detached) -> String {
     match what {
-        Detached::Tab(tab) => crate::shell::tiles::title(tab).map(str::to_owned).unwrap_or_else(|| tab.clone()),
+        Detached::Tab(tab) => crate::shell::tiles::title(app, tab).map(|title| title.to_owned()).unwrap_or_else(|| tab.clone()),
         Detached::Transcript(key) => {
             let session = app.sessions.get(key.as_str());
             let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
@@ -414,7 +414,7 @@ pub fn title(app: &App, id: window::Id) -> String {
 pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return crate::shell::view(app) };
     let body = match what {
-        Detached::Tab(tab) if crate::shell::tiles::title(tab).is_none() => {
+        Detached::Tab(tab) if crate::shell::tiles::title(app, tab).is_none() => {
             let on_remove = match app.shell.tiles.find(tab) {
                 Some((pane, _)) if !app.shell.tiles.can_close(pane) => None,
                 _ => Some(own(Msg::Remove(tab.clone()))),

@@ -31,6 +31,8 @@ struct Run {
     button: String,
     label: String,
     invalidated: bool,
+    // A `Shell` task for this run is in flight (spawned, not yet resumed).
+    shell: bool,
 }
 
 struct Starting {
@@ -67,8 +69,14 @@ pub fn run(app: &mut App, id: &str) -> Task<Message> {
     };
     app.script.next += 1;
     let run = app.script.next;
-    app.script.runs.insert(run, Run { profile: profile.slug.clone(), button: id.to_owned(), label, invalidated: false });
+    app.script.runs.insert(run, Run { profile: profile.slug.clone(), button: id.to_owned(), label, invalidated: false, shell: false });
     apply(app, run, actions)
+}
+/// Whether `id`'s run is currently executing a shell action (its task is
+/// in flight). A run waiting on a session or an invalidated/stale run is
+/// not reported as running.
+pub fn is_shell_running(app: &App, id: &str) -> bool {
+    app.script.runs.values().any(|run| run.button == id && run.shell && !run.invalidated)
 }
 
 fn notify_none(app: &mut App, text: String) -> Task<Message> {
@@ -153,9 +161,11 @@ pub(crate) fn session_cancelled(app: &mut App) {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Resume { run, rest, result } = msg;
-    let Some(active) = app.script.runs.get(&run) else { return Task::none() };
+    let Some(active) = app.script.runs.get_mut(&run) else { return Task::none() };
+    active.shell = false;
+    let invalidated = active.invalidated;
     match result {
-        Ok(line) if !active.invalidated => {
+        Ok(line) if !invalidated => {
             if let Some(line) = line { app.notify(line) }
             apply(app, run, rest)
         }
@@ -176,6 +186,7 @@ fn apply(app: &mut App, run: u64, actions: Vec<Action>) -> Task<Message> {
             tasks.push(Task::perform(async move { (rest, process::run(cwd, command).await) }, move |(rest, result)| {
                 Message::Script(Msg::Resume { run, rest, result })
             }));
+            app.script.runs.get_mut(&run).expect("the run exists").shell = true;
             return Task::batch(tasks);
         }
         let (result, transition_error) = scoped(app, run, |app| dispatch(app, action));
@@ -246,7 +257,7 @@ fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
     if command.id == "button." { return Err("Nested button commands are not allowed".to_owned()) }
     match command.id {
         "theme." if !crate::kit::theme::theme_choices().iter().any(|(theme, _)| theme == arg) => return Err(format!("No theme named `{arg}`")),
-        "tab." if tiles::title(arg).is_none() && !app.shell.tiles.contains(arg) && !app.shell.windows.is_detached(arg) =>
+        "tab." if tiles::title(app, arg).is_none() && !app.shell.tiles.contains(arg) && !app.shell.windows.is_detached(arg) =>
             return Err(format!("There is no `{arg}` tab")),
         "session.goto." if arg.parse::<usize>().ok().is_none_or(|index| index == 0 || index > shell::sidebar::order(app).len()) =>
             return Err(format!("There is no session `{arg}` in the sidebar")),

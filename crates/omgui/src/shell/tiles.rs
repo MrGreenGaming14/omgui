@@ -1,13 +1,15 @@
 //! Tile catalog, grid rendering and pane interactions.
 //!
 //! The layout state lives in `state`; single-tab dragging lives in `drag`.
-//! This module owns the tile catalog (`KINDS`) and renders the `pane_grid`
+//! This module owns the tile catalog and renders the `pane_grid`
 //! every region of the shell is partitioned into.
 
 pub(crate) mod drag;
 mod state;
 
 pub use state::{Stack, Tiles};
+
+use std::borrow::Cow;
 
 use iced::advanced::layout::{self, Layout as WidgetLayout};
 use iced::advanced::renderer::{self, Renderer as _};
@@ -23,7 +25,7 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
 use crate::kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, text_button, width_responsive};
-use crate::shell::{sidebar, windows};
+use crate::shell::{button_bars, sidebar, windows};
 use crate::{chat, panels, sandbox, settings, surfaces, terminal, tools, usage};
 
 const MIN_RATIO: f32 = 0.05;
@@ -36,7 +38,7 @@ fn composer_view(app: &App) -> Element<'_, Message> { chat::view_composer(app, a
 
 /// The tile catalog: `(id, title, icon, view)`. Unknown ids are kept and
 /// drawn as a placeholder with a remove button for forward compatibility.
-pub(crate) const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
+const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("sidebar", "Sidebar", Some(Icon::PanelRight), sidebar::view),
     ("chat", "Chat", Some(Icon::Sparkles), super::chat_tile),
     ("composer", "Composer", Some(Icon::Brain), composer_view),
@@ -53,6 +55,7 @@ pub(crate) const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("peers", "Peers", None, |app| settings::peers::view_tab(app, "peers").unwrap()),
     ("sandbox", "Sandbox", None, |app| sandbox::view_tab(app, "sandbox").unwrap()),
     ("profiles", "Profiles", Some(Icon::Settings), settings::profiles::view),
+    ("buttons", "Buttons", Some(Icon::Play), settings::buttons::view),
     ("screen.sessions", "Sessions", Some(Icon::GitFork), crate::sessions::transfer::view_screen),
     ("screen.decisions", "Decisions", Some(Icon::Shield), crate::decisions::view_screen),
     ("screen.models", "Models", Some(Icon::Cpu), settings::models::view_screen),
@@ -73,7 +76,7 @@ pub enum Msg {
     Close(Pane, usize),
     Menu(Pane, Option<pane_grid::Axis>),
     DismissMenu(Pane),
-    AddKind(Pane, &'static str),
+    AddKind(Pane, String),
     Maximize(Pane),
     Reset,
     ToggleDock,
@@ -102,8 +105,8 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 Msg::AddKind(pane, id) => {
                     let Some((_, axis)) = tiles.menu.take().filter(|(target, _)| *target == pane) else { return Task::none() };
-                    if !available(app, id) { return Task::none() }
-                    app.shell.tiles.add(pane, id, axis);
+                    if title(app, &id).is_none() || !available(app, &id) { return Task::none() }
+                    app.shell.tiles.add(pane, &id, axis);
                     if matches!(app.shell.screen, Some(s) if Some(s) == id.strip_prefix("screen.")) {
                         app.shell.screen = None;
                     }
@@ -142,17 +145,28 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 fn strip_id(pane: Pane) -> String { format!("omgui-tiles-strip-{pane:?}") }
 
-/// The title of a kind, if it is catalogued.
-pub(crate) fn title(id: &str) -> Option<&'static str> {
-    KINDS.iter().find(|(kind, ..)| *kind == id).map(|(_, title, ..)| *title)
+pub(crate) fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
+    KINDS.iter().map(|&(id, title, icon, _)| (Cow::Borrowed(id), title, icon)).chain(
+        button_bars::tile_bars(app).map(|bar| (Cow::Owned(format!("{}{}", button_bars::TILE_PREFIX, bar.id)), bar.id.as_str(), Some(Icon::Play))),
+    )
 }
 
-fn kind_icon(id: &str) -> Option<Icon> {
-    KINDS.iter().find(|(kind, ..)| *kind == id).and_then(|(_, _, icon, _)| *icon)
+/// The title of a kind, if it is catalogued.
+pub(crate) fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
+    KINDS.iter().find(|(kind, ..)| *kind == id).map(|(_, title, ..)| *title)
+        .or_else(|| button_bars::tile_bar(app, id).map(|bar| bar.id.as_str()))
+}
+
+fn kind_icon(app: &App, id: &str) -> Option<Icon> {
+    KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
+        || button_bars::tile_bar(app, id).map(|_| Icon::Play),
+        |(_, _, icon, _)| *icon,
+    )
 }
 
 /// Renders a tile by catalog id; unknown ids draw a removable placeholder.
 pub(crate) fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
+    if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
         || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index)))),
         |(_, _, _, view)| view(app),
@@ -185,7 +199,7 @@ fn stack_body<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> Element<'a, Mes
                 text_button("Show window", ButtonKind::Secondary, Some(windows_msg(windows::Msg::Show(id.clone())))),
                 text_button("Reattach here", ButtonKind::Primary, Some(windows_msg(windows::Msg::ReattachTab(id.clone())))),
             ].spacing(sp(Sp::S));
-            let note = column![tinted(Icon::ExternalLink, T::Title, Tone::Muted), label(format!("{} is in its own window", title(id).unwrap_or(id)), T::Body, Tone::Normal), actions];
+            let note = column![tinted(Icon::ExternalLink, T::Title, Tone::Muted), label(format!("{} is in its own window", title(app, id).unwrap_or(id)), T::Body, Tone::Normal), actions];
             container(note.spacing(sp(Sp::M)).align_x(Alignment::Center)).center(Fill).into()
         }
         Some(id) => view_kind(app, id),
@@ -201,8 +215,8 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::Title
     let grip_width = sp(Sp::Xl);
     let controls = width_responsive(move |available| {
         let tabs = stack.tabs.iter().enumerate().map(|(index, id)| Tab {
-            label: title(id).unwrap_or(id),
-            icon: kind_icon(id),
+            label: title(app, id).unwrap_or(id),
+            icon: kind_icon(app, id),
             active: index == stack.active,
             on: msg(Msg::Select(pane, index)),
             id: None,
@@ -266,8 +280,8 @@ fn menu_view<'a>(app: &'a App, pane: Pane) -> Element<'a, Message> {
         Some(pane_grid::Axis::Horizontal) => "Split down",
         None => "Add tile",
     }, T::Caption, Tone::Muted);
-    let mut rows = KINDS.iter().filter(|(id, ..)| available(app, id)).map(|(id, title, icon, _)| {
-        menu_row(*icon, *title, false, msg(Msg::AddKind(pane, *id)))
+    let mut rows = kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
+        menu_row(icon, title, false, msg(Msg::AddKind(pane, id.into_owned())))
     }).peekable();
     let mut list = column![heading].spacing(sp(Sp::Xs));
     if rows.peek().is_none() {

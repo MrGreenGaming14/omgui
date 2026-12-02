@@ -1,3 +1,4 @@
+pub(crate) mod button_bars;
 pub mod keymap;
 pub mod palette;
 pub mod picker;
@@ -11,7 +12,7 @@ use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, opaque, row, rule, scrollable, space, stack, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Padding, Subscription, Task, Theme, mouse};
-use omgui_settings::app::{Appearance, Config, ThemeRef};
+use omgui_settings::app::{Appearance, Config, Place, ThemeRef};
 use omgui_util::error::Error;
 use omgui_util::time::{ago, now_ms};
 
@@ -79,7 +80,7 @@ impl Shell {
             screen: None,
             tiles: tiles::Tiles::default(),
             palette: palette::State::new(),
-            keymap: crate::commands::keymap(Platform::current()),
+            keymap: crate::commands::keymap(Platform::current(), &[]).0,
             windows: Windows::default(),
             workspace: workspace::Workspace::default(),
             picker: None,
@@ -113,7 +114,7 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
         return windows::update(app, windows::Msg::Show(id.to_owned()));
     }
-    if tiles::title(id).is_none() && !app.shell.tiles.contains(id) {
+    if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
         return Task::none();
     }
@@ -125,7 +126,7 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
         return Task::none();
     }
-    if tiles::title(id).is_none() && !app.shell.tiles.contains(id) {
+    if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
         return Task::none();
     }
@@ -429,7 +430,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
     let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(tiles::Msg::ToggleDock))));
     let full = s.tiles.find("chat").map(|(pane, _)| icon_button(Icon::Maximize, "Full screen chat", Some(shell(Msg::Tiles(tiles::Msg::Maximize(pane))))));
     let crumbs = width_responsive(move |width| breadcrumb(app, width));
-    let bar = row![crumbs].push(status).push(toggle).push(full).spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let bar = row![crumbs].extend(button_bars::controls(app, Place::Topbar)).push(status).push(toggle).push(full).spacing(sp(Sp::S)).align_y(Alignment::Center);
     container(bar.padding(pad_x(Sp::M))).style(style::container(Surface::Ground)).width(Fill).center_y(width(LayoutRole::BarHeight)).clip(true).into()
 }
 

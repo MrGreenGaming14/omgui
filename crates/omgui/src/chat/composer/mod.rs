@@ -11,6 +11,7 @@ use iced::widget::{self as w, button, column, container, row, space, text_input}
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Prompt};
+use omgui_settings::app::Place;
 
 use super::Key;
 use crate::app::{App, Message as AppMessage};
@@ -559,7 +560,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     } else {
         row![].align_y(Center)
     };
-    let controls = controls.push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label, Top));
+    let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer))
+        .push(space::horizontal()).push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), label, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
     let text = state.content.text();

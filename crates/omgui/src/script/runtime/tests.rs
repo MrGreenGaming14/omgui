@@ -218,3 +218,45 @@ fn imported_buttons_apply_no_actions_before_the_trust_gate_lands() {
     assert!(test.app.sessions.active.is_none());
     assert!(test.harness.seen().prompts.is_empty());
 }
+
+#[test]
+fn a_shell_is_reported_running_only_while_in_flight() {
+    let mut test = setup(Origin::Local, vec![button("wait", &["shell: echo done", "insert: tail"])]);
+
+    let shell = test.app.update(Message::Run("button.wait".into()));
+    assert!(script::is_shell_running(&test.app, "wait"));
+
+    test.run(shell);
+    assert!(!script::is_shell_running(&test.app, "wait"));
+    assert_eq!(draft(&test.app), "tail");
+}
+
+#[test]
+fn a_run_waiting_for_a_session_is_not_reported_running() {
+    let mut test = setup(Origin::Local, vec![button("send", &["prompt: hi", "shell: echo done"])]);
+
+    test.command("button.send");
+
+    let active = test.app.sessions.active.clone().expect("prompt starts a session");
+    assert!(!script::is_shell_running(&test.app, "send"));
+    test.until("the new session receives the prompt", |app| has_message(app, &active, "hi"));
+    assert!(!script::is_shell_running(&test.app, "send"));
+}
+
+#[test]
+fn an_invalidated_shell_is_not_reported_running() {
+    let mut test = setup(Origin::Local, vec![button("wait", &[SHELL_WITH_SIDE_EFFECT, "insert: stale tail"])]);
+    let first = test.session("first");
+    let second = test.session("second");
+    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    let side_effect = test.app.shell.workspace.cwd.join("button-side-effect.txt");
+    let shell = script::run(&mut test.app, "wait");
+    assert!(script::is_shell_running(&test.app, "wait"));
+
+    test.send(Message::Shell(shell::Msg::OpenRecent(second)));
+    assert!(!script::is_shell_running(&test.app, "wait"));
+    test.run(shell);
+
+    assert!(draft(&test.app).is_empty());
+    assert_invalidated(&test.app, &side_effect);
+}

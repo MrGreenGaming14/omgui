@@ -76,6 +76,11 @@ pub(crate) fn parse_key_with(s: &str, primary: Modifiers) -> Option<Key> {
     }
     Some((parse_key_part(key)?, modifiers))
 }
+/// Parses a shortcut like `ctrl+shift+r` for the current platform, so `primary`
+/// (or `cmd`/`super`/`logo`) resolves to the platform's primary modifier.
+pub fn parse_key(s: &str) -> Option<Key> {
+    parse_key_with(s, Platform::current().primary())
+}
 
 fn parse_key_part(s: &str) -> Option<ChordKey> {
     let named = match s.to_ascii_lowercase().as_str() {
@@ -188,5 +193,13 @@ mod tests {
         assert_eq!(parse_key_with("primary+r", Modifiers::CTRL), Some((ChordKey::Char('r'), Modifiers::CTRL)));
         assert_eq!(parse_key_with("primary+r", Modifiers::LOGO), Some((ChordKey::Char('r'), Modifiers::LOGO)));
         assert_eq!(parse_key_with("cmd+r", Modifiers::CTRL), Some((ChordKey::Char('r'), Modifiers::LOGO)));
+    }
+    #[test]
+    fn parse_key_delegates_to_current_platform_primary() {
+        let primary = Platform::current().primary();
+        assert_eq!(parse_key("primary+r"), Some((ChordKey::Char('r'), primary)));
+        assert_eq!(parse_key("cmd+r"), Some((ChordKey::Char('r'), Modifiers::LOGO)));
+        assert_eq!(parse_key("ctrl+shift+r"), Some((ChordKey::Char('r'), Modifiers::CTRL | Modifiers::SHIFT)));
+        assert_eq!(parse_key(""), None);
     }
 }
