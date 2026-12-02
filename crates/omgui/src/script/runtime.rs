@@ -83,7 +83,7 @@ pub fn run(app: &mut App, id: &str) -> Task<Message> {
     let unapproved = digest.as_deref().is_some_and(|digest| !approved(app, digest));
     let mut needs_confirmation = false;
     for action in &actions {
-        if let Err(error) = check_command(action, || unapproved) {
+        if let Err(error) = check_command(app, action, || unapproved) {
             return notify_none(app, format!("Button `{label}`: {error}"));
         }
         needs_confirmation |= unapproved && privileged(action);
@@ -116,7 +116,7 @@ fn privileged(action: &Action) -> bool {
     matches!(action, Action::Shell(_) | Action::Prompt(_))
 }
 
-fn check_command(action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
+fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
     let (prefix, id) = match action {
         Action::Command(id) => {
             if super::steps::is_nested_button(id) {
@@ -129,7 +129,7 @@ fn check_command(action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(
         Action::Profile(slug) => ("profile.", slug.as_str()),
         // The composer can dispatch recognized slash commands, including from its queue.
         Action::Prompt(text) => {
-            let Some((command, _)) = commands::find_slash(text) else { return Ok(()) };
+            let Some((command, _)) = commands::find_slash(app, text) else { return Ok(()) };
             if command.id == "button." {
                 return Err("Nested button commands are not allowed".to_owned());
             }
@@ -305,7 +305,7 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
     let accepted = app.script.runs[&run].digest.as_deref().map(|digest| approved(app, digest));
     while let Some(action) = app.script.runs.get_mut(&run).expect("the run exists").actions.next() {
         let active = &app.script.runs[&run];
-        if let Err(error) = authorize(active, &action, accepted) {
+        if let Err(error) = authorize(active, app, &action, accepted) {
             stop(app, run, &error);
             break;
         }
@@ -335,9 +335,9 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
     Task::batch(tasks)
 }
 
-fn authorize(run: &Run, action: &Action, accepted: Option<bool>) -> Result<(), String> {
+fn authorize(run: &Run, app: &App, action: &Action, accepted: Option<bool>) -> Result<(), String> {
     let Some(accepted) = accepted else { return Ok(()) };
-    check_command(action, || !accepted)?;
+    check_command(app, action, || !accepted)?;
     if privileged(action) && !run.once && !accepted {
         return Err("Shell or prompt action requires script approval".to_owned());
     }

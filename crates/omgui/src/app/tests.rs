@@ -237,7 +237,7 @@ fn commands_slash_names_and_windows_route() {
     test.command("nobody.here");
     assert_eq!(test.notice(), "Unknown command nobody.here");
     for (text, id) in [("/new", Some("session.new")), ("/model a/b", Some("sessions.model")), ("/nope", None)] {
-        assert_eq!(crate::commands::find_slash(text).map(|(c, _)| c.id), id, "{text}");
+        assert_eq!(crate::commands::find_slash(&test.app, text).map(|(c, _)| c.id), id, "{text}");
     }
     let cases = [
         (windows::Msg::OpenSettings(SettingsTab::General), Some(Overlay::Settings(SettingsTab::General))),
@@ -254,6 +254,20 @@ fn commands_slash_names_and_windows_route() {
     assert_eq!(test.app.shell.windows.overlay, None, "Esc closes the window");
     test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::Delete("peer:node/session".into()))));
     assert!(test.notice().starts_with("A peer's session is deleted on its own node"));
+}
+
+#[test]
+fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
+    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
+    test.prompt("ask");
+    test.until("the turn waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::busy));
+    test.type_text("/btw why");
+    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
+    assert!(test.notice().contains("side questions"), "the command ran instead of queueing: {}", test.notice());
+    assert!(tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
+    assert_eq!(test.composer(), "");
 }
 
 #[test]

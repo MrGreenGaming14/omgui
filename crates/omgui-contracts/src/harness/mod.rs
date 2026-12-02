@@ -40,9 +40,39 @@ pub enum QueueKind {
     FollowUp,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BtwTurn {
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BtwRecord {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub follow_ups: Vec<BtwTurn>,
+    pub updated_at: f64,
+}
+
+impl BtwRecord {
+    pub fn running(&self) -> bool {
+        self.follow_ups.last().map_or(self.status.as_str(), |turn| turn.status.as_str()) == "running"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     QueueUpdate { steering: Vec<String>, follow_up: Vec<String> },
+    BtwRecord(BtwRecord),
+    BtwDelta { record_id: String, delta: String },
+    Notice(String),
 }
 
 #[derive(Clone, Default)]
@@ -271,6 +301,18 @@ pub trait HarnessSession: Send + Sync {
 
     async fn remove_queued(&self, _message: String, _queue: QueueKind) -> Result<bool> {
         Err(unsupported(self.harness(), "removing queued messages"))
+    }
+
+    async fn btw(&self, _question: String, _record_id: Option<String>) -> Result<BtwRecord> {
+        Err(unsupported(self.harness(), "side questions"))
+    }
+
+    async fn btw_cancel(&self, _record_id: Option<String>) -> Result<bool> {
+        Err(unsupported(self.harness(), "cancelling side questions"))
+    }
+
+    async fn btw_history(&self) -> Result<Vec<BtwRecord>> {
+        Err(unsupported(self.harness(), "side question history"))
     }
 
     async fn goal(&self, _op: GoalOp) -> Result<Option<GoalInfo>> {

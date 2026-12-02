@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent};
+use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
@@ -52,6 +52,7 @@ pub enum Msg {
     Feed(SessionId, Feed),
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
+    BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, result: Started },
     Sent(SessionId, String, Result<(), String>),
     ShellDone(SessionId, String, Result<(), String>),
@@ -122,6 +123,10 @@ pub struct Session {
     pub harness: Option<Arc<dyn HarnessSession>>,
     pub events: Option<Events>,
     pub queue: Queue,
+    pub btw: Vec<BtwRecord>,
+    pub btw_draft: String,
+    pub btw_target: Option<String>,
+    pub restart_for_access: bool,
     pub sent: bool,
     pub stop: bool,
     summary: Option<SessionSummary>,
@@ -142,7 +147,7 @@ impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, events: None, queue: Queue::default(), sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            source, writer, dom, harness: None, events: None, queue: Queue::default(), btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false, sent: false, stop: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None,
         }
@@ -159,6 +164,38 @@ impl Session {
     pub fn commit(&self, draft: Draft) -> omgui_util::error::Result<Patch> { self.writer.as_ref().map_or_else(|| fail(Errc::Unsupported, "this session is read only"), |w| w.commit(draft)) }
     pub fn with_journal<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { if let Some(writer) = &self.writer { writer.with_dom(read) } else { read(&self.dom) } }
     pub fn remote(&self) -> Option<&remote::Remote> { if let Source::Remote(remote) = &self.source { Some(remote) } else { None } }
+    pub fn apply_btw(&mut self, record: BtwRecord) {
+        match self.btw.iter_mut().find(|slot| slot.id == record.id) {
+            Some(slot) => *slot = record,
+            None => self.btw.insert(0, record),
+        }
+    }
+    pub fn btw_running(&self) -> bool { self.btw.iter().any(BtwRecord::running) }
+    pub fn merge_btw(&mut self, records: Vec<BtwRecord>) {
+        for record in records.into_iter().rev() {
+            match self.btw.iter_mut().find(|slot| slot.id == record.id) {
+                Some(slot) if record.updated_at > slot.updated_at => *slot = record,
+                Some(_) => {}
+                None => self.btw.insert(0, record),
+            }
+        }
+    }
+    pub fn interrupt_btw(&mut self) {
+        for record in &mut self.btw {
+            match record.follow_ups.last_mut() {
+                Some(turn) if turn.status == "running" => turn.status = "interrupted".into(),
+                None if record.status == "running" => record.status = "interrupted".into(),
+                _ => {}
+            }
+        }
+    }
+    pub fn btw_delta(&mut self, id: &str, delta: &str) {
+        let Some(record) = self.btw.iter_mut().find(|record| record.id == id) else { return };
+        match record.follow_ups.last_mut() {
+            Some(turn) => turn.answer.push_str(delta),
+            None => record.answer.push_str(delta),
+        }
+    }
     fn resummarize(&mut self) -> bool {
         let summary = SessionSummary::from_dom(&self.dom);
         summary != std::mem::replace(&mut self.summary, summary.clone())
@@ -170,7 +207,6 @@ pub struct State {
     pub active: Option<SessionId>,
     pub starting: Option<SessionId>,
     pub stored: HashMap<SessionId, Stored>,
-    restart_for_access: bool,
     starting_hooks: Option<TurnHooks>,
     branching: Option<(SessionId, branch::Branching)>,
     pub transfer: transfer::State,
@@ -180,7 +216,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (open, stored) = (HashMap::new(), HashMap::new());
-        Self { open, active: None, starting: None, stored, restart_for_access: false, starting_hooks: None, branching: None, transfer: Default::default(), roles: Default::default() }
+        Self { open, active: None, starting: None, stored, starting_hooks: None, branching: None, transfer: Default::default(), roles: Default::default() }
     }
 }
 
@@ -298,7 +334,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) => {
             plan::restore(app);
-            Task::batch([roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
+            Task::batch([maybe_restart(app, id), roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
         }
         Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
         Change::Loaded(id) if app.sessions.is_active(id.as_str()) => {
@@ -483,7 +519,18 @@ fn ask_stop_subagents(app: &mut App, id: &SessionId) {
     app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::Sessions(Msg::StopSubagents(id.clone())));
 }
 
-fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> { if app.sessions.is_active(id.as_str()) && roles::hold(app) { Task::none() } else { chat::release(app, id) } }
+fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
+    if app.sessions.is_active(id.as_str()) && roles::hold(app) { return Task::none() }
+    if app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access) { return Task::none() }
+    chat::release(app, id)
+}
+
+fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
+    let due = app.sessions.is_active(id.as_str())
+        && app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access && !session.sent && !session.turn_busy() && !session.btw_running());
+    if !due { return Task::none() }
+    Task::batch([ops::restart(app), chat::release(app, id)])
+}
 
 fn undelivered(app: &mut App, id: &SessionId, text: &str, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false }
@@ -514,5 +561,9 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
     Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions.active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).session(),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
+    Command::new("sessions.btw.", "", "", |app, question| panels::btw::ask(app, question))
+        .hidden()
+        .when(panels::btw::available)
+        .slash("btw", "Ask a side question about this session: /btw <question>"),
     Command::new("sessions.option.", "", "Session options", ops::set_option).each(ops::option_rows),
 ];

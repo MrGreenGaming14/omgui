@@ -1,5 +1,5 @@
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
-use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
+use omgui_contracts::harness::{BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -104,6 +104,16 @@ pub enum Command {
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    Btw {
+        question: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    BtwCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    GetBtwHistory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -128,6 +138,22 @@ pub struct RemoveQueuedResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct PromoteQueuedResult {
     pub promoted: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwResult {
+    pub record: BtwRecord,
+}
+
+#[derive(Deserialize)]
+pub struct BtwCancelResult {
+    pub cancelled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwHistory {
+    #[serde(default)]
+    pub records: Vec<BtwRecord>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -365,6 +391,8 @@ pub enum Event {
     AdvisorCostChanged,
     GoalUpdated { goal: Option<GoalInfo> },
     QueueUpdate { #[serde(default)] steering: Vec<String>, #[serde(default)] follow_up: Vec<String> },
+    BtwRecord { record: BtwRecord },
+    BtwDelta { record_id: String, delta: String },
     #[serde(skip)]
     Unknown(Value),
 }

@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, BtwRecord, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -304,6 +304,38 @@ async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_o
     session.shutdown().await.unwrap();
     assert!(tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().is_none(), "the harness releases the event stream on shutdown");
     assert!(fake.received().iter().any(|frame| frame["type"] == "promote_queued_message" && frame["message"] == "next"));
+}
+
+#[tokio::test]
+async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
+    let started = r#"{"id":"r1","leafId":null,"question":"why","answer":"","status":"running","updatedAt":1}"#;
+    let done = r#"{"id":"r1","leafId":null,"question":"why","answer":"Two ","status":"complete","updatedAt":3}"#;
+    let mut script = session_script(r#"{"sessionId":"native-btw","isStreaming":false}"#);
+    script.push_str("< btw btw\n");
+    script.push_str(&format!("> {{\"type\":\"btw_record\",\"record\":{started}}}\n"));
+    script.push_str(&format!("> {{\"type\":\"response\",\"id\":\"{{{{btw}}}}\",\"command\":\"btw\",\"success\":true,\"data\":{{\"record\":{started}}}}}\n"));
+    script.push_str("> {\"type\":\"btw_delta\",\"recordId\":\"r1\",\"delta\":\"Two \"}\n");
+    script.push_str(&format!("> {{\"type\":\"btw_record\",\"record\":{done}}}\n"));
+    script.push_str("> {\"type\":\"notice\",\"level\":\"error\",\"source\":\"btw-history\",\"message\":\"side question answer was lost\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-btw".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let sink = Arc::new(MemorySink::new());
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let asked = session.btw("why".into(), None).await.unwrap();
+    assert_eq!(asked, BtwRecord { id: "r1".into(), question: "why".into(), status: "running".into(), updated_at: 1.0, ..BtwRecord::default() });
+    let first = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(first, SessionEvent::BtwRecord(asked.clone()));
+    let second = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(second, SessionEvent::BtwDelta { record_id: "r1".into(), delta: "Two ".into() });
+    let third = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(third, SessionEvent::BtwRecord(BtwRecord { answer: "Two ".into(), status: "complete".into(), updated_at: 3.0, ..asked.clone() }));
+    let fourth = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(fourth, SessionEvent::Notice("side question answer was lost".into()));
+    assert!(!sink.dom().iter().any(|node| node.text.contains("answer was lost")), "the notice stays out of the transcript");
+    session.shutdown().await.unwrap();
+    assert!(fake.received().iter().any(|frame| frame["type"] == "btw" && frame["question"] == "why"));
 }
 
 #[derive(Default)]

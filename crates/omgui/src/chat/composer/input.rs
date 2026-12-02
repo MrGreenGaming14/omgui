@@ -161,6 +161,11 @@ impl Queue {
         self.next_id += 1;
     }
 
+    pub fn push_front(&mut self, text: String) {
+        self.items.push_front(QueuedMessage { id: self.next_id, text });
+        self.next_id += 1;
+    }
+
     pub fn edit(&mut self, id: u64, text: Option<String>) {
         let Some(at) = self.items.iter().position(|m| m.id == id) else { return };
         match text {
