@@ -66,6 +66,7 @@ pub struct Mapper {
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
+    steers: HashMap<String, NodeId>,
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
@@ -131,7 +132,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -162,6 +163,23 @@ impl Mapper {
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
         self.w().insert(turn, E::Message, attrs, text)?;
         Ok(turn)
+    }
+
+    pub fn steer(&mut self, text: &str, by: &str, uuid: &str) -> Result<()> {
+        let turn = self.turn().ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
+        let node = self.w().insert(turn, E::Message, [
+            (attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Streaming.into()),
+            (attr::ID, uuid.into()), (attr::BY, by.into()),
+        ], text)?;
+        self.steers.insert(uuid.to_owned(), node);
+        Ok(())
+    }
+
+    pub fn finish_steer(&mut self, uuid: &str, status: MessageStatus) -> Result<()> {
+        if let Some(node) = self.steers.remove(uuid) {
+            self.w().close(node, status)?;
+        }
+        Ok(())
     }
 
     fn begin_turn(&mut self, id: &str) -> Result<NodeId> {
@@ -199,6 +217,9 @@ impl Mapper {
         for (id, node) in calls {
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
+        }
+        for (_, node) in std::mem::take(&mut self.steers) {
+            self.w().close(node, MessageStatus::Cancelled)?;
         }
         self.pending.clear();
         self.stream = None;
@@ -282,6 +303,11 @@ impl Mapper {
             "task_updated" => match job_status(raw["patch"]["status"].as_str()) {
                 Some(status) => self.end_task(task, status, None),
                 None => Ok(()),
+            },
+            "command_lifecycle" => match (raw["uuid"].as_str(), raw["status"].as_str()) {
+                (Some(id), Some("started" | "completed")) => self.finish_steer(id, MessageStatus::Done),
+                (Some(id), Some("cancelled" | "dropped")) => self.finish_steer(id, MessageStatus::Cancelled),
+                _ => Ok(()),
             },
             "task_progress" => Ok(()),
             _ => self.ext("system", raw),
@@ -469,6 +495,11 @@ impl Mapper {
     }
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
+        if raw["parent_tool_use_id"].is_null()
+            && let Some(uuid) = raw["uuid"].as_str().filter(|uuid| self.steers.contains_key(*uuid))
+        {
+            return self.finish_steer(uuid, MessageStatus::Done);
+        }
         let content = &raw["message"]["content"];
         if !raw["parent_tool_use_id"].is_null() || self.draining > 0 || raw["isReplay"] == true || content.is_null() {
             return Ok(());

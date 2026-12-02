@@ -8,7 +8,7 @@ use omgui_contracts::harness::{
     ModelSwitch, Prompt, SessionConfig, SessionState,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{DecisionKind, Dom, ElementKind, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -49,7 +49,7 @@ impl ClaudeAdapter {
 
 fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
-    let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
+    let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
     let plan = (config.mode == Some(SessionMode::Plan)).then_some("plan");
     let context = config.context.as_deref().filter(|c| !c.is_empty());
@@ -112,7 +112,7 @@ impl Adapter for ClaudeAdapter {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
         let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
-        caps.host_tools().mcp_servers().effort().import().export().build()
+        caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -316,11 +316,29 @@ impl HarnessSession for ClaudeSession {
             content = Value::Array(blocks);
         }
         let uuid = uuid::Uuid::new_v4().to_string();
-        let session_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
         let message = json!({"role": "user", "content": content});
-        let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
-        self.shared.mapped(|m| m.open_turn(&prompt.text, &prompt.by, &uuid))?;
-        self.shared.write(&line)
+        self.shared.mapped(|mapper| {
+            if mapper.state() == SessionState::Closed {
+                return fail(Errc::Closed, "the session is closed");
+            }
+            let session_id = mapper.native_id().unwrap_or("default");
+            let mut line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
+            if mapper.turn_open() {
+                line["priority"] = "next".into();
+                mapper.steer(&prompt.text, &prompt.by, &uuid)?;
+                if let Err(error) = self.shared.write(&line) {
+                    mapper.finish_steer(&uuid, MessageStatus::Error)?;
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            mapper.open_turn(&prompt.text, &prompt.by, &uuid)?;
+            if let Err(error) = self.shared.write(&line) {
+                mapper.exited()?;
+                return Err(error);
+            }
+            Ok(())
+        })
     }
 
     async fn interrupt(&self) -> Result<()> {
