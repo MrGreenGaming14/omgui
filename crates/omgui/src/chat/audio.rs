@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use iced::futures::stream;
 use iced::widget::{button, column, progress_bar, row};
-use iced::{Element, Length, Task};
+use iced::{Element, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{
     AudioCapabilities, AudioCommand, AudioEvent, AudioResponse, DictationState, Feature,
     HarnessSession, LivePhase, LiveRole, SessionState,
 };
-use omgui_util::error::Error;
+use omgui_util::error::{Errc, Error};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{Key, composer};
@@ -233,7 +233,11 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Event { token, event } => {
             if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.token == token) {
                 match event {
-                    AudioEvent::Closed => return finish(app, "", Some("omp closed the audio session".into())),
+                    AudioEvent::Closed => {
+                        let (text, error) = capture.terminal.take().unwrap_or_default();
+                        let error = error.or_else(|| Some("omp closed the audio session".into()));
+                        return finish(app, &text, error);
+                    }
                     AudioEvent::LivePhase { phase } if capture.mode == Mode::Live => {
                         capture.live = phase;
                         if phase == LivePhase::Muted { capture.muted = true; }
@@ -286,8 +290,12 @@ fn reply(app: &mut App, token: String, command: AudioCommand, result: Result<Aud
         Err(error) => match command {
             AudioCommand::StartLive | AudioCommand::StartDictation { .. } => {
                 if !capture.stopping {
-                    app.notify(error.msg);
-                    return stop(app);
+                    if matches!(error.code, Errc::Protocol | Errc::Parse | Errc::Timeout) {
+                        // The request may have succeeded before the response failed.
+                        app.notify(error.msg);
+                        return stop(app);
+                    }
+                    return finish(app, "", Some(error.msg));
                 }
             }
             AudioCommand::StopLive | AudioCommand::StopDictation => {
@@ -367,7 +375,7 @@ impl Capture {
             Mode::Live => {
                 let meter = |name, level| row![
                     label(name, TextRole::Caption, Tone::Muted),
-                    progress_bar(0.0..=1.0, level).width(Length::Fixed(48.0)).height(Length::Fixed(4.0)),
+                    progress_bar(0.0..=1.0, level).length(2.0 * sp(SpaceRole::Xl)).girth(sp(SpaceRole::Xs)),
                 ].spacing(sp(SpaceRole::Xs)).align_y(iced::Alignment::Center);
                 content = content.push(row![meter("Mic", self.levels.0), meter("Speaker", self.levels.1)].spacing(sp(SpaceRole::S)));
                 for line in &self.turns {
