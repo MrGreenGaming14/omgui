@@ -4,7 +4,7 @@ use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAuthChallenge, McpAuthStatus,
+    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus,
     McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
@@ -643,8 +643,9 @@ impl Framing for ClaudeControl {
     }
 
     fn trace_frame(&self, frame: &Value) -> bool {
-        ![&frame["request_id"], &frame["response"]["request_id"]].into_iter()
-            .any(|id| id.as_str().is_some_and(|id| id.starts_with(PRIVATE_REQUEST)))
+        !apps::is_direct_tool_use(frame) && !apps::is_direct_tool_use(&frame["request"])
+            && ![&frame["request_id"], &frame["response"]["request_id"]].into_iter()
+                .any(|id| id.as_str().is_some_and(|id| id.starts_with(PRIVATE_REQUEST)))
     }
 
     fn exit_stderr(&self, stderr: String) -> String {
@@ -715,6 +716,7 @@ struct Shared {
     state: watch::Sender<SessionState>,
     apps: watch::Sender<Vec<Arc<McpApp>>>,
     app_gate: tokio::sync::Mutex<()>,
+    app_permissions: apps::Permissions,
     writer: OnceLock<Writer<ClaudeControl>>,
     reset: Mutex<Option<Reset>>,
     delivery: Mutex<Option<PromptReceipt>>,
@@ -742,7 +744,7 @@ impl Shared {
     fn new(config: SessionConfig, mapper: Mapper) -> Arc<Self> {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
-            me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), writer: OnceLock::new(), config,
+            me: me.clone(), mapper: Mutex::new(mapper), state, apps: watch::Sender::new(Vec::new()), app_gate: Default::default(), app_permissions: Default::default(), writer: OnceLock::new(), config,
             reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
@@ -800,6 +802,18 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, kind: &str, msg: Value) {
+        let request = &msg["request"];
+        let id = msg["request_id"].as_str();
+        if msg["type"] == "control_request" && request["subtype"] == "can_use_tool" && apps::is_direct_tool_use(request) {
+            if let (Some(id), Some(writer)) = (id, self.writer.get())
+                && let Err(error) = self.app_permissions.ask(writer, id, request)
+            {
+                tracing::debug!(code = ?error.code, "Claude MCP app permission request could not be answered");
+            }
+            return;
+        }
+        if msg["type"] == "system" && apps::is_direct_tool_use(&msg) { return }
+        if msg["type"] == "control_cancel_request" && let Some(id) = id { self.app_permissions.cancel(id); }
         if msg["parent_tool_use_id"].is_null() && msg["type"] == "result"
             && let Some(reset) = self.reset.locked().as_mut().filter(|reset| msg["user_message_uuid"] == reset.command.as_str())
         {
@@ -1465,15 +1479,25 @@ impl HarnessSession for ClaudeSession {
         if self.state() != SessionState::Idle {
             return fail(Errc::Busy, "Wait for Claude to finish before calling an MCP app tool");
         }
-        let allowed = {
+        let (capabilities, in_plan) = {
             let mapper = self.shared.mapper.locked();
-            mapper.app_capabilities().direct_call && !mapper.in_plan()
+            (mapper.app_capabilities(), mapper.in_plan())
         };
-        if !allowed {
+        if !capabilities.direct_call || in_plan {
             return fail(Errc::Rejected, "Claude cannot run MCP app tools in this session mode");
         }
         let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
-        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools).await
+        let permissions = capabilities.check_permissions.then_some(&self.shared.app_permissions);
+        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools, permissions).await
+    }
+
+    fn mcp_app_permission(&self) -> Option<watch::Receiver<Option<Arc<McpAppPermission>>>> {
+        Some(self.shared.app_permissions.watch())
+    }
+
+    fn answer_mcp_app_permission(&self, result: NodeId, id: &str, allow: bool) -> Result<()> {
+        let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
+        self.shared.app_permissions.answer(writer, result, id, allow)
     }
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {

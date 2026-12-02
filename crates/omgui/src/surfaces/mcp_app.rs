@@ -9,9 +9,10 @@ use crate::watch::{PtrKey, watch};
 use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{HarnessSession, SessionState};
+use omgui_contracts::harness::{HarnessSession, McpAppPermission, SessionState};
 use omgui_core::NodeId;
 use omgui_surfaces::browser::mcp_app::{BrowserApp, ToolRequest};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ struct Open {
     view: Option<tab::State>,
     requested: Option<ToolRequest>,
     running: bool,
+    call: Option<iced::task::Handle>,
     error: Option<String>,
 }
 
@@ -40,7 +42,8 @@ pub enum Msg {
     Tab(u64, tab::Message),
     Tick,
     Request(u64, Result<Option<ToolRequest>, String>),
-    Confirm(u64, bool),
+    Confirm(u64, Value, bool),
+    NativeConfirm(u64, String, bool),
     Replied(u64, Option<String>),
     Changed,
     Close,
@@ -84,9 +87,14 @@ pub(super) fn subscription(app: &App) -> Subscription<Message> {
         apps.mark_changed();
         Some(watch(PtrKey(h), move || apps, |()| Some(msg(Msg::Changed))))
     });
+    let permissions = app.sessions.active().and_then(harness).and_then(|h| {
+        let mut permissions = h.mcp_app_permission()?;
+        permissions.mark_changed();
+        Some(watch((PtrKey(h), "MCP app permissions"), move || permissions, |()| Some(msg(Msg::Changed))))
+    });
     let poll = app.surfaces.mcp_app.open.as_ref().filter(|open| current(app, open) && open.browser.is_some())
         .map(|_| iced::time::every(Duration::from_millis(200)).map(|_| msg(Msg::Tick)));
-    Subscription::batch(changes.into_iter().chain(poll))
+    Subscription::batch(changes.into_iter().chain(permissions).chain(poll))
 }
 
 fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
@@ -101,7 +109,7 @@ fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
     let state = &mut app.surfaces.mcp_app;
     state.close();
     let generation = state.generation;
-    state.open = Some(Open { owner, harness, result, server: snapshot.server.clone(), browser: None, view: None, requested: None, running: false, error: None });
+    state.open = Some(Open { owner, harness, result, server: snapshot.server.clone(), browser: None, view: None, requested: None, running: false, call: None, error: None });
     let dark = tokens().is_dark();
     let open = Task::perform(async move {
         BrowserApp::open(config, &snapshot, dark).await.map(|browser| Shared(Arc::new(browser)))
@@ -148,11 +156,12 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
                 }
             }
         }
-        Msg::Confirm(g, allowed) if g == generation => {
+        Msg::Confirm(g, id, allowed) if g == generation => {
+            if open.requested.as_ref().is_none_or(|request| request.id != id) { return Task::none() }
             let (Some(request), Some(browser)) = (open.requested.take(), open.browser.clone()) else { return Task::none() };
             open.running = true;
             let (harness, result) = (open.harness.clone(), open.result);
-            return Task::perform(async move {
+            let (task, handle) = Task::perform(async move {
                 let reply = if allowed {
                     harness.call_mcp_app_tool(result, &request.name, request.arguments).await.map_err(|error| error.msg)
                 } else {
@@ -160,11 +169,17 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
                 };
                 let error = if allowed { reply.as_ref().err().cloned() } else { None };
                 browser.reply(&request.id, reply).await.err().map(|e| e.msg).or(error)
-            }, move |error| msg(Msg::Replied(g, error)));
+            }, move |error| msg(Msg::Replied(g, error))).abortable();
+            open.call = Some(handle.abort_on_drop());
+            return task;
+        }
+        Msg::NativeConfirm(g, id, allowed) if g == generation => {
+            if let Err(error) = open.harness.answer_mcp_app_permission(open.result, &id, allowed) {
+                open.error = Some(error.msg);
+            }
         }
         Msg::Replied(g, error) if g == generation => {
-            open.running = false;
-            open.error = error;
+            (open.running, open.error, open.call) = (false, error, None);
         }
         _ => {}
     }
@@ -181,14 +196,31 @@ pub(super) fn view(app: &App) -> Option<Element<'_, Message>> {
         None if open.error.is_none() => hint("Opening MCP app…").into(),
         None => space().into(),
     };
-    let confirmation = open.requested.as_ref().map(|request| {
-        let prompt = body(format!("Allow {} to run {}?", open.server, request.name));
-        let args = serde_json::to_string_pretty(&request.arguments).unwrap_or_default();
-        let args = label(args, TextRole::Caption, Tone::Normal);
-        let allow = action("Run tool", ButtonKind::Accent, Some(msg(Msg::Confirm(generation, true))));
-        let deny = action("Decline", ButtonKind::Ghost, Some(msg(Msg::Confirm(generation, false))));
-        column![prompt, container(scrollable(args).height(iced::Length::Shrink)).max_height(128), row![allow, deny].spacing(sp(Sp::S))].spacing(sp(Sp::Xs))
-    });
+    let permission = native_permission(open);
+    let confirmation = if let Some(permission) = permission {
+        let answer = |allow| msg(Msg::NativeConfirm(generation, permission.request_id.clone(), allow));
+        Some(confirm(format!("Claude asks to allow {}", permission.tool), &permission.arguments, answer))
+    } else {
+        open.requested.as_ref().map(|request| {
+            let answer = |allow| msg(Msg::Confirm(generation, request.id.clone(), allow));
+            confirm(format!("Allow {} to run {}?", open.server, request.name), &request.arguments, answer)
+        })
+    };
     let controls = column![header].push(confirmation).push(open.error.as_deref().map(warning)).spacing(sp(Sp::S)).padding(sp(Sp::M));
     Some(column![controls, container(app_view).height(Fill)].into())
+}
+
+fn native_permission(open: &Open) -> Option<Arc<McpAppPermission>> {
+    let permissions = open.harness.mcp_app_permission()?;
+    let active = permissions.borrow();
+    active.as_ref().filter(|request| request.result == open.result).cloned()
+}
+
+fn confirm(prompt: String, args: &Value, answer: impl Fn(bool) -> Message) -> Element<'static, Message> {
+    let prompt = body(prompt);
+    let args = label(serde_json::to_string_pretty(args).unwrap_or_default(), TextRole::Caption, Tone::Normal);
+    let args = container(scrollable(args).height(iced::Length::Shrink)).max_height(128);
+    let allow = action("Run tool", ButtonKind::Accent, Some(answer(true)));
+    let deny = action("Decline", ButtonKind::Ghost, Some(answer(false)));
+    column![prompt, args, row![allow, deny].spacing(sp(Sp::S))].spacing(sp(Sp::Xs)).into()
 }

@@ -1,13 +1,16 @@
-use crate::claude::driver::HOST_SERVER;
+use crate::claude::driver::{ClaudeControl, HOST_SERVER, PRIVATE_REQUEST};
+use crate::claude::mapper::control_response;
 use crate::kit::rpc::Writer;
-use crate::claude::driver::{ClaudeControl, PRIVATE_REQUEST};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts::harness::McpApp;
+use omgui_contracts::harness::{McpApp, McpAppPermission};
 use omgui_core::NodeId;
+use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::watch;
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -19,6 +22,7 @@ const MCP_APP_MIME: &str = "text/html;profile=mcp-app";
 pub(super) struct Capabilities {
     pub capture: bool,
     pub direct_call: bool,
+    pub check_permissions: bool,
 }
 
 impl Capabilities {
@@ -26,6 +30,7 @@ impl Capabilities {
         let has = |name| capabilities.as_array().is_some_and(|caps| caps.iter().any(|cap| cap == name));
         self.capture |= has("mcp_tool_ui_meta_v1") && has("mcp_read_resource_v1");
         self.direct_call |= has("mcp_call_result_not_for_model_v1");
+        self.check_permissions |= has("mcp_call_check_permissions_v1");
     }
 }
 
@@ -176,7 +181,10 @@ fn no_deny_rule(state: &Value) -> bool {
     }))
 }
 
-pub(super) async fn call(writer: &Writer<ClaudeControl>, app: &McpApp, tool: &str, arguments: Value, disabled: &[String]) -> Result<Value> {
+pub(super) async fn call(
+    writer: &Writer<ClaudeControl>, app: &McpApp, tool: &str, arguments: Value,
+    disabled: &[String], permissions: Option<&Permissions>,
+) -> Result<Value> {
     if !arguments.is_object() || serde_json::to_vec(&arguments).is_ok_and(|bytes| bytes.len() > MAX_DATA) {
         return fail(Errc::InvalidArgument, "MCP app tool arguments must be a JSON object of at most 1 MiB");
     }
@@ -189,11 +197,18 @@ pub(super) async fn call(writer: &Writer<ClaudeControl>, app: &McpApp, tool: &st
         if !find_tool(&servers, &full_name).is_some_and(|(server, row)| server == app.server && row["name"] == tool && app_callable(row)) {
             return fail(Errc::Rejected, "The tool is unavailable to this MCP app");
         }
-        let rules = request(writer, "list_permission_rules", json!({}), "Claude could not read its permission rules").await?;
-        if !no_deny_rule(&rules["state"]) {
-            return fail(Errc::Rejected, "A Claude deny rule may cover this MCP tool or the rules could not be read");
-        }
-        let result = request(writer, "mcp_call", json!({"tool": full_name, "arguments": arguments, "result_not_for_model": true}), "Claude could not run the MCP app tool").await?;
+        let mut params = json!({"tool": full_name, "arguments": arguments, "result_not_for_model": true});
+        let _active = if let Some(permissions) = permissions {
+            params["check_permissions"] = true.into();
+            Some(permissions.begin(app, full_name, writer)?)
+        } else {
+            let rules = request(writer, "list_permission_rules", json!({}), "Claude could not read its permission rules").await?;
+            if !no_deny_rule(&rules["state"]) {
+                return fail(Errc::Rejected, "A Claude deny rule may cover this MCP tool or the rules could not be read");
+            }
+            None
+        };
+        let result = request(writer, "mcp_call", params, "Claude could not run the MCP app tool").await?;
         if !result["content"].is_array() {
             return fail(Errc::Protocol, "Claude returned an invalid MCP app tool result");
         }
@@ -204,4 +219,97 @@ pub(super) async fn call(writer: &Writer<ClaudeControl>, app: &McpApp, tool: &st
         Ok(result)
     };
     tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, "The MCP app tool did not reply in time"))?
+}
+
+/// Checked calls use a distinct CLI tool-use ID. These events stay out of the model transcript.
+pub(super) fn is_direct_tool_use(value: &Value) -> bool {
+    value["tool_use_id"].as_str().is_some_and(|id| id.starts_with("toolu_mcp_call_"))
+}
+
+#[derive(Default)]
+pub(super) struct Permissions {
+    active: Mutex<Option<CheckedCall>>,
+    pending: watch::Sender<Option<Arc<McpAppPermission>>>,
+}
+
+struct CheckedCall {
+    result: NodeId,
+    server: String,
+    tool: String,
+    pending: Option<Arc<McpAppPermission>>,
+}
+
+struct Active<'a> {
+    state: &'a Permissions,
+    writer: &'a Writer<ClaudeControl>,
+}
+
+impl Permissions {
+    fn begin<'a>(&'a self, app: &McpApp, tool: String, writer: &'a Writer<ClaudeControl>) -> Result<Active<'a>> {
+        let mut active = self.active.locked();
+        if active.is_some() {
+            return fail(Errc::Busy, "An MCP app tool is already running");
+        }
+        *active = Some(CheckedCall { result: app.result, server: app.server.clone(), tool, pending: None });
+        Ok(Active { state: self, writer })
+    }
+
+    pub fn watch(&self) -> watch::Receiver<Option<Arc<McpAppPermission>>> { self.pending.subscribe() }
+
+    pub fn ask(&self, writer: &Writer<ClaudeControl>, id: &str, request: &Value) -> Result<()> {
+        let mut active = self.active.locked();
+        let arguments = &request["input"];
+        if let Some(call) = active.as_mut().filter(|call| {
+            request["tool_name"] == call.tool && request["mcp_server"]["name"] == call.server
+                && arguments.is_object() && serde_json::to_vec(arguments).is_ok_and(|bytes| bytes.len() <= MAX_DATA)
+        }) {
+            if call.pending.as_ref().is_some_and(|request| request.request_id == id) { return Ok(()) }
+            if call.pending.is_none() {
+                let permission = Arc::new(McpAppPermission { result: call.result, request_id: id.to_owned(),
+                    tool: call.tool.clone(), arguments: arguments.clone() });
+                call.pending = Some(permission.clone());
+                self.pending.send_replace(Some(permission));
+                return Ok(());
+            }
+        }
+        reply(writer, id, None)
+    }
+
+    pub fn cancel(&self, id: &str) {
+        let mut active = self.active.locked();
+        if let Some(call) = active.as_mut().filter(|call| call.pending.as_ref().is_some_and(|pending| pending.request_id == id)) {
+            call.pending = None;
+            self.pending.send_replace(None);
+        }
+    }
+
+    pub fn answer(&self, writer: &Writer<ClaudeControl>, result: NodeId, id: &str, allow: bool) -> Result<()> {
+        let mut active = self.active.locked();
+        let call = active.as_mut().filter(|call| call.result == result)
+            .ok_or_else(|| Error::new(Errc::NotFound, "The MCP app permission request ended"))?;
+        let pending = call.pending.as_ref().filter(|pending| pending.request_id == id)
+            .ok_or_else(|| Error::new(Errc::NotFound, "The MCP app permission request ended"))?;
+        reply(writer, id, allow.then_some(&pending.arguments))?;
+        call.pending = None;
+        self.pending.send_replace(None);
+        Ok(())
+    }
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        let mut active = self.state.active.locked();
+        if let Some(pending) = active.take().and_then(|call| call.pending) {
+            let _ = reply(self.writer, &pending.request_id, None);
+            self.state.pending.send_replace(None);
+        }
+    }
+}
+
+fn reply(writer: &Writer<ClaudeControl>, id: &str, allowed: Option<&Value>) -> Result<()> {
+    let response = match allowed {
+        Some(input) => json!({"behavior": "allow", "updatedInput": input}),
+        None => json!({"behavior": "deny", "message": "MCP app tool permission was declined"}),
+    };
+    writer.send_private(&control_response(id, Ok(response))).map_err(|error| Error::new(Error::from(error).code, "Claude did not receive the MCP app permission answer"))
 }

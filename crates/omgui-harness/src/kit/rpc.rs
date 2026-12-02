@@ -159,8 +159,10 @@ struct Core<F> {
 const FRAMES: &str = "omgui_harness::frames";
 
 impl<F: Framing> Core<F> {
-    fn send(&self, frame: &Json) -> Result<()> {
-        if self.framing.trace_frame(frame) {
+    fn send(&self, frame: &Json) -> Result<()> { self.write(frame, true) }
+
+    fn write(&self, frame: &Json, trace: bool) -> Result<()> {
+        if trace && self.framing.trace_frame(frame) {
             tracing::trace!(target: FRAMES, %frame, "to harness");
         }
         let mut line = serde_json::to_vec(frame)?;
@@ -416,6 +418,10 @@ impl<F> Clone for Writer<F> {
 impl<F: Framing> Writer<F> {
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
         self.0.upgrade().ok_or(RpcError::Closed)?.begin_request_as(id, method, params)?.await
+    }
+
+    pub fn send_private(&self, frame: &Json) -> Result<()> {
+        self.0.upgrade().ok_or(RpcError::Closed)?.write(frame, false)
     }
 
     pub fn send(&self, frame: &Json) -> Result<()> {

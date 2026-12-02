@@ -1588,3 +1588,48 @@ async fn mcp_apps_capture_trusted_resources_and_run_only_permitted_direct_calls(
         }
     }
 }
+
+#[tokio::test]
+async fn mcp_apps_native_permission_stays_out_of_the_model_turn() {
+    for (native, answer) in [("ask", Some(true)), ("ask", Some(false)), ("deny", None)] {
+        let files = Files::new();
+        let sink = Arc::<WatchSink>::default();
+        let mut config = files.config(None);
+        config.env.insert("APP_TEST".into(), "yes".into());
+        config.env.insert("APP_NATIVE".into(), native.into());
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        let mut apps = session.mcp_apps().unwrap();
+        let mut permission = session.mcp_app_permission().unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        session.send(prompt("test mcp app")).await.unwrap();
+        let result = tokio::time::timeout(limit, apps.wait_for(|apps| !apps.is_empty())).await.unwrap().unwrap()[0].result;
+        session.wait_idle().await.unwrap();
+        let call = session.call_mcp_app_tool(result, "refresh.weather", json!({"region": "TX"}));
+        let approval = async {
+            if let Some(allow) = answer {
+                let ask = permission.wait_for(Option::is_some).await.unwrap().as_ref().unwrap().clone();
+                assert_eq!(session.state(), SessionState::Idle);
+                assert_eq!(ask.result, result);
+                assert_eq!(ask.tool, "mcp__example__refresh_weather");
+                assert_eq!(ask.arguments, json!({"region": "TX", "unit": "F"}));
+                assert!(session.answer_mcp_app_permission(result, "stale-id", true).is_err());
+                session.answer_mcp_app_permission(result, &ask.request_id, allow).unwrap();
+            }
+        };
+        let (out, ()) = tokio::time::timeout(limit, async { tokio::join!(call, approval) }).await.unwrap();
+        assert_eq!(out.is_ok(), answer == Some(true));
+        assert!(permission.borrow().is_none());
+        let dom = sink.inner.dom();
+        assert_eq!(find(&dom, ElementKind::Turn).len(), 1);
+        assert!(find(&dom, ElementKind::Decision).is_empty());
+        assert!(find(&dom, ElementKind::Ext).is_empty());
+        session.shutdown().await.unwrap();
+        let frames = files.stdin();
+        assert!(frames.iter().any(|frame| frame["request"]["subtype"] == "mcp_call" && frame["request"]["check_permissions"] == true));
+        assert!(!frames.iter().any(|frame| frame["request"]["subtype"] == "list_permission_rules"));
+        if answer == Some(true) {
+            let response = frames.iter().find(|frame| frame["response"]["request_id"] == "app-permission").unwrap();
+            assert_eq!(response["response"]["response"]["updatedInput"], json!({"region": "TX", "unit": "F"}));
+        }
+    }
+}
