@@ -63,7 +63,7 @@ impl State {
     pub fn set_providers(&mut self, providers: Vec<ProviderEntry>) {
         let present = |key: &ProviderKey| providers.iter().any(|e| &e.key == key);
         self.logins.retain(|key, _| present(key));
-        self.sign_outs.retain(|key, s| present(key) && !matches!(s, SignOut::Confirm(_)));
+        self.sign_outs.retain(|key, _| present(key));
         self.providers = providers;
     }
 
@@ -205,7 +205,7 @@ impl State {
         let enabled = |m: Msg, enabled: bool| (enabled && !self.sign_out_open(key)).then(|| own(ModelsMsg::SignIn(m)));
         let signed_in = matches!(entry.auth, Auth::Login { signed_in: true, .. });
         let head = head.push(sign_in.map(|s| action(s, ButtonKind::Secondary, enabled(Msg::SignIn(key.clone()), true))));
-        let head = head.push(sign_in.map(|_| action("Sign out", ButtonKind::Danger, enabled(Msg::SignOut(key.clone()), signed_in))));
+        let head = head.push(sign_in.map(|_| action("Remove stored sign-ins", ButtonKind::Danger, enabled(Msg::SignOut(key.clone()), signed_in))));
         let detail = detail.map(|d| label(d, TextRole::Caption, Tone::Muted));
         let sign_out = self.sign_outs.get(key).map(|s| sign_out_view(key, s));
         column![head.spacing(sp(SpaceRole::S)).align_y(Alignment::Center), detail, login.map(|l| login_view(key, l)), sign_out].spacing(sp(SpaceRole::Xs)).width(Fill).into()

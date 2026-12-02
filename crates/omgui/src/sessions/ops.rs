@@ -46,7 +46,10 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
-        Err(error) => return refuse(app, None, format!("Can't create session {id}: {error}"), prompt),
+        Err(error) => {
+            chat::start_failed(app);
+            return refuse(app, None, format!("Can't create session {id}: {error}"), prompt);
+        }
     };
     let id = SessionId::from(id);
     let mut session = Session::new(Source::Local, Some(Arc::clone(&writer)), Dom::new());

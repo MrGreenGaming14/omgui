@@ -620,7 +620,8 @@ impl Page {
     fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
     fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let keep_ideas = !self.ideas_reloading && self.ideas_edit().is_some();
+        let same_ideas = overview.ideas.as_ref().is_ok_and(|ideas| ideas.text == self.ideas.text());
+        let keep_ideas = !self.ideas_reloading && !same_ideas && self.ideas_edit().is_some();
         let keep = keep_ideas || self.settings_edited();
         let old = self.overview.replace(overview);
         if keep_ideas && self.original_ideas.is_none() {
@@ -695,7 +696,13 @@ impl Page {
     fn edit(&mut self, edit: Edit) {
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
-            Edit::Ideas(action) if self.ideas_editable() => self.ideas.perform(action),
+            Edit::Ideas(action) if self.ideas_editable() => {
+                self.ideas.perform(action);
+                if self.ideas_edit().is_none() {
+                    self.ideas_changed = false;
+                    self.original_ideas = None;
+                }
+            }
             Edit::Ideas(_) => {}
             Edit::ShareIdeas(on) => self.ideas_in_context = on,
             Edit::DigestModel(model) => self.digest_model = model,
