@@ -69,6 +69,8 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    endpoint: Option<String>,
+    version_warning: bool,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +133,16 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, endpoint: None, version_warning: false }
+    }
+
+    pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
+        self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn version_guidance(&self, error: &str) -> Option<String> {
+        super::version::guidance(self.endpoint.as_deref()?, error)
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -202,6 +213,7 @@ impl Mapper {
         }
         self.pending.clear();
         self.stream = None;
+        self.version_warning = false;
         Ok(())
     }
 
@@ -436,9 +448,15 @@ impl Mapper {
                 continue;
             }
             let text = if kind == "tool_use" { block["input"].to_string() } else { block[kind].as_str().unwrap_or_default().to_owned() };
+            let guidance = (kind == "text" && (raw["error"].is_string() || body["model"] == "<synthetic>"))
+                .then(|| self.version_guidance(&text))
+                .flatten();
+            let rewritten = guidance.is_some();
+            let text = guidance.unwrap_or(text);
+            self.version_warning |= rewritten;
             let node = match self.next_streamed(message_id, kind) {
                 Some(streamed) => {
-                    if !streamed.streamed && !text.is_empty() {
+                    if rewritten || (!streamed.streamed && !text.is_empty()) {
                         self.w().set_text(streamed.target, text)?;
                     }
                     streamed.node
@@ -529,12 +547,21 @@ impl Mapper {
         if !attrs.is_empty() {
             self.w().insert(turn, E::Usage, attrs, "")?;
         }
+        let failed = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success");
         let status = if raw["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted")) {
             TurnStatus::Cancelled
-        } else if raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success") {
-            TurnStatus::Error
         } else {
-            TurnStatus::Done
+            let mut version_warning = self.version_warning;
+            if !version_warning && (failed || raw["terminal_reason"] == "api_error") {
+                let errors = raw["errors"].as_array().into_iter().flatten();
+                let guidance = std::iter::once(&raw["result"]).chain(errors).filter_map(Value::as_str).find_map(|error| self.version_guidance(error));
+                if let Some(guidance) = guidance {
+                    let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into())];
+                    self.w().insert(turn, E::Message, attrs, guidance)?;
+                    version_warning = true;
+                }
+            }
+            if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
         self.end_turn(status)
     }

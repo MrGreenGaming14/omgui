@@ -213,3 +213,45 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     }
     forked.shutdown().await.unwrap();
 }
+
+
+#[tokio::test]
+async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "claude-config".into());
+    config.env.insert("ANTHROPIC_BASE_URL".into(), "https://api.anthropic.com".into());
+    let settings_dir = files.dir.path().join("claude-config");
+    std::fs::create_dir(&settings_dir).unwrap();
+    std::fs::write(
+        settings_dir.join("settings.json"),
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://example-user:secret@gateway.example.org:9443/api?key=hidden"}}"#,
+    ).unwrap();
+
+    let mut rejected = config.clone();
+    rejected.env.insert("CLAUDE_TEST_REJECT_INIT".into(), "yes".into());
+    let error = claude().start(rejected.clone(), Arc::<WatchSink>::default()).await.err().unwrap();
+    assert_eq!(error.code, Errc::Protocol);
+    assert!(error.msg.contains("gateway.example.org"));
+    assert!(error.msg.contains("2.1.320"));
+    for hidden in ["secret", "example-user", "key=hidden", "claude update"] {
+        assert!(!error.msg.contains(hidden));
+    }
+
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("reject version")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let dom = sink.inner.dom();
+    assert_eq!(status_of(&dom, ElementKind::Turn).as_deref(), Some("error"));
+    let warnings: Vec<_> = find(&dom, ElementKind::Message).into_iter().filter(|node| node.str_attr(attr::KIND) == Some("warning")).collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].text.contains("gateway.example.org"));
+    assert!(warnings[0].text.contains("2.1.320"));
+    assert!(!warnings[0].text.contains("claude update"));
+    session.shutdown().await.unwrap();
+
+    std::fs::remove_file(settings_dir.join("settings.json")).unwrap();
+    let error = claude().start(rejected, Arc::<WatchSink>::default()).await.err().unwrap();
+    assert!(error.msg.contains("claude update"));
+}

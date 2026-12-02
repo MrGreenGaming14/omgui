@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 default = ["omp", "claude", "codex", "opencode", "acp", "omp2"]
 omp = ["dep:base64"]
-claude = ["dep:base64", "dep:uuid"]
+claude = ["dep:base64", "dep:regex", "dep:url", "dep:uuid"]
 codex = []
 opencode = ["dep:reqwest"]
 acp = []
@@ -24,6 +24,7 @@ async-trait.workspace = true
 base64 = { version = "0.23", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
 uuid = { version = "1.29", features = ["v4"], optional = true }
+regex = { version = "1", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 quick-xml = { version = "0.42", features = ["escape-html"] }
@@ -32,6 +33,7 @@ thiserror.workspace = true
 toml_edit = "0.25"
 tokio.workspace = true
 tracing.workspace = true
+url = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }

@@ -20,6 +20,10 @@ while IFS= read -r line; do
     *'"type":"control_request"'*)
       case "$line" in
         *'"subtype":"initialize"'*)
+          if [ "$CLAUDE_TEST_REJECT_INIT" = yes ]; then
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"This endpoint requires version 2.1.320. Run claude update."}}\n' "$(rid "$line")"
+            continue
+          fi
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
           ;;
         *'"subtype":"set_model"'*)
@@ -49,6 +53,9 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'reject version'*)
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"terminal_reason":"api_error","result":"Claude Code version 2.1.320 is required. Run claude update.","session_id":"cc-fake"}'
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

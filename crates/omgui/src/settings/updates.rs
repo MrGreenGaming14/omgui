@@ -33,6 +33,7 @@ pub enum Msg {
     Choose(String, HoldChoice),
     Unpin(String),
     Done(Option<String>, Option<String>),
+    Applied(Vec<String>),
 }
 
 pub struct State {
@@ -118,11 +119,11 @@ fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
             Step::Verify => drop(updater.verify(&id).await),
             Step::Gate => {
                 let report = updater.gate(&id).await.ok()?;
-                if report.is_clean() { return swap_note(&updater, &id, &updater.swap(&id, &turns)); }
+                if report.is_clean() { return swap_note(&updater, &id, &updater.swap(&id, &turns).await); }
                 return Some(format!("{} {} held: {} gate check(s) found harmful changes", label_of(&updater, &id), report.to, report.harmful().count()));
             }
-            Step::Swap => return swap_note(&updater, &id, &updater.swap(&id, &turns)),
-            Step::Rollback => return swap_note(&updater, &id, &updater.rollback(&id, &turns)),
+            Step::Swap => return swap_note(&updater, &id, &updater.swap(&id, &turns).await),
+            Step::Rollback => return swap_note(&updater, &id, &updater.rollback(&id, &turns).await),
         }
         None
     }, move |note| own(Msg::Done(Some(done.clone()), note)))
@@ -149,19 +150,20 @@ fn instant(app: &mut App, id: String, change: impl FnOnce(&Updater, &str) -> Opt
     Task::done(own(Msg::Done(Some(id), note)))
 }
 
-fn set_running(app: &mut App, running: usize) {
-    let s = &mut app.updates;
+fn set_running(app: &mut App, running: usize) -> Task<Message> {
+    let s = &app.updates;
     if s.turns.set(running) == running {
-        return;
+        return Task::none();
     }
-    let notes: Vec<String> = match &s.updater {
-        Ok(updater) if running == 0 => updater.apply_pending(&s.turns).into_iter().filter_map(|(id, outcome)| swap_note(updater, &id, &outcome)).collect(),
-        _ => Vec::new(),
-    };
-    if !notes.is_empty() {
-        app.notify(notes.join("; "));
+    if running != 0 {
+        refresh(app);
+        return Task::none();
     }
-    refresh(app);
+    let Ok(updater) = s.updater.clone() else { return Task::none() };
+    let turns = Arc::clone(&s.turns);
+    Task::perform(async move {
+        updater.apply_pending(&turns).await.into_iter().filter_map(|(id, outcome)| swap_note(&updater, &id, &outcome)).collect()
+    }, |notes| own(Msg::Applied(notes)))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -170,13 +172,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::CheckAll => return check_all(app),
         Msg::Run(id, s) => return step(app, id, s),
         Msg::Choose(id, choice) => {
+            let Some(updater) = idle_updater(&app.updates, &id) else { return Task::none() };
             let turns = Arc::clone(&app.updates.turns);
-            return instant(app, id, move |u, id| match u.choose(id, choice) {
-                Ok(Some(_)) => swap_note(u, id, &u.swap(id, &turns)),
-                Ok(None) | Err(_) => None,
-            });
+            let done = id.clone();
+            app.updates.busy.insert(id.clone(), Step::Swap);
+            return Task::perform(async move {
+                match updater.choose(&id, choice) {
+                    Ok(Some(_)) => swap_note(&updater, &id, &updater.swap(&id, &turns).await),
+                    Ok(None) | Err(_) => None,
+                }
+            }, move |note| own(Msg::Done(Some(done.clone()), note)));
         }
         Msg::Unpin(id) => return instant(app, id, |u, id| { let _ = u.unpin(id); None }),
+        Msg::Applied(notes) => {
+            if !notes.is_empty() {
+                app.notify(notes.join("; "));
+            }
+            refresh(app);
+        }
         Msg::Done(id, note) => {
             match id {
                 Some(id) => drop(app.updates.busy.remove(&id)),
@@ -195,12 +208,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if matches!(change, Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_) | Change::Loaded(_)) {
         let running = app.sessions.open.values().filter(|s| s.busy()).count();
-        set_running(app, running);
+        return set_running(app, running);
     }
     Task::none()
 }
 
+pub fn claude_updater(app: &App, harness: &str) -> Option<Updater> {
+    (harness == omgui_harness::claude::HARNESS).then(|| app.updates.updater.as_ref().ok()).flatten().cloned()
+}
+
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
+    if claude_updater(app, target.harness).is_some() {
+        return;
+    }
     if let Some(p) = app.updates.overview.as_ref().and_then(|o| o.products.iter().find(|p| harness_of(&p.id) == target.harness))
         && let InstalledStatus::Managed(path) = &p.installed
     {
@@ -225,7 +245,7 @@ pub fn open(app: &mut App) -> Task<Message> {
 
 pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
     let others = app.sessions.open.iter().filter(|(id, s)| s.busy() && *id != session).count();
-    set_running(app, others + 1);
+    drop(set_running(app, others + 1));
 }
 
 fn label_of(updater: &Updater, id: &str) -> String { updater.config().products.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.label.clone()) }

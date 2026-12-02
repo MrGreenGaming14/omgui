@@ -36,6 +36,7 @@ impl ClaudeAdapter {
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume));
         command.env_remove("CLAUDECODE");
+        let mapper = mapper.with_endpoint(&config).await;
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
         let rpc = StdioRpc::spawn(command, ClaudeControl, shared.clone())?;
@@ -280,9 +281,15 @@ struct ClaudeSession {
 impl ClaudeSession {
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         let id = Value::from(format!("omgui_{}", self.rpc.next_id()));
-        self.rpc.request_as(id, subtype, request).await.map_err(|err| match err {
-            RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
-            other => other.into(),
+        self.rpc.request_as(id, subtype, request).await.map_err(|err| {
+            let mut error = match err {
+                RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+                other => other.into(),
+            };
+            if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.msg) {
+                error.msg = detail;
+            }
+            error
         })
     }
 }
