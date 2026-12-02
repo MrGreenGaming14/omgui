@@ -548,7 +548,17 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         Task::perform(async move { harness.btw_history().await.map_err(|error| error.msg) }, move |result| own(Msg::BtwHistory { token, session: session.clone(), result }))
     });
     session.dom = session.with_journal(Dom::clone);
-    let mut tasks = vec![if app.sessions.is_active(id.as_str()) { react(app, &Change::Loaded(id.clone())) } else { activate(app, Some(id.clone())) }];
+    let follow = match how {
+        How::New if chat::pending_center_send(app) => app.sessions.active.is_none(),
+        How::Resumed => false,
+        _ => true,
+    };
+    let presentation = if follow && !app.sessions.is_active(id.as_str()) {
+        activate(app, Some(id.clone()))
+    } else {
+        react(app, &Change::Loaded(id.clone()))
+    };
+    let mut tasks = vec![presentation];
     if how == How::Resumed
         && let Some((title, h)) = app.sessions.get(id.as_str()).and_then(|s| Some((s.dom.root()?.str_attr(attr::TITLE)?.to_owned(), s.harness.clone()?)))
     {

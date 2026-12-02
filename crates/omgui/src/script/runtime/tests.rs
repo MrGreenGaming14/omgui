@@ -98,8 +98,23 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     assert_eq!(draft(&test.app), "Hello ");
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
     test.command("session.new");
-    test.send(Message::Shell(shell::Msg::OpenRecent(first)));
-    assert_eq!(draft(&test.app), "queued by script\n\nHello ");
+    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    assert_eq!(draft(&test.app), "Hello ");
+    assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
+
+    let first = SessionId::from(first.as_str());
+    let decision = test.app.sessions.active().unwrap().dom.iter()
+        .find(|node| node.kind == ElementKind::Decision).expect("the waiting approval").id;
+    let answer = omgui_contracts::harness::Answer {
+        values: vec![omgui_core::answer::ALLOW_ONCE.into()],
+        by: "user".into(),
+        ..Default::default()
+    };
+    let task = crate::decisions::answer(&mut test.app, first.clone(), decision, answer);
+    test.run(task);
+    test.until("the queued prompt is sent in its original session", |app| has_message(app, &first, "queued by script"));
+    assert_eq!(test.harness.seen().prompts, ["first", "ask", "queued by script"]);
+    assert_eq!(draft(&test.app), "Hello ");
 }
 
 #[test]
