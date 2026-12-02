@@ -121,7 +121,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
-    match sessions::mcp_auth::view(session, id) {
+    match sessions::mcp_auth::view(app, session, id) {
         Some(auth) => column![auth, container(transcript).height(Fill)].into(),
         None => transcript,
     }

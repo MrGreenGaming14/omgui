@@ -88,6 +88,7 @@ pub enum SessionEvent {
     BtwRecord(BtwRecord),
     BtwDelta { record_id: String, delta: String },
     Notice(String),
+    McpAuthChanged,
 }
 
 #[derive(Clone, Default)]

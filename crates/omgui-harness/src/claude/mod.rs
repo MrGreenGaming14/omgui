@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 pub const HARNESS: &str = "claude-code";
 pub const EXECUTABLE: &str = "claude";
-pub const MCP_AUTH_NOTICE_ATTR: &str = "x-claude-mcp-auth";
 
 const USAGE: [(&str, &str); 4] = [
     (attr::INPUT_TOKENS, "input_tokens"),

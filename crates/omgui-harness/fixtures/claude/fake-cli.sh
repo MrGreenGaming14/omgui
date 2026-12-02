@@ -1,7 +1,9 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
+uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
+stopped_result() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake","user_message_uuid":"%s"}\n' "$stopped_uuid"; }
 mcp_status=needs-auth
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG_FILE"
@@ -41,6 +43,14 @@ while IFS= read -r line; do
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
+            *'"model":"release-stop-result"'*)
+              stopped_result
+              ok "$(rid "$line")"
+              ;;
+            *'"model":"release-stop-ack"'*)
+              ok "$stopped_request"
+              ok "$(rid "$line")"
+              ;;
             *'"model":"bad-model"'*)
               printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"unknown model"}}\n' "$(rid "$line")"
               ;;
@@ -48,8 +58,15 @@ while IFS= read -r line; do
           esac
           ;;
         *'"subtype":"interrupt"'*)
-          ok "$(rid "$line")"
-          printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
+          if [ "$stop_mode" = hold-ack ]; then
+            stopped_request=$(rid "$line")
+            stopped_result
+          else
+            ok "$(rid "$line")"
+            if [ -z "$stopped_uuid" ]; then
+              printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
+            fi
+          fi
           ;;
         *) ok "$(rid "$line")" ;;
       esac
@@ -70,6 +87,16 @@ while IFS= read -r line; do
         *'test mcp auth'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","mcp_servers":[{"name":"browser","status":"needs-auth"}]}'
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
+        *'hold stop ack'*|*'hold stop result'*)
+          case "$line" in *'hold stop ack'*) stop_mode=hold-ack ;; *) stop_mode=hold-result ;; esac
+          stopped_uuid=$(uid "$line")
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'
+          ;;
+        *'next after stop'*)
+          if [ -n "$stopped_uuid" ]; then stopped_result; fi
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","message":{"id":"after-stop","role":"assistant","content":[{"type":"text","text":"Next turn completed."}]}}'
+          printf '{"type":"result","subtype":"success","session_id":"cc-fake","user_message_uuid":"%s"}\n' "$(uid "$line")"
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'

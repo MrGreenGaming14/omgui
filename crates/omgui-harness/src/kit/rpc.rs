@@ -145,7 +145,7 @@ impl Exit {
 
 #[derive(Default)]
 struct State {
-    pending: HashMap<String, oneshot::Sender<Result<Json>>>,
+    pending: HashMap<String, Option<oneshot::Sender<Result<Json>>>>,
     tasks: HashMap<String, AbortHandle>,
     exited: Option<Exit>,
 }
@@ -154,6 +154,19 @@ struct Core<F> {
     framing: F,
     out: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     state: Mutex<State>,
+}
+
+// A pending request owns its slot until the waiter returns or is dropped. A response
+// takes only the sender so a completed waiter cannot remove a newly registered slot.
+struct PendingRequest<'a> {
+    state: &'a Mutex<State>,
+    key: String,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.state.locked().pending.remove(&self.key);
+    }
 }
 
 const FRAMES: &str = "omgui_harness::frames";
@@ -191,7 +204,7 @@ impl<F: Framing> Core<F> {
             None => {}
             Some(Incoming::Response { id, result }) => {
                 inbound.on_response(&id, &result).await;
-                match self.state.locked().pending.remove(&id) {
+                match self.state.locked().pending.get_mut(&id).and_then(Option::take) {
                     Some(tx) => drop(tx.send(result)),
                     None => tracing::debug!(id, "a response nobody waits for"),
                 }
@@ -229,7 +242,7 @@ impl<F: Framing> Core<F> {
     fn exited(&self, exit: &Exit) {
         let mut state = self.state.locked();
         state.exited = Some(exit.clone());
-        for (_, tx) in state.pending.drain() {
+        for tx in state.pending.drain().filter_map(|(_, tx)| tx) {
             let _ = tx.send(Err(exit.error()));
         }
         state.tasks.drain().for_each(|(_, task)| task.abort());
@@ -297,12 +310,13 @@ impl<F: Framing> StdioRpc<F> {
             if let Some(exit) = &state.exited {
                 return Err(exit.error());
             }
-            state.pending.insert(key.clone(), tx);
+            match state.pending.entry(key.clone()) {
+                std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(Some(tx)); }
+                std::collections::hash_map::Entry::Occupied(_) => return Err(RpcError::Protocol("duplicate outgoing request ID".to_owned())),
+            }
         }
-        if let Err(err) = self.core.send(&self.core.framing.request(&id, method, params)) {
-            self.core.state.locked().pending.remove(&key);
-            return Err(err);
-        }
+        let _pending = PendingRequest { state: &self.core.state, key };
+        self.core.send(&self.core.framing.request(&id, method, params))?;
         rx.await.map_err(|_| self.core.gone())?
     }
 
@@ -360,5 +374,71 @@ impl<F> Clone for Writer<F> {
 impl<F: Framing> Writer<F> {
     pub fn send(&self, frame: &Json) -> Result<()> {
         self.0.upgrade().ok_or(RpcError::Closed)?.send(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct TestFraming;
+
+    impl Framing for TestFraming {
+        fn request(&self, id: &Json, method: &str, params: Json) -> Json { json!({ "id": id, "method": method, "params": params }) }
+        fn notification(&self, _: &str, _: Json) -> Json { unreachable!() }
+        fn response(&self, _: Json, _: &str, _: Result<Json>) -> Json { unreachable!() }
+        fn classify(&self, msg: Json) -> Option<Incoming> {
+            Some(Incoming::Response { id: id_key(&msg["id"]), result: Ok(msg["result"].clone()) })
+        }
+    }
+
+    struct TestInbound;
+
+    #[async_trait]
+    impl Inbound for TestInbound {
+        async fn on_notification(&self, _: &str, _: Json) {}
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_and_aborted_requests_release_their_slots() {
+        let (out, mut frames) = mpsc::unbounded_channel();
+        let rpc = Arc::new(StdioRpc {
+            core: Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() }),
+            next: AtomicU64::new(0), exit: watch::channel(None).1, kill: Mutex::new(None),
+        });
+        let inbound: Arc<dyn Inbound> = Arc::new(TestInbound);
+        let request = {
+            let rpc = rpc.clone();
+            tokio::spawn(async move {
+                tokio::time::timeout(Duration::from_secs(1), rpc.request_as(json!("old"), "test", Json::Null)).await
+            })
+        };
+        assert!(frames.recv().await.is_some());
+        assert!(rpc.core.state.locked().pending.contains_key("old"));
+        assert!(request.await.unwrap().is_err());
+        assert!(rpc.core.state.locked().pending.is_empty());
+
+        let request = {
+            let rpc = rpc.clone();
+            tokio::spawn(async move { rpc.request_as(json!("cancelled"), "test", Json::Null).await })
+        };
+        assert!(frames.recv().await.is_some());
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(rpc.core.state.locked().pending.is_empty());
+
+        let request = {
+            let rpc = rpc.clone();
+            tokio::spawn(async move { rpc.request_as(json!("current"), "test", Json::Null).await })
+        };
+        assert!(frames.recv().await.is_some());
+        rpc.core.dispatch(br#"{"id":"old","result":null}"#, &inbound).await;
+        rpc.core.dispatch(br#"{"id":"cancelled","result":null}"#, &inbound).await;
+        assert!(!request.is_finished());
+        rpc.core.dispatch(br#"{"id":"current","result":"ok"}"#, &inbound).await;
+        assert_eq!(request.await.unwrap().unwrap(), "ok");
+        assert!(rpc.core.state.locked().pending.is_empty());
     }
 }

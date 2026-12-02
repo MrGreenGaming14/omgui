@@ -1,4 +1,4 @@
-use crate::claude::{HARNESS, MCP_AUTH_NOTICE_ATTR, USAGE, call_title};
+use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
 use omgui_core::{
@@ -56,6 +56,18 @@ struct Pending {
     decisions: Vec<(NodeId, Option<Answer>)>,
 }
 
+#[derive(Clone, Copy)]
+enum StopPhase {
+    AwaitingAck,
+    AwaitingResult,
+    Result(TurnStatus),
+}
+
+struct PendingStop {
+    turn: NodeId,
+    phase: StopPhase,
+}
+
 pub struct Mapper {
     sink: Arc<dyn PatchSink>,
     ledger: TurnLedger<Key>,
@@ -68,9 +80,9 @@ pub struct Mapper {
     pending: Vec<Pending>,
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
-    draining: u32,
+    prompt_uuid: Option<String>,
     retry: Option<NodeId>,
-    stopping: Option<NodeId>,
+    stopping: Option<PendingStop>,
     mcp_auth_required: BTreeSet<String>,
     mcp_announced: BTreeSet<String>,
 }
@@ -148,7 +160,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, retry: None, stopping: None,
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
     }
 
@@ -192,6 +204,7 @@ impl Mapper {
         if !id.is_empty() {
             self.w().set(node, attr::ID, id)?;
         }
+        self.prompt_uuid = (!id.is_empty()).then(|| id.to_owned());
         self.uncompacted.push(node);
         self.mcp_announced.clear();
         Ok(node)
@@ -209,19 +222,17 @@ impl Mapper {
         let Some(turn) = self.turn() else { return Ok(()) };
         let pending: Vec<_> = self.mcp_auth_required.difference(&self.mcp_announced).cloned().collect();
         for server in pending {
-            let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into()), (attr::STATUS, MessageStatus::Done.into()),
-                (MCP_AUTH_NOTICE_ATTR, V::Bool(true))];
+            let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into()), (attr::STATUS, MessageStatus::Done.into())];
             self.w().insert(turn, E::Message, attrs, format!("MCP server {server} needs sign-in"))?;
             self.mcp_announced.insert(server);
         }
         Ok(())
     }
 
-    fn current_turn(&mut self) -> Result<Option<NodeId>> {
+    fn current_turn(&mut self) -> Result<NodeId> {
         match self.turn() {
-            _ if self.draining > 0 => Ok(None),
-            Some(turn) => Ok(Some(turn)),
-            None => self.begin_turn("").map(Some),
+            Some(turn) => Ok(turn),
+            None => self.begin_turn(""),
         }
     }
 
@@ -244,6 +255,7 @@ impl Mapper {
             self.w().set(node, attr::ENDED, now_ms())?;
         }
         self.stopping = None;
+        self.prompt_uuid = None;
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
         self.pending.clear();
         self.stream = None;
@@ -266,35 +278,44 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODE, mode)
     }
 
-    pub fn interrupt(&mut self) -> Result<()> {
-        if !self.turn_open() {
-            return Ok(());
-        }
-        self.draining += 1;
-        self.end_turn(TurnStatus::Cancelled)
+    pub(super) fn close_cancelled(&mut self) -> Result<()> {
+        self.close(TurnStatus::Cancelled)
     }
 
     pub(super) fn stopping(&self) -> bool { self.stopping.is_some() }
 
     pub(super) fn begin_stop(&mut self) -> Option<NodeId> {
         let turn = self.turn().filter(|_| !self.stopping())?;
-        self.stopping = Some(turn);
+        self.stopping = Some(PendingStop { turn, phase: StopPhase::AwaitingAck });
         Some(turn)
     }
 
-    pub(super) fn finish_stop(&mut self, turn: NodeId, acknowledged: bool) -> Result<()> {
-        if self.stopping != Some(turn) {
-            return Ok(());
-        }
-        self.stopping = None;
-        if acknowledged {
-            self.interrupt()?;
-        }
-        Ok(())
+    pub(super) fn stop_pending(&self, turn: NodeId) -> bool {
+        self.stopping.as_ref().is_some_and(|stop| stop.turn == turn)
     }
 
-    pub(super) fn finish_unacknowledged_stop(&mut self, turn: NodeId, message: &str) -> Result<bool> {
-        if self.stopping != Some(turn) {
+    pub(super) fn acknowledge_stop(&mut self, turn: NodeId) -> Result<()> {
+        let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) else { return Ok(()) };
+        match stop.phase {
+            StopPhase::Result(status) => self.end_turn(status),
+            _ => {
+                stop.phase = StopPhase::AwaitingResult;
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn reject_stop(&mut self, turn: NodeId) -> Result<bool> {
+        let Some(stop) = self.stopping.take_if(|stop| stop.turn == turn) else { return Ok(false) };
+        if let StopPhase::Result(status) = stop.phase {
+            self.end_turn(status)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn expire_stop(&mut self, turn: NodeId, message: &str) -> Result<bool> {
+        if !self.stop_pending(turn) {
             return Ok(false);
         }
         self.timeout(message)?;
@@ -309,8 +330,15 @@ impl Mapper {
     }
 
     pub fn exited(&mut self) -> Result<()> {
-        self.draining = 0;
-        let result = self.end_turn(TurnStatus::Error);
+        self.close(TurnStatus::Error)
+    }
+
+    fn close(&mut self, fallback: TurnStatus) -> Result<()> {
+        let status = match self.stopping.as_ref().map(|stop| stop.phase) {
+            Some(StopPhase::Result(status)) => status,
+            _ => fallback,
+        };
+        let result = self.end_turn(status);
         self.ledger.close();
         result
     }
@@ -338,7 +366,7 @@ impl Mapper {
         if self.state() == SessionState::Closed {
             return Ok(None);
         }
-        if self.draining == 0 && foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
+        if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
             self.finish_retry("completed")?;
         }
         raw.sort_all_objects();
@@ -395,7 +423,7 @@ impl Mapper {
     }
 
     fn on_retry(&mut self, raw: &Value) -> Result<()> {
-        let Some(turn) = self.turn().filter(|_| self.draining == 0) else { return Ok(()) };
+        let Some(turn) = self.turn() else { return Ok(()) };
         let attempt = raw["attempt"].as_u64().unwrap_or_default();
         let max = raw["maxAttempts"].as_u64().unwrap_or_default();
         let delay = raw["retryDelayMs"].as_u64().unwrap_or_default();
@@ -449,7 +477,8 @@ impl Mapper {
     fn on_stream(&mut self, event: &Value) -> Result<()> {
         let index = event["index"].as_u64().and_then(|i| usize::try_from(i).ok());
         match (event["type"].as_str().unwrap_or_default(), index) {
-            ("message_start", _) if self.current_turn()?.is_some() => {
+            ("message_start", _) => {
+                self.current_turn()?;
                 let (message_id, model) = (event["message"]["id"].as_str().unwrap_or_default().to_owned(), event["message"]["model"].as_str().map(str::to_owned));
                 self.stream = Some(Streaming { message_id, model, blocks: Vec::new(), finalized: 0 });
             }
@@ -552,7 +581,7 @@ impl Mapper {
             }
             return Ok(());
         }
-        let Some(turn) = self.current_turn()? else { return Ok(()) };
+        let turn = self.current_turn()?;
         if !body.is_object() {
             return Ok(());
         }
@@ -598,7 +627,7 @@ impl Mapper {
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
         let content = &raw["message"]["content"];
-        if !raw["parent_tool_use_id"].is_null() || self.draining > 0 || raw["isReplay"] == true || content.is_null() {
+        if !raw["parent_tool_use_id"].is_null() || raw["isReplay"] == true || content.is_null() {
             return Ok(());
         }
         if let Some(compaction) = self.open_compaction.filter(|_| raw["isCompactSummary"] == true) {
@@ -645,11 +674,18 @@ impl Mapper {
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
-        if self.draining > 0 {
-            self.draining -= 1;
+        let Some(turn) = self.turn() else { return Ok(()) };
+        if matches!(self.stopping.as_ref().map(|stop| stop.phase), Some(StopPhase::Result(_))) {
             return Ok(());
         }
-        let Some(turn) = self.turn() else { return Ok(()) };
+        if let Some(expected) = self.prompt_uuid.as_deref() {
+            let mut echoed = raw["user_message_uuid"].as_str().into_iter()
+                .chain(raw["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                .peekable();
+            if echoed.peek().is_some() && !echoed.any(|uuid| uuid == expected) {
+                return Ok(());
+            }
+        }
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
@@ -664,6 +700,10 @@ impl Mapper {
         } else {
             TurnStatus::Done
         };
+        if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
+            stop.phase = StopPhase::Result(status);
+            return Ok(());
+        }
         self.end_turn(status)
     }
 
@@ -682,10 +722,11 @@ impl Mapper {
     }
 
     fn on_can_use_tool(&mut self, request_id: &str, request: &Value) -> Result<Option<Output>> {
-        let Some(turn) = self.current_turn()? else {
+        if self.stopping() {
             let deny = json!({"behavior": "deny", "message": "The turn was interrupted."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
-        };
+        }
+        let turn = self.current_turn()?;
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);
         let kind = match tool {

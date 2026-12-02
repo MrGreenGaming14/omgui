@@ -9,7 +9,7 @@ use iced::widget::text_editor::{Action, Edit};
 use iced::{Size, Task};
 use iced_futures::subscription::{Tracker, into_recipes};
 use iced_runtime::Action as RuntimeAction;
-use omgui_contracts::harness::Adapter;
+use omgui_contracts::harness::{Adapter, Answer, HarnessSession, Prompt, SessionEvent, SessionState};
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
@@ -193,6 +193,77 @@ struct NoOmp;
 impl omgui_settings::models::files::SettingsValidator for NoOmp {
     async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> { Ok(()) }
     async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
+}
+
+struct ClosedHarness;
+
+#[async_trait::async_trait]
+impl HarnessSession for ClosedHarness {
+    async fn send(&self, _: Prompt) -> Result<()> { panic!("a closed transport must never receive a prompt") }
+    async fn interrupt(&self) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
+    async fn answer(&self, _: omgui_core::NodeId, _: Answer) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
+    fn harness(&self) -> &'static str { "fake" }
+    fn state(&self) -> SessionState { SessionState::Closed }
+    async fn wait_idle(&self) -> Result<()> { Ok(()) }
+    async fn shutdown(&self) -> Result<()> { Ok(()) }
+}
+
+#[test]
+fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("before timeout"));
+    let old: Arc<dyn HarnessSession> = Arc::new(ClosedHarness);
+    let session = test.app.sessions.get_mut(id.as_str()).unwrap();
+    session.harness = Some(old.clone());
+    session.sent = true; // The old process exited before reporting the send.
+    let (_event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+    session.events = Some(Arc::new(tokio::sync::Mutex::new(event_rx)));
+    let old_events = session.events_id().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let original_turn = sessions::turns(&session.dom).next().unwrap().id;
+
+    test.prompt("after timeout");
+    test.until("the resumed session settles its second turn", |app| app.sessions.get(id.as_str()).is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 2 && !session.busy()
+    }));
+    let session = test.app.sessions.get(id.as_str()).unwrap();
+    assert_eq!(test.active(), Some(id.as_str()));
+    assert!(Arc::ptr_eq(session.writer.as_ref().unwrap(), &writer));
+    assert_eq!(sessions::turns(&session.dom).next().unwrap().id, original_turn);
+    assert_eq!(test.harness.seen().configs.len(), 2);
+    assert_eq!(test.harness.seen().prompts, ["before timeout", "after timeout"]);
+
+    test.send(Message::Sessions(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
+        steering: vec!["stale".into()], follow_up: Vec::new(),
+    })));
+    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), "old draft".into(), Err("old send failed".into()))));
+    assert!(test.app.sessions.get(id.as_str()).unwrap().queue.is_empty());
+    assert!(test.composer().is_empty());
+    assert_ne!(test.notice(), "old send failed");
+}
+
+#[test]
+fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("first"));
+    test.prompt("ask");
+    test.until("the approval is pending", |app| app.sessions.get(id.as_str())
+        .and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
+    test.prompt("followup");
+
+    let session = test.app.sessions.get(id.as_str()).unwrap();
+    let binding = Arc::downgrade(session.harness.as_ref().unwrap());
+    let decision = session.dom.iter().find(|node| node.is_waiting_decision()).unwrap().id;
+    test.send(Message::Sessions(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
+    assert_eq!(test.notice(), "Stop was rejected");
+    assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
+
+    let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+    let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    test.run(complete);
+    test.until("the queued prompt ran after the pending turn finished", |app| app.sessions.get(id.as_str())
+        .is_some_and(|session| sessions::turns(&session.dom).count() == 3 && !session.busy()));
+    assert_eq!(test.harness.seen().prompts, ["first", "ask", "followup"]);
 }
 
 #[test]

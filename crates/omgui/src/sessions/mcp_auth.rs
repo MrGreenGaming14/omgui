@@ -4,9 +4,7 @@ use std::time::Duration;
 use iced::widget::{column, container, row, scrollable};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{HarnessSession, McpAuthChallenge, McpAuthStatus, SessionState};
-use omgui_core::Op;
-use omgui_harness::claude::{HARNESS, MCP_AUTH_NOTICE_ATTR};
+use omgui_contracts::harness::{Feature, HarnessSession, McpAuthChallenge, McpAuthStatus, SessionState};
 use omgui_util::error::Result;
 
 use crate::app::{App, Message};
@@ -21,14 +19,16 @@ pub struct State {
     checking: bool,
     check_again: bool,
     attempt: Option<Attempt>,
+    next_attempt: u64,
 }
 
 struct Attempt {
+    id: u64,
     server: String,
     challenge: Option<McpAuthChallenge>,
     callback: String,
     opened: bool,
-    busy: bool,
+    task: Option<iced::task::Handle>,
 }
 
 #[derive(Clone)]
@@ -41,7 +41,7 @@ pub enum Msg {
     Submit(SessionId),
     Reconnect(SessionId),
     Cancel(SessionId),
-    Finished(SessionId, Arc<dyn HarnessSession>, Result<Completion>),
+    Finished(SessionId, Arc<dyn HarnessSession>, u64, Result<Completion>),
 }
 
 impl std::fmt::Debug for Msg {
@@ -57,13 +57,14 @@ pub enum Completion {
 
 fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::McpAuth(msg)) }
 
-fn harness(session: &Session) -> Option<&Arc<dyn HarnessSession>> {
-    session.harness.as_ref().filter(|h| session.is_local() && h.harness() == HARNESS && h.state() != SessionState::Closed)
+fn harness<'a>(app: &App, session: &'a Session) -> Option<&'a Arc<dyn HarnessSession>> {
+    session.harness.as_ref().filter(|h| session.is_local() && h.state() != SessionState::Closed
+        && app.services.harnesses.has(h.harness(), Feature::McpAuth))
 }
 
-fn check(app: &mut App, id: &SessionId) -> Task<Message> {
+pub(super) fn check(app: &mut App, id: &SessionId) -> Task<Message> {
+    let Some(running) = app.sessions.get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
-    let Some(running) = harness(session).cloned() else { return Task::none() };
     if session.mcp_auth.checking {
         session.mcp_auth.check_again = true;
         return Task::none();
@@ -80,38 +81,39 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Loaded(id) | Change::Activated(Some(id))
         | Change::TurnStarted { session: id, .. } | Change::TurnEnded { session: id, .. } => check(app, id),
-        Change::Patch(id, patch) if matches!(&patch.op, Op::Insert { attrs, .. } if attrs.contains_key(MCP_AUTH_NOTICE_ATTR)) => check(app, id),
         _ => Task::none(),
     }
 }
 
-fn polling(session: &Session) -> bool {
-    harness(session).is_some() && session.mcp_auth.attempt.as_ref().is_some_and(|a| a.opened && !a.busy)
+fn polling(app: &App, session: &Session) -> bool {
+    session.mcp_auth.attempt.as_ref().is_some_and(|a| a.opened && a.task.is_none()) && harness(app, session).is_some()
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<Message> {
-    if app.sessions.open.values().any(polling) {
+    if app.sessions.open.values().any(|session| polling(app, session)) {
         iced::time::every(Duration::from_secs(2)).map(|_| own(Msg::Poll))
     } else {
         Subscription::none()
     }
 }
 
-fn run<F, Fut>(id: SessionId, running: Arc<dyn HarnessSession>, work: F) -> Task<Message>
+fn run<F, Fut>(id: SessionId, running: Arc<dyn HarnessSession>, attempt: &mut Attempt, work: F) -> Task<Message>
 where
     F: FnOnce(Arc<dyn HarnessSession>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Completion>> + Send + 'static,
 {
-    Task::perform(async move {
+    let generation = attempt.id;
+    let (task, handle) = Task::perform(async move {
         let result = work(running.clone()).await;
-        Msg::Finished(id, running, result)
-    }, own)
+        Msg::Finished(id, running, generation, result)
+    }, own).abortable();
+    attempt.task = Some(handle.abort_on_drop());
+    task
 }
 
 fn reconnect(id: SessionId, running: Arc<dyn HarnessSession>, attempt: &mut Attempt) -> Task<Message> {
-    attempt.busy = true;
     let server = attempt.server.clone();
-    run(id, running, move |h| async move {
+    run(id, running, attempt, move |h| async move {
         h.reconnect_mcp(&server).await?;
         Ok(Completion::Reconnected)
     })
@@ -119,7 +121,7 @@ fn reconnect(id: SessionId, running: Arc<dyn HarnessSession>, attempt: &mut Atte
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     if matches!(msg, Msg::Poll) {
-        let ids: Vec<_> = app.sessions.open.iter().filter(|(_, session)| polling(session)).map(|(id, _)| id.clone()).collect();
+        let ids: Vec<_> = app.sessions.open.iter().filter(|(_, session)| polling(app, session)).map(|(id, _)| id.clone()).collect();
         return Task::batch(ids.iter().map(|id| check(app, id)));
     }
     let id = match &msg {
@@ -127,8 +129,8 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         | Msg::Submit(id) | Msg::Reconnect(id) | Msg::Cancel(id) | Msg::Finished(id, ..) => id.clone(),
         Msg::Poll => return Task::none(),
     };
+    let Some(running) = app.sessions.get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
-    let Some(running) = harness(session).cloned() else { return Task::none() };
     let state = &mut session.mcp_auth;
     match msg {
         Msg::Checked(_, source, status) if Arc::ptr_eq(&source, &running) => {
@@ -136,7 +138,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let check_again = std::mem::take(&mut state.check_again);
             if let Ok(status) = status {
                 state.required = status.required;
-                if state.attempt.as_ref().is_some_and(|a| !a.busy && status.connected.contains(&a.server)) {
+                if state.attempt.as_ref().is_some_and(|a| a.task.is_none() && status.connected.contains(&a.server)) {
                     state.attempt = None;
                     app.notify("MCP server connected");
                 }
@@ -146,12 +148,15 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Begin(_, server) if state.attempt.is_none() && state.required.contains(&server) => {
-            state.attempt = Some(Attempt { server: server.clone(), challenge: None, callback: String::new(), opened: false, busy: true });
-            return run(id, running, move |h| async move { h.start_mcp_auth(&server).await.map(Completion::Started) });
+            state.next_attempt += 1;
+            let attempt = state.attempt.insert(Attempt {
+                id: state.next_attempt, server: server.clone(), challenge: None, callback: String::new(), opened: false, task: None,
+            });
+            return run(id, running, attempt, move |h| async move { h.start_mcp_auth(&server).await.map(Completion::Started) });
         }
-        Msg::Finished(_, source, result) if Arc::ptr_eq(&source, &running) => {
-            let Some(attempt) = state.attempt.as_mut() else { return Task::none() };
-            attempt.busy = false;
+        Msg::Finished(_, source, generation, result) if Arc::ptr_eq(&source, &running) => {
+            let Some(attempt) = state.attempt.as_mut().filter(|attempt| attempt.id == generation) else { return Task::none() };
+            attempt.task.take();
             match result {
                 Ok(Completion::Started(Some(challenge))) => attempt.challenge = Some(challenge),
                 Ok(Completion::Started(None) | Completion::CallbackAccepted) => {
@@ -175,13 +180,12 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Cancel(_) => {
-            if state.attempt.as_ref().is_some_and(|a| !a.busy) {
-                state.attempt = None;
+            if state.attempt.take().is_some() {
                 return check(app, &id);
             }
         }
         _ => {
-            let Some(attempt) = state.attempt.as_mut().filter(|a| !a.busy) else { return Task::none() };
+            let Some(attempt) = state.attempt.as_mut().filter(|a| a.task.is_none()) else { return Task::none() };
             match msg {
                 Msg::OpenBrowser(_) => {
                     let Some(challenge) = &attempt.challenge else { return Task::none() };
@@ -193,10 +197,9 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 Msg::Callback(_, value) if takes_callback(attempt) => attempt.callback = value,
                 Msg::Submit(_) if takes_callback(attempt) && !attempt.callback.trim().is_empty() => {
-                    attempt.busy = true;
                     let callback = std::mem::take(&mut attempt.callback);
                     let server = attempt.server.clone();
-                    return run(id, running, move |h| async move {
+                    return run(id, running, attempt, move |h| async move {
                         h.finish_mcp_auth(&server, callback.trim()).await?;
                         Ok(Completion::CallbackAccepted)
                     });
@@ -213,15 +216,15 @@ fn takes_callback(attempt: &Attempt) -> bool {
     attempt.opened && attempt.challenge.as_ref().is_some_and(|challenge| challenge.callback_expected)
 }
 
-pub(crate) fn view<'a>(session: &'a Session, id: &SessionId) -> Option<Element<'a, Message>> {
-    harness(session)?;
+pub(crate) fn view<'a>(app: &App, session: &'a Session, id: &SessionId) -> Option<Element<'a, Message>> {
+    harness(app, session)?;
     let state = &session.mcp_auth;
     let space = sp(Sp::S);
     let panel = if let Some(attempt) = &state.attempt {
         let title = label(format!("Sign in to MCP server {}", attempt.server), T::Label, Tone::Normal);
-        let cancel = action("Cancel", ButtonKind::Ghost, (!attempt.busy).then(|| own(Msg::Cancel(id.clone()))));
+        let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::Cancel(id.clone()))));
         let mut panel = column![row![title.width(Fill), cancel].align_y(Center)].spacing(space);
-        if attempt.busy {
+        if attempt.task.is_some() {
             panel = panel.push(label("Waiting for Claude…", T::Caption, Tone::Muted));
         } else {
             if attempt.challenge.is_some() {

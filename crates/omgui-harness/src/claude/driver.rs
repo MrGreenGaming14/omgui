@@ -5,7 +5,7 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState,
+    McpTransport, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionEvent, SessionState,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
@@ -25,6 +25,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
 const PRIVATE_REQUEST: &str = "omgui_mcp_";
+const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
@@ -114,7 +115,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::McpAuth]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().effort().import().export().build()
     }
@@ -296,6 +297,15 @@ impl Shared {
         })
     }
 
+    async fn wait_for_stop(&self, turn: NodeId) {
+        let mut changes = self.state.subscribe();
+        while self.mapper.locked().stop_pending(turn) {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     fn write(&self, line: &Value) -> Result<()> {
         Ok(self.writer.get().ok_or_else(|| Error::new(Errc::Closed, "the session is closed"))?.send(line)?)
     }
@@ -308,6 +318,7 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, kind: &str, msg: Value) {
+        let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
             let progress = mapper.is_turn_progress(kind, &msg);
             let result = mapper.handle(msg);
@@ -331,7 +342,11 @@ impl Inbound for Shared {
                     }
                 });
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if auth_changed && let Some(events) = &self.config.session_events {
+                    let _ = events.send(SessionEvent::McpAuthChanged);
+                }
+            }
             Err(err) => tracing::warn!(%err, "mapping a claude event failed"),
         }
     }
@@ -389,7 +404,9 @@ impl ClaudeSession {
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
         let id = Value::from(format!("{PRIVATE_REQUEST}{}", self.rpc.next_id()));
-        self.rpc.request_as(id, subtype, request).await.map_err(|err| Error::new(Error::from(err).code, error))
+        tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.rpc.request_as(id, subtype, request)).await
+            .map_err(|_| Error::new(Errc::Timeout, format!("{error}: the request timed out")))?
+            .map_err(|err| Error::new(Error::from(err).code, error))
     }
 
     async fn mcp_status(&self) -> Result<Value> {
@@ -430,9 +447,7 @@ impl HarnessSession for ClaudeSession {
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
-            for attachment in &prompt.attachments {
-                blocks.push(attachments::block(attachment, &mut pdf_bytes).await?);
-            }
+            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await?);
             content = Value::Array(blocks);
         }
         let uuid = uuid::Uuid::new_v4().to_string();
@@ -463,23 +478,34 @@ impl HarnessSession for ClaudeSession {
         // Continue processing an issued Stop even if the UI drops its reply task.
         tokio::spawn(async move {
             let id = Value::from(format!("omgui_{}", rpc.next_id()));
-            let request = rpc.request_as(id, "interrupt", json!({}));
-            match tokio::time::timeout(INTERRUPT_GRACE, request).await {
-                Ok(result) => {
-                    shared.mapped(|mapper| mapper.finish_stop(turn, result.is_ok()))?;
-                    match result {
-                        Ok(_) => Ok(()),
-                        Err(RpcError::Command { message, .. }) => fail(Errc::Protocol, message),
-                        Err(error) => Err(error.into()),
+            let until = Instant::now() + INTERRUPT_GRACE;
+            let reason = match tokio::time::timeout_at(until, rpc.request_as(id, "interrupt", json!({}))).await {
+                Ok(Ok(_)) => {
+                    // Wait for both frames before exposing Idle, regardless of their order.
+                    shared.mapped(|mapper| mapper.acknowledge_stop(turn))?;
+                    if tokio::time::timeout_at(until, shared.wait_for_stop(turn)).await.is_ok() {
+                        return Ok(());
                     }
+                    "Claude acknowledged the interrupt but did not finish the turn"
                 }
-                Err(_) => {
-                    if shared.mapped(|mapper| mapper.finish_unacknowledged_stop(turn, "Claude did not acknowledge the interrupt"))? {
-                        rpc.kill();
+                Ok(Err(error)) => {
+                    if !shared.mapped(|mapper| mapper.reject_stop(turn))? {
+                        return Ok(());
                     }
-                    fail(Errc::Timeout, "Claude did not acknowledge the interrupt")
+                    return match error {
+                        RpcError::Command { message, .. } => fail(Errc::Protocol, message),
+                        other => Err(other.into()),
+                    };
                 }
+                Err(_) => "Claude did not acknowledge the interrupt",
+            };
+            match shared.mapped(|mapper| mapper.expire_stop(turn, reason)) {
+                Ok(false) => return Ok(()),
+                Ok(true) => {}
+                Err(error) => tracing::warn!(%error, "recording the Claude Stop timeout failed"),
             }
+            rpc.kill();
+            fail(Errc::Timeout, reason)
         }).await.map_err(|error| Error::new(Errc::Internal, error.to_string()))?
     }
 
@@ -571,9 +597,9 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn shutdown(&self) -> Result<()> {
-        self.shared.mapped(Mapper::interrupt)?;
+        let settled = self.shared.mapped(Mapper::close_cancelled);
         self.rpc.shutdown(EXIT_GRACE).await;
-        self.shared.mapped(Mapper::exited)
+        settled
     }
 }
 
@@ -640,9 +666,12 @@ mod tests {
         assert_eq!(shared.mapped(Mapper::begin_stop), Some(first));
         assert_eq!(*shared.deadline.borrow(), None);
         shared.on_notification("result", json!({"type": "result", "subtype": "success"})).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Running);
+        assert_eq!(shared.mapped(|m| m.open_turn("early", "user", "early")).unwrap_err().code, Errc::Busy);
+        shared.mapped(|m| m.acknowledge_stop(first)).unwrap();
 
         let next = shared.mapped(|m| m.open_turn("second", "user", "two")).unwrap();
-        shared.mapped(|m| m.finish_stop(first, true)).unwrap();
+        assert!(!shared.mapped(|m| m.reject_stop(first)).unwrap());
         assert_eq!(*shared.state.borrow(), SessionState::Running);
         assert!(!shared.expire(retry_deadline));
         retry(&shared).await;
