@@ -17,11 +17,17 @@ use crate::sessions::{self, Change, Session};
 
 pub const TAB: &str = "harnesses";
 
-pub const ACCESS: [(&str, &str, &str); 4] = [
+pub const ACCESS: [(&str, &str, &str); 10] = [
     ("always-ask", "Ask first", "Reads run; edits and commands ask"),
     ("always-ask-cached", "Ask and remember", "Asks before file reads and writes, remembers answers"),
     ("write", "Auto-edit", "Reads and edits run; commands ask"),
     ("yolo", "Full access", "Everything runs without asking"),
+    ("default", "Ask when needed", "Ask before tools that require approval"),
+    ("plan", "Plan", "Review a plan before edits"),
+    ("dontAsk", "Approved tools only", "Deny tools outside the allow rules"),
+    ("acceptEdits", "Accept edits", "Allow file edits while keeping other permission rules"),
+    ("bypassPermissions", "Bypass permissions", "Run tools without interactive approval"),
+    ("auto", "Automatic", "Let Claude's classifier review tool calls"),
 ];
 pub const ACCESS_DEFAULT: &str = "always-ask";
 
@@ -116,7 +122,7 @@ pub fn is_omp(app: &App) -> bool { current(app) == Some(omgui_harness::omp::HARN
 
 pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, &str) {
     let modes = current(app).map_or(&[][..], |h| app.services.harnesses.traits(h).approval_modes);
-    (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT))
+    (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), app.harness.access.as_deref().filter(|mode| modes.contains(mode)).unwrap_or_else(|| modes.first().copied().unwrap_or(ACCESS_DEFAULT)))
 }
 
 fn switch(app: &mut App, id: String) -> Task<Message> {

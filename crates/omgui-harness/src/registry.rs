@@ -49,7 +49,7 @@ pub static HARNESSES: &[Harness] = &[
         icon: "harness.claude",
         program: "claude (from PATH)",
         executable: crate::claude::EXECUTABLE,
-        traits: PLAIN,
+        traits: HarnessTraits { approval_modes: crate::claude::PERMISSION_MODES, ..PLAIN },
         build: |_, exe| Arc::new(crate::claude::ClaudeAdapter::with_executable(exe.unwrap_or_else(|| crate::claude::EXECUTABLE.into()))),
         account: |exe| {
             let settings = crate::claude::home(&omgui_util::fs::home().unwrap_or_default()).join("settings.json");

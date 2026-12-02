@@ -33,8 +33,12 @@ impl ClaudeAdapter {
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+        let permission = permission_mode(&config);
+        if let Some(reason) = permission.fallback {
+            mapper.permission_notice(&reason)?;
+        }
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
-        command.args(command_args(&config, resume));
+        command.args(command_args(&config, resume, permission.mode));
         command.env_remove("CLAUDECODE");
         let state = watch::Sender::new(mapper.state());
         let shared = Arc::new_cyclic(|me| Shared { me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config });
@@ -47,14 +51,62 @@ impl ClaudeAdapter {
     }
 }
 
-fn command_args(config: &SessionConfig, resume: &[String]) -> Vec<String> {
+struct PermissionMode<'a> {
+    mode: Option<&'a str>,
+    fallback: Option<String>,
+}
+
+fn permission_mode(config: &SessionConfig) -> PermissionMode<'_> {
+    let mode = if config.mode == Some(SessionMode::Plan) {
+        Some("plan")
+    } else {
+        config.approval_mode.as_deref().filter(|mode| super::PERMISSION_MODES.contains(mode))
+    };
+    permission_allowed(config, mode)
+}
+
+fn permission_allowed<'a>(config: &SessionConfig, mode: Option<&'a str>) -> PermissionMode<'a> {
+    let path = match mode {
+        Some("bypassPermissions") => "/permissions/disableBypassPermissionsMode",
+        Some("auto") => "/disableAutoMode",
+        _ => return PermissionMode { mode, fallback: None },
+    };
+    let mut settings = vec![config.cwd.join(".claude/settings.json"), config.cwd.join(".claude/settings.local.json")];
+    if let Some(home) = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+        .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)))
+    {
+        settings.push(home.join("settings.json"));
+    }
+    #[cfg(target_os = "linux")]
+    settings.push("/etc/claude-code/managed-settings.json".into());
+    #[cfg(target_os = "macos")]
+    settings.push("/Library/Application Support/ClaudeCode/managed-settings.json".into());
+    #[cfg(windows)]
+    settings.push(r"C:\Program Files\ClaudeCode\managed-settings.json".into());
+    for file in settings {
+        let Some(json) = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else { continue };
+        if json.pointer(path).is_some_and(|value| *value == true || *value == "disable") {
+            return PermissionMode {
+                mode: Some("default"),
+                fallback: Some(format!("Claude permission mode {} is disabled by {}. Using default permissions.", mode.unwrap_or_default(), file.display())),
+            };
+        }
+    }
+    PermissionMode { mode, fallback: None }
+}
+
+fn command_args(config: &SessionConfig, resume: &[String], permission: Option<&str>) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
     let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
-    let plan = (config.mode == Some(SessionMode::Plan)).then_some("plan");
+
     let context = config.context.as_deref().filter(|c| !c.is_empty());
-    let disabled = (!config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
-    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", plan), ("--append-system-prompt", context)];
+    let mut disabled = config.disabled_tools.clone();
+    if permission == Some("bypassPermissions") {
+        disabled.extend(["Bash(rm -rf /)", "Bash(rm -fr /)", "Bash(rm -rf /*)", "Bash(rm -fr /*)"].map(str::to_owned));
+    }
+    let disabled = (!disabled.is_empty()).then(|| disabled.join(","));
+    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
     for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref())]) {
         if let Some(value) = value {
             flag(name, value);
@@ -332,10 +384,17 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
-        match self.shared.mapped(|m| m.answer(decision, answer))? {
-            Some(line) => self.shared.write(&line),
-            None => Ok(()),
+        let (line, restore) = self.shared.mapped(|mapper| {
+            let line = mapper.answer(decision, answer)?;
+            Ok::<_, Error>((line, mapper.take_plan_restore()))
+        })?;
+        if let Some(line) = line {
+            self.shared.write(&line)?;
         }
+        if restore {
+            self.set_mode(SessionMode::Plan).await?;
+        }
+        Ok(())
     }
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
@@ -347,7 +406,14 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
-        self.control("set_permission_mode", json!({"mode": if mode == SessionMode::Plan { "plan" } else { "default" }})).await?;
+        let requested = if mode == SessionMode::Plan { "plan" } else {
+            self.shared.config.approval_mode.as_deref().filter(|mode| *mode != "plan" && super::PERMISSION_MODES.contains(mode)).unwrap_or("default")
+        };
+        let permission = permission_allowed(&self.shared.config, Some(requested));
+        if let Some(reason) = permission.fallback {
+            self.shared.mapped(|mapper| mapper.permission_notice(&reason))?;
+        }
+        self.control("set_permission_mode", json!({"mode": permission.mode})).await?;
         self.shared.mapper.locked().record_mode(mode)
     }
 

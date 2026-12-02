@@ -69,6 +69,7 @@ pub struct Mapper {
     uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     draining: u32,
+    restore_plan: bool,
 }
 
 fn block_kind(block: &Value) -> &'static str {
@@ -131,7 +132,7 @@ impl Mapper {
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0 }
+        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, draining: 0, restore_plan: false }
     }
 
     fn w(&self) -> DomWriter<'_> {
@@ -213,6 +214,15 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
+    pub fn permission_notice(&self, text: &str) -> Result<()> {
+        self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Permission mode")], text)?;
+        Ok(())
+    }
+
+    pub fn take_plan_restore(&mut self) -> bool {
+        std::mem::take(&mut self.restore_plan)
+    }
+
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
         if self.mode == Some(mode) {
             return Ok(());
@@ -254,7 +264,11 @@ impl Mapper {
     }
 
     fn on_system(&mut self, raw: &Value) -> Result<()> {
-        let mode = raw["permissionMode"].as_str().map(|m| if m == "plan" { SessionMode::Plan } else { SessionMode::Normal });
+        let mode = raw["permissionMode"].as_str().filter(|mode| super::PERMISSION_MODES.contains(mode));
+        if let Some(mode) = mode {
+            self.w().set(self.ledger.session, "x-claude-permission-mode", mode)?;
+        }
+        let mode = mode.map(|mode| if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal });
         let task = raw["task_id"].as_str();
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
@@ -559,6 +573,10 @@ impl Mapper {
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         };
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
+        if request["decision_reason"].as_str().is_some_and(|reason| reason.to_ascii_lowercase().contains("dangerous rm")) {
+            let deny = json!({"behavior": "deny", "message": "Claude marked this command as dangerous rm."});
+            return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
+        }
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);
         let kind = match tool {
             "AskUserQuestion" => DecisionKind::Question,
@@ -642,8 +660,12 @@ impl Mapper {
         }
         let pending = self.pending.remove(at);
         let response = permission_response(&pending);
-        if pending.kind == DecisionKind::Plan && response["behavior"] == "allow" {
-            self.record_mode(SessionMode::Normal)?;
+        if pending.kind == DecisionKind::Plan {
+            if response["behavior"] == "allow" {
+                self.record_mode(SessionMode::Normal)?;
+            } else {
+                self.restore_plan = true;
+            }
         }
         self.resume_turn()?;
         Ok(Some(control_response(&pending.request_id, Ok(response))))
