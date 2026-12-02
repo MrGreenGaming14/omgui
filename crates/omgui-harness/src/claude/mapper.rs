@@ -138,6 +138,11 @@ impl Mapper {
         DomWriter::new(&*self.sink)
     }
 
+    pub fn resume_notice(&mut self, message: &str) -> Result<()> {
+        self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Resume")], message)?;
+        Ok(())
+    }
+
     pub fn native_id(&self) -> Option<&str> {
         self.native_id.as_deref()
     }
