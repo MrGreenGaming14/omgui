@@ -31,7 +31,7 @@ const VISIBLE_POPUP_ROWS: usize = 8;
 pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
-pub const MENTION_LABEL: &str = "Mention a file (@)";
+const ATTACH_PICKER: &str = "composer.attach";
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -46,6 +46,8 @@ pub enum Message {
     PopupClose,
     Queue(u64, Option<String>),
     MentionPressed,
+    UploadFile,
+    FileChosen(Result<Option<PathBuf>, String>),
     PasteImage,
     ImagePasted(Result<Option<(PathBuf, u32, u32)>, String>),
     RemoveImage(u32),
@@ -490,6 +492,17 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
             Task::none()
         }
+        Message::UploadFile => {
+            let cwd = app.shell.workspace.cwd.clone();
+            let key = key.clone();
+            Task::perform(async move { crate::kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(result)))
+        }
+        Message::FileChosen(Ok(Some(path))) => file_dropped(app, &key, path),
+        Message::FileChosen(Ok(None)) => Task::none(),
+        Message::FileChosen(Err(error)) => {
+            app.notify(format!("Can't upload the file: {error}"));
+            Task::none()
+        }
         Message::PasteImage if !is_local => Task::none(),
         Message::PasteImage => {
             let dir = app.services.dirs.data.join("pasted");
@@ -568,7 +581,19 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
     let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
     let controls = if local {
-        let controls = row![tip(mention.on_press(own(Message::MentionPressed)), MENTION_LABEL, Top)].spacing(sp(Sp::Xs)).align_y(Center);
+        let anchor = tip(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER)), "Add an attachment", Top);
+        let open = app.shell.picker == Some(ATTACH_PICKER);
+        let menu = open.then(|| {
+            let action = |content, message| {
+                button(content).width(Length::Fill).padding(sp(Sp::S))
+                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(crate::shell::picker::picked(own(message)))
+            };
+            let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
+            let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
+            container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
+        });
+        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(crate::shell::Msg::PickerClosed));
+        let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
         let chips = [harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
         controls.extend(chips.into_iter().flatten())
     } else {
