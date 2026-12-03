@@ -266,3 +266,41 @@ fn thousand_action_run_pages_chronologically_and_refreshes_its_cached_summary() 
     assert!(ui.find("running…").is_ok());
     assert!(ui.find("1 failed").is_ok());
 }
+
+#[test]
+fn paging_from_the_tail_scrolls_to_the_activity_header() {
+    let mut dom = Dom::new();
+    let mut insert = |draft| dom.commit(draft, 0).unwrap().node;
+    let session = insert(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("paged")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = insert(Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let before = insert(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Read files"));
+    let key = insert(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""));
+    for _ in 0..super::ACTIVITY_PAGE_SIZE {
+        insert(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""));
+    }
+
+    let mut state = State::default();
+    state.load(&dom);
+    let _ = state.update(Message::Toggle(key));
+    let _ = state.update(Message::Measured { key: before, height: 160.0 });
+    let _ = state.update(Message::ActivityPage(key, 1));
+    let _ = state.update(Message::Measured { key, height: 600.0 });
+    let metrics = |offset, content| super::ScrollMetrics { offset, viewport: 400.0, content };
+    let _ = state.update(Message::Scrolled(metrics(160.0, 760.0)));
+    let _ = state.update(Message::Scrolled(metrics(360.0, 760.0)));
+    assert!(state.follow);
+
+    let task = state.update(Message::ActivityPage(key, 0));
+    assert!(iced_runtime::task::into_stream(task).is_some());
+    assert_eq!(state.saved_scroll(), Some(160.0));
+    let _ = state.update(Message::Measured { key, height: 5000.0 });
+    // A viewport notification for the previous page can precede the scroll operation.
+    let retry = state.update(Message::Scrolled(metrics(360.0, 5160.0)));
+    assert!(iced_runtime::task::into_stream(retry).is_some());
+    let _ = state.update(Message::Scrolled(metrics(160.0, 5160.0)));
+    assert_eq!(state.saved_scroll(), Some(160.0));
+    assert!(state.restoring.is_none());
+}

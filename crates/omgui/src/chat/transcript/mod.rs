@@ -206,10 +206,10 @@ impl State {
                 Task::none()
             }
             Message::ActivityPage(key, page) => {
-                if let Some(activity) = self.activities.get_mut(&key) {
-                    activity.page = page;
-                }
-                Task::none()
+                let Some(&index) = self.pos.get(&key) else { return Task::none() };
+                let Some(activity) = self.activities.get_mut(&key) else { return Task::none() };
+                activity.page = page;
+                self.restore(Some(self.heights.prefix(index) as f32))
             }
             Message::ToggleActivityEntry(key) => {
                 if !self.expanded_entries.remove(&key) {
