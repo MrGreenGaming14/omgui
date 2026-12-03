@@ -1873,17 +1873,21 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
         test.run(task);
     }
     let draft = test.composer();
-    let root = test.app.services.library.store().root().to_owned();
-    let saved = test.dir.path().join("saved-store");
-    std::fs::rename(&root, &saved).unwrap();
-    std::fs::write(&root, "block session creation").unwrap();
+    // Use an unopened store so the fixture never moves an active journal or lock.
+    let services = &mut test.app.services;
+    let blocked = test.dir.path().join("blocked-store");
+    let store = services.library.store().with_root(&blocked).unwrap();
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&blocked, "block session creation").unwrap();
+    let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
+    let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
     test.send(Message::Harness(Pick("second".into())));
     assert!(test.app.sessions.active.is_none());
     assert_eq!(test.composer(), draft);
     test.prompt("");
     assert_eq!(test.composer().trim(), draft.trim());
-    std::fs::remove_file(&root).unwrap();
-    std::fs::rename(&saved, &root).unwrap();
+    assert!(test.notice().contains("Can't create session"), "{}", test.notice());
+    test.app.services.library = library;
 
     test.command("session.new");
     let unrelated = test.app.sessions.active.clone().unwrap();
