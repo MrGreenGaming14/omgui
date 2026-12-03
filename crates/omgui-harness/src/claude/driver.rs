@@ -1,6 +1,6 @@
 use crate::claude::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
 use crate::claude::{HARNESS, activity::{Activity, Deadline}, apps, attachments, native::ClaudeNative, resume, task_output, workflow};
-use crate::kit::rpc::Writer;
+use crate::kit::rpc::{STARTUP_TIMEOUT, Writer};
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
@@ -73,7 +73,6 @@ impl RecoveryFork {
     }
 }
 
-const BOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MCP_BOOT_LIMIT: Duration = Duration::from_secs(90);
 #[derive(Clone, Debug)]
 pub struct ClaudeAdapter {
@@ -95,7 +94,7 @@ impl StartupRetry {
 
 impl ClaudeAdapter {
     pub fn with_executable(executable: impl Into<PathBuf>) -> Self {
-        Self { executable: executable.into(), boot_limit: BOOT_LIMIT, mcp_limit: MCP_BOOT_LIMIT }
+        Self { executable: executable.into(), boot_limit: STARTUP_TIMEOUT, mcp_limit: MCP_BOOT_LIMIT }
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
@@ -142,7 +141,7 @@ impl ClaudeAdapter {
         let mut mapper = mapper.with_endpoint(&config).await;
         mapper.configure_context(&config);
         let shared = Shared::new(config, mapper);
-        let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
+        let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
         let mut session = ClaudeSession::new(shared, rpc);
@@ -1958,7 +1957,7 @@ mod tests {
         let mut child = tokio::process::Command::new("sh");
         child.args(["-c", r#"exec 0<&-; echo "$1"; exec sleep 15"#, "fixture", &init]);
         let mut state = shared.state.subscribe();
-        let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
+        let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
         let session = ClaudeSession::new(shared.clone(), rpc);
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2000,7 +1999,7 @@ mod tests {
         shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
         let mut child = tokio::process::Command::new("sh");
         child.args(["-c", "exec cat >/dev/null"]);
-        let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
+        let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
         let session = ClaudeSession::new(shared.clone(), rpc);
         for (kind, scoped) in [("result", false), ("command_lifecycle", false), ("command_lifecycle", true)] {
@@ -2039,7 +2038,7 @@ mod tests {
         shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
         let mut child = tokio::process::Command::new("sh");
         child.args(["-c", "exec cat >/dev/null"]);
-        let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
+        let rpc = Arc::new(StdioRpc::spawn(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
         let session = ClaudeSession::new(shared.clone(), rpc);
         let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: "recover".into(), ..Default::default() }));

@@ -14,6 +14,9 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
+/// How long a harness gets to finish its startup sequence.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
     #[error("the executable `{0}` wasn't found")]
@@ -43,13 +46,11 @@ impl RpcError {
             _ => None,
         }
     }
-}
 
-impl From<RpcError> for Error {
-    fn from(err: RpcError) -> Self {
-        let code = match &err {
+    pub fn errc(&self) -> Errc {
+        match self {
             RpcError::NotFound(_) => Errc::NotFound,
-            RpcError::Io(io) => return Error::from(std::io::Error::new(io.kind(), err.to_string())),
+            RpcError::Io(_) => Errc::Io,
             RpcError::Exited { .. } | RpcError::Closed => Errc::Closed,
             RpcError::Version { .. } => Errc::Unsupported,
             RpcError::Protocol(_) => Errc::Protocol,
@@ -57,9 +58,43 @@ impl From<RpcError> for Error {
             RpcError::Command { .. } => Errc::Rejected,
             RpcError::StartTimeout(_) => Errc::Timeout,
             RpcError::Json(_) => Errc::Parse,
-        };
-        Error::new(code, err.to_string())
+        }
     }
+}
+
+impl From<RpcError> for Error {
+    fn from(err: RpcError) -> Self {
+        let code = err.errc();
+        match &err {
+            RpcError::Io(io) => Error::from(std::io::Error::new(io.kind(), err.to_string())),
+            _ => Error::new(code, err.to_string()),
+        }
+    }
+}
+
+/// A startup failure names the stage and keeps codes, statuses and versions, never the child's output.
+pub fn startup_error(harness: &str, stage: &str, error: RpcError) -> Error {
+    let detail = match &error {
+        RpcError::NotFound(_) => "the executable was not found".to_owned(),
+        RpcError::Io(io) => format!("i/o failed ({:?})", io.kind()),
+        RpcError::Exited { status: Some(status), .. } => format!("it exited ({status})"),
+        RpcError::Exited { status: None, .. } => "it exited".to_owned(),
+        RpcError::Version { offered, min, max } => format!("it offers RPC protocol versions {offered:?} but this client supports {min}..={max}"),
+        RpcError::StartTimeout(timeout) => format!("it did not answer within {timeout:?}"),
+        RpcError::Command { code, .. } => match code.as_deref().filter(|code| code.chars().all(|c| c.is_ascii_digit() || c == '-')) {
+            Some(code) => format!("it rejected the request (code {code})"),
+            None => "it rejected the request".to_owned(),
+        },
+        RpcError::Protocol(_) => "it sent an unexpected message".to_owned(),
+        RpcError::Json(_) => "it sent malformed JSON".to_owned(),
+        RpcError::Closed => "it closed the connection".to_owned(),
+    };
+    let hint = if matches!(&error, RpcError::NotFound(_)) {
+        "Install it or select its executable in Harness settings."
+    } else {
+        "Run the CLI in a terminal to see its error."
+    };
+    Error::new(error.errc(), format!("Could not start {harness} ({stage}): {detail}. {hint}"))
 }
 
 pub type Result<T, E = RpcError> = std::result::Result<T, E>;
@@ -285,15 +320,7 @@ pub struct StdioRpc<F: Framing> {
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        Self::spawn_inner(cmd, framing, inbound, false)
-    }
-
-    pub fn spawn_grouped(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        Self::spawn_inner(cmd, framing, inbound, true)
-    }
-
-    fn spawn_inner(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, grouped: bool) -> Result<Self> {
-        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd, grouped)?;
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(line) = lines.recv().await {
@@ -327,7 +354,7 @@ impl<F: Framing> StdioRpc<F> {
                             line.clear();
                         }
                     },
-                    status = child.wait(), if grouped => {
+                    status = child.wait() => {
                         let _ = tokio::time::timeout(Duration::from_millis(150), async {
                             while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
                                 reader.dispatch(&line, &inbound).await;

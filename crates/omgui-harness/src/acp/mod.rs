@@ -2,6 +2,7 @@ mod host;
 mod mapper;
 
 use crate::antigravity;
+use crate::kit::rpc::{STARTUP_TIMEOUT, startup_error};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
 use host::Host;
 use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
@@ -75,46 +76,62 @@ pub(crate) fn initialize_params(capabilities: Json) -> Json {
 
 fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
-        let params = initialize_params(json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true }));
-        let mut init = e.request("initialize", params).await?;
-        let version = &init["protocolVersion"];
-        if version.as_u64() != Some(PROTOCOL_VERSION) {
-            return fail(Errc::Unsupported, format!("the agent speaks ACP version {version}, this client speaks {PROTOCOL_VERSION}"));
-        }
-        let info = &init["agentInfo"];
         let agy = e.harness() == antigravity::HARNESS;
-        if agy {
-            antigravity::check_version(info["version"].as_str())?;
-        }
-        let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
-        if let Start::Probe = start {
-            return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
-        }
-        let agent = init["agentCapabilities"].take();
-        let cwd = e.with(|m, w| {
-            if let Some(name) = name {
-                w.set(m.root(), X_AGENT, name)?;
+        let label = if agy { "Antigravity" } else { "ACP" };
+        let boot = async {
+            let params = initialize_params(json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true }));
+            let failed = |stage: &str, error: RpcError| {
+                if agy && error.code() == Some(antigravity::AUTH_REQUIRED) {
+                    antigravity::sign_in_error()
+                } else {
+                    startup_error(label, stage, error)
+                }
+            };
+            let mut init = e.request_raw("initialize", params).await.map_err(|error| failed("initialize", error))?;
+            let version = init["protocolVersion"].as_u64();
+            if version != Some(PROTOCOL_VERSION) {
+                return fail(Errc::Unsupported, match version {
+                    Some(version) => format!("the agent speaks ACP version {version}, this client speaks {PROTOCOL_VERSION}"),
+                    None => format!("the agent didn't report a numeric ACP version; this client speaks {PROTOCOL_VERSION}"),
+                });
             }
-            Ok(m.host.root().to_string_lossy().into_owned())
-        })?;
-        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
-        let session_error: fn(RpcError) -> Error = if agy { antigravity::session_error } else { Error::from };
-        let (offered, native) = match start.native() {
-            Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
-            Some(native) => {
-                params["sessionId"] = native.into();
-                e.with(|m, _| Ok(m.load(native)))?;
-                (e.request_raw("session/load", params).await.map_err(session_error)?, None)
+            let info = &init["agentInfo"];
+            if agy {
+                antigravity::check_version(info["version"].as_str())?;
             }
-            None => {
-                let created = e.request_raw("session/new", params).await.map_err(session_error)?;
-                let id = created["sessionId"].as_str().ok_or_else(|| Error::new(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
-                e.with(|m, _| Ok(m.native = Some(id.clone())))?;
-                (created, Some(id))
+            let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
+            if let Start::Probe = start {
+                return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
             }
+            let agent = init["agentCapabilities"].take();
+            let cwd = e.with(|m, w| {
+                if let Some(name) = name {
+                    w.set(m.root(), X_AGENT, name)?;
+                }
+                Ok(m.host.root().to_string_lossy().into_owned())
+            })?;
+            let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
+            let (offered, native) = match start.native() {
+                Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
+                Some(native) => {
+                    params["sessionId"] = native.into();
+                    e.with(|m, _| Ok(m.load(native)))?;
+                    (e.request_raw("session/load", params).await.map_err(|error| failed("session/load", error))?, None)
+                }
+                None => {
+                    let created = e.request_raw("session/new", params).await.map_err(|error| failed("session/new", error))?;
+                    let id = created["sessionId"].as_str().ok_or_else(|| Error::new(Errc::Protocol, "session/new returned no sessionId"))?.to_owned();
+                    e.with(|m, _| Ok(m.native = Some(id.clone())))?;
+                    (created, Some(id))
+                }
+            };
+            adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
+            Ok(native)
         };
-        adopt(&e, config, &offered).await?;
-        Ok(native)
+        match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {
+            Ok(result) => result,
+            Err(_) => Err(startup_error(label, "startup", RpcError::StartTimeout(STARTUP_TIMEOUT))),
+        }
     })
 }
 

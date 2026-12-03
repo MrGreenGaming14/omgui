@@ -324,6 +324,39 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             _ => panic!("unexpected reopen result for verified={verified}"),
         }
         assert_eq!(fake.received().iter().any(|frame| frame["type"] == "navigate_tree" && frame["entryId"] == "e1"), should_navigate);
+        assert!(!fake.received().iter().any(|frame| frame["type"] == "prompt"), "reopening never prompts");
+        if verified {
+            sink.inner.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::NATIVE_ID), Some("native-1")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn startup_errors_name_the_stage_and_hide_omp_output() {
+    let rejected = {
+        let mut script = handshake_v2();
+        for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+            script.push_str(&reply(command, "{}"));
+        }
+        script.push_str(&failure("get_state", "private-startup-value"));
+        script
+    };
+    let cases = [
+        ("spawn", String::new(), Errc::NotFound, true),
+        ("ready", "stderr private-startup-value\nexit 3\n".to_owned(), Errc::Closed, false),
+        ("get_state", rejected, Errc::Rejected, false),
+    ];
+    for (stage, script, code, missing) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let mut config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        if missing {
+            config.executable = Some(dir.path().join("no-such-omp"));
+        }
+        let error = adapter(dir.path(), &fake).start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!(error.code, code, "{stage}");
+        assert!(error.msg.contains(stage), "{stage}: {error}");
+        assert!(!error.msg.contains("private-startup-value"), "{stage}: {error}");
     }
 }
 
@@ -728,4 +761,19 @@ async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() 
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);
     assert!(validator.check_config("bad: 1\n", &roles("openai/gpt")).await.unwrap_err().msg.contains("bad key"));
+}
+
+#[tokio::test]
+async fn a_launch_missing_some_built_in_tools_retries_with_the_rest_and_never_prompts() {
+    let state = r#"{"sessionId":"native-1","isStreaming":false}"#;
+    let script = format!("stderr Built-in tool wait is unavailable in this session: wait, todo.\nexit 3\n{}", session_script(state, false));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let config = SessionConfig { session_id: "app-retry".into(), cwd: dir.path().to_owned(), disabled_tools: vec!["web_search".into()], ..Default::default() };
+    let error = adapter(dir.path(), &fake).start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!(error.code, Errc::Closed);
+    let tools = fake.args().iter().find_map(|arg| arg.strip_prefix("--tools=").map(str::to_owned)).unwrap();
+    assert!(tools.split(',').any(|tool| tool == "read"), "{tools}");
+    assert!(!tools.split(',').any(|tool| tool == "wait" || tool == "todo"), "{tools}");
+    assert!(!fake.received().iter().any(|frame| frame["type"] == "prompt"));
 }
