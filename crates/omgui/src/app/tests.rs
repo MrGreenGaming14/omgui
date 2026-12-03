@@ -1397,6 +1397,38 @@ fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
 }
 
 #[test]
+fn leaving_a_migrated_plan_preference_survives_resume_and_fork() {
+    use crate::settings::harness::access_options;
+    use omgui_harness::claude::HARNESS;
+
+    let test = claude_rewind_fixture("");
+    std::fs::write(test.app.services.config.path(), "version = 1\n[harness]\ndefault = \"claude-code\"\napproval_mode = \"plan\"\n").unwrap();
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    let preference = &test.app.harness.access[HARNESS];
+    assert_eq!(preference.mode, "plan");
+    assert!(preference.selection.is_empty());
+    let source = test.session("rollback fixture first");
+    let native_mode = |app: &App| app.sessions.active().and_then(|s| s.harness.as_ref())?.effective_approval_mode();
+    assert_eq!(native_mode(&test.app).as_deref(), Some("plan"));
+    test.command("composer.mode.normal");
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    assert_eq!(access_options(&test.app).1, "default");
+    test.command("sessions.fork");
+    assert_ne!(test.active(), Some(source.as_str()));
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
+    test.prompt("rollback fixture resumed");
+    test.until("the original finishes its resumed turn", |app| app.sessions.active().is_some_and(|s|
+        sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+}
+
+#[test]
 fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
     use omgui_contracts::harness::SessionConfig;
     use omgui_core::{Dom, Draft, PatchSink, attr};

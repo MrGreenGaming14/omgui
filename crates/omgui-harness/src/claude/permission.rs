@@ -37,7 +37,7 @@ pub(super) fn requested<'a>(config: &'a SessionConfig, saved: Option<&LaunchPerm
     match config.mode {
         Some(SessionMode::Plan) => Some("plan"),
         None if saved.is_some_and(|p| p.mode == "plan") => Some("plan"),
-        _ if saved.is_some() && config.approval_selection.is_some() && configured == Some("plan") => Some("default"),
+        _ if saved.is_some() && configured == Some("plan") => Some("default"),
         _ => configured,
     }
 }
