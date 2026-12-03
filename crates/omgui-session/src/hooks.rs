@@ -130,6 +130,13 @@ impl Advisor {
              assumptions. If you find a problem, write a short note to the agent (at most five sentences) that \
              names it and says what to do. Only if there is no problem at all, answer with the single word OK.\n",
         );
+        if let Some(root) = dom.root() {
+            let (harness, model) = (root.str_attr(attr::HARNESS).unwrap_or("unknown"), root.str_attr(attr::MODEL).unwrap_or("unknown"));
+            prompt.push_str(&format!(
+                "\nThe agent runs on the {harness} harness with model {model}. You run elsewhere: never judge the agent's \
+                 identity, harness or models by your own.\n"
+            ));
+        }
         if let Some(rules) = rules {
             prompt.push_str(&format!("\nProject rules:\n{}\n", rules.trim_end()));
         }
