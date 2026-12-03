@@ -17,6 +17,7 @@ tempfile.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+omgui-harness = { path = "../omgui-harness" }
 async-trait.workspace = true
 futures.workspace = true
 tokio.workspace = true

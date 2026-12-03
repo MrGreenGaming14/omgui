@@ -1,6 +1,15 @@
 use super::{E, Mapper, NodeId, Result, TodoState, V, Value, attr};
 use std::collections::HashSet;
 
+// Keep the visible row from each turn so a confirmed rewind can restore native task identity.
+#[derive(Clone)]
+pub(super) struct TaskRow {
+    pub(super) turn: NodeId,
+    pub(super) node: NodeId,
+    pub(super) subject: String,
+    pub(super) state: TodoState,
+}
+
 pub(super) enum TaskProjection {
     Create,
     List,
@@ -110,13 +119,17 @@ impl Mapper {
     }
 
     fn store_task(&mut self, turn: NodeId, id: &str, subject: &str, state: TodoState) -> Result<()> {
-        if let Some(&node) = self.native.tasks.get(id) {
-            self.w().set_text(node, subject)?;
-            self.w().set(node, attr::STATE, state)?;
+        let writer = omgui_core::DomWriter::new(&*self.sink);
+        let rows = self.native.tasks.entry(id.to_owned()).or_default();
+        if let Some(row) = rows.last_mut().filter(|row| row.turn == turn) {
+            writer.set_text(row.node, subject)?;
+            writer.set(row.node, attr::STATE, state)?;
+            row.subject = subject.to_owned();
+            row.state = state;
         } else {
             let attrs = [(attr::ID, V::from(id)), (attr::STATE, state.into())];
-            let node = self.w().insert(turn, E::Todo, attrs, subject)?;
-            self.native.tasks.insert(id.to_owned(), node);
+            let node = writer.insert(turn, E::Todo, attrs, subject)?;
+            rows.push(TaskRow { turn, node, subject: subject.to_owned(), state });
         }
         Ok(())
     }
@@ -170,12 +183,13 @@ impl Mapper {
                 }) {
                     return Ok(TaskOutcome::Unrecognized);
                 }
-                for (id, &node) in &self.native.tasks {
-                    if !listed.contains(id.as_str()) {
-                        self.w().set(node, attr::STATE, TodoState::Cancelled)?;
-                    }
+                let missing: Vec<_> = self.native.tasks.iter().filter_map(|(id, rows)| {
+                    let row = rows.last()?;
+                    (row.state != TodoState::Cancelled && !listed.contains(id.as_str())).then(|| (id.clone(), row.subject.clone()))
+                }).collect();
+                for (id, subject) in missing {
+                    self.store_task(turn, &id, &subject, TodoState::Cancelled)?;
                 }
-                self.native.tasks.retain(|id, _| listed.contains(id.as_str()));
                 for task in tasks {
                     self.store_task(turn, task.id, task.subject, task.state)?;
                 }
@@ -190,12 +204,10 @@ impl Mapper {
                 } else {
                     input["status"].as_str().and_then(task_status)
                 };
-                if let Some(&node) = self.native.tasks.get(id) {
-                    if let Some(state) = state {
-                        self.w().set(node, attr::STATE, state)?;
-                        if state == TodoState::Cancelled { self.native.tasks.remove(id); }
-                    }
-                    if let Some(subject) = input["subject"].as_str() { self.w().set_text(node, subject)?; }
+                if let Some(row) = self.native.tasks.get(id).and_then(|rows| rows.last()).filter(|row| row.state != TodoState::Cancelled)
+                    && (input["subject"].is_string() || state.is_some()) {
+                    let subject = input["subject"].as_str().unwrap_or(&row.subject).to_owned();
+                    self.store_task(turn, id, &subject, state.unwrap_or(row.state))?;
                 }
             }
         }
@@ -229,8 +241,8 @@ mod tests {
         tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
             {"id":"1","subject":"First","status":"pending"}, {"id":"2","subject":"Second","status":"pending"}
         ]}));
-        let first = mapper.native.tasks["1"];
-        let second = mapper.native.tasks["2"];
+        let first = mapper.native.tasks["1"].last().unwrap().node;
+        let second = mapper.native.tasks["2"].last().unwrap().node;
         tool(&mut mapper, "single", "TaskUpdate", json!({"taskId":"1","status":"completed"}),
             "Task not found", Value::Null);
         assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
@@ -279,8 +291,8 @@ mod tests {
         tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
             {"id":"1","subject":"First","status":"pending"}, {"id":"2","subject":"Second","status":"pending"}
         ]}));
-        let first = mapper.native.tasks["1"];
-        let second = mapper.native.tasks["2"];
+        let first = mapper.native.tasks["1"].last().unwrap().node;
+        let second = mapper.native.tasks["2"].last().unwrap().node;
 
         for (call, reply, structured) in [
             ("translated", "Tâche mise à jour", Value::Null),
@@ -341,17 +353,18 @@ mod tests {
         mapper.open_turn(&prompt, "turn-a").unwrap();
         tool(&mut mapper, "create", "TaskCreate", json!({"subject":"First"}), "Created",
             json!({"task":{"id":"1","subject":"First","description":"One"}}));
-        let first = mapper.native.tasks["1"];
+        let first = mapper.native.tasks["1"].last().unwrap().node;
         mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
 
-        mapper.open_turn(&prompt, "turn-b").unwrap();
+        let b = mapper.open_turn(&prompt, "turn-b").unwrap();
         tool(&mut mapper, "start", "TaskUpdate", json!({"taskId":"1","status":"in_progress"}), "Started",
             json!({"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"pending","to":"in_progress"}}));
-        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("in_progress"));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        let first = mapper.native.tasks["1"].last().unwrap().node;
         tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
             {"id":"1","subject":"Renamed","status":"in_progress"}, {"id":"2","subject":"External","status":"pending"}
         ]}));
-        let second = mapper.native.tasks["2"];
+        let second = mapper.native.tasks["2"].last().unwrap().node;
         assert_eq!(sink.dom().get(first).unwrap().text, "Renamed");
         mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
 
@@ -364,10 +377,18 @@ mod tests {
             && node.str_attr(attr::STATUS) == Some(CallStatus::Error.as_str())));
         tool(&mut mapper, "complete", "TaskUpdate", json!({"taskId":"1","status":"completed"}), "Completed",
             json!({"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"in_progress","to":"completed"}}));
-        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("done"));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("in_progress"));
+        assert_eq!(sink.dom().get(mapper.native.tasks["1"].last().unwrap().node).unwrap().str_attr(attr::STATE), Some("done"));
         tool(&mut mapper, "refresh", "TaskList", json!({}), "#1 [completed] Renamed", Value::Null);
         let dom = sink.dom();
-        assert_eq!(dom.get(second).unwrap().str_attr(attr::STATE), Some("cancelled"));
-        assert_eq!(dom.iter().filter(|node| node.kind == E::Todo).count(), 2);
+        assert_eq!(dom.get(second).unwrap().str_attr(attr::STATE), Some("pending"));
+        assert_eq!(dom.get(mapper.native.tasks["2"].last().unwrap().node).unwrap().str_attr(attr::STATE), Some("cancelled"));
+        assert_eq!(dom.iter().filter(|node| node.kind == E::Todo).count(), 5);
+
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        mapper.after_rewind(b, "earlier".into());
+        assert_eq!(mapper.native.tasks["1"].last().unwrap().subject, "First");
+        assert_eq!(mapper.native.tasks["1"].last().unwrap().state, TodoState::Pending);
+        assert!(!mapper.native.tasks.contains_key("2"));
     }
 }

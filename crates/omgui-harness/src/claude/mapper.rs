@@ -31,19 +31,23 @@ fn proxy_cooldown(message: &str) -> Option<i64> {
     let mut previous = i64::MAX;
     loop {
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 { return seconds; }
+        if digits == 0 { return None; }
         let amount = text[..digits].parse::<i64>().ok()?;
         let tail = &text[digits..];
         let unit = match tail.as_bytes().first() {
             Some(b'h') => 3600,
             Some(b'm') => 60,
             Some(b's') => 1,
-            _ => return seconds,
+            _ => return None,
         };
         if unit >= previous { return None; }
         seconds = Some(seconds.unwrap_or(0_i64).checked_add(amount.checked_mul(unit)?)?);
         previous = unit;
-        text = tail[1..].trim_start();
+        let rest = &tail[1..];
+        text = rest.trim_start();
+        if text.is_empty() || matches!(text.as_bytes(), [b'.' | b',' | b';' | b')' | b'!'] | [b'.' | b',' | b';' | b')' | b'!', b' ' | b'\n', ..]) {
+            return seconds;
+        }
     }
 }
 
@@ -143,7 +147,7 @@ struct SessionProjection {
 
 #[derive(Clone, Default)]
 struct NativeHistory {
-    tasks: HashMap<String, NodeId>,
+    tasks: HashMap<String, Vec<tasks::TaskRow>>,
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
     cursors: HashMap<String, NodeId>,
@@ -252,8 +256,12 @@ impl Mapper {
                             E::Message if node.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) => {
                                 if let Some(id) = node.str_attr(attr::ID) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
                             }
-                            E::Todo if node.str_attr(attr::STATE) != Some(TodoState::Cancelled.as_str()) => {
-                                if let Some(id) = node.str_attr(attr::ID) { mapper.native.tasks.insert(id.to_owned(), node.id); }
+                            E::Todo => {
+                                if let (Some(id), Some(state)) = (node.str_attr(attr::ID), node.str_attr(attr::STATE).and_then(TodoState::parse)) {
+                                    mapper.native.tasks.entry(id.to_owned()).or_default().push(tasks::TaskRow {
+                                        turn: child.id, node: node.id, subject: node.text.clone(), state,
+                                    });
+                                }
                             }
                             E::Call => {
                                 if let Some(id) = node.str_attr(UUID_ATTR) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
@@ -469,7 +477,10 @@ impl Mapper {
         self.native.user_nodes.retain(|entry, _| self.native.cursors.contains_key(entry));
         self.native.assistant_cursors.retain(|_, node| *node < turn);
         self.native.uncompacted.retain(|node| *node < turn);
-        self.native.tasks.retain(|_, node| *node < turn);
+        self.native.tasks.retain(|_, versions| {
+            versions.retain(|row| row.turn < turn);
+            !versions.is_empty()
+        });
         self.jobs.retain(|_, node| *node < turn);
         self.calls.clear();
         self.open_compaction = None;
@@ -960,6 +971,11 @@ impl Mapper {
     }
 
     fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
+        let overage_allowed = matches!(info["overageStatus"].as_str(), Some("allowed" | "allowed_warning"))
+            || info["isUsingOverage"] == true || info["overageInUse"] == true;
+        if detail.is_none() && (info["status"] != "rejected" || overage_allowed) {
+            return Ok(());
+        }
         let window = match info["rateLimitType"].as_str() {
             Some("five_hour") => "5-hour",
             Some("seven_day") => "7-day",
@@ -979,7 +995,7 @@ impl Mapper {
         attrs.extend(failure.map(|(kind, _)| ("failure", kind.into())));
         let mut text = match failure {
             Some(("overloaded", _)) => "Claude API is overloaded (529)".to_owned(),
-            Some(("rate_limited", _)) if window == "API" => "Claude API rate limit reached".to_owned(),
+            Some(("rate_limited", _)) => format!("Claude {window} rate limit reached"),
             _ => format!("Claude {window} limit: {}", status.replace('_', " ")),
         };
         if let Some(time) = reset {
@@ -1028,9 +1044,24 @@ impl Mapper {
     }
 
     fn merge_context_usage(&mut self, usage: &Value) {
-        for (_, key) in USAGE {
-            if let Some(tokens) = usage[key].as_i64() {
-                self.context_usage[key] = tokens.into();
+        fn merge_counts(current: &mut Value, sample: &Value) {
+            for (_, key) in USAGE {
+                if let Some(tokens) = sample[key].as_i64().filter(|n| *n >= 0) {
+                    current[key] = tokens.into();
+                }
+            }
+        }
+        merge_counts(&mut self.context_usage, usage);
+        if let Some(iterations) = usage["iterations"].as_array() {
+            let latest = iterations.iter().enumerate().rev().find(|(_, sample)| sample["type"] == "message");
+            if let Some((index, sample)) = latest {
+                if self.context_usage["iteration_index"].as_u64() != Some(index as u64) {
+                    self.context_usage["iteration"] = Value::Null;
+                    self.context_usage["iteration_index"] = index.into();
+                }
+                merge_counts(&mut self.context_usage["iteration"], sample);
+            } else {
+                self.context_usage["iteration_index"] = Value::Null;
             }
         }
         for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
@@ -1043,7 +1074,8 @@ impl Mapper {
     fn publish_context(&mut self) -> Result<()> {
         let Some(turn) = self.turn() else { return Ok(()) };
         let usage = &self.context_usage;
-        let Some(used) = USAGE.iter().filter_map(|(_, key)| usage[key].as_i64()).reduce(i64::saturating_add) else {
+        let sample = if usage["iteration_index"].is_number() { &usage["iteration"] } else { usage };
+        let Some(used) = USAGE.iter().filter_map(|(_, key)| sample[key].as_i64()).reduce(i64::saturating_add) else {
             if let Some(node) = self.context {
                 self.w().remove(node)?;
                 self.context = None;
@@ -1338,7 +1370,9 @@ mod tests {
         assert_eq!(rate_failure("request 529 timed out"), None);
         assert_eq!(rate_failure("529 overloaded"), Some(("overloaded", None)));
         assert_eq!(rate_failure("error reference 14290"), None);
-        assert_eq!(rate_failure("429: reset after 5m 2h"), Some(("rate_limited", None)));
+        for duration in ["5m 2h", "500ms", "1h 500ms", "1m2", "1hour", "2m.5s", "3m2x"] {
+            assert_eq!(rate_failure(&format!("429: reset after {duration}")), Some(("rate_limited", None)), "{duration}");
+        }
     }
 
     use super::*;
@@ -1382,6 +1416,51 @@ mod tests {
         let notice = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).unwrap();
         assert_eq!(notice.str_attr("failure"), Some("rate_limited"));
         assert_eq!(usage.parent, notice.parent);
+    }
+
+    #[test]
+    fn claude_rate_notices_use_effective_overage_and_preserve_explicit_errors() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig { session_id: "limits".into(), ..Default::default() }).unwrap();
+        mapper.open_turn(&owner_prompt("work"), "turn").unwrap();
+        for (key, value) in [("overageStatus", json!("allowed")), ("overageStatus", json!("allowed_warning")),
+            ("isUsingOverage", json!(true)), ("overageInUse", json!(true))] {
+            let info = json!({"status":"rejected", "rateLimitType":"five_hour", key:value});
+            mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":info})).unwrap();
+        }
+        mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}})).unwrap();
+        let notices = || sink.dom().iter().filter(|n| n.str_attr(attr::TYPE) == Some("rate_limit")).map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert!(notices().is_empty());
+        mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":{
+            "status":"rejected","rateLimitType":"seven_day","overageStatus":"rejected"
+        }})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","result":"529 overloaded","rate_limit_info":{
+            "status":"rejected","isUsingOverage":true
+        }})).unwrap();
+        assert_eq!(notices(), ["Claude 7-day limit: rejected", "Claude API is overloaded (529) — 529 overloaded"]);
+    }
+
+    #[test]
+    fn claude_advisor_usage_separates_latest_message_context_from_billing() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig { session_id: "advisor".into(), ..Default::default() }).unwrap();
+        mapper.open_turn(&owner_prompt("work"), "turn").unwrap();
+        let mut stream = |event| { mapper.handle(json!({"type":"stream_event","event":event})).unwrap(); };
+        stream(json!({"type":"message_start","message":{"id":"one","usage":{
+            "input_tokens":900, "iterations":[{"type":"message","input_tokens":90},{"type":"advisor","input_tokens":700},
+                {"type":"message","input_tokens":100,"output_tokens":5,"cache_read_input_tokens":10},{"type":"advisor","input_tokens":80}],
+            "cache_creation":{"ephemeral_1h_input_tokens":12}
+        }}}));
+        stream(json!({"type":"message_delta","usage":{"iterations":[{"type":"message"},{"type":"advisor"},
+            {"type":"message","input_tokens":null,"cache_read_input_tokens":0,"output_tokens":9}]}}));
+        stream(json!({"type":"message_delta","usage":{"output_tokens":800}}));
+        mapper.handle(json!({"type":"result","subtype":"success","usage":{"input_tokens":900,"output_tokens":800}})).unwrap();
+        let dom = sink.dom();
+        assert_eq!(dom.iter().find(|n| n.str_attr(attr::TYPE) == Some("Context usage")).unwrap().text,
+            "109 context tokens, 12 1-hour cache tokens");
+        let billed = dom.iter().find(|n| n.kind == E::Usage).unwrap();
+        assert_eq!(billed.int_attr(attr::INPUT_TOKENS), Some(900));
+        assert_eq!(billed.int_attr(attr::OUTPUT_TOKENS), Some(800));
     }
 
     #[test]

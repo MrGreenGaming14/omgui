@@ -472,3 +472,79 @@ async fn a_torn_rewind_projection_never_exposes_partial_truncation() {
         }
     }
 }
+
+
+#[test]
+fn claude_task_history_survives_confirmed_rewind_reopen_and_fork() {
+    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_harness::claude::mapper::Mapper;
+    use omgui_session::rewind;
+    use serde_json::{Value as Json, json};
+
+    fn tool(mapper: &mut Mapper, id: &str, name: &str, input: Json, output: Json) {
+        mapper.handle(json!({"type":"assistant","message":{"id":id,"content":[
+            {"type":"tool_use","id":id,"name":name,"input":input}
+        ]}})).unwrap();
+        mapper.handle(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":id,"content":"ok"}
+        ]},"tool_use_result":output})).unwrap();
+    }
+
+    fn assert_task(dom: &Dom, turn: NodeId, subject: &str, state: &str) {
+        let tasks: Vec<_> = dom.children_of_kind(turn, K::Todo).collect();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].str_attr(attr::ID), Some("1"));
+        assert_eq!(tasks[0].text, subject);
+        assert_eq!(tasks[0].str_attr(attr::STATE), Some(state));
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let lib = library(temp.path());
+    let live = lib.create("s1").unwrap();
+    let mut mapper = Mapper::create(live.writer.clone(), &config("s1")).unwrap();
+    let a = mapper.open_turn(&prompt("A"), "A").unwrap();
+    tool(&mut mapper, "create", "TaskCreate", json!({"subject":"First"}),
+        json!({"task":{"id":"1","subject":"First"}}));
+    mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+    let fork = lib.fork("s1", live.writer.seq(), "branch").unwrap();
+    let b = mapper.open_turn(&prompt("B"), "B").unwrap();
+    for (id, status, expected) in [("complete","completed","done"), ("delete","deleted","cancelled")] {
+        tool(&mut mapper, id, "TaskUpdate", json!({"taskId":"1","status":status,"subject":"Later"}),
+            json!({"success":true,"taskId":"1","updatedFields":["status","subject"]}));
+        live.writer.with_dom(|dom| {
+            assert_task(dom, a, "First", "pending");
+            assert_task(dom, b, "Later", expected);
+        });
+    }
+    mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+    assert_task(&lib.before_turn("s1", b).unwrap(), a, "First", "pending");
+    let target = live.writer.with_dom(|dom| dom.get(b).unwrap().children[0]);
+    let operation = rewind::begin(&live, live.writer.seq(), target, "B").unwrap();
+    let receipt = RewindReceipt {
+        binding: RewindBinding { session_id: "s1".into(), operation_id: operation.to_string(), target },
+        editor_text: "B".into(), root_attrs: vec![],
+    };
+    rewind::confirm(&live, operation, &receipt).unwrap();
+    rewind::recover(&live).unwrap();
+    drop(mapper);
+    drop(live);
+    lib.close("s1").unwrap();
+
+    for branch in [lib.open("s1").unwrap(), fork] {
+        let dom = branch.writer.with_dom(Clone::clone);
+        assert!(!dom.contains(b));
+        assert_task(&dom, a, "First", "pending");
+        let mut mapper = Mapper::attach(branch.writer.clone(), &dom).unwrap();
+        let next = mapper.open_turn(&prompt("Continue"), "next").unwrap();
+        tool(&mut mapper, "resume", "TaskUpdate", json!({"taskId":"1","status":"in_progress"}),
+            json!({"success":true,"taskId":"1"}));
+        branch.writer.with_dom(|dom| assert_task(dom, next, "First", "in_progress"));
+        tool(&mut mapper, "list", "TaskList", json!({}), json!({"tasks":[
+            {"id":"1","subject":"Authoritative","status":"pending"}
+        ]}));
+        branch.writer.with_dom(|dom| {
+            assert_task(dom, a, "First", "pending");
+            assert_task(dom, next, "Authoritative", "pending");
+        });
+    }
+}

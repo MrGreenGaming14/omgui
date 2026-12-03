@@ -6368,6 +6368,7 @@ dependencies = [
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
+ "omgui-harness",
  "omgui-settings",
  "omgui-util",
  "serde",
