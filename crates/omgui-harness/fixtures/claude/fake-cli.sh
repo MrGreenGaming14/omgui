@@ -55,7 +55,10 @@ while IFS= read -r line; do
     *'"type":"control_response"'*)
       case "$line" in
         *'"request_id":"exit-plan"'*)
-          denied_plan=yes
+          case "$line" in
+            *'"behavior":"allow"'*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}' ;;
+            *) denied_plan=yes ;;
+          esac
           ;;
         *'"request_id":"rm-1"'*)
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
@@ -322,6 +325,9 @@ while IFS= read -r line; do
           ;;
         *'review the plan'*)
           printf '%s\n' '{"type":"control_request","request_id":"exit-plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"fixture plan"}}}'
+          if [ "$FAKE_CLAUDE_PLAN_EXIT_STATUS" = yes ]; then
+            printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"acceptEdits"}'
+          fi
           ;;
         *'request unsafe removal'*)
           printf '%s\n' '{"type":"control_request","request_id":"rm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"fixture command"},"decision_reason":"Dangerous rm operation on system root"}}'

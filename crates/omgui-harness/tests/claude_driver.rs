@@ -1288,3 +1288,32 @@ async fn permission_denials_protect_bypass_and_restore_plan_mode() {
     assert_eq!(stdin[denied + 1]["request"]["mode"], "plan");
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn allowing_exit_plan_tracks_the_effective_and_saved_permission() {
+    for (value, expected) in [(answer::APPROVE, "default"), (answer::EDIT, "acceptEdits")] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some("plan".into());
+        if expected == "acceptEdits" {
+            config.env.insert("FAKE_CLAUDE_PLAN_EXIT_STATUS".into(), "yes".into());
+        }
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        assert_eq!(session.effective_approval_mode().as_deref(), Some("plan"));
+        session.send(prompt("review the plan")).await.unwrap();
+        sink.until("the plan approval and native status", |dom| {
+            status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")
+                && (expected == "default" || dom.root().unwrap().str_attr("x-claude-permission-mode") == Some(expected))
+        }).await;
+        let decision = sink.inner.with_dom(|dom| find(dom, ElementKind::Decision)[0].id);
+        let reason = (value == answer::EDIT).then(|| "revised plan".into());
+        session.answer(decision, Answer { values: vec![value.into()], reason, by: "alice".into() }).await.unwrap();
+        session.wait_idle().await.unwrap();
+        assert_eq!(session.effective_approval_mode().as_deref(), Some(expected));
+        assert_eq!(root_attr(&sink, attr::MODE).as_deref(), Some("normal"));
+        assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some(expected));
+        assert_eq!(omgui_harness::claude::saved_approval_mode(&sink.inner.dom(), None), Some(expected));
+        session.shutdown().await.unwrap();
+    }
+}

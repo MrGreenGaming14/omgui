@@ -1999,8 +1999,10 @@ impl Mapper {
         let response = permission_response(&pending);
         if pending.kind == DecisionKind::Plan {
             if response["behavior"] == "allow" {
-                self.record_mode(SessionMode::Normal)?;
-                self.save_permission("default")?;
+                // Claude can report the mode it restored before the user answers.
+                if self.effective_approval_mode().is_none_or(|mode| mode == "plan") {
+                    self.record_permission_mode("default")?;
+                }
             } else {
                 self.restore_plan = true;
             }
