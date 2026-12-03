@@ -252,8 +252,7 @@ pub fn chat_hidden(app: &App) -> bool {
     let shell = &app.shell;
     shell.screen.is_some()
         || panels::subagents::showing_child(app)
-        || (!shell.windows.is_detached("chat")
-            && (shell.windows.overlay.is_some() || !shell.tiles.rendered("chat")))
+        || (!shell.windows.is_detached("chat") && !shell.tiles.rendered("chat"))
 }
 pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     let previous = app.shell.appearance.theme.clone();
@@ -487,18 +486,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ].align_y(Alignment::Center);
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
-    let frame = column![settings::profiles::import_notice(app), font_notice, tiles::view(app)].height(Fill).into();
-    let frame: Element<'_, Message> = match app.shell.windows.overlay {
-        Some(overlay) => {
-            let window = windows::overlay_view(app, overlay);
-            let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(windows::Msg::CloseOverlay)));
-            let top = Padding::from(sp(Sp::Xl)).top(width(LayoutRole::NavWidth) / 4.0);
-            stack![frame, scrim, container(opaque(window)).center_x(Fill).padding(top)].into()
-        }
-        None => frame,
-    };
-    let frame = if app.shell.palette.is_open() { stack![frame, app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))].into() } else { frame };
-    crate::kit::ground::layer(app, frame)
+    let frame = column![settings::profiles::import_notice(app), font_notice, tiles::view(app)].height(Fill);
+    // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
+    let mut layers = stack![frame].width(Fill).height(Fill);
+    if let Some(overlay) = app.shell.windows.overlay {
+        let window = windows::overlay_view(app, overlay);
+        let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(windows::Msg::CloseOverlay)));
+        let top = Padding::from(sp(Sp::Xl)).top(width(LayoutRole::NavWidth) / 4.0);
+        layers = layers.push(scrim).push(container(opaque(window)).center_x(Fill).padding(top));
+    }
+    if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
+    crate::kit::ground::layer(app, layers)
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {
