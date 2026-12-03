@@ -1196,7 +1196,7 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
             s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
         }));
         test.until("the recovered image delivery settles", |app| !sessions::rewind::has_draft(app, &id));
-        let ordinary = "literal [Image #1] and [Image #2]";
+        let ordinary = "rollback fixture literal [Image #1] and [Image #2]";
         test.prompt(ordinary);
         test.until("the ordinary prompt settles", |app| app.sessions.active().is_some_and(|s| {
             s.dom.iter().any(|n| n.is_user_message() && n.text == ordinary) && !s.busy()
