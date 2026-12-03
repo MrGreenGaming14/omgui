@@ -195,3 +195,69 @@ fn updating_a_tool_name_preserves_open_details() {
     assert!(ui.find("first input").is_err());
     assert!(ui.find("second result").is_ok());
 }
+
+#[test]
+fn thousand_action_run_pages_chronologically_and_refreshes_its_cached_summary() {
+    fn apply(state: &mut State, dom: &mut Dom, draft: Draft) -> NodeId {
+        let patch = dom.commit(draft, 0).unwrap();
+        state.apply(&patch, dom);
+        patch.node
+    }
+    fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
+        let item = &state.items[0];
+        rows::view(item, &state.cx(dom, item, false, false).unwrap())
+    }
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut state, &mut dom, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("long")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut state, &mut dom, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    for i in 0..1000 {
+        let tool = if i % 2 == 0 { "read" } else { "edit" };
+        apply(&mut state, &mut dom, Draft::insert(turn, ElementKind::Call, [
+            (attr::TOOL, Value::from(tool)), (attr::TITLE, format!("file-{i}").into()),
+            (attr::STATUS, "done".into()),
+        ], ""));
+    }
+    assert_eq!(state.items.len(), 1);
+    let key = state.items[0].key;
+    let last = state.items[0].entries[999];
+    assert!(state.activities[&key].summary.get().is_none());
+    drop(render(&state, &dom));
+    assert!(state.activities[&key].summary.get().is_some());
+    let _ = state.update(Message::Toggle(key));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("1–32 of 1000").is_ok());
+    assert!(ui.find("Edited file-31").is_ok());
+    assert!(ui.find("Read file-32").is_err());
+    ui.click("Next").unwrap();
+    let message = ui.into_messages().next().unwrap();
+    assert_eq!(message, Message::ActivityPage(key, 1));
+    let _ = state.update(message);
+    for page in 1..1000usize.div_ceil(super::ACTIVITY_PAGE_SIZE) {
+        let _ = state.update(Message::ActivityPage(key, page));
+        let range = state.activities[&key].range(1000);
+        assert_eq!(range.start, page * super::ACTIVITY_PAGE_SIZE);
+        assert!(range.len() <= super::ACTIVITY_PAGE_SIZE);
+    }
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("993–1000 of 1000").is_ok());
+    assert!(ui.find("Read file-0").is_err());
+    ui.click("Edited file-999").unwrap();
+    assert_eq!(ui.into_messages().next(), Some(Message::ToggleActivityEntry(last)));
+
+    let _ = state.update(Message::Toggle(key));
+    let result = apply(&mut state, &mut dom, Draft::insert(last, ElementKind::Result, [(attr::IS_ERROR, false)], ""));
+    drop(render(&state, &dom));
+    apply(&mut state, &mut dom, Draft::append(result, "output"));
+    assert!(state.activities[&key].summary.get().is_some());
+    apply(&mut state, &mut dom, Draft::set(result, attr::IS_ERROR, true));
+    assert!(state.activities[&key].summary.get().is_none());
+    assert!(iced_test::simulator(render(&state, &dom)).find("1 failed").is_ok());
+    apply(&mut state, &mut dom, Draft::set(key, attr::STATUS, "running"));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("running…").is_ok());
+    assert!(ui.find("1 failed").is_ok());
+}

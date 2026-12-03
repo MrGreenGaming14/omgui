@@ -23,6 +23,7 @@ pub(crate) struct RowCtx<'a> {
     pub streamed: Option<&'a Streamed>,
     pub look: Look,
     pub rewind: bool,
+    pub(super) activity: Option<&'a super::ActivityView>,
     pub expanded_entries: &'a HashSet<NodeId>,
 }
 
@@ -101,9 +102,15 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
         ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
         ItemKind::Todo | ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
-        ItemKind::Activity if cx.expanded && mixed_activity(cx.dom, &item.entries) => {
-            let expanded = item.entries.iter().filter(|id| cx.expanded_entries.contains(id)).count();
-            ROW * (1 + item.entries.len()) as f32 + expanded as f32 * 12.0 * LINE
+        ItemKind::Activity if cx.expanded => {
+            let range = cx.activity.unwrap().range(item.entries.len());
+            let page_controls = usize::from(range.len() < item.entries.len());
+            if item.mixed {
+                let expanded = item.entries[range.clone()].iter().filter(|id| cx.expanded_entries.contains(id)).count();
+                ROW * (1 + page_controls + range.len()) as f32 + expanded as f32 * 12.0 * LINE
+            } else {
+                ROW * (1 + page_controls) as f32 + range.len() as f32 * 12.0 * LINE
+            }
         }
         _ if cx.expanded => ROW + item.entries.len().max(1) as f32 * 12.0 * LINE,
         _ => ROW,
@@ -148,12 +155,8 @@ fn call_label(dom: &Dom, calls: &[NodeId]) -> String {
     }
 }
 
-pub(super) fn mixed_activity(dom: &Dom, entries: &[NodeId]) -> bool {
-    let Some(first) = entries.first().and_then(|id| dom.get(*id)) else { return false };
-    entries.iter().skip(1).filter_map(|id| dom.get(*id)).any(|node| {
-        first.kind != ElementKind::Call || node.kind != ElementKind::Call
-            || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
-    })
+pub(super) fn different_activity(first: &Node, node: &Node) -> bool {
+    first.kind != ElementKind::Call || node.kind != ElementKind::Call || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
 }
 
 // Jobs may reference their call directly, or mirror an OMP shell call as a sibling.
@@ -333,46 +336,75 @@ fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message
     foldable(vec![muted(label).font(font).into()], Message::Toggle(cx.node.id), body)
 }
 
+pub(super) struct ActivitySummary {
+    icon: Icon,
+    label: String,
+    status: (Status, Option<i64>, usize),
+}
+
+impl ActivitySummary {
+    fn new(dom: &Dom, entries: &[NodeId], mixed: bool) -> Self {
+        let invocations = activity_invocations(dom, entries);
+        let (icon, label) = if mixed {
+            (Icon::Wrench, activity_label(&invocations))
+        } else {
+            let tool = dom.get(entries[0]).and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
+            let icon = match tool_words(tool).1 {
+                "command" => Icon::Terminal,
+                "pattern" | "query" => Icon::Search,
+                "agent" => Icon::Cpu,
+                _ => Icon::FileText,
+            };
+            (icon, call_label(dom, entries))
+        };
+        Self { icon, label, status: activity_status(dom, &invocations) }
+    }
+}
+
 fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
     let toggle = Message::Toggle(item.key);
-    if !mixed_activity(cx.dom, &item.entries) {
-        return if cx.node.kind == ElementKind::Job {
-            job(cx.node, toggle, cx.expanded)
-        } else {
-            calls(cx.dom, &item.entries, toggle, cx.expanded)
-        };
+    if !item.mixed && cx.node.kind == ElementKind::Job {
+        return job(cx.node, toggle, cx.expanded);
     }
-    let body = cx.expanded.then(|| column(item.entries.iter().filter_map(|id| {
-        let node = cx.dom.get(*id)?;
-        let toggle = Message::ToggleActivityEntry(*id);
-        let expanded = cx.expanded_entries.contains(id);
-        Some(if node.kind == ElementKind::Job {
-            job(node, toggle, expanded)
-        } else {
-            calls(cx.dom, std::slice::from_ref(id), toggle, expanded)
-        })
-    })).spacing(sp(Sp::Xs)).into());
-    let invocations = activity_invocations(cx.dom, &item.entries);
-    activity_row(cx.dom, &invocations, Icon::Wrench, activity_label(&invocations), toggle, body)
+    let activity = cx.activity.unwrap();
+    let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, &item.entries, item.mixed));
+    let body = cx.expanded.then(|| {
+        let range = activity.range(item.entries.len());
+        let entries = &item.entries[range.clone()];
+        let mut body = column![].spacing(sp(Sp::Xs));
+        if entries.len() < item.entries.len() {
+            let page = range.start / super::ACTIVITY_PAGE_SIZE;
+            let control = |label, target: Option<usize>| button(plain(label, T::Caption))
+                .style(kit::button(ButtonKind::Ghost)).on_press_maybe(target.map(|page| Message::ActivityPage(item.key, page)));
+            body = body.push(inline([
+                control("Previous", page.checked_sub(1)).into(),
+                muted(format!("{}–{} of {}", range.start + 1, range.end, item.entries.len())).into(),
+                control("Next", (range.end < item.entries.len()).then_some(page + 1)).into(),
+            ]));
+        }
+        for id in entries {
+            let Some(node) = cx.dom.get(*id) else { continue };
+            body = body.push(if !item.mixed {
+                call_details(cx.dom, node)
+            } else {
+                let toggle = Message::ToggleActivityEntry(*id);
+                let expanded = cx.expanded_entries.contains(id);
+                if node.kind == ElementKind::Job {
+                    job(node, toggle, expanded)
+                } else {
+                    let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
+                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node)))
+                }
+            });
+        }
+        body.into()
+    });
+    activity_row(summary, toggle, body)
 }
 
-fn calls<'a>(dom: &'a Dom, calls: &'a [NodeId], toggle: Message, expanded: bool) -> Element<'a, Message> {
-    let tool = dom.get(calls[0]).and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
-    let icon = match tool_words(tool).1 {
-        "command" => Icon::Terminal,
-        "pattern" | "query" => Icon::Search,
-        "agent" => Icon::Cpu,
-        _ => Icon::FileText,
-    };
-    let body = expanded.then(|| column(calls.iter().filter_map(|id| dom.get(*id)).map(|c| call_details(dom, c))).spacing(sp(Sp::S)).into());
-    activity_row(dom, &activity_invocations(dom, calls), icon, call_label(dom, calls), toggle, body)
-}
-
-fn activity_row<'a>(
-    dom: &Dom, invocations: &[(&Node, Vec<&Node>)], icon: Icon, label: String, toggle: Message, body: Option<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    let (status, duration_ms, failed) = activity_status(dom, invocations);
-    let mut parts = vec![glyph(icon, failed > 0), muted(label).into()];
+fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    let ActivitySummary { icon, ref label, status: (status, duration_ms, failed) } = *summary;
+    let mut parts = vec![glyph(icon, failed > 0), muted(label.clone()).into()];
     match (status, duration_ms) {
         (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
         (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),

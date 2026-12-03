@@ -17,6 +17,7 @@ use std::ops::Range;
 
 const OVERSCAN: f32 = 600.0;
 const DEFAULT_VIEWPORT: f32 = 1000.0;
+const ACTIVITY_PAGE_SIZE: usize = 32;
 const MAX_WINDOW: usize = 200;
 const BOTTOM_SLACK: f32 = 8.0;
 const HEIGHT_EPSILON: f32 = 0.5;
@@ -37,6 +38,7 @@ pub enum Message {
     Measured { key: NodeId, height: f32 },
     Toggle(NodeId),
     ToggleActivityEntry(NodeId),
+    ActivityPage(NodeId, usize),
     Rewind(NodeId),
     Link(markdown::Uri),
     Copy(String),
@@ -52,6 +54,20 @@ struct Item {
     top: NodeId,
     kind: ItemKind,
     entries: Vec<NodeId>,
+    mixed: bool,
+}
+
+#[derive(Default)]
+struct ActivityView {
+    summary: OnceCell<rows::ActivitySummary>,
+    page: usize,
+}
+
+impl ActivityView {
+    fn range(&self, len: usize) -> Range<usize> {
+        let start = self.page.min(len.saturating_sub(1) / ACTIVITY_PAGE_SIZE) * ACTIVITY_PAGE_SIZE;
+        start..(start + ACTIVITY_PAGE_SIZE).min(len)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +85,7 @@ pub struct State {
     spans: HashMap<NodeId, Span>,
     measured: HashMap<NodeId, f32>,
     streamed: HashMap<NodeId, OnceCell<Streamed>>,
+    activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
     metrics: ScrollMetrics,
@@ -91,6 +108,7 @@ impl Default for State {
             spans: HashMap::new(),
             measured: HashMap::new(),
             streamed: HashMap::new(),
+            activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
             metrics: ScrollMetrics::default(),
@@ -143,6 +161,7 @@ impl State {
         self.spans.clear();
         self.measured.clear();
         self.streamed.clear();
+        self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
@@ -186,6 +205,12 @@ impl State {
                 }
                 Task::none()
             }
+            Message::ActivityPage(key, page) => {
+                if let Some(activity) = self.activities.get_mut(&key) {
+                    activity.page = page;
+                }
+                Task::none()
+            }
             Message::ToggleActivityEntry(key) => {
                 if !self.expanded_entries.remove(&key) {
                     self.expanded_entries.insert(key);
@@ -205,7 +230,7 @@ impl State {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
         let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, expanded_entries: &self.expanded_entries })
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
     }
 
     pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
@@ -292,6 +317,9 @@ impl State {
             && dom.get(node.parent).is_some_and(|parent| parent.kind == ElementKind::Call)
             && let Some(&key) = self.owner.get(&node.parent)
         {
+            if node.kind == ElementKind::Result && let Some(activity) = self.activities.get_mut(&key) {
+                activity.summary.take();
+            }
             self.owner.insert(id, key);
             self.reestimate(dom, id);
             return;
@@ -338,7 +366,7 @@ impl State {
             ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
             _ => return,
         };
-        out.push(Item { key: node.id, top, kind, entries: Vec::new() });
+        out.push(Item { key: node.id, top, kind, entries: Vec::new(), mixed: false });
         self.owner.insert(node.id, node.id);
         dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
     }
@@ -346,11 +374,12 @@ impl State {
     fn emit_activity(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
         let key = match out.last_mut() {
             Some(last) if last.kind == ItemKind::Activity && last.top == top => {
+                last.mixed |= dom.get(last.key).is_some_and(|first| rows::different_activity(first, node));
                 last.entries.push(node.id);
                 last.key
             }
             _ => {
-                out.push(Item { key: node.id, top, kind: ItemKind::Activity, entries: vec![node.id] });
+                out.push(Item { key: node.id, top, kind: ItemKind::Activity, entries: vec![node.id], mixed: false });
                 node.id
             }
         };
@@ -366,14 +395,15 @@ impl State {
     fn append_rows(&mut self, dom: &Dom, id: NodeId, top: NodeId) {
         let start = self.items.len();
         let last_entries = self.items.last().map_or(0, |last| last.entries.len());
+        let was_mixed = self.items.last().is_some_and(|last| last.mixed);
         let mut items = std::mem::take(&mut self.items);
         self.emit(dom, top, id, &mut items);
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
-            let previous = &item.entries[..last_entries];
-            if self.expanded.contains(&item.key) && !rows::mixed_activity(dom, previous) && rows::mixed_activity(dom, &item.entries) {
-                self.expanded_entries.extend(previous.iter().copied());
+            self.activities.get_mut(&item.key).unwrap().summary.take();
+            if self.expanded.contains(&item.key) && !was_mixed && item.mixed {
+                self.expanded_entries.extend(item.entries[..last_entries].iter().copied());
             }
             self.reestimate(dom, item.key);
         }
@@ -409,8 +439,8 @@ impl State {
         self.emit(dom, top, top, &mut fresh);
         let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
         for old in &self.items[range.clone()] {
-            if old.kind == ItemKind::Activity && self.expanded.contains(&old.key) && !rows::mixed_activity(dom, &old.entries)
-                && fresh.iter().any(|item| item.key == old.key && rows::mixed_activity(dom, &item.entries))
+            if old.kind == ItemKind::Activity && self.expanded.contains(&old.key) && !old.mixed
+                && fresh.iter().any(|item| item.key == old.key && item.mixed)
             {
                 self.expanded_entries.extend(old.entries.iter().copied());
             }
@@ -420,6 +450,7 @@ impl State {
                 }
             }
             if !kept.contains(&old.key) {
+                self.activities.remove(&old.key);
                 self.pos.remove(&old.key);
                 self.measured.remove(&old.key);
                 self.streamed.remove(&old.key);
@@ -442,6 +473,9 @@ impl State {
 
     fn prepare_row(&mut self, index: usize) {
         let row = &self.items[index];
+        if row.kind == ItemKind::Activity {
+            self.activities.entry(row.key).or_default().summary.take();
+        }
         if row.kind == ItemKind::Assistant {
             self.streamed.entry(row.key).or_default();
         } else {
@@ -451,6 +485,26 @@ impl State {
 
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
+        if node.kind == ElementKind::Session && name == attr::HARNESS {
+            for activity in self.activities.values_mut() { activity.summary.take(); }
+        }
+        if matches!((node.kind, name),
+            (ElementKind::Call | ElementKind::Job, attr::STATUS | attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
+            | (ElementKind::Result, attr::IS_ERROR))
+            && let Some(key) = self.owner.get(&id)
+            && let Some(activity) = self.activities.get_mut(key)
+        {
+            activity.summary.take();
+            if node.kind == ElementKind::Call && name == attr::TOOL {
+                let item = &mut self.items[self.pos[key]];
+                let first = dom.get(item.key).unwrap();
+                let mixed = item.entries.iter().skip(1).filter_map(|id| dom.get(*id)).any(|node| rows::different_activity(first, node));
+                if mixed && !item.mixed && self.expanded.contains(key) {
+                    self.expanded_entries.extend(item.entries.iter().copied());
+                }
+                item.mixed = mixed;
+            }
+        }
         if matches!((node.kind, name), (ElementKind::Message, attr::ROLE | attr::KIND)) {
             if let Some(top) = top_of(dom, id) {
                 self.restructure(dom, top);
