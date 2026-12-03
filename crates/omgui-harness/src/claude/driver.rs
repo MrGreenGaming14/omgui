@@ -1854,7 +1854,7 @@ mod tests {
     #[test]
     fn rewinding_invalidates_removed_apps_and_pending_captures() {
         let (shared, _) = fixture();
-        let app = |id| McpApp { result: NodeId(id), server: "weather".into(), tool: "open".into(),
+        let app = |id| McpApp { result: NodeId(id), server: "weather".into(), tool: "open".into(), server_tools: false,
             uri: "ui://weather".into(), html: String::new(), input: Value::Null, output: Value::Null };
         shared.publish_app(0, app(4));
         shared.publish_app(0, app(12));
