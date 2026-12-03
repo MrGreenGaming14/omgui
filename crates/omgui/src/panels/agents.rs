@@ -68,7 +68,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Cancel(n) => {
-            let Some(job) = node(app, n).filter(|job| sessions::can_stop_job(job)) else { return Task::none() };
+            let Some(job) = node(app, n).filter(|job| !detached(job) && sessions::can_stop_job(job)) else { return Task::none() };
             if job_kind(job) == Some(JobKind::Subagent)
                 && let Some(id) = attr_of(job, attr::ID)
             {

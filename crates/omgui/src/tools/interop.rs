@@ -544,7 +544,7 @@ fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     let mut current = Some(parent.to_owned());
     while let Some(id) = current {
         if ancestors.contains(&id) { return Err("ancestor_loop"); }
-        let read = |dom: &Dom| dom.root().and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
+        let read = |dom: &Dom| dom.root().filter(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
         current = match app.sessions.get(&id) {
             Some(session) => session.with_journal(read),
             None => read(app.services.library.load(&id).map_err(|_| "parent_not_active")?.as_ref()),
@@ -771,11 +771,18 @@ pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     }
     let Some(writer) = app.sessions.get(parent).and_then(|s| s.writer.clone()) else { return Task::none() };
     let Some(job) = writer.with_dom(|dom| task_job(dom, id).map(|job| job.id)) else { return Task::none() };
-    if let Err(error) = writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)) {
+    let Some(child_writer) = app.sessions.get(id).and_then(|s| s.writer.clone()) else { return Task::none() };
+    let Some(root) = child_writer.with_dom(|dom| dom.root().map(|root| root.id)) else { return Task::none() };
+    if let Err(error) = child_writer.commit(Draft::set(root, attr::DELEGATION_DETACHED, true)) {
         app.notify(format!("Can't detach this session: {error}"));
         return Task::none();
     }
-    if let Some(child) = app.tools.interop.live.remove(id) {
+    if let Err(error) = writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)) {
+        let _ = child_writer.commit(Draft::clear(root, attr::DELEGATION_DETACHED));
+        app.notify(format!("Can't detach this session: {error}"));
+        return Task::none();
+    }
+    if let Some(child) = app.tools.interop.live.remove(id).or_else(|| app.tools.interop.idle.remove(id)) {
         *child.delivery.locked() = Delivery::Acknowledged;
         child_decisions::cancel_question(app, id, child.question.as_ref());
         child_decisions::set_notice(&child, false);
@@ -820,7 +827,7 @@ fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
         .is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)))) { return false; }
     app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent)
         || app.sessions.get(id).is_some_and(|session| session.is_local() && session.with_journal(|dom| {
-            dom.root().is_some_and(|root| root.str_attr(attr::PARENT_SESSION) == Some(parent)
+            dom.root().is_some_and(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true) && root.str_attr(attr::PARENT_SESSION) == Some(parent)
                 && root.str_attr(attr::DELEGATED_ACCESS).is_some())
         }))
 }
@@ -838,7 +845,9 @@ fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel
     while let Some((parent, child)) = tasks.pop() {
         if !seen.insert(child.clone()) { return Err("ancestor_loop"); }
         let access = app.sessions.get(&parent).and_then(|session| session.with_journal(|dom| {
-            AccessLevel::parse(task_job(dom, &child)?.str_attr(attr::DELEGATED_ACCESS)?).ok()
+            let job = task_job(dom, &child)?;
+            if job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) { return None; }
+            AccessLevel::parse(job.str_attr(attr::DELEGATED_ACCESS)?).ok()
         })).ok_or("task_not_found")?;
         if access > caller_access { return Err("access_escalation_denied"); }
         tasks.extend(active_children(app, &child).into_iter().map(|id| (child.clone(), id)));
@@ -1273,7 +1282,7 @@ mod tests {
     fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
         use crate::panels::agents;
         let mut test = App::test("claude");
-        target(&mut test.app);
+        let adapter = target(&mut test.app);
         let parent = test.session("Start delegated work");
         let launch = |test: &mut crate::app::tests::TestApp, owner: &str, task: &str| {
             let writer = test.app.sessions.get(owner).unwrap().writer.clone().unwrap();
@@ -1285,6 +1294,7 @@ mod tests {
             reply
         };
         let (child, status, delivery) = launch(&mut test, &parent, "keep");
+        test.until("completed child retains idle ownership", |app| app.tools.interop.idle.contains_key(&child));
         let (sibling, _, _) = launch(&mut test, &parent, "close");
         let (grandchild, _, _) = launch(&mut test, &child, "keep subtree");
         let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
@@ -1307,8 +1317,25 @@ mod tests {
         assert_eq!(*delivery.locked(), Delivery::Acknowledged);
         assert!(test.app.sessions.is_active(&child));
         assert!(!is_active_child(&test.app, &parent, &child));
-        let close = sessions::close(&mut test.app, &parent, false);
+        assert!(!test.app.tools.interop.idle.contains_key(&child));
+        let args = serde_json::from_value(json!({"id":child,"mode":"queue","text":"old parent send"})).unwrap();
+        let (message, mut reply) = request(&parent, Operation::Session(session_tools::Operation::Send(args)));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Err("session_not_found"))));
+        let (message, mut reply) = request(&parent, Operation::Cancel(child.clone()));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Err("task_not_found"))));
+        let args = serde_json::from_value(json!({"id":child,"decision":1,"answer":"yes"})).unwrap();
+        let (message, mut reply) = request(&parent, Operation::Answer(args));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Answer(Err("task_not_found"))));
+        let close = sessions::delete(&mut test.app, &parent);
         test.run(close);
+        assert!(test.app.services.library.load(&parent).is_err());
+        assert_eq!(ancestors(&test.app, &child).unwrap(), vec![child.clone()]);
+        let send = sessions::send(&mut test.app, SessionId::from(child.as_str()), Prompt { text: "independent follow-up".into(), ..Default::default() });
+        test.run(send);
+        assert!(adapter.seen().prompts.iter().any(|text| text == "independent follow-up"));
         assert!(test.app.sessions.get(&sibling).is_none());
         let survivor = test.app.sessions.get(&child).unwrap();
         assert!(survivor.harness.is_some());

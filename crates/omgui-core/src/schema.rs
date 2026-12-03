@@ -106,7 +106,7 @@ schema! {
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
         opt TITLE: Str, opt CWD: Str, opt MODEL: Str, opt MODEL_ROLE: Str, opt EFFORT: Str,
-        opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt PARENT_CALL: Int, opt DELEGATED_ACCESS: Str, opt FORKED_AT: Int, opt NATIVE_ID: Str,
+        opt MODE: Str(SessionMode), opt PARENT_SESSION: Str, opt PARENT_CALL: Int, opt DELEGATED_ACCESS: Str, opt DELEGATION_DETACHED: Bool, opt FORKED_AT: Int, opt NATIVE_ID: Str,
         opt EXCLUDED: Bool, opt STATUS: Str,
     }
     Turn = "turn" under [Session] {
