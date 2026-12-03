@@ -416,9 +416,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
 }
 
-fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
-    let ancestors = ancestors(app, parent_id)?;
-    let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
+fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
     let live = &app.tools.interop.live;
     let mut total = live.len();
     let mut siblings = live.values().filter(|child| child.parent == parent_id).count();
@@ -426,15 +424,19 @@ fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings:
     for (session_id, session) in &app.sessions.open {
         if session_id.as_str() == id || live.contains_key(session_id.as_str()) || !session.is_local()
             || (app.tools.interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some()) { continue; }
-        if let Some(owner) = session.with_journal(|dom| {
-            let root = dom.root()?;
-            (root.attr(attr::DELEGATED_ACCESS).is_some() && (session.sent || sessions::dom_busy(dom)))
-                .then(|| root.str_attr(attr::PARENT_SESSION).map(str::to_owned)).flatten()
-        }) {
+        if session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())
+            && (session.busy() || (session.live_harness().is_some() && sessions::dom_busy(dom)))) {
             total += 1;
-            siblings += usize::from(owner == parent_id);
+            if is_active_child(app, parent_id, session_id.as_str()) { siblings += 1; }
         }
     }
+    (siblings, total)
+}
+
+fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
+    let ancestors = ancestors(app, parent_id)?;
+    let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
+    let (siblings, total) = running_counts(app, parent_id, id);
     check_delegation_limits(&ancestor_refs, id, siblings, total, policy.max_depth, policy.max_children, policy.max_live)
         .map_err(|error| match error.msg.as_str() {
             "depth_exceeded" => "depth_exceeded",
@@ -449,19 +451,16 @@ fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings:
 pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
     if app.tools.interop.live.contains_key(id) { return Ok(()) }
     let Some(session) = app.sessions.get(id) else { return Ok(()) };
-    let owner = session.with_journal(|dom| {
-        let root = dom.root()?;
-        root.attr(attr::DELEGATED_ACCESS)?;
-        root.str_attr(attr::PARENT_SESSION).map(str::to_owned)
-    });
-    let Some(owner) = owner else { return Ok(()) };
+    if !session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) { return Ok(()) }
     if !app.tools.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
-    check_capacity(app, &owner, id, &config.interop)?;
+    let Some(child) = app.tools.interop.idle.get(id) else {
+        // An independently reopened or detached session has no in-process owner.
+        return if running_counts(app, "", id).1 < config.interop.max_live { Ok(()) } else { Err("too_many_children") };
+    };
+    check_capacity(app, &child.parent, id, &config.interop)?;
     if session.live_harness().is_none() { return Ok(()) }
-    let previous = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
-        sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id)
-    }));
+    let previous = session.with_journal(|dom| sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id));
     let Some(mut child) = app.tools.interop.idle.remove(id) else { return Ok(()) };
     child.follow_up = true;
     child.previous_turn = previous;
@@ -738,6 +737,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         | Change::DecisionWaiting { .. } | Change::DecisionAnswered { .. }) {
         app.tools.interop.session_tools.notify();
     }
+    if let Change::Closed(id) = change { return Task::batch([decisions, release_ready(app, id)]); }
     let id = match change {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,
