@@ -60,7 +60,7 @@ pub enum Message {
     Queue(u64, Option<String>),
     MentionPressed,
     UploadFile,
-    FileChosen(Result<Option<PathBuf>, String>),
+    FileChosen(u64, Result<Option<PathBuf>, String>),
     DictationStart,
     DictationStop(String),
     DictationStarted(String, Result<(), Error>),
@@ -143,6 +143,7 @@ pub struct State {
     reserved_images: HashSet<u32>,
     ghost: Option<Ghost>,
     ghost_gen: u64,
+    file_picker: Option<u64>,
     pub(super) editor: w::Id,
 }
 
@@ -157,7 +158,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, editor: w::Id::unique(),
+            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, file_picker: None, editor: w::Id::unique(),
         }
     }
 }
@@ -179,6 +180,7 @@ impl State {
     }
 
     pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
+        self.file_picker = None;
         for mention in files.mentions {
             self.select_mention(mention);
         }
@@ -226,6 +228,7 @@ impl State {
     }
 
     fn reset_editing(&mut self) {
+        self.file_picker = None;
         self.history.clear();
         (self.popup, self.dismissed) = (None, None);
     }
@@ -238,6 +241,7 @@ impl State {
     }
 
     pub(super) fn set_text(&mut self, text: &str) {
+        self.file_picker = None;
         self.clear_ghost();
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
@@ -245,6 +249,7 @@ impl State {
     }
 
     pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
+        self.file_picker = None;
         self.clear_ghost();
         let typed = self.content.text();
         let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
@@ -427,6 +432,7 @@ impl State {
             return;
         }
         let before = self.snapshot();
+        self.file_picker = None;
         let text = queued.into_iter().chain((!before.text.trim().is_empty()).then(|| before.text.clone())).collect::<Vec<_>>().join("\n\n");
         self.history.break_group();
         self.history.begin(EditKind::Other, before);
@@ -744,12 +750,13 @@ fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)
 }
 
 fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
+    let active = &app.sessions.active == key;
     let Some(state) = composer(app, key) else { return Task::none() };
     state.clear_ghost();
     state.insert_word(word);
     prepare(state);
-    let focus = state.focus();
-    crate::shell::picker::close(app);
+    let focus = if active { state.focus() } else { Task::none() };
+    if active { crate::shell::picker::close(app); }
     refresh_popup(app, key);
     if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
     focus
@@ -785,7 +792,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
     let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
-    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
     let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
     let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
     let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
@@ -859,16 +866,26 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
             Task::none()
         }
+        Message::UploadFile if !is_local => Task::none(),
         Message::UploadFile => {
+            static NEXT_PICKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let ticket = NEXT_PICKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            state.file_picker = Some(ticket);
             let cwd = app.shell.workspace.cwd.clone();
             let key = key.clone();
-            Task::perform(async move { crate::kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(result)))
+            Task::perform(async move { crate::kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(ticket, result)))
         }
-        Message::FileChosen(Ok(Some(path))) => file_dropped(app, &key, path),
-        Message::FileChosen(Ok(None)) => Task::none(),
-        Message::FileChosen(Err(error)) => {
-            app.notify(format!("Can't upload the file: {error}"));
-            Task::none()
+        Message::FileChosen(ticket, result) => {
+            if state.file_picker != Some(ticket) { return Task::none() }
+            state.file_picker = None;
+            match result {
+                Ok(Some(path)) => file_dropped(app, &key, path),
+                Ok(None) => Task::none(),
+                Err(error) => {
+                    app.notify(format!("Can't upload the file: {error}"));
+                    Task::none()
+                }
+            }
         }
         Message::DictationStart => start_dictation(app, &key),
         Message::DictationStop(capture) => stop_dictation(app, &key, capture),
@@ -1227,6 +1244,99 @@ fn edit_kind(edit: &Edit) -> EditKind {
 mod tests {
     use super::*;
     use omgui_contracts::harness::Answer;
+
+    fn open_upload(app: &mut App, key: &Key) -> u64 {
+        drop(app.update(crate::shell::picker::picked(own(key, Message::UploadFile))));
+        composer(app, key).unwrap().file_picker.unwrap()
+    }
+
+    #[test]
+    fn upload_selection_follows_the_original_draft_across_tabs() {
+        let mut test = App::test("omp");
+        let first = Some(SessionId::from(test.session("first")));
+        let second = Some(SessionId::from(test.session("second")));
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(first.as_ref().unwrap().to_string())));
+        let ticket = open_upload(&mut test.app, &first);
+        test.send(own(&first, Message::Edit(Action::Edit(Edit::Insert('x')))));
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(second.as_ref().unwrap().to_string())));
+        test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+        test.send(own(&first, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
+        let state = composer(&mut test.app, &first).unwrap();
+        assert_eq!(state.draft(), "x @\"my notes.txt\" ");
+        assert_eq!(state.draft_attachments(&state.draft()).mentions, ["my notes.txt"]);
+        assert!(composer(&mut test.app, &second).unwrap().draft().is_empty());
+        assert_eq!(test.app.shell.picker, Some(ATTACH_PICKER));
+    }
+
+    #[test]
+    fn cancelling_an_upload_preserves_the_prediction_and_the_active_picker() {
+        let mut test = App::test("omp");
+        let first = Some(SessionId::from(test.session("first")));
+        let state = composer(&mut test.app, &first).unwrap();
+        state.set_text("draft");
+        assert!(state.show_ghost(state.ghost_gen, "draft", " prediction".into()));
+        let generation = state.ghost_gen;
+        let ticket = open_upload(&mut test.app, &first);
+        let second = Some(SessionId::from(test.session("second")));
+        test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+        test.send(own(&first, Message::FileChosen(ticket, Ok(None))));
+        let state = composer(&mut test.app, &first).unwrap();
+        assert!(state.file_picker.is_none());
+        assert_eq!(state.ghost_gen, generation);
+        assert_eq!(state.content.text(), "draft prediction");
+        assert_eq!(state.draft(), "draft");
+        assert!(composer(&mut test.app, &second).unwrap().draft().is_empty());
+        assert_eq!(test.app.shell.picker, Some(ATTACH_PICKER));
+    }
+
+    #[test]
+    fn sending_a_center_or_session_draft_invalidates_its_picker() {
+        let mut test = App::test("omp");
+        let center = open_upload(&mut test.app, &None);
+        let key = Some(SessionId::from(test.session("center prompt")));
+        test.send(own(&None, Message::FileChosen(center, Ok(Some("old.png".into())))));
+        assert!(composer(&mut test.app, &None).unwrap().draft().is_empty());
+        let session = open_upload(&mut test.app, &key);
+        test.prompt("session prompt");
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Insert('x')))));
+        test.send(own(&key, Message::FileChosen(session, Ok(Some("old.png".into())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft(), "x");
+        assert!(state.images.is_empty());
+    }
+
+    #[test]
+    fn a_replacement_picker_accepts_only_its_own_image() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        let stale = open_upload(&mut test.app, &key);
+        let image = PathBuf::from("current.png");
+        let current = open_upload(&mut test.app, &key);
+        test.send(own(&key, Message::FileChosen(stale, Ok(None))));
+        test.send(own(&key, Message::FileChosen(current, Ok(Some(image.clone())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(1, image)].into());
+        let stale = open_upload(&mut test.app, &key);
+        let _ = crate::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
+        test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.txt".into())))));
+        assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "restored\n\n[Image #1] ");
+    }
+
+    #[test]
+    fn reopening_the_same_session_does_not_reuse_its_pending_picker() {
+        let mut test = App::test("omp");
+        let id = test.session("first");
+        let key = Some(SessionId::from(id.clone()));
+        let stale = open_upload(&mut test.app, &key);
+        let close = sessions::close(&mut test.app, &id, false);
+        test.run(close);
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(id)));
+        let current = open_upload(&mut test.app, &key);
+        test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.png".into())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert!(state.draft().is_empty());
+        assert_eq!(state.file_picker, Some(current));
+    }
 
     #[test]
     fn recovered_mentions_require_an_original_binding_or_an_explicit_file_selection() {
