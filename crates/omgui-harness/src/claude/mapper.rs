@@ -154,6 +154,19 @@ struct PendingStop {
     phase: StopPhase,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpeningEvidence {
+    Ordinary,
+    Recovered,
+    Uncertain,
+}
+
+struct Opening {
+    uuid: String,
+    cursor: Cursor,
+    evidence: OpeningEvidence,
+}
+
 struct Steer {
     node: NodeId,
     turn: NodeId,
@@ -218,7 +231,7 @@ pub struct Mapper {
     terminal_tasks: HashMap<String, JobStatus>,
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
-    pending_opening: Option<(String, Cursor)>,
+    pending_opening: Option<Opening>,
     active_prompts: BTreeSet<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
@@ -464,10 +477,10 @@ impl Mapper {
 
     #[cfg(test)]
     pub(super) fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
-        self.submit_opening_prompt(prompt, uuid, || Ok(()))
+        self.submit_opening_prompt(prompt, uuid, OpeningEvidence::Ordinary, || Ok(()))
     }
 
-    pub(super) fn submit_opening_prompt(&mut self, prompt: &Prompt, uuid: &str, write: impl FnOnce() -> Result<()>) -> Result<NodeId> {
+    pub(super) fn submit_opening_prompt(&mut self, prompt: &Prompt, uuid: &str, evidence: OpeningEvidence, write: impl FnOnce() -> Result<()>) -> Result<NodeId> {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -484,12 +497,27 @@ impl Mapper {
         }
         // A result may confirm this UUID after the assistant or a steer. Keep
         // its original place in the turn without granting checkpoint eligibility.
-        self.pending_opening = Some((uuid.to_owned(), self.allocate_cursor(turn, user)?));
+        self.pending_opening = Some(Opening { uuid: uuid.to_owned(), cursor: self.allocate_cursor(turn, user)?, evidence });
         Ok(turn)
     }
 
+    pub(super) fn prompt_confirmed(&self, uuid: &str) -> bool {
+        self.native.cursors.contains_key(uuid)
+    }
+
+    pub(super) fn abandon_receipt(&mut self, id: &str) {
+        if let Some(opening) = self.pending_opening.as_mut().filter(|opening| opening.uuid == id) {
+            opening.evidence = OpeningEvidence::Uncertain;
+        }
+    }
+
     fn observe_opening(&mut self, kind: &str, raw: &Value) -> Result<()> {
-        let Some((uuid, cursor)) = &self.pending_opening else { return Ok(()) };
+        let Some(Opening { uuid, cursor, evidence }) = &self.pending_opening else { return Ok(()) };
+        match evidence {
+            OpeningEvidence::Uncertain => return Ok(()),
+            OpeningEvidence::Recovered if !self.native_id().is_some_and(|id| raw["session_id"] == id) => return Ok(()),
+            _ => {}
+        }
         if acknowledged_prompt(kind, raw, uuid) {
             self.w().set(cursor.node, attr::STATUS, MessageStatus::Done)?;
             self.w().clear(cursor.node, OPENING_UNCONFIRMED)?;
@@ -598,7 +626,7 @@ impl Mapper {
     }
 
     fn end_turn(&mut self, status: TurnStatus, retain_steers: bool) -> Result<()> {
-        if let Some((_, cursor)) = &self.pending_opening {
+        if let Some(Opening { cursor, .. }) = &self.pending_opening {
             // An uncorrelated terminal frame closes the visible turn, but cannot
             // establish that its opening UUID exists in the native transcript.
             self.w().set(cursor.node, attr::STATUS, status.as_str())?;

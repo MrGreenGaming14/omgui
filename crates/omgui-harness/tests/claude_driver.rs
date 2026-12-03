@@ -760,6 +760,9 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
     config.env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
     let dir = files.dir.path().join("fixture-config/projects/another-project");
     std::fs::create_dir_all(&dir).unwrap();
+    let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+    // A local subagent directory cannot identify the parent's native transcript.
+    std::fs::create_dir_all(dir.parent().unwrap().join(project).join(SESSION).join("subagents")).unwrap();
     let path = dir.join(format!("{SESSION}.jsonl"));
     let row = |kind, uuid, message: Value| json!({"type":kind,"uuid":uuid,"sessionId":SESSION,"message":message});
     let known = row("assistant", "a-1b", json!({"content": [{"type":"tool_use","id":"toolu_1"}]}));
@@ -796,6 +799,15 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
         resumed.shutdown().await.unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), transcript);
     }
+    let ambiguous = dir.parent().unwrap().join("second-copy");
+    std::fs::create_dir_all(&ambiguous).unwrap();
+    let interrupted = format!("{known}\n{stop}\n");
+    for location in [&path, &ambiguous.join(format!("{SESSION}.jsonl"))] { std::fs::write(location, &interrupted).unwrap(); }
+    let resumed_sink = sink_from(&dom);
+    let resumed = claude().resume(config, &dom, resumed_sink.clone()).await.unwrap();
+    assert!(!resumed_sink.inner.dom().iter().any(|node| node.str_attr(attr::TYPE) == Some("Resume")));
+    resumed.shutdown().await.unwrap();
+
 }
 
 #[tokio::test]
@@ -952,6 +964,10 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
     let mut config = files.config(None);
     config.env.insert("CLAUDE_CONFIG_DIR".into(), "claude-config".into());
     let subagents = config.cwd.join("claude-config/projects/hashed-project/11111111-2222-4333-8444-555555555555/subagents");
+    let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+    let canonical_project = config.cwd.join("claude-config/projects").join(project);
+    std::fs::create_dir_all(&canonical_project).unwrap();
+    std::fs::write(canonical_project.join("11111111-2222-4333-8444-555555555555.jsonl"), "").unwrap();
     let members = subagents.join("workflows").join("run-demo");
     std::fs::create_dir_all(&members).unwrap();
     let fixture = include_str!("../fixtures/claude/native/11111111-2222-4333-8444-555555555555/subagents/agent-sub-7.jsonl");
@@ -1001,5 +1017,7 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
     let preview = reopened.subagent_transcript("wf-demo#2").await.unwrap();
     assert_eq!(find(&preview.dom, ElementKind::Message).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Summarize findings", "Summary ready"]);
     assert!(!member.addressable && !preview.addressable);
+    std::fs::create_dir_all(files.dir.path().join("claude-config/projects/another-copy/11111111-2222-4333-8444-555555555555/subagents")).unwrap();
+    assert_eq!(reopened.subagent_transcript("agent-other").await.err().unwrap().code, Errc::NotFound);
     reopened.shutdown().await.unwrap();
 }

@@ -1,4 +1,4 @@
-use crate::claude::mapper::{Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, acknowledged_prompt, confirmed_message, control_response, cursor_order};
+use crate::claude::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
 use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
@@ -520,12 +520,6 @@ struct PromptReceipt {
     completion: oneshot::Sender<()>,
 }
 
-impl PromptReceipt {
-    fn acknowledges(&self, kind: &str, msg: &Value) -> bool {
-        self.destination.as_deref().is_some_and(|id| msg["session_id"] == id) && acknowledged_prompt(kind, msg, &self.uuid)
-    }
-}
-
 struct Reset {
     command: String,
     previous: String,
@@ -614,8 +608,17 @@ impl Inbound for Shared {
         }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
-            if !mapper.accepts_frame(kind, &msg) { return (Ok(None), false); }
             let mut delivery = self.delivery.locked();
+            if !mapper.accepts_frame(kind, &msg) {
+                // A matching UUID consumed by a different conversation makes delivery to
+                // the intended destination uncertain. It cannot settle the foreground turn.
+                if delivery.as_ref().is_some_and(|receipt| acknowledged_prompt(kind, &msg, &receipt.uuid))
+                    && let Some(receipt) = delivery.take()
+                {
+                    mapper.abandon_receipt(&receipt.uuid);
+                }
+                return (Ok(None), false);
+            }
             if kind == "system" && msg["subtype"] == "init"
                 && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
             {
@@ -625,13 +628,13 @@ impl Inbound for Shared {
                 }
                 receipt.destination = Some(id.to_owned());
             }
-            if !mapper.fork_pending() && delivery.as_ref().is_some_and(|receipt| receipt.acknowledges(kind, &msg))
+            let progress = mapper.is_turn_progress(kind, &msg);
+            let result = mapper.handle(msg);
+            if delivery.as_ref().is_some_and(|receipt| mapper.prompt_confirmed(&receipt.uuid))
                 && let Some(receipt) = delivery.take()
             {
                 let _ = receipt.completion.send(());
             }
-            let progress = mapper.is_turn_progress(kind, &msg);
-            let result = mapper.handle(msg);
             if mapper.state() == SessionState::Closed || (kind == "result" && !mapper.turn_open()) {
                 delivery.take();
             }
@@ -844,7 +847,8 @@ impl ClaudeSession {
                 }
                 return Ok(());
             }
-            mapper.submit_opening_prompt(&prompt, uuid, || write(&line))?;
+            let evidence = if completion.is_some() { OpeningEvidence::Recovered } else { OpeningEvidence::Ordinary };
+            mapper.submit_opening_prompt(&prompt, uuid, evidence, || write(&line))?;
             if let Some(completion) = completion {
                 *self.shared.delivery.locked() = Some(PromptReceipt {
                     uuid: uuid.to_owned(), destination: (session_id != "default").then_some(session_id), completion,
@@ -942,12 +946,16 @@ impl HarnessSession for ClaudeSession {
         let (completion, response) = oneshot::channel();
         self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
-        let mut pending = self.shared.delivery.locked();
-        if pending.as_ref().is_some_and(|receipt| receipt.uuid == uuid) { pending.take(); }
-        match result {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(DeliveryError::Uncertain(Error::new(Errc::Protocol, "Claude did not confirm receiving the recovered prompt in this session"))),
-        }
+        self.shared.mapped(|mapper| {
+            let mut pending = self.shared.delivery.locked();
+            if pending.as_ref().is_some_and(|receipt| receipt.uuid == uuid) { pending.take(); }
+            if matches!(result, Ok(Ok(()))) || mapper.prompt_confirmed(&uuid) {
+                Ok(())
+            } else {
+                mapper.abandon_receipt(&uuid);
+                Err(DeliveryError::Uncertain(Error::new(Errc::Protocol, "Claude did not confirm receiving the recovered prompt in this session")))
+            }
+        })
     }
 
     async fn interrupt(&self) -> Result<()> {
@@ -1158,8 +1166,7 @@ impl HarnessSession for ClaudeSession {
             return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
         }
         let dir = match session {
-            Some(session) => super::resume::native_project(&self.shared.config, session).await
-                .map(|project| project.join(session.to_string()).join("subagents")),
+            Some(session) => super::resume::native_path(&self.shared.config, session, super::resume::Artifact::Subagents).await,
             None => None,
         };
         let id = id.to_owned();
@@ -1260,7 +1267,7 @@ mod tests {
         let previous_turn = mapper.open_turn(&prompt, &previous).unwrap();
         mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":previous})).unwrap();
 
-        let error = mapper.submit_opening_prompt(&prompt, &rejected, || {
+        let error = mapper.submit_opening_prompt(&prompt, &rejected, OpeningEvidence::Ordinary, || {
             // This fixture has no RPC writer. While submitting, the retained
             // prefix must still fork at the last confirmed prompt.
             let dom = sink.dom();
@@ -1324,6 +1331,45 @@ mod tests {
                 assert!(resume_args(&prefix, true).unwrap().iter().all(|arg| !arg.starts_with("--resume-session-at=")));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovered_receipt_and_live_and_reattached_checkpoints_require_the_same_session_evidence() {
+        let (shared, sink) = fixture();
+        let native = Uuid::new_v4().to_string();
+        shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
+        let mut child = tokio::process::Command::new("sh");
+        child.args(["-c", "exec cat >/dev/null"]);
+        let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
+        assert!(shared.writer.set(rpc.writer()).is_ok());
+        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        for (kind, scoped) in [("result", false), ("command_lifecycle", false), ("command_lifecycle", true)] {
+            let mut changes = shared.state.subscribe();
+            let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: kind.to_owned(), ..Default::default() }));
+            let produce = async {
+                changes.wait_for(|state| *state == SessionState::Running).await.unwrap();
+                let uuid = shared.delivery.locked().as_ref().unwrap().uuid.clone();
+                let mut frame = match kind {
+                    "result" => json!({"type":kind,"subtype":"success","user_message_uuid":uuid}),
+                    _ => json!({"type":kind,"state":"started","command_uuid":uuid}),
+                };
+                if scoped { frame["session_id"] = native.clone().into(); }
+                shared.on_notification(kind, frame).await;
+                if kind != "result" {
+                    shared.on_notification("result", json!({"type":"result","subtype":"success"})).await;
+                }
+                uuid
+            };
+            let (delivery, uuid) = tokio::join!(dispatch, produce);
+            if scoped { delivery.unwrap(); } else { assert!(matches!(delivery, Err(DeliveryError::Uncertain(_)))); }
+            let dom = sink.dom();
+            let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+            assert_eq!(shared.mapper.locked().prompt_confirmed(&uuid), scoped);
+            assert_eq!(attached.prompt_confirmed(&uuid), scoped);
+            assert_eq!(rewind_checkpoint(&dom).map(|(_, cursor)| cursor.to_string()), scoped.then_some(uuid));
+        }
+        session.rpc.kill();
     }
 
     #[test]

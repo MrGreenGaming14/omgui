@@ -40,10 +40,9 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     else {
         return Audit::default();
     };
-    let Some(project) = native_project(config, id).await else {
+    let Some(path) = native_path(config, id, Artifact::Transcript).await else {
         return Audit::default();
     };
-    let path = project.join(format!("{id}.jsonl"));
     let known = dom
         .iter()
         .filter(|node| confirmed_message(node))
@@ -70,7 +69,22 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     audit
 }
 
-pub(super) async fn native_project(config: &SessionConfig, id: Uuid) -> Option<PathBuf> {
+#[derive(Clone, Copy)]
+pub(super) enum Artifact {
+    Transcript,
+    Subagents,
+}
+
+impl Artifact {
+    async fn exists(self, path: &Path) -> bool {
+        tokio::fs::metadata(path).await.is_ok_and(|metadata| match self {
+            Self::Transcript => metadata.is_file(),
+            Self::Subagents => metadata.is_dir(),
+        })
+    }
+}
+
+pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Artifact) -> Option<PathBuf> {
     let env = |key| {
         config
             .env
@@ -93,26 +107,23 @@ pub(super) async fn native_project(config: &SessionConfig, id: Uuid) -> Option<P
         .encode_utf16()
         .map(|ch| u8::try_from(ch).ok().filter(u8::is_ascii_alphanumeric).map_or('-', char::from))
         .collect();
-    let name = format!("{id}.jsonl");
-    async fn contains_session(project: &Path, name: &str, id: Uuid) -> bool {
-        is_file(&project.join(name)).await || tokio::fs::metadata(project.join(id.to_string())).await.is_ok_and(|m| m.is_dir())
-    }
-    let direct = projects.join(project);
-    if contains_session(&direct, &name, id).await { return Some(direct); }
+    let relative = match artifact {
+        Artifact::Transcript => PathBuf::from(format!("{id}.jsonl")),
+        Artifact::Subagents => PathBuf::from(id.to_string()).join("subagents"),
+    };
+    let direct = projects.join(project).join(&relative);
+    if artifact.exists(&direct).await { return Some(direct); }
     let mut dirs = tokio::fs::read_dir(projects).await.ok()?;
     let mut found = None;
     while let Some(dir) = dirs.next_entry().await.ok()? {
-        if contains_session(&dir.path(), &name, id).await {
-            let candidate = tokio::fs::canonicalize(dir.path()).await.ok()?;
+        let candidate = dir.path().join(&relative);
+        if artifact.exists(&candidate).await {
+            let candidate = tokio::fs::canonicalize(&candidate).await.ok()?;
             if found.as_ref().is_some_and(|previous| previous != &candidate) { return None; }
             found = Some(candidate);
         }
     }
     found
-}
-
-async fn is_file(path: &Path) -> bool {
-    tokio::fs::metadata(path).await.is_ok_and(|meta| meta.is_file())
 }
 
 async fn read_tail(path: &Path, limit: u64) -> Option<(Vec<u8>, bool)> {
