@@ -797,32 +797,39 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
-    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<()> {
+    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
-            return fail(Errc::Closed, "the session is closed");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
         }
         let mut pdf_bytes = *self.shared.pdf_bytes.locked();
         let previous_bytes = pdf_bytes;
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
-            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await?);
+            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await.map_err(DeliveryError::Rejected)?);
             content = Value::Array(blocks);
         }
         let message = json!({"role": "user", "content": content});
         if completion.is_some() && self.shared.mapper.locked().turn_open() {
-            return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));
         }
         if self.shared.mapper.locked().stopping() {
-            return fail(Errc::Busy, "the current turn is stopping");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "the current turn is stopping")));
         }
         self.background_agents().await;
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
-            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session")));
         }
+        let mut submitted = false;
+        let mut write = |line: &Value| -> Result<()> {
+            self.shared.write(line)?;
+            *sent += added;
+            submitted = true;
+            Ok(())
+        };
         self.shared.mapped(|mapper| {
             if mapper.state() == SessionState::Closed {
                 return fail(Errc::Closed, "the session is closed");
@@ -838,27 +845,20 @@ impl ClaudeSession {
                 }
                 line["priority"] = "next".into();
                 mapper.steer(prompt, uuid)?;
-                if let Err(error) = self.shared.write(&line) {
+                if let Err(error) = write(&line) {
                     mapper.finish_steer(uuid, MessageStatus::Error)?;
                     return Err(error);
                 }
                 return Ok(());
             }
-            mapper.open_turn(&prompt, uuid)?;
+            mapper.submit_opening_prompt(&prompt, uuid, || write(&line))?;
             if let Some(completion) = completion {
                 *self.shared.delivery.locked() = Some(PromptReceipt {
                     uuid: uuid.to_owned(), destination: (session_id != "default").then_some(session_id), completion,
                 });
             }
-            if let Err(error) = self.shared.write(&line) {
-                self.shared.delivery.locked().take();
-                mapper.exited()?;
-                return Err(error);
-            }
             Ok(())
-        })?;
-        *sent += added;
-        Ok(())
+        }).map_err(|error| if submitted { DeliveryError::Uncertain(error) } else { DeliveryError::Rejected(error) })
     }
 
     async fn reset_conversation(&self) -> Result<String> {
@@ -938,7 +938,7 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
@@ -947,7 +947,7 @@ impl HarnessSession for ClaudeSession {
         };
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
-        self.enqueue_prompt(prompt, &uuid, Some(completion)).await.map_err(DeliveryError::Rejected)?;
+        self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
         let mut pending = self.shared.delivery.locked();
         if pending.as_ref().is_some_and(|receipt| receipt.uuid == uuid) { pending.take(); }
@@ -1249,6 +1249,39 @@ mod tests {
         let sink = Arc::new(MemorySink::new());
         let mapper = Mapper::create(sink.clone(), &config).unwrap();
         (Shared::new(config, mapper), sink)
+    }
+
+    #[test]
+    fn rejected_opening_write_is_ineligible_for_rewind_and_fork() {
+        let (shared, sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [session, previous, rejected] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        let previous_turn = mapper.open_turn(&prompt, &previous).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":previous})).unwrap();
+
+        let error = mapper.submit_opening_prompt(&prompt, &rejected, || {
+            // This fixture has no RPC writer. While submitting, the retained
+            // prefix must still fork at the last successfully enqueued prompt.
+            let dom = sink.dom();
+            assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={previous}")));
+            shared.write(&json!({"type":"user","uuid":rejected}))
+        }).unwrap_err();
+        assert_eq!(error.code, Errc::Closed);
+        assert_eq!(mapper.state(), SessionState::Closed);
+
+        let dom = sink.dom();
+        let user = dom.iter().find(|n| n.is_user_message() && n.str_attr(attr::ID) == Some(rejected.as_str())).unwrap();
+        assert_eq!(user.str_attr(attr::STATUS), Some("error"));
+        assert!(rewind_checkpoint(&dom).is_none());
+        assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={previous}")));
+        let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        for state in [&*mapper, &attached] {
+            assert_eq!(state.rewind_target(&previous, previous_turn, 0), Some(previous_turn));
+            assert_eq!(state.rewind_target(&rejected, user.id, 1), None);
+            assert_eq!(state.before_rewind(&rejected), None);
+        }
     }
 
     #[test]

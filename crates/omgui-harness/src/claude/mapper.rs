@@ -420,7 +420,12 @@ impl Mapper {
         Ok(Cursor { turn, node, order })
     }
 
-    pub fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
+    #[cfg(test)]
+    pub(super) fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
+        self.submit_opening_prompt(prompt, uuid, || Ok(()))
+    }
+
+    pub(super) fn submit_opening_prompt(&mut self, prompt: &Prompt, uuid: &str, write: impl FnOnce() -> Result<()>) -> Result<NodeId> {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -428,10 +433,17 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let user = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Done))?)?;
-        let cursor = self.confirmed_cursor(turn, user)?;
-        self.native.cursors.insert(uuid.to_owned(), cursor);
+        let user = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
         self.announce_mcp_auth()?;
+        if let Err(error) = write() {
+            self.w().set(user, attr::STATUS, MessageStatus::Error).and(self.exited())?;
+            return Err(error);
+        }
+        // Opening UUIDs become eligible on submission. Recovered delivery
+        // still waits for a correlated native replay or result.
+        let cursor = self.confirmed_cursor(turn, user)?;
+        self.w().set(user, attr::STATUS, MessageStatus::Done)?;
+        self.native.cursors.insert(uuid.to_owned(), cursor);
         Ok(turn)
     }
 
