@@ -1,6 +1,6 @@
 # Theme backgrounds, window chrome, inheritance, icons and motion
 
-**Status: Decisions recorded for [#590](https://github.com/MrGreenGaming14/omp-gui/issues/590). The Mica spike did not clear the visual gate. Production work still needs agreement in the issue; no phase 6 behaviour has shipped.**
+**Status: Implemented in phase 6 ([#590](https://github.com/MrGreenGaming14/omp-gui/issues/590)). Remaining caveats: system backdrops (`window.backdrop`) do not render — the shipped renderer always falls back to no backdrop (an opaque window), independent of whole-window opacity, with one notice; caption background colours are accepted on Windows 11 build 26300 but not displayed (also ignored in native WinForms), while caption foreground and border colours show. Everything else ships as designed.**
 
 This is the phase 6 design for items 12–14 of #590. Phases 1–5 (the theme reference in [docs/themes.md](../themes.md), recipes for every widget, folder themes with fonts) are the base it builds on. Each section below becomes its own sub-issue once agreed, with the acceptance criteria listed here.
 
@@ -22,6 +22,7 @@ Every new key follows the rules the theme layer already has:
 | 14 | [Animation tokens and reduced motion](#6-animation-tokens-and-reduced-motion) | Low | 5 |
 
 ## 1. Ground image, gradient and pattern
+**Status: Implemented (phase 6).** Caveat: the software-rendered (tiny-skia) fallback still needs its per-frame budget check.
 
 ### Proposed keys
 
@@ -98,6 +99,7 @@ Images live in `<id>/images/`. Formats: PNG, JPEG and WebP (whatever the `image`
 - Normalization: a theme written with the `[ground]` aliases renders identically to the same theme written as `[window.ground]`; when both forms set the same key, the `[window.ground]` value wins and keys set in only one form still combine.
 
 ## 2. Window effects: Mica, acrylic, opacity
+**Status: Implemented with caveats.** Opacity, caption colours and borders ship; `backdrop` does not render in the shipped renderer — a backdrop preference always falls back to no backdrop (an opaque window), independent of whole-window opacity, with one notice (see [the spike](#windows-mica-feasibility-result)).
 
 ### Proposed keys
 
@@ -149,6 +151,7 @@ DWM returned `S_OK` for frame extension, the sets and the reads, but the backdro
 - No `unsafe` outside `shell/windows/effects.rs`.
 
 ## 3. Caption bar theming
+**Status: Implemented (Option A).** Caption foreground and border colours apply on Windows 11 (build 22000+); the caption background colour is accepted but not displayed on build 26300 (also ignored in native WinForms). Windows 10 (1809+) gets dark captions from opted-in dark themes. Option B is not scheduled.
 
 ### Option A: colour the native caption (decided)
 
@@ -164,6 +167,7 @@ border = "line"           # 1 px window border
 A theme can use `caption.bg = "side"`, `caption.fg = "text"` and `border = "line"` for a matching title bar. The value `"system"` restores the default for that field.
 
 - **Windows 11 (build 22000+).** `DwmSetWindowAttribute` with `DWMWA_CAPTION_COLOR` (35), `DWMWA_TEXT_COLOR` (36) and `DWMWA_BORDER_COLOR` (34). Colours are `COLORREF`, so alpha is dropped.
+- **Windows 11 build 26300 caveat.** DWM accepts `DWMWA_CAPTION_COLOR` (returns `S_OK`) but does not display the caption background — confirmed in a native WinForms probe; `DWMWA_TEXT_COLOR` and `DWMWA_BORDER_COLOR` do display.
 - **Windows 10 (1809+).** Only `DWMWA_USE_IMMERSIVE_DARK_MODE` (20): set it for dark themes, so at least the caption is dark.
 - **macOS.** Set the window appearance to dark or light from the theme's `base`; optional `titlebar_transparent` and `fullsize_content_view` through iced's macOS platform settings so the `side` colour shows through.
 - **Linux.** Server-side decorations follow the desktop theme. Set winit's dark/light theme preference where available; otherwise nothing.
@@ -199,6 +203,7 @@ New `shell/windows/effects.rs` (shared with section 2), `shell/windows.rs` (`ope
 - Option B (if pursued): every native caption action has an equivalent (drag, double-click maximize, Alt+Space menu, edge resize, Narrator names), checked on Windows, macOS and one Linux desktop.
 
 ## 4. `extends = "<user-theme>"`
+**Status: Implemented.** Chain validation, save-as-extend, and profile export of chains ship as described.
 
 ### Proposed key
 
@@ -250,6 +255,7 @@ Low. Deleting a parent breaks its children; the delete confirmation should name 
 - A profile export of a child theme imports cleanly on a fresh data dir with the parent included.
 
 ## 5. Icon tokens
+**Status: Implemented.** Stroke, scale and the custom set ship; custom icons are single-colour.
 
 Icons today are Lucide SVGs in `crates/omgui/icons/`, compiled in by `kit/icons.rs` (`icons!` macro, static `HANDLES`). They are stroke icons (`stroke="currentColor" stroke-width="2"`), sized from a text role or a literal size, and tinted through `svg::Style`.
 
@@ -286,6 +292,7 @@ set = "custom"      # "lucide" (built-in) | "custom": use <id>/icons/<name>.svg 
 - `icon.scale = 1.5` scales icons without clipping in the tile header and composer.
 
 ## 6. Animation tokens and reduced motion
+**Status: Implemented.** Also documented in [docs/accessibility.md](../accessibility.md).
 
 The working indicator (`chat/composer/working.rs`) has fixed values: `CYCLE_MS = 1800`, `PHASES = 56`, `BAND = 3.0` graphemes, `SPINS = 2.0` turns per cycle, `FRAME = 90 ms` focused and `UNFOCUSED = 1 s`. Its shimmer uses `text.2`, `accent@muted` and `accent`; the spinner is `Icon::LoaderCircle` tinted `accent`. The tick subscription lives in `chat/composer/mod.rs` and the phase in `chat/mod.rs` (`Msg::Shimmer`).
 
@@ -339,4 +346,4 @@ Reduced motion is a user preference, not part of a theme: an Appearance setting 
 3. Ground keys are canonical under `[window.ground]`; the `[ground]` forms are accepted aliases (section 1).
 4. **Reduce motion** is the single switch for all motion: it also disables hover transitions and smooth scrolling added later (section 6).
 
-These decisions record the answers for #590. Each section becomes its own sub-issue once agreed there.
+These decisions record the answers for #590, and the phase 6 implementation follows this document. Sections 1–6 are implemented as described above, with the caveats each section states.

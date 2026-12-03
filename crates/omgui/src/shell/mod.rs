@@ -60,6 +60,8 @@ pub struct Shell {
     pub(crate) themes_stamp: Option<std::time::SystemTime>,
     /// Theme font files already handed to the font system, with the mtime they had then.
     pub(crate) theme_fonts: std::collections::BTreeMap<std::path::PathBuf, Option<std::time::SystemTime>>,
+    /// The theme ground image, its decode state and contrast verdict.
+    pub(crate) ground: crate::kit::ground::State,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +87,7 @@ pub enum Msg {
     Picked(Box<Message>),
     PickerClosed,
     Ask(bool),
+    GroundDecoded(u64, crate::kit::ground::Outcome),
 }
 
 impl Shell {
@@ -108,6 +111,7 @@ impl Shell {
             picker: None,
             themes_stamp: None,
             theme_fonts: std::collections::BTreeMap::new(),
+            ground: Default::default(),
         };
         shell.apply_config(saved);
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
@@ -118,6 +122,7 @@ impl Shell {
         self.sidebar.pins = saved.pinned.iter().cloned().collect();
         self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
         self.set_layout_locked(saved.layout_locked);
+        crate::kit::motion::set_preference(saved.reduce_motion);
     }
 
     /// Enters or leaves layout lock. Locking closes any open pane menu and cancels an in-flight tile drag.
@@ -274,7 +279,7 @@ pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app)])
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app)])
 }
 
 pub fn themes_dir(app: &App) -> std::path::PathBuf {
@@ -348,6 +353,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::CheckProfile => return check_profile(app, false),
         Msg::DismissNotice => shell.notice = None,
         Msg::DismissFontNotice => shell.font_notice_dismissed = shell.font_notice.take(),
+        Msg::GroundDecoded(ticket, outcome) => crate::kit::ground::decoded(app, ticket, outcome),
         Msg::ProfileFontsLoaded(warning) => {
             return profiles::fonts_loaded(app, warning);
         }
@@ -491,7 +497,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         None => frame,
     };
-    if app.shell.palette.is_open() { stack![frame, app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))].into() } else { frame }
+    let frame = if app.shell.palette.is_open() { stack![frame, app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))].into() } else { frame };
+    crate::kit::ground::layer(app, frame)
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {

@@ -22,11 +22,22 @@ A theme is either a single file or a folder:
     fonts/
       Orbitron-Variable.ttf
 ```
-
 The folder form lets a theme ship its own fonts. The app scans `.ttf`, `.otf` and `.ttc` files (any letter case) directly under `<id>/fonts/`. Refer to them by their family name, not their filename, and only distribute fonts whose licence permits it.
 
 If a file and a folder have the same id, the file wins and the folder is skipped with a notice.
 
+Ground images and custom icons live in the folder the same way fonts do:
+
+```
+<data>/themes/nebula/
+  theme.toml
+  images/
+    nebula.jpg
+  icons/
+    check.svg
+```
+
+`window.ground.image` paths resolve inside `<id>/images/`; `set = "custom"` loads `<id>/icons/<name>.svg` where present. Custom icons must be single-colour: the theme's tint replaces their colours, so multi-colour artwork won't render as intended. Icon licences in shared themes are the author's responsibility, the same way as fonts.
 ### Theme id
 
 The id is the file name without `.toml`, or the folder name. It may contain only lowercase ASCII letters, digits and `-`. It can't be `dark`, `light` or `system`, which are the built-in themes. Files with a bad id are skipped with a notice.
@@ -36,7 +47,9 @@ The id is the file name without `.toml`, or the folder name. It may contain only
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `base` | yes | `"dark"` or `"light"`. The built-in theme whose values fill every key you don't set. |
+| `extends` | no | Another *user* theme's id. Its values — starting from the built-in `base` at the root of the chain — fill every key you don't set. |
 | `name` | no | The name shown in the theme list. Defaults to the id. |
+A theme sets `base` or `extends`, never both; setting both is an error and the theme is skipped with a notice. `extends` can't name `dark`, `light` or `system`. A missing parent, a reference cycle (one notice naming each theme in it), or a chain deeper than 8 layers skips the theme with a notice. Editing a parent hot-reloads its children; deleting one breaks them, so the delete confirmation names them. Folder assets (fonts, images, icons) resolve relative to the theme that names them, and fonts from every theme in the chain load.
 
 ### Hot reload
 
@@ -80,6 +93,62 @@ TOML treats an unquoted dot as nesting, so `line.strong = "…"` under `[color]`
 
 The same rule applies to top-level dotted keys: `line.height = 1.45` at the top of the file already defines the `line` table, so you can't also write a `[line]` section. Pick one form.
 
+## Window
+
+Settings for the window itself. They apply to the main window and every detached window.
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `opacity` | `1.0` | 0.3–1.0 | Whole-window opacity. On Windows this uses the layered-window API. |
+| `backdrop` | `"none"` | `none`, `mica`, `mica-alt`, `acrylic`, `blur` | System backdrop preference. The current renderer draws no system backdrop and shows a notice. `opacity` still works independently on Windows. |
+| `caption.bg` | `"system"` | colour value or `"system"` | Caption bar background on Windows 11. Some builds may ignore it (confirmed on build 26300). On Windows 10 an opted-in dark theme sets the dark caption mode instead. |
+| `caption.fg` | `"system"` | colour value or `"system"` | Caption title colour (Windows 11 only). |
+| `border` | `"system"` | colour value or `"system"` | Window border colour (Windows 11 only). |
+| `plain` | `false` | `true` or `false` | Plain background: ignore `window.ground`, `opacity` and `backdrop`. Normally a profile override. |
+
+For `caption.bg`, `caption.fg` and `border`, `system` keeps the native colour.
+
+### Background
+
+The ground is what sits behind every tile. Keys go under `[window.ground]`; `[ground]` is an accepted alias (per key, the canonical `window.ground` value wins; keys set in only one form combine). Draw order, bottom to top: `color.ground`, gradient, image, pattern, tint, then the tiles. When any `window.ground.*` key is set, the built-in `container.ground` background becomes transparent so the ground shows; a theme that sets no ground key renders exactly as today.
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `image` | — | path | An image behind the tiles, relative to the theme folder (`images/starfield.jpg` means `<theme folder>/images/starfield.jpg`). No `..` and no absolute paths. PNG, JPEG and WebP. Images larger than 3840 px on the long side are downscaled with a notice; files over 20 MB are refused. |
+| `fit` | `"cover"` | `cover`, `contain`, `fill`, `tile`, `center` | How the image fits the window. |
+| `align` | `"center"` | `center`, `top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right` | Alignment when the image doesn't fill. |
+| `opacity` | `1.0` | 0–1 | Image opacity only. |
+| `tint` | — | colour value | A colour drawn over the image and pattern; it is the contrast layer. |
+| `attach` | `"window"` | `window`, `tile` | `window`: one background behind the whole window. `tile`: the ground repeats inside each tile. |
+| `min_contrast` | `4.5` | 0 disables the check | WCAG AA contrast check of the composed ground against `text`. If it fails, a light or dark tint is raised and one notice is shown; if 4.5:1 is unreachable, the theme falls back to a plain background with a notice. |
+| `angle` | — | degrees | Gradient angle; 0 = bottom to top. |
+| `stops` | — | at least 2 | Gradient stops, evenly spaced, or `[["#000000", 0.0], ["#1a0b2e", 1.0]]` with explicit offsets. |
+| `kind` | — | `dots`, `grid`, `stars` | Procedural pattern kind, drawn above the gradient and below the tint. |
+| `color` | — | colour value | Pattern colour. |
+| `spacing` | — | px, > 0 | Pattern spacing, multiplied by `scale.space`. |
+| `size` | — | px, > 0 | Pattern element size. |
+| `seed` | — | integer | Stars only: deterministic placement. |
+
+## Icons
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `stroke` | unset (the SVG's own, 2) | 0.5–4 | Rewrites the `stroke-width` of every built-in stroke icon. |
+| `scale` | `1` | 0.5–2 | Multiplies every icon size. |
+| `set` | `"lucide"` | `lucide`, `custom` | `lucide`: the built-in set. `custom`: use `<theme folder>/icons/<name>.svg` where a file exists; missing names fall back to Lucide and unknown names get one notice. |
+
+Custom icons must be single-colour: the theme's tint replaces their colours, and fill-based icons ignore `stroke`. Icons a theme bundles are the author's responsibility to licence, the same way as fonts.
+
+## Motion
+
+The working indicator and spinner. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
+
+| Key | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `shimmer.cycle` | `1800` | 400–10000 | Milliseconds per shimmer sweep. |
+| `shimmer.band` | `3.0` | 0.5–10 | Width of the shimmer band in graphemes. |
+| `spinner.turns` | `2.0` | 0–8 | Turns per sweep; 0 = no spin. |
+| `frame` | `90` | 16–500 | Milliseconds between focused frames. |
 ## Colours
 
 Set under `[color]`. Every role, with its built-in value:
@@ -130,6 +199,10 @@ Set under `[color]`. Every role, with its built-in value:
 | `chip.4` | `#7ee787` | `#7ee787` | Fourth image chip |
 | `chip.5` | `#ff7bb0` | `#ff7bb0` | Fifth image chip (the sixth uses `chip.1` again) |
 | `effort.handle` | `#ffffff` | `#ffffff` | Default knob fill of the model effort slider |
+| `shimmer.base` | `#b7b5ac` | `#55534d` | Resting label colour of the working-indicator shimmer; follows `text.2` until set |
+| `shimmer.peak` | `#7fb7a4` | `#2f7a66` | Sweep highlight of the shimmer; follows `accent` until set |
+| `shimmer.mid` | `#7fb7a48c` | `#2f7a668c` | The band between them; follows `shimmer.peak` at `alpha.muted` until set |
+| `loader` | `#7fb7a4` | `#2f7a66` | Spinner colour; follows `accent` until set |
 
 ### Syntax colours
 
@@ -147,6 +220,8 @@ Code highlighting uses the `syntax.*` roles. Until you set one, it follows anoth
 | `syntax.constant` | `warn` | `#f0b866` |
 | `syntax.number` | `warn` | `#f0b866` |
 
+
+Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` the spinner. Until set, they follow another role, like the syntax colours above.
 ## Text sizes
 
 Set under `[text]`, in logical pixels. Each is multiplied by `scale.text`.
@@ -411,14 +486,16 @@ The **Appearance** tile shows the active theme's values and lets you override th
 - In a font picker, **Default** selects the app's fallback font, and **Reset** removes the override. **Rescan** refreshes bundled fonts; restart the app to pick up new system-installed fonts.
 - **Advanced** edits text sizes and spacing one role at a time.
 - **Colors** has one row per colour role, labelled with the role name.
-- **Save as theme…** writes a new theme from the active theme plus your overrides, switches to it, and clears the overrides it copied. Colour, radius, alpha and style overrides are always included. **Include fonts and sizing** (on by default) also moves profile overrides for `font`, `text`, `space`, `scale`, `layout` and `line` into the theme. Turn it off to leave these overrides in the profile. Values and bundled fonts already in the active theme are copied either way.
+- **Save as theme…** writes a new theme from the active theme plus your overrides, switches to it, and clears the overrides it copied. Colour, radius, alpha and style overrides are always included. **Include fonts and sizing** (on by default) also moves profile overrides for `font`, `text`, `space`, `scale`, `layout` and `line` into the theme. Turn it off to leave these overrides in the profile. Values and bundled fonts already in the active theme are copied either way. **Extend the current theme** writes `extends = "<active user theme id>"` plus only your moved overrides, and is available when the active theme is a user theme.
 - **Export resolved theme** writes a new theme with the current values, including profile overrides and any bundled theme fonts. It leaves the active theme and profile unchanged. You can also run it from the command palette.
-- **Your themes** lists user themes, with **Delete**. Deleting a folder theme removes its folder, fonts included.
+- **Your themes** lists user themes, with **Delete**. Deleting a folder theme removes its folder and fonts. Children are listed as extending their parent, and the delete confirmation names a theme's children so you know what breaks.
+- **Plain background** turns off the ground image, gradient, pattern, window opacity and backdrop for the current profile, without editing the theme.
+- **Reduce motion** controls animation: **System** (default) follows the OS setting, **On** disables shimmer sweeps, spinner spin, hover transitions and smooth scrolling, **Off** always animates. It is an app setting, not part of a theme, and overrides every `motion.*` key.
 
 ## Sharing a theme
 
 - Copy the theme file, or the whole theme folder, into another machine's `<data>/themes/`.
-- Or export a profile: **Profiles… → Export…** bundles its active theme and the theme's fonts in an `.omgui-profile` file. **Import…** installs the theme as a single file and puts bundled fonts in the imported profile's `fonts/` folder. If two different fonts have the same filename, the theme's font gets a different filename, not a different family. Import picks a new theme id if the original would overwrite a different file or hide a folder theme.
+- Or export a profile: **Profiles… → Export…** bundles the active theme and every theme in its `extends` chain — with fonts, images and icons — in an `.omgui-profile` file. **Import…** installs them preserving the chain's references, and never overwrites a different existing theme; when an id would collide, import picks a new id and rewrites `extends` references and the profile's theme reference to match. Bundled fonts land in the imported profile's `fonts/` folder; each theme's images and icons land in its own folder. If two different fonts have the same filename, the theme's font gets a different filename, not a different family.
 
 Fonts that the theme names but doesn't bundle must be installed on the other machine. Use the folder form to ship them.
 
@@ -546,6 +623,40 @@ mention = "#c49bff"         # nebula violet
 # Code: the other syntax colours follow the terminal palette above
 "syntax.comment" = "#4a5478"
 "syntax.keyword" = "#9cc4ff"
+"shimmer.base" = "text.2"
+"shimmer.peak" = "accent"
+"shimmer.mid" = "accent@0.5"
+loader = "accent"
+
+# Window and ground
+[window]
+opacity = 1.0
+backdrop = "none"
+caption.bg = "side"
+caption.fg = "text"
+border = "line"
+
+[window.ground.gradient]
+angle = 160
+stops = ["#000000", "#0a0f2a99", "#1a0b2e"]
+
+[window.ground.pattern]
+kind = "stars"
+color = "text@0.08"
+spacing = 32
+size = 1.5
+seed = 7
+
+# Icons and motion
+[icon]
+stroke = 1.5
+scale = 1.1
+
+[motion]
+shimmer.cycle = 1800
+shimmer.band = 3.0
+spinner.turns = 2.0
+frame = 90
 
 # Buttons
 [style.button.primary.base]
@@ -632,9 +743,9 @@ bg = "accent"
 
 Every key a theme can set, as a full dotted path. Recipes are listed at the component and part level; append `.<state>.<field>`.
 
-Top level: `name`, `base`.
+Top level: `name`, `base`, `extends`.
 
-Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`.
+Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`.
 
 Text sizes: `text.title`, `text.heading`, `text.body`, `text.label`, `text.caption`, `text.mono`.
 
@@ -649,6 +760,13 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`.
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
 Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`.
+Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.plain`.
+
+Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.
+
+Icons: `icon.stroke`, `icon.scale`, `icon.set`.
+
+Motion: `motion.shimmer.cycle`, `motion.shimmer.band`, `motion.spinner.turns`, `motion.frame`.
 
 Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
 

@@ -1,4 +1,4 @@
-use super::tokens::{Paint, StyleKey, StyleSpec, StyleStates, TokenSet};
+use super::tokens::{IconSpec, MotionSpec, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, WindowSpec};
 use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, Variant};
 use iced::{Color, Font, color};
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ const DARK: [Color; C::COUNT] = [
     color!(0x79c0ff), color!(0xffa657), color!(0x79c0ff), color!(0xc69cff), color!(0x7ee787), color!(0xff7bb0), color!(0xffffff),
     // syntax.*: placeholders (copies of what they follow until a theme sets them)
     color!(0x9a988f), color!(0xe8a0a0), color!(0x6fbf73), color!(0xf0b866), color!(0x6fa0bf), color!(0xaca0b0), color!(0x6fb099), color!(0xf0b866), color!(0xf0b866),
+    color!(0x9a988f), color!(0x7fb7a4), color!(0x7fb7a4), color!(0x7fb7a4),
 ];
 
 const LIGHT: [Color; C::COUNT] = [
@@ -30,6 +31,7 @@ const LIGHT: [Color; C::COUNT] = [
     color!(0x79c0ff), color!(0xffa657), color!(0x79c0ff), color!(0xc69cff), color!(0x7ee787), color!(0xff7bb0), color!(0xffffff),
     // syntax.*: placeholders (copies of what they follow until a theme sets them)
     color!(0x6f6d66), color!(0xb3423a), color!(0x2f8f5b), color!(0x8a560c), color!(0x2f438f), color!(0x714364), color!(0x2f6975), color!(0x8a560c), color!(0x8a560c),
+    color!(0x6f6d66), color!(0x2f7a66), color!(0x2f7a66), color!(0x2f7a66),
 ];
 
 fn set(variant: Variant) -> TokenSet {
@@ -50,6 +52,10 @@ fn set(variant: Variant) -> TokenSet {
         space_scale: 1.0,
         explicit_colors: 0,
         fonts: Vec::new(),
+        ground: None,
+        window: WindowSpec::default(),
+        icon: IconSpec::default(),
+        motion: MotionSpec::default(),
     }
     .with_mono()
 }
