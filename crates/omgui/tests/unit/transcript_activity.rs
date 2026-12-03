@@ -144,10 +144,12 @@ fn activity_counts_linked_and_independent_jobs() {
                 (attr::KIND, "shell"), (attr::STATUS, "error"), (attr::ID, "invocation"),
             ].into_attrs());
         } else if harness == "codex" {
-            insert(turn, ElementKind::Job, [
-                (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Error.into()),
-                (attr::ID, "child-thread".into()), (attr::CALL, call.into()),
-            ].into_attrs());
+            for receiver in ["child-a", "child-b"] {
+                insert(turn, ElementKind::Job, [
+                    (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Error.into()),
+                    (attr::ID, receiver.into()), (attr::AGENT, receiver.into()), (attr::CALL, call.into()),
+                ].into_attrs());
+            }
         } else {
             insert(call, ElementKind::Job, [
                 (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Error.into()), (attr::CALL, call.into()),
@@ -163,7 +165,11 @@ fn activity_counts_linked_and_independent_jobs() {
         let item = &state.items[0];
         let cx = state.cx(&dom, item, false, false).unwrap();
         let mut ui = iced_test::simulator(rows::view(item, &cx));
-        let label = if harness == "omp" { "Ran 1 command · Read 1 file · Ran 1 agent" } else { "Ran 2 agents · Read 1 file" };
+        let label = match harness {
+            "omp" => "Ran 1 command · Read 1 file · Ran 1 agent",
+            "codex" => "Ran 3 agents · Read 1 file",
+            _ => "Ran 2 agents · Read 1 file",
+        };
         assert!(ui.find(label).is_ok(), "{harness}");
         assert!(ui.find("2 failed").is_ok(), "{harness}");
         assert!(ui.find("running…").is_err(), "{harness}");

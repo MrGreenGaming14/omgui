@@ -218,10 +218,14 @@ fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
                 _ => ("Ran", "shell job", "shell jobs"),
             }
         };
+        let quantity = if words.1 == "agent" {
+            members.iter().filter(|member| member.kind == ElementKind::Job
+                && member.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())).count().max(1)
+        } else { 1 };
         if let Some((_, count)) = counts.iter_mut().find(|(key, _)| *key == words) {
-            *count += 1;
+            *count += quantity;
         } else {
-            counts.push((words, 1));
+            counts.push((words, quantity));
         }
     }
     let mut labels: Vec<_> = counts.iter().take(3).map(|&((verb, one, many), count)| {
