@@ -312,7 +312,20 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     let id = grant(&owner.node, &guest.node, Resource::Session { id: "s".into() }, Action::View).await;
     assert!(guest.node.grants().is_empty());
     guest.node.start().await.unwrap();
-    guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).1.to_string())).await.unwrap();
+    // A TCP-only relay models UDP loss without relying on different daemon ports.
+    let owner_tcp = addresses(&owner.node).1;
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let _blocked_udp = tokio::net::UdpSocket::bind(relay_addr).await.unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut incoming, _)) = relay.accept().await {
+            tokio::spawn(async move {
+                let mut outgoing = tokio::net::TcpStream::connect(owner_tcp).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
+            });
+        }
+    });
+    guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
     assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
     owner.node.remove_peer(&guest_key).unwrap();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();

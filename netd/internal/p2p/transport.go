@@ -14,8 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -93,11 +96,11 @@ type Transport struct {
 }
 
 // Bind starts a Transport listening on addr. It binds UDP (QUIC) and TCP
-// sockets independently: given an ephemeral address ("127.0.0.1:0") the two
-// sockets get separate ports, reported by Addresses. config must carry at
-// least one TLS 1.3 Ed25519 certificate and a non-empty NextProtos list.
-// ctx is honored only as an early cancellation check; binding itself is
-// synchronous.
+// sockets on the same port: given an ephemeral address ("127.0.0.1:0")
+// the port is chosen once and reused by both sockets, reported by
+// Addresses. config must carry at least one TLS 1.3 Ed25519 certificate and
+// a non-empty NextProtos list. ctx is honored only as an early cancellation
+// check; binding itself is synchronous.
 func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -120,13 +123,40 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 		EnableDatagrams:      true,
 	}
 
-	ql, err := quic.ListenAddr(addr, config, qcfg)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("p2p: bind QUIC: %w", err)
+		return nil, fmt.Errorf("p2p: bad address %q: %w", addr, err)
 	}
-	tl, err := net.Listen("tcp", addr)
-	if err != nil {
+
+	// A hint names both transports, even when the OS picks the port.
+	const wsaAddrInUse = syscall.Errno(10048)
+	ephemeral := port == "" || port == "0"
+	attempts := 1
+	if ephemeral {
+		attempts = 8
+	}
+	var ql *quic.Listener
+	var tl net.Listener
+	for range attempts {
+		ql, err = quic.ListenAddr(addr, config, qcfg)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: bind QUIC: %w", err)
+		}
+		tcpAddr := addr
+		if ephemeral {
+			tcpAddr = net.JoinHostPort(host, strconv.Itoa(ql.Addr().(*net.UDPAddr).Port))
+		}
+		tl, err = net.Listen("tcp", tcpAddr)
+		if err == nil {
+			break
+		}
 		_ = ql.Close()
+		inUse := errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse))
+		if !ephemeral || !inUse {
+			break
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("p2p: bind TCP: %w", err)
 	}
 

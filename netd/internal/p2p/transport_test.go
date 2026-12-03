@@ -90,8 +90,8 @@ func mustConn(t *testing.T, dialer *testNode, peer *testNode, expected ed25519.P
 func TestBindAddresses(t *testing.T) {
 	n := bindNode(t, []string{"app/v1"})
 	udp, tcp := n.tr.Addresses()
-	if udp == tcp {
-		t.Fatalf("UDP and TCP addresses share one socket: %s", udp)
+	if udp != tcp {
+		t.Fatalf("UDP and TCP addresses differ: %s vs %s", udp, tcp)
 	}
 	if _, _, err := net.SplitHostPort(udp); err != nil {
 		t.Fatalf("bad UDP address %q: %v", udp, err)
