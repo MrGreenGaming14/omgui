@@ -61,8 +61,9 @@ From the repository root, use Xvfb to provide the display required by GUI tests,
 
 ```bash
 sudo apt-get install -y xvfb
-go test -C netd -race -count=1 ./...
-OMGUI_NETD="$PWD/target/debug/omgui-netd" xvfb-run -a cargo test --workspace
+go test -C netd -race -count=1 -tags omgui_netd_test ./...
+go build -C netd -tags omgui_netd_test -o ../target/debug/omgui-netd-test ./cmd/omgui-netd
+OMGUI_NETD="$PWD/target/debug/omgui-netd-test" xvfb-run -a cargo test --workspace
 ```
 
 ### Troubleshooting
@@ -91,12 +92,17 @@ To test on Windows, install a C compiler supported by Go’s race detector and P
 $git = (Get-Command git.exe).Source
 $env:Path = "$(Split-Path (Split-Path $git))\bin;$env:Path"
 $env:ICED_TEST_BACKEND = 'tiny-skia'
-$env:OMGUI_NETD = Join-Path (Get-Location) 'target/debug/omgui-netd.exe'
-go test -C netd -race -count=1 ./...
+$env:OMGUI_NETD = Join-Path (Get-Location) 'target/debug/omgui-netd-test.exe'
+go test -C netd -race -count=1 -tags omgui_netd_test ./...
+go build -C netd -tags omgui_netd_test -o $env:OMGUI_NETD ./cmd/omgui-netd
 cargo test --workspace --no-fail-fast
 ```
 
 For a desktop smoke check, open a project, start an OMP chat, run `cd` in the Terminal tab, and use the Files tab to open a project file. Browser virtual-display mode requires Linux; Windows can use headed Chrome or Chromium.
+
+## Stage a release archive
+
+Run `bash scripts/stage-release.sh` from the repository root (use Git Bash on Windows). It writes `omgui-<platform>.tar.gz` and its SHA-256 sidecar to `target/release`. The archive contains `omgui`, `omgui-sandbox-stub`, and the production `omgui-netd` together. It is not signed or published by this command.
 
 ## Experience and roadmap
 

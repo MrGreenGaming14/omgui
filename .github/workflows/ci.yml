@@ -54,6 +54,21 @@ jobs:
         run: |
           cargo test -p omgui-surfaces --features remote-video --profile ci
           xvfb-run -a cargo test -p omgui --features remote-video --profile ci surface
+
+      - name: Stage and validate app release archive
+        shell: bash
+        env:
+          OMGUI_RELEASE_PROFILE: ci
+        run: bash scripts/stage-release.sh
+      - name: Upload staged app release archive (linux-x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: omgui-release-linux-x64-${{ github.run_attempt }}
+          path: |
+            target/release/omgui-linux-x64.tar.gz
+            target/release/omgui-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
   windows:
     runs-on: windows-latest
     env:
@@ -124,6 +139,21 @@ jobs:
         run: cargo check --workspace --bins --profile ci --locked --offline
       - name: Run workspace tests
         run: cargo test --workspace --lib --tests --no-fail-fast --profile ci --locked --offline
+
+      - name: Stage and validate app release archive
+        shell: bash
+        env:
+          OMGUI_RELEASE_PROFILE: ci
+        run: bash scripts/stage-release.sh
+      - name: Upload staged app release archive (windows-x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: omgui-release-windows-x64-${{ github.run_attempt }}
+          path: |
+            target/release/omgui-windows-x64.tar.gz
+            target/release/omgui-windows-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload Windows Cargo build timings
         if: always()
         uses: actions/upload-artifact@v4

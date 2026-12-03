@@ -1,3 +1,4 @@
 *.golden text eol=lf
 /crates/omgui-view/api.txt text eol=lf
 /crates/omgui-harness/fixtures/** -text
+scripts/stage-release.sh text eol=lf
