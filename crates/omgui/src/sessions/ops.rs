@@ -51,10 +51,14 @@ pub(super) async fn launch_session<T, F: Future<Output = omgui_util::error::Resu
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
     crate::script::transition_failed(app, &notice);
     app.notify(notice);
-    prompt.map_or_else(Task::none, |prompt| chat::unsent(app, key, &prompt.text))
+    prompt.map_or_else(Task::none, |prompt| chat::unsent_prompt(app, key, prompt))
 }
 
-pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
+pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, false) }
+
+pub(crate) fn start_from_center(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, true) }
+
+fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Task<Message> {
     if app.sessions.starting.is_some() { return refuse(app, None, "A session is already starting".to_owned(), prompt) }
     let Some(harness) = app.harness.default.clone() else { return refuse(app, None, "No harness is available on this machine".to_owned(), prompt) };
     let Some(adapter) = app.services.harnesses.runnable(&harness) else {
@@ -64,11 +68,15 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
-        Err(error) => return refuse(app, None, format!("Can't create session {id}: {error}"), prompt),
+        Err(error) => {
+            chat::start_failed(app);
+            return refuse(app, None, format!("Can't create session {id}: {error}"), prompt);
+        }
     };
     let id = SessionId::from(id);
     let mut session = Session::new(Source::Local, Some(Arc::clone(&writer)), Dom::new());
     session.sent = prompt.is_some();
+    chat::starting(app, from_center, session.sent);
     app.sessions.open.insert(id.clone(), session);
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
@@ -324,9 +332,9 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
         return resume(app, id, Some(prompt));
     };
     let binding = Arc::downgrade(&harness);
-    let text = prompt.text.clone();
+    let original = prompt.clone();
     let shell = app.services.harnesses.has(harness.harness(), Feature::Shell)
-        .then(|| parse_shell_command(text.trim()).map(|(command, exclude)| (command.to_owned(), exclude)))
+        .then(|| parse_shell_command(prompt.text.trim()).map(|(command, exclude)| (command.to_owned(), exclude)))
         .flatten();
     let recovered_rename = delivery.is_some() && harness.is_recovered_rename(&prompt);
     if shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
@@ -355,8 +363,8 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
                 None => harness.send(prompt).await,
             }.map_err(|error| error.msg)
         }, move |result| {
-            if shell_command { own(Msg::ShellDone(id.clone(), binding.clone(), text.clone(), result)) }
-            else { own(Msg::Sent(id.clone(), binding.clone(), text.clone(), result)) }
+            if shell_command { own(Msg::ShellDone(id.clone(), binding.clone(), original.clone(), result)) }
+            else { own(Msg::Sent(id.clone(), binding.clone(), original.clone(), result)) }
         }),
     }
 }
@@ -638,15 +646,15 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
         Msg::Sent(_, _, _, Ok(())) => Task::none(),
-        Msg::Sent(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
-            super::undelivered(app, &id, &text, error),
+        Msg::Sent(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) =>
+            super::undelivered(app, &id, prompt, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
-        Msg::ShellDone(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
-            super::undelivered(app, &id, &text, error),
+        Msg::ShellDone(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) =>
+            super::undelivered(app, &id, prompt, error),
         Msg::Interrupted(id, binding, result) if has_binding(app, &id, &binding) => {
             if let Err(error) = result {
                 app.notify(error);
@@ -791,7 +799,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
             app.notify(format!("{}{}", error.msg, closed.unwrap_or_default()));
             app.harness.default = app.sessions.active().and_then(Session::harness_id).map(str::to_owned).or(app.harness.default.take());
             chat::start_failed(app);
-            prompt.map_or_else(Task::none, |prompt| chat::unsent(app, None, &prompt.text))
+            prompt.map_or_else(Task::none, |prompt| chat::unsent_prompt(app, None, prompt))
         }
         How::Spawned => {
             let _ = app.services.library.delete(id.as_str());
@@ -815,7 +823,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
                 Errc::Unsupported | Errc::Parse => format!("Can't resume this session ({error}); continuing in a new session"),
                 Errc::NotFound => "This session's harness history is gone; continuing in a new session".to_owned(),
                 _ if error.msg.contains("not found") => "This session's harness history is gone; continuing in a new session".to_owned(),
-                _ => return super::undelivered(app, &id, &prompt.text, error.msg),
+                _ => return super::undelivered(app, &id, prompt, error.msg),
             };
             app.notify(continued);
             let cwd = &app.shell.workspace.cwd;

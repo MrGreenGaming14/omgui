@@ -211,7 +211,7 @@ impl HarnessAccount for OmpAccount {
 
     async fn sign_in_state(&self) -> SignInState {
         match self.rpc.get_login_providers().await {
-            Ok(providers) if providers.iter().any(|provider| provider.authenticated) => SignInState::SignedIn { method: SignInMethod::OAuthToken },
+            Ok(providers) if providers.iter().any(|provider| provider.authenticated) => SignInState::SignedIn { method: SignInMethod::OAuthToken, account: None },
             Ok(_) => SignInState::SignedOut,
             Err(error) => SignInState::Unknown { reason: error.to_string() },
         }
