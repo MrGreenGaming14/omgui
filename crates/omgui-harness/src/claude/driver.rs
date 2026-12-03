@@ -1644,6 +1644,43 @@ mod tests {
     }
 
     #[test]
+    fn successor_output_before_interrupt_ack_can_report_its_prompt_in_the_result() {
+        let (shared, sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [native, opening, consumed, omitted, assistant, later] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+        let parent = mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.steer(prompt.clone(), &consumed).unwrap();
+        mapper.steer(prompt.clone(), &omitted).unwrap();
+        assert_eq!(mapper.begin_stop(), Some(parent));
+        let result = |id: &str| json!({"type":"result","subtype":"success","user_message_uuid":id});
+        mapper.handle(result(&opening)).unwrap();
+        mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Successor output."}]}})).unwrap();
+        let successor = mapper.turn().unwrap();
+        assert_ne!(parent, successor);
+        mapper.acknowledge_stop(parent).unwrap();
+        mapper.steer(prompt.clone(), &later).unwrap();
+        mapper.handle(result(&opening)).unwrap();
+        assert_eq!(mapper.turn(), Some(successor));
+        mapper.handle(result(&consumed)).unwrap();
+        let dom = sink.dom();
+        let first = dom.children(successor).next().unwrap();
+        assert_eq!(first.str_attr(attr::ID), Some(consumed.as_str()));
+        assert!(confirmed_message(first));
+        assert!(dom.descendants(successor).any(|node| node.text == "Successor output."));
+        assert!(dom.children(parent).any(|node| node.str_attr(attr::ID) == Some(omitted.as_str()) && node.str_attr(attr::STATUS) == Some("cancelled")));
+        assert!(mapper.prompt_confirmed(&consumed));
+        assert!(!mapper.prompt_confirmed(&omitted));
+        assert_eq!(rewind_checkpoint(&dom).unwrap().1.to_string(), assistant);
+        assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={assistant}")));
+        assert_eq!(mapper.state(), SessionState::Running);
+        mapper.handle(result(&later)).unwrap();
+        assert!(mapper.prompt_confirmed(&later));
+        assert_eq!(mapper.state(), SessionState::Idle);
+    }
+
+    #[test]
     fn only_consumed_steers_are_ordered_native_checkpoints_live_and_after_attach() {
         let sink = Arc::new(MemorySink::new());
         let config = SessionConfig { session_id: "ordered".into(), ..Default::default() };
