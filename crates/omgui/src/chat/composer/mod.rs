@@ -130,6 +130,8 @@ pub struct State {
     content: Content,
     history: History,
     queue: Queue,
+    // Explicit bindings on this editor revision, separate from candidates held for queued prompts.
+    selected_mentions: Vec<String>,
     mentions: Vec<String>,
     popup: Option<Popup>,
     dismissed: Option<Trigger>,
@@ -152,7 +154,7 @@ struct Ghost {
 impl Default for State {
     fn default() -> Self {
         Self {
-            content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None,
+            content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
             dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, editor: w::Id::unique(),
         }
     }
@@ -162,16 +164,21 @@ impl State {
     pub fn draft(&self) -> String { self.ghost_free() }
 
     pub(super) fn draft_attachments(&self, text: &str) -> DraftAttachments {
-        let mentions = input::resolve(text, |path| self.mentions.iter().any(|known| known == path))
+        let mentions = input::resolve(text, |path| self.selected_mentions.iter().any(|known| known == path))
             .into_iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
         let images = self.images.iter().filter(|image| text.contains(&highlight::image_token(image.n)))
             .map(|image| (image.n, image.path.clone())).collect();
         DraftAttachments { mentions, images }
     }
 
-    fn restore_attachments(&mut self, files: DraftAttachments) {
+    fn select_mention(&mut self, path: String) {
+        if !self.mentions.contains(&path) { self.mentions.push(path.clone()); }
+        if !self.selected_mentions.contains(&path) { self.selected_mentions.push(path); }
+    }
+
+    pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
         for mention in files.mentions {
-            if !self.mentions.contains(&mention) { self.mentions.push(mention); }
+            self.select_mention(mention);
         }
         for (n, path) in files.images {
             self.next_image = self.next_image.max(n);
@@ -181,9 +188,11 @@ impl State {
         }
     }
 
+    pub(crate) fn has_restorable_text(&self) -> bool { self.history.texts().any(|text| !text.is_empty()) }
+
     pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
 
-    fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor() } }
+    fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor(), mentions: self.selected_mentions.clone() } }
 
     fn focus(&self) -> Task<AppMessage> { w::operation::focus(self.editor.clone()) }
 
@@ -196,6 +205,7 @@ impl State {
         } else {
             Draft { text, cursor, images: self.images.clone(), mentions: self.mentions.clone(), next_image: self.next_image }
         };
+        self.selected_mentions.clear();
         self.content = Content::new();
         self.reset_editing();
         draft
@@ -208,6 +218,7 @@ impl State {
         current.prepend(draft);
         self.content = Content::with_text(&current.text);
         self.content.move_to(current.cursor);
+        self.selected_mentions.clone_from(&current.mentions);
         (self.images, self.mentions, self.next_image) = (current.images, current.mentions, current.next_image);
         self.reset_editing();
     }
@@ -241,7 +252,7 @@ impl State {
         self.focus()
     }
 
-    pub(super) fn restore_rewind(&mut self, recovered: &str, files: DraftAttachments, submitted: &str) -> Task<AppMessage> {
+    pub(super) fn restore_rewind(&mut self, recovered: &str, files: DraftAttachments, submitted: &str, workspace_files: &[String]) -> Task<AppMessage> {
         self.clear_ghost();
         let mut existing = self.snapshot();
         let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
@@ -264,6 +275,9 @@ impl State {
             for item in &mut self.queue.items { item.text = item.text.replace(&old, &new); }
         }
         self.reserved_images.extend(incoming);
+        existing.mentions = input::resolve(&existing.text, |path| self.selected_mentions.iter().chain(workspace_files).any(|m| m == path))
+            .into_iter().map(|a| a.path.to_string_lossy().into_owned()).collect();
+        self.selected_mentions.clone_from(&existing.mentions);
         self.restore_attachments(files);
         self.images.sort_by_key(|image| image.n);
         if self.content.text() != existing.text {
@@ -272,7 +286,9 @@ impl State {
         }
         if recovered.is_empty() { return Task::none() }
         let text = if existing.text.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{}", existing.text) };
-        self.set_text(&text);
+        self.history.break_group();
+        self.history.begin(EditKind::Other, existing);
+        self.replace(&text);
         self.focus()
     }
 
@@ -332,7 +348,7 @@ impl State {
         self.ghost.as_ref()?;
         let draft = self.ghost_free();
         let cursor = Cursor { position: self.ghost.as_ref()?.at, selection: None };
-        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor });
+        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor, mentions: self.selected_mentions.clone() });
         let ghost = self.ghost.take()?;
         self.content.perform(Action::Move(text_editor::Motion::DocumentEnd));
         Some((draft, ghost.suffix))
@@ -375,6 +391,7 @@ impl State {
         let Some(target) = step(&mut self.history, current) else { return };
         self.content = Content::with_text(&target.text);
         self.content.move_to(target.cursor);
+        self.selected_mentions = target.mentions;
     }
 
     fn remove_image(&mut self, n: u32) {
@@ -403,7 +420,10 @@ impl State {
     }
 
     fn prompt(&mut self, message: &str, files: &[String], recovered: bool) -> Prompt {
-        let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(files).any(|m| m == path));
+        let mut attachments = input::resolve(message, |path| {
+            if recovered { self.selected_mentions.iter().any(|name| name == path) }
+            else { self.mentions.iter().chain(files).any(|name| name == path) }
+        });
         let mentions = attachments.iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
         let images = self.images.iter().filter(|image| message.contains(&highlight::image_token(image.n)))
             .map(|image| (image.n, image.path.clone())).collect();
@@ -416,7 +436,10 @@ impl State {
             self.reserved_images.extend(highlight::image_tokens(message).map(|(_, n)| n));
         } else if self.queue.items.is_empty() && self.content.is_empty() {
             self.reserved_images.clear();
-            (self.mentions, self.images, self.next_image) = (Vec::new(), Vec::new(), 0);
+            let retained: HashSet<_> = self.history.texts().flat_map(highlight::image_tokens).map(|(_, n)| n).collect();
+            self.images.retain(|image| retained.contains(&image.n));
+            self.next_image = self.images.iter().map(|image| image.n).max().unwrap_or_default();
+            if self.history.texts().next().is_none() { self.mentions.clear(); }
         }
         Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images }, by: String::new() }
     }
@@ -425,18 +448,16 @@ impl State {
         let Some(popup) = self.visible_popup() else { return };
         let Some((name, _)) = popup.matches.get(row.unwrap_or(popup.selected)) else { return };
         let trigger = popup.trigger.clone();
+        let before = self.snapshot();
         let replacement = match trigger.kind {
             PopupKind::Command => format!("/{name} "),
             PopupKind::File => {
                 let path = name.clone();
                 let token = input::token(&path);
-                if !self.mentions.contains(&path) {
-                    self.mentions.push(path);
-                }
+                self.select_mention(path);
                 format!("{token} ")
             }
         };
-        let before = self.snapshot();
         self.history.break_group();
         let at = |column| Position { line: trigger.line, column };
         self.content.move_to(Cursor { position: at(trigger.end), selection: Some(at(trigger.start)) });
@@ -646,8 +667,9 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
         state.content = Content::new();
         state.reset_editing();
     }
-    if recovered { dispatch_text(app, key, &message, false, true) }
-    else { script_prompt(app, key, &message) }
+    let task = if recovered { dispatch_text(app, key, &message, false, true) } else { script_prompt(app, key, &message) };
+    if let Some(state) = composer(app, key) && state.content.is_empty() { state.selected_mentions.clear(); }
+    task
 }
 
 pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
@@ -690,7 +712,7 @@ pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppM
         return attach_image(app, key, path, size);
     }
     let path = path.to_string_lossy().into_owned();
-    insert(app, key, &input::token(&path), |state| if !state.mentions.contains(&path) { state.mentions.push(path.clone()) })
+    insert(app, key, &input::token(&path), |state| state.select_mention(path.clone()))
 }
 
 fn free_image(last: u32, used: &HashSet<u32>) -> u32 {
@@ -711,8 +733,8 @@ fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)
 fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
     let Some(state) = composer(app, key) else { return Task::none() };
     state.clear_ghost();
-    prepare(state);
     state.insert_word(word);
+    prepare(state);
     let focus = state.focus();
     crate::shell::picker::close(app);
     refresh_popup(app, key);
@@ -1163,6 +1185,53 @@ mod tests {
     use omgui_contracts::harness::Answer;
 
     #[test]
+    fn recovered_mentions_require_an_original_binding_or_an_explicit_file_selection() {
+        let mut state = State::default();
+        let visible = vec!["local.png".to_owned(), "original.png".to_owned()];
+        // The peer's text names a visible file that the host used earlier.
+        state.select_mention("local.png".into());
+        let text = "@local.png @original.png";
+        let files = DraftAttachments { mentions: vec!["original.png".into()], ..Default::default() };
+        let _ = state.restore_rewind(text, files, "", &visible);
+        let prompt = state.prompt(text, &visible, true);
+        assert_eq!(prompt.editor_files.mentions, ["original.png"]);
+        assert_eq!(prompt.attachments.iter().map(|a| a.path.as_path()).collect::<Vec<_>>(), [Path::new("original.png")]);
+        // Accept the very same filename in the visible file picker.
+        state.popup = Some(Popup { selected: 0, trigger: Trigger { kind: PopupKind::File, line: 0, start: 0, end: 10, query: "local.png".into() },
+            matches: vec![("local.png".into(), String::new())] });
+        state.accept(None);
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["local.png", "original.png"]);
+        state.step(History::undo);
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["original.png"]);
+        state.step(History::redo);
+        let text = state.draft();
+        assert_eq!(state.draft_attachments(&text).mentions, ["local.png", "original.png"]);
+    }
+
+    #[test]
+    fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        composer(&mut test.app, &key).unwrap().queue.push("queued followup".into());
+        let file = PathBuf::from("history.png");
+        let drop = attach_image(&mut test.app, &key, file.clone(), None);
+        test.run(drop);
+        let undo = update(&mut test.app, key.clone(), Message::Undo);
+        test.run(undo);
+        assert!(composer(&mut test.app, &key).unwrap().draft().is_empty());
+        let send = release(&mut test.app, &key);
+        test.run(send);
+        assert!(test.harness.seen().prompts.iter().any(|text| text == "queued followup"));
+        let redo = update(&mut test.app, key.clone(), Message::Redo);
+        test.run(redo);
+        let state = composer(&mut test.app, &key).unwrap();
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &[], false).editor_files.images, [(1, file)].into());
+    }
+
+    #[test]
     fn pending_submission_reserves_its_image_while_a_redo_restores_the_local_image() {
         let mut state = State::default();
         state.restore_attachments(DraftAttachments { images: [(1, "local.png".into())].into(), ..Default::default() });
@@ -1175,7 +1244,7 @@ mod tests {
         // leaving the redo branch available when recovery is first shown.
         let pending = (1..=9).map(highlight::image_token).collect::<Vec<_>>().join(" ");
         let files = DraftAttachments { images: [(1, "submitted.png".into())].into(), ..Default::default() };
-        let _ = state.restore_rewind("", files, &pending);
+        let _ = state.restore_rewind("", files, &pending, &[]);
         state.step(History::redo);
         let restored = state.snapshot();
         assert_eq!(restored.text, "Edit [Image #10] 中 [Image #10]");

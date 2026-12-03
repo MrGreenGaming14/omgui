@@ -18,9 +18,10 @@ const X_PRIORITY: &str = "x-priority";
 const X_STATUS: &str = "x-status";
 const X_INDEX: &str = "x-index";
 const X_CUSTOM: &str = "x-custom";
-const X_REVERT: &str = "x-revert";
+use omgui_core::schema::native_attr::OPENCODE_REVERT as X_REVERT;
 const X_REASONING_TOKENS: &str = "x-reasoning-tokens";
 pub(super) const EXT_MESSAGE: &str = "message";
+pub(super) const X_FILE: &str = "x-omgui-host-opencode-file";
 pub(super) const EXT_PART: &str = "part";
 
 const TEXT_FIELDS: &[&str] = &["/id", "/sessionID", "/messageID", "/type", "/text"];
@@ -743,21 +744,34 @@ impl Mapper {
     }
 
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
-        let text = without(part, EXT_FIELDS).to_string();
+        let payload = without(part, EXT_FIELDS).to_string();
+        let file = str_at(part, "/type") == Some("file");
+        let text = if file { omgui_contracts::session::FILE_PART_PLACEHOLDER } else { &payload };
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
             let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
             self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));
         }
         match self.parts.get_mut(id) {
-            Some(Part { kind: PartKind::Ext { node, text: current }, .. }) if *current != text => {
-                w.set_text(*node, text.as_str())?;
-                *current = text;
+            Some(Part { kind: PartKind::Ext { node, text: current }, oc, .. }) => {
+                if file && *oc != payload {
+                    w.set(*node, X_FILE, payload.as_str())?;
+                    oc.clone_from(&payload);
+                } else if !file && !oc.is_empty() {
+                    w.clear(*node, X_FILE)?;
+                    oc.clear();
+                }
+                if current.as_str() != text {
+                    w.set_text(*node, text)?;
+                    *current = text.to_owned();
+                }
             }
             Some(_) => {}
             None => {
-                let attrs = [(attr::HARNESS, HARNESS), (attr::TYPE, EXT_PART), (X_PART, id), (X_MESSAGE, message)];
-                let node = w.insert(turn, K::Ext, attrs, text.as_str())?;
-                self.parts.insert(id.to_owned(), Part { turn, message: message.to_owned(), oc: String::new(), kind: PartKind::Ext { node, text } });
+                let mut attrs = vec![(attr::HARNESS, HARNESS), (attr::TYPE, EXT_PART), (X_PART, id), (X_MESSAGE, message)];
+                if file { attrs.push((X_FILE, &payload)); }
+                let node = w.insert(turn, K::Ext, attrs, text)?;
+                self.parts.insert(id.to_owned(), Part { turn, message: message.to_owned(), kind: PartKind::Ext { node, text: text.to_owned() },
+                    oc: if file { payload } else { String::new() } });
             }
         }
         Ok(())
@@ -1026,7 +1040,7 @@ impl Mapper {
                     self.messages.insert(message, Msg { turn: turn.id, user: false, ext: Some(node.id), oc: node.text.clone(), model, compacted: true });
                     continue;
                 }
-                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), String::new(), PartKind::Ext { node: node.id, text: node.text.clone() }),
+                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), node.str_attr(X_FILE).unwrap_or_default().to_owned(), PartKind::Ext { node: node.id, text: node.text.clone() }),
                 K::Message => {
                     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse).unwrap_or(MessageStatus::Done);
                     (node.str_attr(attr::ID), oc, PartKind::Text { node: node.id, text: node.text.clone(), status })

@@ -1225,6 +1225,35 @@ fn legacy_rewind_tokens_do_not_claim_the_next_dropped_image() {
 }
 
 #[test]
+fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen() {
+    let mut test = claude_rewind_fixture("");
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    let saved = test.dir.path().join("redone.png");
+    std::fs::write(&saved, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    test.type_text("rollback fixture target");
+    let drop = chat::file_dropped(&mut test.app, saved.clone());
+    test.run(drop);
+    test.prompt("");
+    test.until("image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    test.run(rewind);
+    let text = test.composer();
+    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(id.clone()), msg));
+    test.send(ui(composer::Message::Undo));
+    assert!(test.composer().is_empty());
+    test.send(ui(composer::Message::Redo));
+    assert_eq!(test.composer(), text);
+    test.type_text(" edited");
+    let text = test.composer();
+    let mut test = test.reopen();
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    let (restored, files) = chat::recovered_editor(&test.app, &id).unwrap();
+    assert_eq!(restored, text);
+    assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
+}
+
+#[test]
 fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
     let mut test = claude_rewind_fixture("");
     let source = omgui_bus::SessionId::from(test.session("rollback fixture first"));

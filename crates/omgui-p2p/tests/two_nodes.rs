@@ -193,6 +193,12 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(message, attr::EDITOR_FILES, "owner file fixture")).unwrap();
     writer.commit(Draft::set(root, attr::PENDING_REWIND, "owner editor fixture")).unwrap();
+    use omgui_core::schema::native_attr as native;
+    let root_fields = [attr::PENDING_REWIND, attr::NATIVE_ID, native::CLAUDE_FORK, native::CLAUDE_RESET,
+        native::CLAUDE_RESUME_AT, native::OMP_REWIND_ENTRY, native::OMP_SESSION_FILE, native::OPENCODE_REVERT];
+    for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }
+    let message_fields = [attr::EDITOR_FILES, attr::ID, native::CLAUDE_UUID, native::OMP_ENTRY, "x-omgui-host-future-adapter"];
+    for name in &message_fields[1..] { writer.commit(Draft::set(message, *name, "owner checkpoint")).unwrap(); }
     for action in [Action::Drive, Action::Fork] {
         grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
     }
@@ -201,7 +207,8 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     let visible_message = view.writer().with_dom(first_message);
     let visible_root = view.writer().with_dom(|dom| dom.root().unwrap().id);
     let before = writer.seq();
-    for (name, node) in [(attr::EDITOR_FILES, visible_message), (attr::PENDING_REWIND, visible_root)] {
+    for (name, node) in message_fields.map(|name| (name, visible_message)).into_iter().chain(root_fields.map(|name| (name, visible_root))) {
+        assert!(view.writer().with_dom(|dom| dom.get(node).unwrap().attr(name).is_none()));
         for draft in [
             Draft::insert(visible_root, ElementKind::Message, [(attr::ROLE, "user"), (name, "guest fixture")], "sample"),
             Draft::set(node, name, "guest fixture"),

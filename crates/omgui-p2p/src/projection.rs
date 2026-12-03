@@ -1,6 +1,7 @@
 use crate::protocol;
+use omgui_contracts::session::{is_opencode_part, shared_text};
 use omgui_bus::{Journal, Store};
-use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, attr, schema::is_host_only_attr};
+use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
 use omgui_util::error::{Errc, Result};
 use std::collections::HashMap;
@@ -45,13 +46,13 @@ impl Projection {
         let ts = source.root().and_then(|root| root.int_attr(attr::CREATED)).unwrap_or_default();
         for node in source.iter() {
             let draft = if node.kind == ElementKind::Session {
-                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: visible_attrs(&node.attrs, Some(whole)), text: String::new() }
+                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: visible_attrs(node.kind, &node.attrs, Some(whole)), text: String::new() }
             } else {
                 let Some(&parent) = projection.ids.get(&node.parent) else { continue };
                 if !access(source, Action::View, Some(node.id)) {
                     continue;
                 }
-                Draft::Insert { parent, index: None, kind: node.kind, attrs: visible_attrs(&node.attrs, None), text: node.text.clone() }
+                Draft::Insert { parent, index: None, kind: node.kind, attrs: visible_attrs(node.kind, &node.attrs, None), text: shared_text(node.kind, &node.attrs, &node.text).into() }
             };
             let patch = projection.visible.commit(draft, ts)?;
             projection.ids.insert(node.id, patch.node);
@@ -67,24 +68,33 @@ impl Projection {
         self.source.apply(source_patch)?;
         let old_visible = self.ids.contains_key(&source_patch.node);
         let allowed = remove_allowed || access(&self.source, Action::View, Some(source_patch.node));
-        let is_root = self.source.root().is_some_and(|root| root.id == source_patch.node);
+        let source = self.source.get(source_patch.node);
+        let root_access = source.filter(|n| n.kind == ElementKind::Session).map(|_| access(&self.source, Action::View, None));
         let draft = match &source_patch.op {
             Op::Insert { kind: ElementKind::Session, attrs, .. } => Draft::Insert {
                 parent: NodeId::DOCUMENT,
                 index: None,
                 kind: ElementKind::Session,
-                attrs: visible_attrs(attrs, Some(access(&self.source, Action::View, None))),
+                attrs: visible_attrs(ElementKind::Session, attrs, Some(access(&self.source, Action::View, None))),
                 text: String::new(),
             },
             Op::Insert { parent, kind, attrs, text, .. } if allowed => {
                 let Some(&visible_parent) = self.ids.get(parent) else { return Ok(None) };
                 let preceding = self.source.children(*parent).take_while(|child| child.id != source_patch.node).filter(|child| self.ids.contains_key(&child.id)).count();
-                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: visible_attrs(attrs, None), text: text.clone() }
+                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: visible_attrs(*kind, attrs, None), text: shared_text(*kind, attrs, text).into() }
             }
-            Op::Set { name, value } if old_visible && (is_root || allowed) && attr_visible(name, is_root.then(|| access(&self.source, Action::View, None))) => {
+            Op::Set { name, .. } if name == TEXT && allowed && old_visible && root_access.is_none() => {
+                let node = source.expect("updated node");
+                Draft::set_text(self.ids[&node.id], shared_text(node.kind, &node.attrs, &node.text))
+            }
+            Op::Set { name, value } if old_visible && (root_access.is_some() || allowed) && source.is_some_and(|n| is_shared_field(n.kind, name, root_access.unwrap_or_default())) => {
                 Draft::Set { node: self.ids[&source_patch.node], name: name.clone(), value: value.clone() }
             }
-            Op::Append { text } if allowed && old_visible => Draft::Append { node: self.ids[&source_patch.node], text: text.clone() },
+            Op::Append { .. } if allowed && old_visible && source.is_some_and(|n| is_opencode_part(n.kind, &n.attrs)) => {
+                let node = source.expect("appended node");
+                Draft::set_text(self.ids[&node.id], shared_text(node.kind, &node.attrs, &node.text))
+            }
+            Op::Append { text } if allowed && old_visible => Draft::append(self.ids[&source_patch.node], text),
             Op::Remove if old_visible => {
                 let node = self.ids[&source_patch.node];
                 removed_ids.iter().for_each(|id| drop(self.ids.remove(id)));
@@ -100,15 +110,8 @@ impl Projection {
     }
 }
 
-fn attr_visible(name: &str, root: Option<bool>) -> bool {
-    match root {
-        Some(whole) => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED) || (whole && name == attr::TITLE),
-        None => !is_host_only_attr(name),
-    }
-}
-
-fn visible_attrs(attrs: &Attrs, root: Option<bool>) -> Attrs {
-    attrs.iter().filter(|(name, _)| attr_visible(name, root)).map(|(name, value)| (name.clone(), value.clone())).collect()
+fn visible_attrs(kind: ElementKind, attrs: &Attrs, root: Option<bool>) -> Attrs {
+    attrs.iter().filter(|(name, _)| is_shared_field(kind, name, root.unwrap_or_default())).map(|(name, value)| (name.clone(), value.clone())).collect()
 }
 
 pub(crate) fn fork(store: &Store, patches: &[Patch], new_id: &str, local_node: &str) -> Result<Journal> {
@@ -142,7 +145,33 @@ pub(crate) fn fork(store: &Store, patches: &[Patch], new_id: &str, local_node: &
 mod tests {
     use super::*;
     use omgui_contracts::harness::{DraftAttachments, Prompt};
-    use omgui_core::Value;
+    use omgui_core::{Value, schema::is_host_only_field};
+
+    #[test]
+    fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_receipt() {
+        use omgui_core::schema::native_attr;
+        let mut source = Dom::new();
+        let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "opencode".into()), (attr::CREATED, Value::Int(1))];
+        let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
+        let private = r#"{"type":"file","url":"file:///owner/private-item"}"#;
+        let file = source.commit(Draft::insert(root.node, ElementKind::Ext, [(attr::HARNESS,"opencode"), (attr::TYPE,"part")], private), 2).unwrap();
+        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true).unwrap();
+        let update = source.commit(Draft::set_text(file.node, private), 3).unwrap();
+        let lineage = source.commit(Draft::set(root.node, native_attr::CLAUDE_FORK, "private-lineage"), 4).unwrap();
+        let mut view = Dom::new();
+        for patch in seed { view.apply(&patch).unwrap(); }
+        assert_eq!(view.get(file.node).unwrap().text, omgui_contracts::session::FILE_PART_PLACEHOLDER);
+        view.apply(&projection.accept(&update, &|_, _, _| true).unwrap().unwrap()).unwrap();
+        assert!(projection.accept(&lineage, &|_, _, _| true).unwrap().is_none());
+        let mut replica = Dom::new();
+        for encoded in [&root, &file, &update, &lineage] {
+            let patch = crate::wire::replica_patch(&replica, encoded.into()).unwrap();
+            assert!(!format!("{patch:?}").contains("private-"));
+            replica.apply(&patch).unwrap();
+        }
+        assert_eq!(view.get(file.node).unwrap().text, replica.get(file.node).unwrap().text);
+        assert!(replica.get(root.node).unwrap().attr(native_attr::CLAUDE_FORK).is_none());
+    }
 
     #[test]
     fn editor_files_stay_out_of_seed_and_live_patches_and_older_peer_replicas() {
@@ -172,10 +201,13 @@ mod tests {
         // Decode the unfiltered frames an older owner would send before the
         // recorder persists them. A following public update must still apply.
         let append = source.commit(Draft::append(second.node, " done"), 6).unwrap();
-        let received = [&root, &first, &second, &marker, &update, &append].into_iter().map(Into::into).collect();
+        let received = [&root, &first, &second, &marker, &update, &append];
         let mut replica = Dom::new();
-        for patch in crate::wire::patches(received).unwrap() { replica.apply(&patch).unwrap(); }
-        assert!(replica.iter().all(|node| node.attrs.keys().all(|name| !is_host_only_attr(name))));
+        for encoded in received {
+            let patch = crate::wire::replica_patch(&replica, encoded.into()).unwrap();
+            replica.apply(&patch).unwrap();
+        }
+        assert!(replica.iter().all(|node| node.attrs.keys().all(|name| !is_host_only_field(node.kind, name))));
         assert_eq!(replica.get(second.node).unwrap().text, format!("{} done", prompt.text));
     }
 }

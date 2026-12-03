@@ -245,7 +245,8 @@ pub(crate) fn remember_draft(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
     let Some((draft, files)) = crate::chat::recovered_editor(app, id) else { return };
-    match journal::update_editor(&live, operation, &draft, Some(files)) {
+    let keep_empty = draft.is_empty() && crate::chat::has_editor_history(app, id);
+    match journal::save_editor(&live, operation, &draft, Some(files), keep_empty) {
         Ok(true) => {}
         Ok(false) => {
             if let Some(open) = app.sessions.get_mut(id.as_str()) { open.rewind_draft = None; }
@@ -305,7 +306,7 @@ impl Delivery {
                     if shell || rejected { open.sent = false; }
                 }
                 if rejected {
-                    crate::chat::replace_recovered_draft(app, id, draft.as_deref().unwrap_or_default());
+                    restore_settled_editor(app, id, &self.live, self.operation, draft.as_deref());
                     super::maybe_restart(app, id)
                 } else if shell {
                     super::turn_ended(app, id)
@@ -323,6 +324,14 @@ impl Delivery {
     }
 }
 
+fn restore_settled_editor(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, text: Option<&str>) {
+    let files = match text.map(|_| journal::draft_attachments(live, operation)).transpose() {
+        Ok(files) => files.unwrap_or_default(),
+        Err(error) => { app.notify(format!("Can't read the recovered attachments: {error}")); return }
+    };
+    crate::chat::replace_recovered_draft(app, id, text.unwrap_or_default(), files);
+}
+
 pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> Task<Message> {
     let Some(delivery) = app.sessions.get(id.as_str()).and_then(|open| open.rewind_recovery.as_ref()?.delivery.as_ref()) else {
         return Task::none();
@@ -335,7 +344,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
                 open.rewind_recovery = None;
                 open.rewind_draft = text.as_ref().map(|_| operation);
             }
-            crate::chat::replace_recovered_draft(app, id, text.as_deref().unwrap_or_default());
+            restore_settled_editor(app, id, &live, operation, text.as_deref());
             Task::none()
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),

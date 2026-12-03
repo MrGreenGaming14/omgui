@@ -17,8 +17,8 @@ pub enum Output {
     Mcp { request_id: String, server: String, message: Value },
 }
 
-pub const UUID_ATTR: &str = "x-claude-uuid";
-pub(super) const RESUME_AT_ATTR: &str = "x-claude-resume-at";
+pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
+pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

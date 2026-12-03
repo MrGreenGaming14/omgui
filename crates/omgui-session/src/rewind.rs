@@ -193,7 +193,7 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
 }
 
 fn validate_receipt(op: &Operation, receipt: &RewindReceipt) -> Result<()> {
-    if receipt.binding != op.binding || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID && (!key.starts_with("x-") || omgui_core::schema::is_host_only_attr(key))) {
+    if receipt.binding != op.binding || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID && (!key.starts_with("x-") || matches!(key.as_str(), attr::EDITOR_FILES | attr::PENDING_REWIND))) {
         return fail(Errc::Conflict, "rewind receipt does not match the operation or contains an invalid session attribute");
     }
     Ok(())
@@ -325,9 +325,15 @@ pub fn draft_attachments(live: &Live, operation: NodeId) -> Result<DraftAttachme
 }
 
 pub fn update_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>) -> Result<bool> {
+    save_editor(live, operation, text, attachments, false)
+}
+
+/// A live editor may hold undo/redo revisions after its visible text is cleared.
+/// Reopening still consumes an empty draft once that editor history is gone.
+pub fn save_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>, keep_empty: bool) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
-    if text.is_empty() && saved.submission.is_none() {
+    if text.is_empty() && saved.submission.is_none() && !keep_empty {
         write(live, None, None)?;
         return Ok(false);
     }

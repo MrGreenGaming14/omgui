@@ -60,13 +60,21 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let models: Vec<String> = session.models().await.unwrap().into_iter().map(|m| format!("{} {}", m.id, m.name)).collect();
     assert_eq!(models, ["anthropic/claude-haiku Claude Haiku", "openai/gpt-mini gpt-mini"]);
 
-    session.send(Prompt { text: "hello".into(), by: "me".into(), ..Prompt::default() }).await.unwrap();
+    session.send(Prompt { text: "hello".into(), by: "me".into(),
+        attachments: vec![omgui_contracts::harness::Attachment { path: std::env::temp_dir().join("private-image.png"), mime: Some("image/png".into()) }],
+        ..Prompt::default() }).await.unwrap();
     let (path, sent) = requests.recv().await.unwrap();
     assert_eq!(path, "session/ses_1/prompt_async");
     assert_eq!((&sent["parts"][0]["text"], &sent["model"]), (&json!("hello"), &json!({"providerID":"p", "modelID":"m"})));
     let user = sent["messageID"].as_str().unwrap().to_owned();
+    let mut echoed = sent["parts"][1].clone();
+    assert!(echoed["url"].as_str().unwrap().starts_with("file:"));
+    echoed["id"] = json!("prt_file");
+    echoed["messageID"] = json!(user);
+    echoed["sessionID"] = json!("ses_1");
     let events = [
         json!({"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":user,"sessionID":"ses_1","role":"user","time":{"created":101}}}}),
+        json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":echoed}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_u","sessionID":"ses_1","messageID":user,"type":"text","text":"hello"}}}),
         json!({"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":"msg_a","sessionID":"ses_1","role":"assistant","parentID":user,"providerID":"p","modelID":"m","time":{"created":101}}}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_a","sessionID":"ses_1","messageID":"msg_a","type":"text","text":"answer"}}}),
@@ -98,6 +106,11 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     events_tx.send(json!({"type":"session.idle","properties":{"sessionID":"ses_1"}}).to_string()).await.unwrap();
     session.wait_idle().await.unwrap();
     let dom = sink.dom();
+    let file = dom.iter().find(|n| n.str_attr("x-part") == Some("prt_file")).unwrap();
+    assert_eq!(file.text, omgui_contracts::session::FILE_PART_PLACEHOLDER);
+    let native: Value = serde_json::from_str(file.str_attr("x-omgui-host-opencode-file").unwrap()).unwrap();
+    assert_eq!(native["url"], echoed["url"]);
+    assert!(file.attrs.iter().all(|(key, v)| !format!("{v:?}").contains("private-image") || omgui_core::schema::is_host_only_attr(key)));
     let turn = dom.iter().find(|n| n.kind == K::Turn).unwrap();
     assert_eq!((turn.str_attr(attr::ID), turn.str_attr(attr::STATUS)), (Some(user.as_str()), Some("done")));
     let texts: Vec<_> = dom.children_of_kind(turn.id, K::Message).map(|n| (n.str_attr(attr::ID).unwrap(), n.text.as_str())).collect();

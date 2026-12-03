@@ -27,8 +27,8 @@ pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
 const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
-const REWIND_RESET_ATTR: &str = "x-claude-rewind-reset";
-const RECOVERY_FORK_ATTR: &str = "x-claude-recovery-fork";
+use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
+use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
 
 struct RecoveryFork {
     source: Uuid,

@@ -1,6 +1,27 @@
 use omgui_core::schema::{ElementKind, attr};
 use omgui_core::{Dom, Node, NodeId};
 
+pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
+
+pub fn is_opencode_part(kind: ElementKind, attrs: &omgui_core::Attrs) -> bool {
+    kind == ElementKind::Ext && attrs.get(attr::HARNESS).and_then(|v| v.as_str()) == Some("opencode")
+        && attrs.get(attr::TYPE).and_then(|v| v.as_str()) == Some("part")
+}
+
+/// Older OpenCode journals keep native file parts in extension text. Share only
+/// the part type, including when a partial update cannot yet be decoded.
+pub fn shared_text<'a>(kind: ElementKind, attrs: &omgui_core::Attrs, text: &'a str) -> &'a str {
+    if is_opencode_part(kind, attrs) {
+        #[derive(serde::Deserialize)]
+        struct Part<'a> { #[serde(rename = "type")] kind: &'a str }
+        match serde_json::from_str::<Part>(text) {
+            Ok(part) if part.kind != "file" => {}
+            _ => return FILE_PART_PLACEHOLDER,
+        }
+    }
+    text
+}
+
 const DERIVED_TITLE_CHARS: usize = 60;
 
 const UNTITLED: &str = "New session";

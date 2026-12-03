@@ -8,9 +8,9 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const X_ENTRY: &str = "x-omp-entry";
+use omgui_core::schema::native_attr::OMP_ENTRY as X_ENTRY;
 const X_LINE: &str = "x-omp-line";
-pub const X_SESSION_FILE: &str = "x-omp-session-file";
+pub use omgui_core::schema::native_attr::OMP_SESSION_FILE as X_SESSION_FILE;
 const VERSION: u64 = 3;
 
 /// Imported transcripts keep the original JSON entry. Older journals may store just its ID.

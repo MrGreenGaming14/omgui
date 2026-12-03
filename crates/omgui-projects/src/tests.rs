@@ -76,6 +76,30 @@ async fn tool(env: &Env, caller: &str, name: &str, args: Json) -> Result<String>
 }
 
 #[tokio::test]
+async fn project_tools_only_search_filter_and_render_shared_fields() {
+    let env = env();
+    open(&env, "reader", Some("same"), "/work", 1);
+    let writer = open(&env, "owner", Some("same"), "/private-worktree", 2);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::PENDING_REWIND, "private-recovery")).unwrap();
+    let turn = turn(&writer, "describe [Image #1]", "ok", 3);
+    let msg = writer.with_dom(|dom| dom.children(turn).next().unwrap().id);
+    writer.commit(Draft::set(msg, attr::EDITOR_FILES, "/private-image.png")).unwrap();
+    add(&writer, Some(turn), K::Ext, vec![(attr::HARNESS, "opencode".into()), (attr::TYPE, "part".into())],
+        r#"{"type":"file","url":"file:///private-legacy","filename":"private-legacy"}"#);
+    let rendered = tool(&env, "reader", PROJECT_READ, json!({"session": "owner"})).await.unwrap();
+    assert!(rendered.contains("[Image #1]"));
+    assert!(!rendered.contains("private-") && !rendered.contains(attr::EDITOR_FILES) && !rendered.contains(attr::PENDING_REWIND));
+    for args in [
+        json!({"query": "private-"}), json!({"element":"session", "query":"private-image"}),
+        json!({"attributes":{(attr::EDITOR_FILES):null}}), json!({"attributes":{(attr::PENDING_REWIND):"private"}}),
+    ] {
+        let result = tool(&env, "reader", PROJECT_SEARCH, args).await.unwrap();
+        assert_eq!(serde_json::from_str::<Json>(&result).unwrap()["total"], 0);
+    }
+}
+
+#[tokio::test]
 async fn tools_search_and_read_the_callers_project() {
     let env = env();
     let a = open(&env, "a", Some("omgui"), "/w", 100);

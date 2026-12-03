@@ -150,8 +150,44 @@ schema! {
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
 }
 
-/// Local journal state may contain filesystem paths and pending editor submissions.
-pub fn is_host_only_attr(name: &str) -> bool { matches!(name, attr::EDITOR_FILES | attr::PENDING_REWIND) }
+/// Adapters can use the x-omgui-host- namespace for new private journal attributes.
+/// Keep existing wire names here so older journals receive the same protection.
+pub mod native_attr {
+    macro_rules! existing {
+        ($($id:ident = $key:literal),+ $(,)?) => {
+            $(pub const $id: &str = $key;)+
+            pub(super) fn contains(name: &str) -> bool { matches!(name, $($id)|+) }
+        };
+    }
+    existing! {
+        CLAUDE_FORK = "x-claude-recovery-fork",
+        CLAUDE_RESET = "x-claude-rewind-reset",
+        CLAUDE_RESUME_AT = "x-claude-resume-at",
+        CLAUDE_UUID = "x-claude-uuid",
+        OMP_ENTRY = "x-omp-entry",
+        OMP_SESSION_FILE = "x-omp-session-file",
+        OMP_REWIND_ENTRY = "x-rewind-entry",
+        OPENCODE_REVERT = "x-revert",
+    }
+}
+
+pub fn is_host_only_attr(name: &str) -> bool {
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+}
+
+/// Turn and message IDs identify native transcript checkpoints. Session IDs are public.
+pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
+    is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
+}
+
+/// Fields a reader outside the owning session may see.
+pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
+    match kind {
+        ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)
+            || (whole_session && name == attr::TITLE),
+        _ => !is_host_only_field(kind, name),
+    }
+}
 
 impl From<ElementKind> for Value {
     fn from(v: ElementKind) -> Self {

@@ -292,7 +292,7 @@ fn picker_model(row: &RpcModelPickerRow) -> HarnessModel {
     HarnessModel { id, name, provider: row.provider.clone(), efforts: row.thinking.clone() }
 }
 
-const X_REWIND_ENTRY: &str = "x-rewind-entry";
+use omgui_core::schema::native_attr::OMP_REWIND_ENTRY as X_REWIND_ENTRY;
 
 enum NavigationError {
     Unchanged(Error),

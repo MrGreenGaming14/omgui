@@ -266,6 +266,10 @@ pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
     }
 }
 
+pub(crate) fn has_editor_history(app: &App, id: &SessionId) -> bool {
+    app.chat.convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
+}
+
 pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
     let editor = &app.chat.convs.get(&Some(id.clone()))?.composer;
     let text = editor.draft();
@@ -276,15 +280,17 @@ pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omg
 pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
+    let workspace_files = crate::panels::files::paths(app);
     let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
-        conv.composer.restore_rewind(text, files, submitted)
+        conv.composer.restore_rewind(text, files, submitted, &workspace_files)
     });
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 
-pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str) {
+pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
     if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) {
         conv.composer.set_text(text);
+        conv.composer.restore_attachments(files);
     }
 }
 

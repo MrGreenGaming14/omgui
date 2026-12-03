@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Snapshot {
     pub text: String,
     pub cursor: Cursor,
+    pub mentions: Vec<String>,
 }
 
 impl Snapshot {

@@ -246,13 +246,18 @@ pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<Rem
         persist: Box::new(Recorder(Arc::clone(&patches))),
         authorize: Arc::new(Refuse),
     }));
-    for patch in wire::patches(seed.patches)? {
-        writer.replicate(patch)?;
+    for patch in seed.patches {
+        replicate(&writer, patch)?;
     }
     let (source_seq, pending, ended) = (Arc::new(AtomicU64::new(seed.source_seq)), Pending::default(), Arc::new(Mutex::new(None)));
     let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
     let actions = wire::actions(&seed.actions);
     Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
+}
+
+fn replicate(writer: &SessionWriter, patch: omgui_bus::proto::Patch) -> Result<()> {
+    let patch = writer.with_dom(|dom| wire::replica_patch(dom, patch))?;
+    writer.replicate(patch)
 }
 
 async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
@@ -267,8 +272,7 @@ async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU6
             if update.source_seq != last + 1 {
                 break format!("patch {} is not next after {last}", update.source_seq);
             }
-            let applied = wire::patches(update.patch.into_iter().collect()).and_then(|patches| patches.into_iter().try_for_each(|patch| writer.replicate(patch)));
-            if let Err(error) = applied {
+            if let Some(patch) = update.patch && let Err(error) = replicate(&writer, patch) {
                 break error.to_string();
             }
             source.store(update.source_seq, Ordering::Release);
