@@ -1658,7 +1658,7 @@ fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
             let previous = std::fs::read_to_string(&frame_log).unwrap();
             test.prompt("rollback fixture confirmed destination");
             test.until("the offline rename settles", |app| app.sessions.active().is_some_and(|session| {
-                !session.busy() && session.with_journal(|dom| dom.root().unwrap().attr("x-offline-native-title").is_none())
+                !session.busy() && session.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
             }));
             let frames = std::fs::read_to_string(&frame_log).unwrap();
             let edits: Vec<_> = frames.lines().filter(|line| line.contains("rename_session")).collect();
@@ -1716,4 +1716,33 @@ fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
     assert!(session.harness.is_none());
     assert!(!session.busy());
     assert!(test.composer().is_empty());
+}
+
+#[test]
+fn a_native_title_durably_supersedes_an_offline_edit_even_when_the_reply_is_lost() {
+    use omgui_core::attr;
+    let mut test = claude_rewind_fixture("");
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    let close = sessions::close(&mut test.app, id.as_str(), false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+    let edit = rename(&mut test.app, "Offline title with lost reply");
+    test.run(edit);
+    test.prompt("rollback fixture first resume");
+    test.until("Claude publishes the newer title and exits before acknowledging", |app| {
+        app.sessions.active().is_some_and(|s| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Closed)
+            && s.with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")))
+    });
+
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.prompt("rollback fixture second resume");
+    test.until("the superseded edit is retired", |app| app.sessions.active().is_some_and(|s| {
+        !s.busy() && s.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
+    }));
+    let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+    assert_eq!(frames.lines().filter(|line| line.contains("Offline title with lost reply")).count(), 1);
+    assert!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")));
 }

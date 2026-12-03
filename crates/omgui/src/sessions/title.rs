@@ -11,7 +11,7 @@ use crate::app::{App, Message};
 
 // Only explicit stopped-session edits create this marker. Include the desktop
 // identity so a copied journal cannot initiate a rename of its source.
-const OFFLINE_TITLE: &str = "x-offline-native-title";
+const OFFLINE_TITLE: &str = "x-omgui-host-offline-native-title";
 
 fn edit(writer: &SessionWriter, prepare: impl Fn(&Dom) -> Result<Vec<Draft>>) -> Result<()> {
     loop {
@@ -46,7 +46,8 @@ pub(super) fn restore(app: &mut App, id: &SessionId) -> Task<Message> {
         let marker = root.attr(OFFLINE_TITLE)?;
         let [host, destination, title, _] = marker.as_list()? else { return None };
         if host.as_str() != Some(id.as_str()) { return None }
-        Some((marker.clone(), destination.as_str()?.to_owned(), title.as_str()?.to_owned(), root.str_attr(attr::TITLE) == title.as_str()))
+        let current = root.str_attr(attr::TITLE) == title.as_str() && root.str_attr(attr::NATIVE_ID) == destination.as_str();
+        Some((marker.clone(), destination.as_str()?.to_owned(), title.as_str()?.to_owned(), current))
     });
     let Some((marker, destination, title, current)) = pending else { return Task::none() };
     if !current {

@@ -214,6 +214,10 @@ while IFS= read -r line; do
               done
               ok "$(rid "$line")"
               ;;
+            'Offline title with lost reply')
+              printf '{"type":"system","subtype":"session_title_changed","session_id":"%s","title":"Newer native title"}\n' "$native_id"
+              exit 0
+              ;;
             'Silent title') ;;
             'Changed destination')
               printf '%s\n' '{"type":"system","subtype":"init","session_id":"different-session"}'
