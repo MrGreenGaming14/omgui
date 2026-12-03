@@ -1490,3 +1490,18 @@ async fn allowing_exit_plan_tracks_the_effective_and_saved_permission() {
         session.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn offline_title_requires_the_expected_native_id_and_yields_to_newer_native_updates() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    assert!(session.restore_offline_title("cc-fake", "Offline title").await.is_err());
+    session.send(prompt("native title fixture")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert!(session.restore_offline_title("another-session", "Offline title").await.is_err());
+    session.restore_offline_title("cc-fake", "Offline title").await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Claude title"));
+    assert!(!files.stdin().iter().any(|frame| frame["request"]["subtype"] == "rename_session"));
+    session.shutdown().await.unwrap();
+}

@@ -350,7 +350,12 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
                 && prompt.text.split_whitespace().next() == Some("/rename") && harness.publishes_rename());
             let rename = rename.then(|| super::title::Operation::begin(app.sessions.get_mut(id.as_str()).expect("the open session"), &harness));
             let attempt = delivery.clone();
-            Task::perform(async move { attempt.send(harness.deliver_recovered(input)).await }, move |result| own(Msg::DraftSent {
+            let pending = rename.clone();
+            Task::perform(async move {
+                attempt.send(harness.deliver_recovered(input)).await?;
+                if let Some(operation) = pending { operation.acknowledge()?; }
+                Ok(())
+            }, move |result| own(Msg::DraftSent {
                 session: id.clone(), delivery: delivery.clone(), shell: shell_command, rename: rename.clone(), result,
             }))
         }
@@ -638,7 +643,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, access, result))
         }
         Msg::DraftSent { session, delivery, shell, rename, result } => {
-            let completed_control = rename.is_some_and(|operation| operation.finish(app, &session, result.is_ok()));
+            let completed_control = rename.is_some_and(|operation| operation.finish(app, &session));
             delivery.finished(app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
