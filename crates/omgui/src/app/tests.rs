@@ -879,6 +879,7 @@ fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui
     reply("get_state", r#"{"sessionId":"native-test","sessionFile":"/tmp/native-test.jsonl","isStreaming":false}"#);
     reply("live_stop", "null");
     reply("prompt", r#"{"agentInvoked":false}"#);
+    reply("get_model_picker", r#"{"rows":[]}"#);
     script.push_str("< prompt draft\n");
     script.push_str(prompt_reply);
 
