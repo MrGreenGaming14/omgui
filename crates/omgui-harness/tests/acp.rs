@@ -1,8 +1,9 @@
 use omgui_contracts::harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
-use omgui_core::{ElementKind as K, answer, attr};
+use omgui_core::{DomWriter, ElementKind as K, MemorySink, NodeId, answer, attr};
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
 use omgui_harness::testing::{FakeProcess, WatchSink};
+use omgui_util::error::Errc;
 use std::sync::Arc;
 
 const SCRIPT: &str = r#"< initialize init
@@ -257,4 +258,68 @@ async fn http_mcp_servers_the_agent_cannot_take_are_left_out() {
     let new = sent.iter().find(|frame| frame["method"] == "session/new").unwrap();
     let names: Vec<_> = new["params"]["mcpServers"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["files"]);
+}
+
+#[tokio::test]
+async fn startup_errors_name_the_stage_and_hide_agent_output() {
+    let rejected = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"error":{"code":-32603,"message":"private-startup-value"}}
+"#;
+    for (stage, script, code) in [
+        ("initialize", "stderr private-startup-value\nexit 3\n", Errc::Closed),
+        ("session/new", rejected, Errc::Rejected),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), script).unwrap();
+        let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+        let config = SessionConfig { session_id: "app-6".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!(error.code, code, "{stage}");
+        assert!(error.msg.contains(stage), "{stage}: {error}");
+        assert!(!error.msg.contains("private-startup-value"), "{stage}: {error}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = EngineAdapter::new(&DIALECT, dir.path().join("no-such-agent"));
+    let config = SessionConfig { session_id: "app-6".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    assert_eq!(adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap().code, Errc::NotFound);
+}
+
+#[tokio::test]
+async fn resume_loads_the_stored_session_without_a_new_one_or_a_prompt() {
+    let loaded = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}
+< session/load load
+> {"jsonrpc":"2.0","id":{{load}},"result":{}}
+"#;
+    let rejected = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}
+< session/load load
+> {"jsonrpc":"2.0","id":{{load}},"error":{"code":-32002,"message":"private-startup-value"}}
+"#;
+    for (script, resumed) in [(loaded, true), (rejected, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), script).unwrap();
+        let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+        let sink = Arc::new(MemorySink::new());
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-7".into()), (attr::HARNESS, "acp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
+        ];
+        DomWriter::new(&*sink).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
+        let config = SessionConfig { session_id: "app-7".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let session = adapter.resume(config, &sink.dom(), Arc::new(WatchSink::default())).await;
+        let sent = fake.received();
+        assert!(sent.iter().any(|frame| frame["method"] == "session/load" && frame["params"]["sessionId"] == "native-1"), "{sent:?}");
+        assert!(!sent.iter().any(|frame| matches!(frame["method"].as_str(), Some("session/new" | "session/prompt"))), "{sent:?}");
+        if resumed {
+            session.unwrap().shutdown().await.unwrap();
+        } else {
+            let error = session.err().unwrap();
+            assert_eq!(error.code, Errc::Rejected);
+            assert!(error.msg.contains("session/load"), "{error}");
+            assert!(!error.msg.contains("private-startup-value"), "{error}");
+        }
+    }
 }

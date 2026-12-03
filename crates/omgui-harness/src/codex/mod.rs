@@ -2,7 +2,7 @@ pub mod account;
 mod mapper;
 pub mod rollout;
 
-use crate::kit::rpc::Writer;
+use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
@@ -188,10 +188,7 @@ impl Inbound for Shared {
         }
     }
 
-    async fn on_closed(&self, _status: Option<ExitStatus>, stderr: &str) {
-        if !stderr.is_empty() {
-            tracing::debug!(target: "codex", "{stderr}");
-        }
+    async fn on_closed(&self, _status: Option<ExitStatus>, _stderr: &str) {
         if let Err(error) = self.mapped(|m, w| m.process_exited("codex exited", w)) {
             tracing::warn!(%error, "codex: couldn't record the exit");
         }
@@ -305,33 +302,43 @@ impl CodexSession {
         open: Open<'_>,
         attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
     ) -> Result<Self> {
-        let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
-        command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
-        let (method, params) = open_request(&config, &open);
-        let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
-        let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into() });
-        let rpc = StdioRpc::spawn(command, FRAMES, shared.clone())?;
-        let _ = shared.writer.set(rpc.writer());
-        let settings = Mutex::new(TurnSettings { model: None, effort: config.effort, mode: config.mode });
-        let mut session = Self { shared, rpc, thread_id: String::new(), settings };
-        let client = json!({
-            "clientInfo": { "name": "omgui", "title": "Oh My GUI", "version": env!("CARGO_PKG_VERSION") },
-            "capabilities": { "experimentalApi": true },
-        });
-        session.request("initialize", client).await?;
-        session.rpc.notify("initialized", Json::Null)?;
-        let opened = session.request(method, params).await?;
-        let Some(thread) = opened.pointer("/thread/id").and_then(Json::as_str) else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
-        session.thread_id = thread.to_owned();
-        let mapper = attach(thread, opened.get("model").and_then(Json::as_str), &DomWriter::new(&*session.shared.sink))?;
-        session.settings.locked().model = mapper.model().map(str::to_owned);
-        session.shared.state.send_replace(mapper.state());
-        *session.shared.mapper.locked() = Some(mapper);
-        Ok(session)
+        let boot = async move {
+            let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
+            command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
+            let (method, params) = open_request(&config, &open);
+            let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
+            let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into() });
+            let rpc = StdioRpc::spawn(command, FRAMES, shared.clone()).map_err(|error| startup_error("Codex", "spawn", error))?;
+            let _ = shared.writer.set(rpc.writer());
+            let settings = Mutex::new(TurnSettings { model: None, effort: config.effort, mode: config.mode });
+            let mut session = Self { shared, rpc, thread_id: String::new(), settings };
+            let client = json!({
+                "clientInfo": { "name": "omgui", "title": "Oh My GUI", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": { "experimentalApi": true },
+            });
+            session.request_raw("initialize", client).await.map_err(|error| startup_error("Codex", "initialize", error))?;
+            session.rpc.notify("initialized", Json::Null).map_err(|error| startup_error("Codex", "initialized", error))?;
+            let opened = session.request_raw(method, params).await.map_err(|error| startup_error("Codex", method, error))?;
+            let Some(thread) = opened.pointer("/thread/id").and_then(Json::as_str) else { return fail(Errc::Protocol, format!("{method} returned no thread id")) };
+            session.thread_id = thread.to_owned();
+            let mapper = attach(thread, opened.get("model").and_then(Json::as_str), &DomWriter::new(&*session.shared.sink))?;
+            session.settings.locked().model = mapper.model().map(str::to_owned);
+            session.shared.state.send_replace(mapper.state());
+            *session.shared.mapper.locked() = Some(mapper);
+            Ok(session)
+        };
+        match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {
+            Ok(result) => result,
+            Err(_) => Err(startup_error("Codex", "startup", RpcError::StartTimeout(STARTUP_TIMEOUT))),
+        }
+    }
+
+    async fn request_raw(&self, method: &str, params: Json) -> std::result::Result<Json, RpcError> {
+        self.rpc.request_as(self.rpc.next_id().into(), method, params).await
     }
 
     async fn request(&self, method: &str, params: Json) -> Result<Json> {
-        self.rpc.request_as(self.rpc.next_id().into(), method, params).await.map_err(|error| match error {
+        self.request_raw(method, params).await.map_err(|error| match error {
             RpcError::Command { message, .. } => Error::new(Errc::Protocol, format!("{method}: {message}")),
             other => other.into(),
         })

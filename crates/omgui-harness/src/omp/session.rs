@@ -2,7 +2,7 @@ use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient, WordPrediction};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
@@ -162,31 +162,36 @@ impl OmpAdapter {
         }
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
-            match RpcClient::spawn(options.clone()).await {
-                Err(RpcError::Exited { stderr, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
-                spawned => break spawned?,
+            match RpcClient::start(options.clone()).await {
+                Ok(spawned) => break spawned,
+                Err(StartFailure { error: RpcError::Exited { stderr, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
+                Err(StartFailure { stage, error }) => return Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
             }
         };
         let setup = async {
             let mut commands = vec![
-                Command::SetEventFilter { events: None, message_updates: "delta" },
-                Command::SetSubagentSubscription { level: "events" },
-                Command::SetAskDialog { enabled: true },
+                ("set_event_filter", Command::SetEventFilter { events: None, message_updates: "delta" }),
+                ("set_subagent_subscription", Command::SetSubagentSubscription { level: "events" }),
+                ("set_ask_dialog", Command::SetAskDialog { enabled: true }),
             ];
             if !config.host_tools.is_empty() {
                 let tools = config.host_tools.iter().map(|t| json!({"name": t.name, "description": t.description, "parameters": t.input_schema, "loadMode": "essential"}));
-                commands.push(Command::SetHostTools { tools: tools.collect() });
+                commands.push(("set_host_tools", Command::SetHostTools { tools: tools.collect() }));
             }
-            for command in commands {
-                client.request::<Json>(command).await?;
+            for (stage, command) in commands {
+                client.request::<Json>(command).await.map_err(|error| (stage, error))?;
             }
-            client.request::<rpc::SessionState>(Command::GetState).await
+            client.request::<rpc::SessionState>(Command::GetState).await.map_err(|error| ("get_state", error))
         };
-        let state = match setup.await {
-            Ok(state) => state,
-            Err(error) => {
+        let state = match tokio::time::timeout(crate::kit::rpc::STARTUP_TIMEOUT, setup).await {
+            Ok(Ok(state)) => state,
+            Ok(Err((stage, error))) => {
                 client.shutdown(self.config.shutdown_grace).await;
-                return Err(error.into());
+                return Err(crate::kit::rpc::startup_error(HARNESS, stage, error));
+            }
+            Err(_) => {
+                client.shutdown(self.config.shutdown_grace).await;
+                return Err(crate::kit::rpc::startup_error(HARNESS, "startup", RpcError::StartTimeout(crate::kit::rpc::STARTUP_TIMEOUT)));
             }
         };
         if expected_id.is_some_and(|id| state.session_id != id) {
