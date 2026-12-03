@@ -94,6 +94,7 @@ struct Child {
     status: watch::Sender<Json>,
     delivery: Arc<Mutex<Delivery>>,
     answer_by: child_decisions::AnswerBy,
+    opening_send: bool,
     follow_up: bool,
     previous_turn: Option<NodeId>,
     announced: HashSet<NodeId>,
@@ -410,7 +411,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
+    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
     let start = start_child(app, args, parent_id, call, title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
@@ -449,8 +450,9 @@ fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings:
 // The app update loop serializes the capacity check and the move into the running set.
 // The opening delegation owns its result and wake. Explicit later sends own separate turns.
 pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
-    if app.tools.interop.live.contains_key(id) { return Ok(()) }
     let Some(session) = app.sessions.get(id) else { return Ok(()) };
+    if let Some(reason) = session.binding_send_block() { return Err(reason); }
+    if app.tools.interop.live.contains_key(id) { return Ok(()) }
     if !session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) { return Ok(()) }
     if !app.tools.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
@@ -462,12 +464,28 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
     if session.live_harness().is_none() { return Ok(()) }
     let previous = session.with_journal(|dom| sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id));
     let Some(mut child) = app.tools.interop.idle.remove(id) else { return Ok(()) };
+    child.opening_send = true;
     child.follow_up = true;
     child.previous_turn = previous;
     child.status = watch::channel(working(id)).0;
     child.delivery = Arc::new(Mutex::new(Delivery::Acknowledged));
     app.tools.interop.live.insert(id.to_owned(), child);
     Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DelegatedSend(Option<Arc<Mutex<Delivery>>>);
+
+impl DelegatedSend {
+    pub(crate) fn begin(app: &mut App, id: &str) -> Option<Self> {
+        let child = app.tools.interop.live.get_mut(id)?;
+        Some(Self(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
+    }
+
+    pub(crate) fn opens_current_turn(&self, app: &App, id: &str) -> bool {
+        app.tools.interop.live.get(id).is_some_and(|child|
+            self.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
+    }
 }
 
 fn validate(args: &Delegate) -> Result<(), &'static str> {
@@ -1438,6 +1456,12 @@ mod tests {
         test.run(blocked);
         assert!(!adapter.seen().prompts.iter().any(|text| text.starts_with("blocked")));
 
+        let binding = Arc::downgrade(test.app.sessions.get(first).unwrap().harness.as_ref().unwrap());
+        let failed_steer = DelegatedSend::begin(&mut test.app, first).unwrap();
+        test.send(Message::Sessions(sessions::Msg::DelegatedSendFailed(
+            SessionId::from(first.as_str()), binding, failed_steer, "Rejected steer".into(), "Queue is full".into(),
+        )));
+        assert!(test.app.tools.interop.live.contains_key(first));
         let ask = serde_json::from_value(json!({"question":"Follow-up format?"})).unwrap();
         let (message, mut question) = request(first, Operation::Question(ask));
         test.send(message);

@@ -62,6 +62,7 @@ pub enum Msg {
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
+    DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, crate::tools::DelegatedSend, Prompt, String),
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),

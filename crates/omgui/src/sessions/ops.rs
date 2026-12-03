@@ -362,8 +362,10 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     let recovered_rename = delivery.is_some() && harness.is_recovered_rename(&prompt);
     if !delegated && shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
     let shell_command = shell.is_some();
+    let delegated_send = crate::tools::DelegatedSend::begin(app, id.as_str());
     match delivery {
-        Some(delivery) => {
+        Some(mut delivery) => {
+            delivery.delegated_send = delegated_send;
             use omgui_contracts::harness::RecoveredInput;
             let input = match shell {
                 Some((command, exclude)) => RecoveredInput::Shell { command, exclude },
@@ -387,7 +389,9 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             }.map_err(|error| error.msg)
         }, move |result| {
             if shell_command { own(Msg::ShellDone(id.clone(), binding.clone(), original.clone(), result)) }
-            else { own(Msg::Sent(id.clone(), binding.clone(), original.clone(), result)) }
+            else if let (Some(send), Err(error)) = (&delegated_send, &result) {
+                own(Msg::DelegatedSendFailed(id.clone(), binding.clone(), send.clone(), original.clone(), error.clone()))
+            } else { own(Msg::Sent(id.clone(), binding.clone(), original.clone(), result)) }
         }),
     }
 }
@@ -684,7 +688,12 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
         Msg::Sent(_, _, _, Ok(())) => Task::none(),
-        Msg::Sent(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) => {
+        Msg::Sent(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) => super::undelivered(app, &id, prompt, error),
+        Msg::DelegatedSendFailed(id, binding, send, prompt, error) if has_binding(app, &id, &binding) => {
+            if !send.opens_current_turn(app, id.as_str()) {
+                app.notify(error);
+                return chat::unsent_prompt(app, Some(&id), prompt);
+            }
             let delegation = crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
             Task::batch([delegation, super::undelivered(app, &id, prompt, error)])
         }
