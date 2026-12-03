@@ -366,7 +366,9 @@ fn job_status(status: Option<&str>) -> Option<JobStatus> {
 
 impl Mapper {
     pub fn create(sink: Arc<dyn PatchSink>, config: &SessionConfig) -> Result<Self> {
-        let session = insert_root(&DomWriter::new(&*sink), HARNESS, config)?;
+        let writer = DomWriter::new(&*sink);
+        let session = insert_root(&writer, HARNESS, config)?;
+        writer.set(session, super::FORK_OWNER_ATTR, config.session_id.as_str())?;
         let mut mapper = Self::new(sink, session, None, config.model.clone(), config.mode);
         mapper.session.effort = config.effort.clone();
         Ok(mapper)
@@ -1096,6 +1098,8 @@ impl Mapper {
     pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
         if self.native.fork_source.as_deref().is_some_and(|source| raw["session_id"] == source) { return false }
         match kind {
+            "control_request" | "control_cancel_request" => raw["session_id"].is_null()
+                || self.confirmed_destination().is_some_and(|id| raw["session_id"] == id),
             "result" if result_prompts(raw).any(|id| self.native.cursors.get(id).is_some_and(|cursor| Some(cursor.turn) != self.turn())) => false,
             "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
             "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
@@ -2280,6 +2284,35 @@ mod tests {
         resumed.handle(init("different", Value::Null)).unwrap();
         assert_eq!(resumed.state(), SessionState::Closed);
         assert_eq!(resume_sink.dom().root().unwrap().str_attr(attr::NATIVE_ID), Some("source"));
+    }
+
+    #[test]
+    fn scoped_controls_require_the_confirmed_fork_destination_across_reopen() {
+        use super::*;
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "branch".into(), ..Default::default() };
+        let mut fork = Mapper::create(sink.clone(), &config).unwrap().expect_fork_init("source");
+        let request = |id: Option<&str>| {
+            let mut frame = json!({"type":"control_request", "request_id":"request",
+                "request":{"subtype":"mcp_message","server_name":"test","message":{"method":"tools/call"}}});
+            if let Some(id) = id { frame["session_id"] = json!(id); }
+            frame
+        };
+        let check = |mapper: &mut Mapper, confirmed: bool| {
+            for (id, accepted) in [(None, true), (Some("source"), false), (Some("foreign"), false), (Some("destination"), confirmed)] {
+                let frame = request(id);
+                assert_eq!(mapper.handle(frame.clone()).unwrap().is_some(), accepted);
+                assert_eq!(mapper.accepts_frame("control_cancel_request", &frame), accepted);
+            }
+        };
+        let init = || json!({"type":"system","subtype":"init","session_id":"destination"});
+        check(&mut fork, false);
+        fork.handle(init()).unwrap();
+        check(&mut fork, true);
+        let mut reopened = Mapper::attach(sink.clone(), &sink.dom()).unwrap().preserve_native_id();
+        check(&mut reopened, false);
+        reopened.handle(init()).unwrap();
+        check(&mut reopened, true);
     }
 
     #[test]

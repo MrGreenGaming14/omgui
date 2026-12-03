@@ -30,6 +30,7 @@ const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
 use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
 
+use super::FORK_OWNER_ATTR;
 const ORDINARY_FORK_ATTR: &str = "x-omgui-host-claude-fork-source";
 
 struct RecoveryFork {
@@ -377,24 +378,18 @@ impl<'a> OrdinaryFork<'a> {
     }
 }
 
-/// Older ordinary fork journals copied the source identity until the first foreground init.
-pub fn legacy_fork_lineage(dom: &Dom, prefix: impl FnOnce() -> Result<Dom>) -> Result<Vec<Draft>> {
-    let Some(root) = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(HARNESS)
-        && root.attr(ORDINARY_FORK_ATTR).is_none() && root.attr(RECOVERY_FORK_ATTR).is_none())
-        else { return Ok(Vec::new()) };
-    let prefix = prefix()?;
-    if prefix.root().and_then(|root| root.str_attr(attr::NATIVE_ID)).is_none() { return Ok(Vec::new()) }
-    let fork = OrdinaryFork::from_prefix(&prefix)?;
-    let mut drafts = vec![fork.record(root.id)];
-    if root.str_attr(attr::NATIVE_ID) == Some(fork.source) {
-        drafts.extend([attr::NATIVE_ID, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
-            .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+fn require_fork_owner(dom: &Dom) -> Result<()> {
+    if let Some(root) = dom.root() && root.attr(attr::PARENT_SESSION).is_some()
+        && !root.str_attr(attr::ID).is_some_and(|id| root.str_attr(FORK_OWNER_ATTR) == Some(id))
+    {
+        return fail(Errc::Conflict, "Open the local Claude journal to verify this fork's destination before resuming");
     }
-    Ok(drafts)
+    Ok(())
 }
 
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
     if fork { return Ok(OrdinaryFork::from_prefix(dom)?.launch_args()) }
+    require_fork_owner(dom)?;
     let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) else {
         return fail(Errc::Parse, "the session has no Claude Code session id");
     };
@@ -455,6 +450,7 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        require_fork_owner(dom)?;
         if let Some(fork) = OrdinaryFork::read(dom)? && fork.pending(dom)? {
             let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
             return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
@@ -502,10 +498,46 @@ impl Adapter for ClaudeAdapter {
         self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
     }
 
+    fn restore_fork_lineage(&self, dom: &Dom, prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
+        let Some(root) = dom.root().filter(|root| root.attr(attr::PARENT_SESSION).is_some()) else { return Ok(Vec::new()) };
+        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude journal identity"))?;
+        if root.str_attr(FORK_OWNER_ATTR) == Some(owner) { return Ok(Vec::new()) }
+        let mut drafts = vec![Draft::set(root.id, FORK_OWNER_ATTR, owner)];
+        // Linked sessions created by compaction start in their own journal without a copied prefix.
+        let Some(prefix) = prefix()? else {
+            if [FORK_OWNER_ATTR, RECOVERY_FORK_ATTR, ORDINARY_FORK_ATTR].iter().any(|key| root.attr(key).is_some()) {
+                return fail(Errc::Conflict, "The local Claude fork prefix is unavailable");
+            }
+            return Ok(drafts);
+        };
+        let parent = prefix.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork prefix"))?;
+        let recovery = root.attr(RECOVERY_FORK_ATTR);
+        if recovery.is_some() && recovery != parent.attr(RECOVERY_FORK_ATTR) {
+            if let Some(fork) = RecoveryFork::read(dom)? { fork.confirmed(dom)?; }
+            return Ok(drafts);
+        }
+        let ordinary = root.attr(ORDINARY_FORK_ATTR);
+        if ordinary.is_some() && (ordinary != parent.attr(ORDINARY_FORK_ATTR) || root.str_attr(attr::NATIVE_ID).is_none()) {
+            OrdinaryFork::read(dom)?;
+            return Ok(drafts);
+        }
+        // An old ordinary fork could crash just after journal publication, before its
+        // adapter cleared the copied recovery marker or received a distinct native init.
+        let fork = OrdinaryFork::from_prefix(&prefix)?;
+        drafts.push(fork.record(root.id));
+        if recovery.is_some() { drafts.push(Draft::clear(root.id, RECOVERY_FORK_ATTR)); }
+        if root.str_attr(attr::NATIVE_ID) == Some(fork.source) {
+            drafts.extend([attr::NATIVE_ID, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
+                .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+        }
+        Ok(drafts)
+    }
+
     fn prepare_fork(&self, dom: &Dom) -> Result<Vec<Draft>> {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork root"))?;
         let fork = OrdinaryFork::from_prefix(dom)?;
-        let mut drafts = vec![fork.record(root.id)];
+        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+        let mut drafts = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner)];
         drafts.extend([attr::NATIVE_ID, RECOVERY_FORK_ATTR, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
             .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
         Ok(drafts)
@@ -543,7 +575,8 @@ impl Adapter for ClaudeAdapter {
                 return fail(Errc::Parse, "The Claude recovery checkpoint does not match the retained session history");
             }
             let fork = RecoveryFork { source, checkpoint, destination: Uuid::new_v4() };
-            let mut initial = vec![fork.record(root.id), Draft::clear(root.id, attr::NATIVE_ID),
+            let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+            let mut initial = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner), Draft::clear(root.id, attr::NATIVE_ID),
                 Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
             if root.attr(ORDINARY_FORK_ATTR).is_some() { initial.push(Draft::clear(root.id, ORDINARY_FORK_ATTR)); }
             let adapter = adapter.clone();

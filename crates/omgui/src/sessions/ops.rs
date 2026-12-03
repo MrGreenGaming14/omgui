@@ -133,20 +133,11 @@ fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     };
     let rewind = omgui_session::rewind::recover(&live);
     let mut dom = live.writer.with_dom(Dom::clone);
-    if let Some(parent) = live.journal.parent() {
-        let repair = omgui_harness::claude::legacy_fork_lineage(&dom, || live.journal.load_at(parent.forked_at))
-            .and_then(|drafts| {
-                if !drafts.is_empty() {
-                    live.writer.commit_batch_if_revision(dom.seq(), drafts)?;
-                    live.journal.sync()?;
-                    dom = live.writer.with_dom(Dom::clone);
-                }
-                Ok(())
-            });
-        if let Err(error) = repair {
+    if let Some(adapter) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).and_then(|id| app.services.harnesses.adapter(id)) {
+        dom = live.restore_fork_lineage(adapter.as_ref()).map_err(|error| {
             if recover { let _ = library.close(id.as_str()); }
-            return Err(format!("Can't restore fork lineage for {id}: {error}"));
-        }
+            format!("Can't restore fork lineage for {id}: {error}")
+        })?;
     }
     if recover && matches!(&rewind, Ok(None | Some(omgui_session::rewind::Recovery::Completed { .. } | omgui_session::rewind::Recovery::DeliveryUncertain { .. }))) {
         if let Err(error) = omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer)) {

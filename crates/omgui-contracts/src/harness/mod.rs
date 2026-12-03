@@ -275,6 +275,12 @@ pub trait Adapter: Send + Sync {
         Err(unsupported(self.harness(), "reconnecting to rewind"))
     }
 
+    /// Restore adapter lineage on a local journal. The loader returns its copied parent prefix,
+    /// or None when the host created this journal independently.
+    fn restore_fork_lineage(&self, _dom: &Dom, _prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
+        Ok(Vec::new())
+    }
+
     /// Initialize adapter lineage before publishing a new fork journal.
     fn prepare_fork(&self, _dom: &Dom) -> Result<Vec<Draft>> { Ok(Vec::new()) }
 

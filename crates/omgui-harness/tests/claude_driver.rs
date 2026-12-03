@@ -807,15 +807,51 @@ async fn ordinary_fork_reopens_before_its_first_native_receipt() {
     // Reconstruct the published journal format from before forks staged their native lineage.
     let legacy = library.fork(&config.session_id, original.seq(), "legacy").unwrap();
     let before = legacy.writer.with_dom(Dom::clone);
-    let repair = omgui_harness::claude::legacy_fork_lineage(&before, || legacy.journal.load_at(original.seq())).unwrap();
-    legacy.writer.commit_batch_if_revision(before.seq(), repair).unwrap();
-    let migrated = legacy.writer.with_dom(Dom::clone);
+    let error = adapter.resume(config.clone(), &before, legacy.writer.clone()).await.err().unwrap();
+    assert_eq!(error.code, Errc::Conflict);
+    let migrated = legacy.restore_fork_lineage(&adapter).unwrap();
     assert!(migrated.root().unwrap().str_attr(attr::NATIVE_ID).is_none());
     let mut legacy_config = config.clone();
     legacy_config.session_id = "legacy".into();
     let legacy_session = adapter.resume(legacy_config, &migrated, legacy.writer.clone()).await.unwrap();
     assert!(files.args().iter().any(|arg| arg == "--fork-session"));
     legacy_session.shutdown().await.unwrap();
+
+    let checkpoint = adapter.verify_rewind_checkpoint(&original).unwrap();
+    let mut recovery_config = config.clone();
+    recovery_config.session_id = "recovery".into();
+    let (recovery, _, _) = library.fork_rewind(&config.session_id, original.seq(), &recovery_config, &checkpoint, "draft").unwrap();
+    // Older recovery forks lack the app-session ownership attribute. Their own staged recovery
+    // marker differs from the source prefix, both before and after the first init.
+    let root = original.root().unwrap().id;
+    let recovery_writer = DomWriter::new(&*recovery.writer);
+    const OWNER: &str = "x-omgui-host-claude-fork-owner";
+    const RECOVERY: &str = omgui_core::schema::native_attr::CLAUDE_FORK;
+    recovery_writer.clear(root, OWNER).unwrap();
+    let pending_recovery = recovery.restore_fork_lineage(&adapter).unwrap();
+    let marker = pending_recovery.root().unwrap().attr(RECOVERY).unwrap();
+    let destination = marker.as_list().unwrap()[2].as_str().unwrap();
+    assert!(pending_recovery.root().unwrap().str_attr(attr::NATIVE_ID).is_none());
+    recovery_writer.set(root, attr::NATIVE_ID, destination).unwrap();
+    recovery_writer.clear(root, OWNER).unwrap();
+    let confirmed_recovery = recovery.restore_fork_lineage(&adapter).unwrap();
+    assert_eq!(confirmed_recovery.root().unwrap().attr(RECOVERY), Some(marker));
+    assert_eq!(confirmed_recovery.root().unwrap().str_attr(attr::NATIVE_ID), Some(destination));
+
+    // An ordinary fork that crashed before its adapter ran carries the exact parent recovery
+    // marker and native identity. Its own first launch must fork the parent's destination.
+    let cloned = library.fork("recovery", confirmed_recovery.seq(), "legacy-child").unwrap();
+    let copied = cloned.writer.with_dom(Dom::clone);
+    assert_eq!(adapter.restore_fork_lineage(&copied, &|| Ok(None)).unwrap_err().code, Errc::Conflict);
+    let child = cloned.restore_fork_lineage(&adapter).unwrap();
+    assert!(child.root().unwrap().attr(RECOVERY).is_none());
+    assert!(child.root().unwrap().str_attr(attr::NATIVE_ID).is_none());
+    let mut child_config = config.clone();
+    child_config.session_id = "legacy-child".into();
+    let launched = adapter.resume(child_config, &child, cloned.writer.clone()).await.unwrap();
+    assert!(files.args().contains(&format!("--resume={destination}")));
+    assert!(files.args().iter().any(|arg| arg == "--fork-session"));
+    launched.shutdown().await.unwrap();
 
     config.session_id = "branch".into();
     let fork = omgui_session::fork(&adapter, &library, &original, config.clone()).await.unwrap();
