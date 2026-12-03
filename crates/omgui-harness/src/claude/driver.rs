@@ -1310,6 +1310,7 @@ mod tests {
         let (_, checkpoint) = rewind_checkpoint(&prefix).unwrap();
         assert_eq!(checkpoint.to_string(), first);
         assert!(resume_args(&prefix, true).unwrap().contains(&format!("--resume-session-at={first}")));
+        mapper.handle(json!({"type":"command_lifecycle","state":"refused","command_uuid":unconsumed})).unwrap();
         let turn = mapper.open_turn(&prompt, &target).unwrap();
         mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":second})).unwrap();
         assert_eq!(mapper.state(), SessionState::Running);

@@ -142,7 +142,6 @@ struct Steer {
     node: NodeId,
     turn: NodeId,
     prompt: Prompt,
-    queued: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -198,8 +197,7 @@ pub struct Mapper {
     compact_window: Option<i64>,
     compact_percent: Option<i64>,
     todos: Vec<NodeId>,
-    subagents: HashMap<String, Option<String>>,
-    agent_executions: BTreeSet<(String, String)>,
+    subagents: HashMap<String, Vec<AgentExecution>>,
     terminal_tasks: HashMap<String, JobStatus>,
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
@@ -210,6 +208,17 @@ pub struct Mapper {
     mcp_announced: BTreeSet<String>,
     endpoint: Option<String>,
     version_warning: bool,
+}
+
+struct AgentExecution {
+    tool: Option<String>,
+    run: Option<String>,
+}
+
+impl AgentExecution {
+    fn shares_identity(&self, tool: Option<&str>, run: Option<&str>) -> bool {
+        tool.is_some_and(|id| self.tool.as_deref() == Some(id)) || run.is_some_and(|id| self.run.as_deref() == Some(id))
+    }
 }
 
 struct ShellTask {
@@ -338,7 +347,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), agent_executions: BTreeSet::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -454,7 +463,7 @@ impl Mapper {
         let turn = active.or_else(|| self.steers.values().map(|steer| steer.turn).max())
             .ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
         let node = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
-        self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt, queued: active.is_none() });
+        self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt });
         Ok(())
     }
 
@@ -489,10 +498,6 @@ impl Mapper {
     fn command_lifecycle(&mut self, raw: &Value) -> Result<()> {
         let Some(uuid) = raw["command_uuid"].as_str() else { return Ok(()) };
         match raw["state"].as_str() {
-            Some("queued") => {
-                if let Some(steer) = self.steers.get_mut(uuid) { steer.queued = true }
-                Ok(())
-            }
             Some("started" | "completed") => self.finish_steer(uuid, MessageStatus::Done),
             Some("cancelled" | "discarded" | "refused") => self.finish_steer(uuid, MessageStatus::Cancelled),
             _ => Ok(()),
@@ -549,7 +554,7 @@ impl Mapper {
         }
     }
 
-    fn end_turn(&mut self, status: TurnStatus, retain_queued: bool) -> Result<()> {
+    fn end_turn(&mut self, status: TurnStatus, retain_steers: bool) -> Result<()> {
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
             let messages: Vec<_> = open.filter_map(|(key, node)| matches!(key, Key::Message(_)).then_some(*node)).collect();
@@ -570,10 +575,10 @@ impl Mapper {
         self.stopping = None;
         self.active_prompts.clear();
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
-        for (id, steer) in std::mem::take(&mut self.steers) {
-            if retain_queued && steer.queued {
-                self.steers.insert(id, steer);
-            } else {
+        // A result can already be in stdout when we write the next command to stdin.
+        // Only an interrupt, shutdown or explicit command disposition settles that command.
+        if !retain_steers {
+            for steer in std::mem::take(&mut self.steers).into_values() {
                 self.w().set(steer.node, attr::STATUS, MessageStatus::Cancelled)?;
             }
         }
@@ -641,7 +646,6 @@ impl Mapper {
         self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
         self.subagents.clear();
-        self.agent_executions.clear();
         self.shell_tasks.clear();
         self.workflows.clear();
         self.terminal_tasks.clear();
@@ -703,7 +707,7 @@ impl Mapper {
     pub(super) fn reject_stop(&mut self, turn: NodeId) -> Result<bool> {
         let Some(stop) = self.stopping.take_if(|stop| stop.turn == turn) else { return Ok(false) };
         if let StopPhase::Result(status) = stop.phase {
-            self.end_turn(status, status != TurnStatus::Cancelled)?;
+            self.end_turn(status, true)?;
             return Ok(false);
         }
         Ok(true)
@@ -810,8 +814,8 @@ impl Mapper {
         let task = raw["task_id"].as_str();
         let subtype = raw["subtype"].as_str().unwrap_or_default();
         if matches!(subtype, "task_updated" | "task_notification" | "task_progress")
-            && let Some((task, tool)) = task.zip(raw["tool_use_id"].as_str())
-            && self.subagent_tool(task).is_some_and(|current| current != tool) {
+            && let Some(task) = task
+            && !self.current_task_frame(task, raw) {
             return Ok(());
         }
         match subtype {
@@ -854,7 +858,10 @@ impl Mapper {
             "task_started" if task.is_some() => self.on_task_started(task.unwrap_or_default(), raw),
             "task_notification" => {
                 if let Some(task) = task { self.on_workflow_progress(task, raw)?; }
-                self.end_task(task, job_status(raw["status"].as_str()).unwrap_or(JobStatus::Cancelled), raw["summary"].as_str())
+                match job_status(raw["status"].as_str()) {
+                    Some(status) => self.end_task(task, status, raw["summary"].as_str()),
+                    None => Ok(()),
+                }
             }
             "task_updated" => {
                 let patch = &raw["patch"];
@@ -896,21 +903,30 @@ impl Mapper {
         Ok(())
     }
 
+    fn current_task_frame(&self, task: &str, raw: &Value) -> bool {
+        let Some((current, prior)) = self.subagents.get(task).and_then(|runs| runs.split_last()) else { return true };
+        let tool = raw["tool_use_id"].as_str();
+        let run = raw["run_id"].as_str();
+        if tool.zip(current.tool.as_deref()).is_some_and(|(a, b)| a != b)
+            || run.zip(current.run.as_deref()).is_some_and(|(a, b)| a != b) {
+            return false;
+        }
+        // Older CLIs can omit both fields. A bare task ID identifies only its first execution.
+        prior.is_empty() || (current.shares_identity(tool, run) && !prior.iter().any(|old| old.shares_identity(tool, run)))
+    }
+
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
         let tool_use_id = raw["tool_use_id"].as_str();
-        let execution = tool_use_id.map(|tool| (task.to_owned(), tool.to_owned()));
+        let run_id = raw["run_id"].as_str();
         if self.terminal_tasks.contains_key(task) {
             // Claude resumes a local agent under its original task ID with a new tool call.
-            if raw["task_type"] != "local_agent" || !self.subagents.contains_key(task)
-                || execution.as_ref().is_none_or(|key| self.agent_executions.contains(key)) {
+            if raw["task_type"] != "local_agent" || tool_use_id.is_none()
+                || self.subagents.get(task).is_none_or(|runs| runs.iter().any(|old| old.shares_identity(tool_use_id, run_id))) {
                 return Ok(());
             }
             self.terminal_tasks.remove(task);
         } else if self.subagents.contains_key(task) || self.shell_tasks.contains_key(task) {
             return Ok(());
-        }
-        if raw["task_type"] == "local_agent" && let Some(key) = execution {
-            self.agent_executions.insert(key);
         }
         if raw["task_type"] == "local_agent" && raw["parent_task_id"].is_null() && raw["owned_by_subagent"] != true
             && let Some(tool) = tool_use_id
@@ -930,7 +946,9 @@ impl Mapper {
             _ => JobKind::Subagent,
         };
         if kind == JobKind::Subagent {
-            self.subagents.insert(task.to_owned(), tool_use_id.map(str::to_owned));
+            self.subagents.entry(task.to_owned()).or_default().push(AgentExecution {
+                tool: tool_use_id.map(str::to_owned), run: run_id.map(str::to_owned),
+            });
             if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
                 self.w().set(job, attr::ID, task)?;
                 self.jobs.insert(task.to_owned(), job);
@@ -1009,7 +1027,7 @@ impl Mapper {
     }
 
     pub fn subagent_tool(&self, id: &str) -> Option<&str> {
-        self.subagents.get(id)?.as_deref()
+        self.subagents.get(id)?.last()?.tool.as_deref()
     }
 
     fn end_task(&mut self, task: Option<&str>, status: JobStatus, summary: Option<&str>) -> Result<()> {
@@ -1482,7 +1500,7 @@ impl Mapper {
             stop.phase = StopPhase::Result(status);
             return Ok(());
         }
-        self.end_turn(status, !self.stopping() && status != TurnStatus::Cancelled)
+        self.end_turn(status, !self.stopping())
     }
 
     fn on_control(&mut self, raw: &Value) -> Result<Option<Output>> {
@@ -1878,7 +1896,24 @@ mod tests {
     }
 
     #[test]
-    fn claude_steer_echoes_are_acknowledged_and_unconsumed_steers_are_cancelled() {
+    fn an_independent_native_abort_keeps_the_next_steer_until_its_own_result() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig::default()).unwrap();
+        let first = mapper.open_turn(&owner_prompt("opening prompt"), "opening").unwrap();
+        mapper.steer(owner_prompt("next turn"), "next").unwrap();
+        mapper.handle(json!({"type":"result","terminal_reason":"aborted_streaming","user_message_uuid":"opening"})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":"next"})).unwrap();
+        let dom = sink.dom();
+        assert_eq!(dom.get(first).unwrap().str_attr(attr::STATUS), Some("cancelled"));
+        let user = dom.iter().find(|node| node.is_user_message() && node.str_attr(attr::ID) == Some("next")).unwrap();
+        let turn = dom.iter().find(|node| node.kind == E::Turn && node.str_attr(attr::ID) == Some("next")).unwrap();
+        assert_eq!(user.parent, turn.id);
+        assert_eq!(turn.str_attr(attr::STATUS), Some("done"));
+        assert!(!mapper.has_pending_steers());
+    }
+
+    #[test]
+    fn claude_steer_echoes_are_acknowledged_and_shutdown_cancels_unconsumed_steers() {
         let sink = Arc::new(omgui_core::MemorySink::new());
         let config = SessionConfig { session_id: "steer-fixture".into(), ..Default::default() };
         let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
@@ -1892,6 +1927,10 @@ mod tests {
         })).unwrap();
         mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
 
+        let dom = sink.dom();
+        assert!(mapper.has_pending_steers());
+        assert_eq!(dom.iter().find(|node| node.str_attr(attr::ID) == Some("steer-two")).unwrap().str_attr(attr::STATUS), Some("streaming"));
+        mapper.close_cancelled().unwrap();
         let dom = sink.dom();
         let statuses = |id| dom.iter().filter(|node| {
             node.kind == E::Message && node.str_attr(attr::ID) == Some(id)

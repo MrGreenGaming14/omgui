@@ -845,7 +845,7 @@ async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previo
 }
 
 #[tokio::test]
-async fn concurrent_sends_during_a_queue_drain_keep_their_native_turns() {
+async fn result_before_queue_ack_preserves_the_next_command_and_concurrent_sends() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
     let session = claude().start(files.config(None), sink.clone()).await.unwrap();
@@ -878,7 +878,7 @@ async fn concurrent_sends_during_a_queue_drain_keep_their_native_turns() {
 }
 
 #[tokio::test]
-async fn a_resumed_agent_under_a_new_call_can_be_stopped() {
+async fn a_resumed_agent_ignores_delayed_terminals_and_confirms_its_own_completion_or_stop() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
     let session = claude().start(files.config(None), sink.clone()).await.unwrap();
@@ -887,9 +887,13 @@ async fn a_resumed_agent_under_a_new_call_can_be_stopped() {
     let statuses = || sink.inner.with_dom(|dom| find(dom, ElementKind::Job).into_iter()
         .filter(|job| job.str_attr(attr::ID) == Some("agent-other"))
         .map(|job| job.str_attr(attr::STATUS).unwrap().to_owned()).collect::<Vec<_>>());
-    assert_eq!(statuses(), ["done", "running"]);
+    assert_eq!(statuses(), ["done", "error", "running"]);
     assert!(session.cancel_subagent("agent-other").await.unwrap());
-    assert_eq!(statuses(), ["done", "cancelled"]);
+    assert_eq!(statuses(), ["done", "error", "cancelled"]);
+    let dom = sink.inner.dom();
+    let texts: Vec<_> = find(&dom, ElementKind::Job).into_iter().filter(|job| job.str_attr(attr::ID) == Some("agent-other"))
+        .map(|job| job.text.as_str()).collect();
+    assert_eq!(texts, ["", "retry failed", ""]);
     assert!(!session.cancel_subagent("agent-other").await.unwrap());
     session.shutdown().await.unwrap();
 }

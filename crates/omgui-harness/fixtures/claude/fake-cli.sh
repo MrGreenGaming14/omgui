@@ -135,7 +135,11 @@ while IFS= read -r line; do
               printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"foreground-agent","patch":{"status":"completed"}}'
               ;;
             *'"task_id":"agent-other"'*)
-              printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","patch":{"status":"killed"}}'
+              if [ -n "$resumed_run" ]; then
+                printf '{"type":"system","subtype":"task_updated","task_id":"agent-other","run_id":"%s","patch":{"status":"killed"}}\n' "$resumed_run"
+              else
+                printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","patch":{"status":"killed"}}'
+              fi
               ;;
           esac
           ;;
@@ -244,8 +248,8 @@ while IFS= read -r line; do
           ;;
         *'hold queued command'*)
           held=$(uid "$line")
-          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$held"
           printf '{"type":"result","subtype":"success","user_message_uuid":"%s"}\n' "$opening"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$held"
           ;;
         *'send during drain'*)
           current=$(uid "$line")
@@ -260,11 +264,25 @@ while IFS= read -r line; do
           fi
           ;;
         *'resume agent fixture'*)
-          for call in original resumed; do
+          for call in original retry resumed; do
             printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"Agent","input":{"description":"%s","run_in_background":true}}]}}\n' "$call" "$call"
-            printf '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","tool_use_id":"%s","is_backgrounded":true}\n' "$call"
-            printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","tool_use_id":"original","status":"completed"}'
-            printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","tool_use_id":"original"}'
+            printf '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","run_id":"run-%s","tool_use_id":"%s","is_backgrounded":true}\n' "$call" "$call"
+            case "$call" in
+              original)
+                printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","run_id":"run-original","patch":{"status":"completed"}}'
+                ;;
+              retry)
+                printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","run_id":"run-original","status":"completed","summary":"stale"}'
+                printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","run_id":"run-retry","status":"failed","summary":"retry failed"}'
+                ;;
+              resumed)
+                resumed_run=run-resumed
+                printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","run_id":"run-original","tool_use_id":"original"}'
+                printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","tool_use_id":"original","status":"completed","summary":"stale"}'
+                printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","run_id":"run-retry","patch":{"status":"failed"}}'
+                printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","status":"completed","summary":"ambiguous"}'
+                ;;
+            esac
           done
           printf '%s\n' '{"type":"result","subtype":"success"}'
           ;;
