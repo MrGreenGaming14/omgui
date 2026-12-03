@@ -971,7 +971,7 @@ impl HarnessSession for ClaudeSession {
 
     async fn interrupt(&self) -> Result<()> {
         let (turn, closed) = self.shared.mapped(|mapper| {
-            if !mapper.turn_open() && mapper.has_pending_steers() {
+            if !mapper.stopping() && !mapper.turn_open() && mapper.has_pending_steers() {
                 mapper.timeout("Stopped Claude while queued prompt delivery was unconfirmed")?;
                 return Ok::<_, Error>((None, true));
             }
@@ -1555,6 +1555,52 @@ mod tests {
                 let restored = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
                 assert!(restored.prompt_confirmed(&consumed));
                 assert!(!restored.prompt_confirmed(&omitted));
+            }
+        }
+    }
+
+    #[test]
+    fn queued_turn_owns_its_payload_and_result_before_parent_interrupt_reply() {
+        for accepted in [true, false] {
+            for result_only in [true, false] {
+                let (shared, sink) = fixture();
+                let mut mapper = shared.mapper.locked();
+                let [native, opening, queued, assistant] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+                let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+                mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+                let parent = mapper.open_turn(&prompt, &opening).unwrap();
+                mapper.steer(prompt.clone(), &queued).unwrap();
+                assert_eq!(mapper.begin_stop(), Some(parent));
+                let parent_result = json!({"type":"result","subtype":"success","user_message_uuid":opening});
+                mapper.handle(parent_result.clone()).unwrap();
+                let next_result = json!({"type":"result","subtype":"success","user_message_uuid":queued});
+                if result_only {
+                    mapper.handle(next_result.clone()).unwrap();
+                } else {
+                    mapper.handle(json!({"type":"command_lifecycle","command_uuid":queued,"state":"started"})).unwrap();
+                    mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Next turn output."}]}})).unwrap();
+                }
+                mapper.handle(parent_result).unwrap();
+                assert!(mapper.stop_pending(parent));
+                assert_eq!(mapper.state(), SessionState::Running);
+                if accepted {
+                    mapper.acknowledge_stop(parent).unwrap();
+                } else {
+                    assert!(!mapper.reject_stop(parent).unwrap());
+                }
+                if !result_only {
+                    assert_eq!(mapper.state(), SessionState::Running);
+                    mapper.handle(next_result).unwrap();
+                }
+                assert_eq!(mapper.state(), SessionState::Idle);
+                assert!(!mapper.has_pending_steers());
+                let dom = sink.dom();
+                let turns: Vec<_> = dom.children_of_kind(dom.root().unwrap().id, ElementKind::Turn).collect();
+                assert_eq!(turns.len(), 2);
+                assert!(turns.iter().all(|turn| turn.str_attr(attr::STATUS) == Some("done")));
+                let next = turns[1].id;
+                assert!(dom.children(next).any(|node| node.is_user_message() && node.str_attr(attr::ID) == Some(queued.as_str()) && confirmed_message(node)));
+                if !result_only { assert!(dom.descendants(next).any(|node| node.text == "Next turn output.")); }
             }
         }
     }

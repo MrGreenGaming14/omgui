@@ -474,7 +474,7 @@ impl Mapper {
 
     pub fn state(&self) -> SessionState {
         match self.ledger.state() {
-            SessionState::Idle if self.has_pending_steers() => SessionState::Running,
+            SessionState::Idle if self.has_pending_steers() || self.stopping() => SessionState::Running,
             state => state,
         }
     }
@@ -676,18 +676,22 @@ impl Mapper {
             self.calls.remove(&id);
             self.w().set(node, attr::ENDED, now_ms())?;
         }
-        self.stopping = None;
         self.active_prompts.clear();
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
         // A result can already be in stdout when we write the next command to stdin.
         // Only an interrupt, shutdown or explicit command disposition settles that command.
         if !retain_steers {
-            for steer in std::mem::take(&mut self.steers).into_values() {
-                self.w().set(steer.node, attr::STATUS, if status == TurnStatus::Error { MessageStatus::Error } else { MessageStatus::Cancelled })?;
-            }
+            self.settle_steers(status)?;
         }
         self.pending.clear();
         self.stream = None;
+        Ok(())
+    }
+
+    fn settle_steers(&mut self, status: TurnStatus) -> Result<()> {
+        for steer in std::mem::take(&mut self.steers).into_values() {
+            self.w().set(steer.node, attr::STATUS, if status == TurnStatus::Error { MessageStatus::Error } else { MessageStatus::Cancelled })?;
+        }
         Ok(())
     }
 
@@ -820,7 +824,10 @@ impl Mapper {
     pub(super) fn acknowledge_stop(&mut self, turn: NodeId) -> Result<()> {
         let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) else { return Ok(()) };
         match stop.phase {
-            StopPhase::Result(status) => self.end_turn(status, false),
+            StopPhase::Result(status) => {
+                self.stopping = None;
+                self.settle_steers(status)
+            }
             _ => {
                 stop.phase = StopPhase::AwaitingResult;
                 Ok(())
@@ -830,11 +837,7 @@ impl Mapper {
 
     pub(super) fn reject_stop(&mut self, turn: NodeId) -> Result<bool> {
         let Some(stop) = self.stopping.take_if(|stop| stop.turn == turn) else { return Ok(false) };
-        if let StopPhase::Result(status) = stop.phase {
-            self.end_turn(status, true)?;
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(!matches!(stop.phase, StopPhase::Result(_)))
     }
 
     pub(super) fn expire_stop(&mut self, turn: NodeId, message: &str) -> Result<bool> {
@@ -866,11 +869,8 @@ impl Mapper {
     }
 
     fn close(&mut self, fallback: TurnStatus) -> Result<()> {
-        let status = match self.stopping.as_ref().map(|stop| stop.phase) {
-            Some(StopPhase::Result(status)) => status,
-            _ => fallback,
-        };
-        let result = self.settle_jobs().and(self.end_turn(status, false));
+        self.stopping = None;
+        let result = self.settle_jobs().and(self.end_turn(fallback, false));
         self.ledger.close();
         result
     }
@@ -1626,9 +1626,6 @@ impl Mapper {
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
-        if matches!(self.stopping.as_ref().map(|stop| stop.phase), Some(StopPhase::Result(_))) {
-            return Ok(());
-        }
         let echoed = result_prompts(raw);
         let matches_turn = |id: &str| self.active_prompts.contains(id) || self.steers.contains_key(id);
         if echoed.clone().next().is_some() && !echoed.clone().any(matches_turn) {
@@ -1683,11 +1680,17 @@ impl Mapper {
         {
             self.record_resume_at(Some(&prompt))?;
         }
-        if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
-            stop.phase = StopPhase::Result(status);
-            return Ok(());
+        // Release the terminal turn immediately so queued native work owns a new
+        // ledger turn. Keep the interrupt handshake bound to its original turn.
+        if let Some(stop) = self.stopping.as_mut().filter(|stop| stop.turn == turn) {
+            if matches!(stop.phase, StopPhase::AwaitingAck) {
+                stop.phase = StopPhase::Result(status);
+            } else {
+                self.stopping = None;
+                return self.end_turn(status, false);
+            }
         }
-        self.end_turn(status, !self.stopping())
+        self.end_turn(status, true)
     }
 
     fn on_control(&mut self, raw: &Value) -> Result<Option<Output>> {
@@ -1705,7 +1708,7 @@ impl Mapper {
     }
 
     fn on_can_use_tool(&mut self, request_id: &str, request: &Value) -> Result<Option<Output>> {
-        if self.stopping() {
+        if self.turn().is_some_and(|turn| self.stop_pending(turn)) {
             let deny = json!({"behavior": "deny", "message": "The turn was interrupted."});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         }
