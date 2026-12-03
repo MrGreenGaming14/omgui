@@ -83,7 +83,11 @@ async fn servers(writer: &Writer<ClaudeControl>) -> Result<Vec<Value>> {
 }
 
 fn name_part(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect()
+    // Claude's JavaScript normalization replaces each UTF-16 code unit independently.
+    name.encode_utf16().map(|unit| match u8::try_from(unit) {
+        Ok(c) if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') => char::from(c),
+        _ => '_',
+    }).collect()
 }
 
 fn prefix(server: &str) -> String {
@@ -313,4 +317,20 @@ fn reply(writer: &Writer<ClaudeControl>, id: &str, allowed: Option<&Value>) -> R
         None => json!({"behavior": "deny", "message": "MCP app tool permission was declined"}),
     };
     writer.send_private(&control_response(id, Ok(response))).map_err(|error| Error::new(Error::from(error).code, "Claude did not receive the MCP app permission answer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_lookup_uses_claudes_utf16_server_prefix() {
+        let remote = json!({"name":"lab🧪tools","status":"connected","tools":[{"name":"open"}]});
+        let servers = [remote.clone()];
+        let qualified = "mcp__lab__tools__open";
+        assert_eq!(find_tool(&servers, qualified).unwrap().0, "lab🧪tools");
+        assert!(find_tool(&servers, "mcp__lab_tools__open").is_none());
+        assert!(find_tool(&[remote, json!({"name":"lab__tools"})], qualified).is_none());
+        assert_eq!(prefix("claude.ai lab🧪tools"), "mcp__claude_ai_lab_tools__");
+    }
 }
