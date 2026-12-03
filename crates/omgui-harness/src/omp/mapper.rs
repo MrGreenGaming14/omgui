@@ -37,7 +37,6 @@ struct Open {
     calls: HashMap<String, NodeId>,
     messages: HashMap<String, NodeId>,
     jobs: HashMap<String, NodeId>,
-    subagents: HashMap<String, NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
     blocks: HashMap<u32, String>,
@@ -49,9 +48,16 @@ struct Open {
 }
 
 #[derive(Debug)]
+struct SubagentJob {
+    node: NodeId,
+    status: JobStatus,
+}
+
+#[derive(Debug)]
 pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
+    subagents: HashMap<String, SubagentJob>,
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
     todos: HashMap<String, NodeId>,
@@ -67,7 +73,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -106,8 +112,11 @@ impl Mapper {
     }
 
     pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
-        let running = self.open.subagents.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>();
-        running.into_iter().try_for_each(|id| self.close(w, id, JobStatus::Cancelled))
+        for job in self.subagents.values_mut().filter(|job| job.status == JobStatus::Running) {
+            w.set(job.node, attr::STATUS, JobStatus::Cancelled)?;
+            job.status = JobStatus::Cancelled;
+        }
+        Ok(())
     }
 
     pub fn rename_failed(&mut self) {
@@ -137,6 +146,7 @@ impl Mapper {
 
     pub fn reset_after_rewind(&mut self) {
         self.open = Open::default();
+        self.subagents.clear();
         self.ledger = TurnLedger::new(self.session());
         self.turns.clear();
         self.current_message = None;
@@ -183,7 +193,6 @@ impl Mapper {
             Event::AgentStart | Event::TurnStart => self.ensure_turn(w).map(drop),
             Event::SessionSettled => {
                 tracing::info!("omp session settled");
-                self.cancel_subagents(w)?;
                 self.finish(w, TurnStatus::Done)
             }
             Event::PromptResult { id, agent_invoked, status, error } => {
@@ -444,26 +453,29 @@ impl Mapper {
             SubagentStatus::Failed => JobStatus::Error,
             SubagentStatus::Aborted => JobStatus::Cancelled,
         };
-        if let Some(node) = self.open.subagents.get(&l.id).copied() {
-            return if status == JobStatus::Running { w.set(node, attr::STATUS, status) } else { self.close(w, node, status) };
+        if let Some(job) = self.subagents.get_mut(&l.id) {
+            if job.status == JobStatus::Running && status != JobStatus::Running {
+                w.set(job.node, attr::STATUS, status)?;
+                job.status = status;
+                return Ok(());
+            }
+            // Only an explicit restart of a finished agent creates another job.
+            if status != JobStatus::Running || job.status == JobStatus::Running { return Ok(()) }
         }
         let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into())];
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
         let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
-        if status != JobStatus::Running {
-            self.open.closed.insert(node);
-        }
-        self.open.subagents.insert(l.id.clone(), node);
+        self.subagents.insert(l.id.clone(), SubagentJob { node, status });
         Ok(())
     }
 
     fn subagent_progress(&self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
         let Some(id) = update.progress["id"].as_str() else { return Ok(()) };
-        let Some(node) = self.open.subagents.get(id).copied().filter(|node| !self.open.closed.contains(node)) else { return Ok(()) };
-        match update.progress.get("currentTool") {
-            Some(tool) => w.set(node, attr::CURRENT_TOOL, tool.as_str().unwrap_or_default()),
-            None => Ok(()),
+        let Some(job) = self.subagents.get(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
+        match update.progress["currentTool"].as_str() {
+            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool),
+            None => w.clear(job.node, attr::CURRENT_TOOL),
         }
     }
 
@@ -685,7 +697,6 @@ impl Mapper {
             still(&open.jobs).into_iter().try_for_each(|id| w.set(id, attr::STATUS, JobStatus::Cancelled))?;
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
-        self.open.subagents.extend(open.subagents.iter().filter(|(_, id)| !open.closed.contains(id)).map(|(key, id)| (key.clone(), *id)));
         self.retrying = None;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());

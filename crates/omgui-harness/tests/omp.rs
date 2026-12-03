@@ -67,7 +67,7 @@ fn a_cancelled_turn_keeps_running_subagents_and_late_lifecycles_update_the_same_
     for (status, expected) in [("completed", "done"), ("failed", "error"), ("aborted", "cancelled")] {
         let lines = [start.clone(), vec![lifecycle("sub-a", status), json!({"type": "session_settled"})]].concat();
         let (_, dom) = feed(Mapper::new, &lines);
-        assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "cancelled".into(), "build it".into())], "{status}");
+        assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "running".into(), "build it".into())], "{status}");
         assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1, "{status}: a carried-over card opens no turn");
     }
 }
@@ -79,19 +79,30 @@ fn background_subagent_progress_updates_the_original_job() {
         json!({"$": "send", "id": "p1", "text": "go"}),
         json!({"type": "agent_start"}),
         lifecycle("started"),
-        json!({"type": "prompt_result", "id": "p1", "agentInvoked": true, "status": "completed", "sessionSettled": false}),
+        json!({"type": "session_settled"}),
         json!({"type": "subagent_progress", "payload": {"progress": {"id": "sub-a", "currentTool": "grep"}}}),
     ];
     let (_, dom) = feed(Mapper::new, &frames);
     let original = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
     assert_eq!(original.str_attr(attr::CURRENT_TOOL), Some("grep"));
 
-    frames.extend([lifecycle("completed"), json!({"type": "session_settled"})]);
+    assert_eq!(original.str_attr(attr::STATUS), Some("running"));
+
+    frames.push(json!({"type": "subagent_progress", "payload": {"progress": {"id": "sub-a"}}}));
+    let (mapper, dom) = feed(Mapper::new, &frames);
+    let job = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+    assert_eq!(job.str_attr(attr::CURRENT_TOOL), None);
+    assert_eq!(job.str_attr(attr::STATUS), Some("running"));
+    assert_eq!(mapper.state(), SessionState::Idle);
+
+    frames.extend([lifecycle("completed"), json!({"type": "session_settled"}), lifecycle("completed")]);
     let (_, dom) = feed(Mapper::new, &frames);
     let jobs: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Job).collect();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].id, original.id);
+    assert_eq!(jobs[0].parent, original.parent);
     assert_eq!(jobs[0].str_attr(attr::STATUS), Some("done"));
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1);
 }
 
 #[test]
@@ -459,6 +470,28 @@ async fn live_voice_events_stay_ephemeral() {
     let frames = fake.received();
     assert!(frames.iter().any(|frame| frame["type"] == "live_mute" && frame["muted"] == true));
     assert!(frames.iter().all(|frame| frame["type"] != "prompt"));
+}
+
+#[tokio::test]
+async fn shutdown_cancels_only_unfinished_background_agents() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    for (id, status) in [("alpha", "started"), ("beta", "started"), ("beta", "completed")] {
+        let event = json!({"type": "subagent_lifecycle", "payload": {"id": id, "agent": "builder", "status": status}});
+        script.push_str(&format!("> {event}\n"));
+    }
+    script.push_str("> {\"type\":\"session_settled\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    sink.until("the foreground settles", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && !node.is_open_turn())).await;
+    session.shutdown().await.unwrap();
+    let dom = sink.inner.dom();
+    for (id, expected) in [("alpha", "cancelled"), ("beta", "done")] {
+        let job = dom.iter().find(|node| node.kind == ElementKind::Job && node.str_attr(attr::ID) == Some(id)).unwrap();
+        assert_eq!(job.str_attr(attr::STATUS), Some(expected));
+    }
 }
 
 #[tokio::test]
