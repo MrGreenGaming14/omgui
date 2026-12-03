@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
-const CHARS_PER_LINE: usize = 90;
+pub(super) const CHARS_PER_LINE: usize = 90;
 
 pub(crate) struct RowCtx<'a> {
     pub dom: &'a Dom,
@@ -23,6 +23,10 @@ pub(crate) struct RowCtx<'a> {
     pub streamed: Option<&'a Streamed>,
     pub look: Look,
     pub rewind: bool,
+    /// Whether a custom line length is configured (replaces the fixed user cap).
+    pub wide: bool,
+    /// Characters assumed per wrapped line for height estimates.
+    pub chars_per_line: usize,
     pub(super) activity: Option<&'a super::ActivityView>,
     pub expanded_entries: &'a HashSet<NodeId>,
 }
@@ -92,12 +96,12 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Elem
 }
 
 pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
-    let lines = (cx.node.text.len() / CHARS_PER_LINE + 1) as f32;
+    let lines = (cx.node.text.len() / cx.chars_per_line + 1) as f32;
     match item.kind {
         ItemKind::User | ItemKind::System => LINE * lines + PADDING,
         ItemKind::Assistant => match cx.streamed {
-            Some(s) => LINE * (s.lines + s.fed / CHARS_PER_LINE + 1) as f32,
-            None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / CHARS_PER_LINE + 1) as f32,
+            Some(s) => LINE * (s.lines + s.fed / cx.chars_per_line + 1) as f32,
+            None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / cx.chars_per_line + 1) as f32,
         },
         ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
         ItemKind::Todo | ItemKind::Surface => LINE,
@@ -329,7 +333,11 @@ fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
         copy_button("Copy message", move || value.to_owned()),
     ].spacing(sp(Sp::Xs));
     let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
-    container(container(message).max_width(ts(T::Body) * 40.0)).align_right(Fill).into()
+    if cx.wide {
+        container(message).align_right(Fill).into()
+    } else {
+        container(container(message).max_width(ts(T::Body) * 40.0)).align_right(Fill).into()
+    }
 }
 
 fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {

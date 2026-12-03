@@ -9,6 +9,8 @@ use toml::Table;
 
 pub const CURRENT_VERSION: u32 = 1;
 pub const DEFAULT_PORT: u16 = 31415;
+pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
+pub const CHAT_LINE_LENGTH_MAX: u16 = 240;
 
 macro_rules! serde_default {
     ($($ty:ty),*) => {$(
@@ -54,6 +56,9 @@ pub struct Config {
     /// The **Reduce motion** setting: `None` follows the system, `Some(true)` always reduces, `Some(false)` never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
+    /// Maximum chat transcript line length in characters; `None` uses the theme default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_line_length: Option<u16>,
     #[serde(default)]
     pub harness: HarnessSettings,
     #[serde(default)]

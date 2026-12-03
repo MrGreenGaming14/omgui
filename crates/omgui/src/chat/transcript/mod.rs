@@ -8,7 +8,7 @@ use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
 use crate::kit::widgets::{Heights, VirtualList, plain};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, tokens, width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
 use std::cell::OnceCell;
@@ -24,6 +24,8 @@ const HEIGHT_EPSILON: f32 = 0.5;
 const LINE: f32 = 22.0;
 const ROW: f32 = 30.0;
 const PADDING: f32 = 12.0;
+/// Representative body-glyph sample used to convert a configured character count into pixels.
+const LINE_CHARS_SAMPLE: &str = "the quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
@@ -98,6 +100,10 @@ pub struct State {
     /// Offset to put back once the rebuilt scrollable reports in; it starts at the top.
     restoring: Option<f32>,
     look: std::cell::Cell<prose::Look>,
+    /// Configured transcript line length in characters (`None` = theme default).
+    line_length: Option<u16>,
+    /// Cached pixel width for `line_length` at the current theme generation.
+    width: std::cell::Cell<Option<(u64, f32)>>,
     scroll_id: widget::Id,
 }
 
@@ -120,6 +126,8 @@ impl Default for State {
             follow: true,
             restoring: None,
             look: prose::Look::new(&tokens()).into(),
+            line_length: None,
+            width: std::cell::Cell::new(None),
             scroll_id: widget::Id::unique(),
         }
     }
@@ -154,6 +162,35 @@ impl State {
         let look = prose::Look::new(&tokens());
         self.look.set(look);
         look
+    }
+
+    /// Applies a configured line length, dropping stale measurements and re-estimating row heights
+    /// so virtualization stays consistent with the new wrap width.
+    pub(crate) fn set_line_length(&mut self, length: Option<u16>, dom: Option<&Dom>) {
+        if self.line_length == length { return }
+        self.line_length = length;
+        self.measured.clear();
+        self.width.set(None);
+        if let Some(dom) = dom {
+            for (index, item) in self.items.iter().enumerate() {
+                let height = self.estimate(dom, item);
+                self.heights.set(index, height);
+            }
+        }
+    }
+
+    /// Pixel width for the configured line length: a measured representative Body-glyph average
+    /// times the character count, refreshed only when the theme generation changes.
+    fn line_width(&self) -> Option<f32> {
+        let chars = self.line_length?;
+        let generation = generation();
+        if let Some((_, width)) = self.width.get().filter(|(cached, _)| *cached == generation) {
+            return Some(width);
+        }
+        let avg = crate::kit::text::measure_text_width(LINE_CHARS_SAMPLE, ts(T::Body), tokens().font(T::Body)) / LINE_CHARS_SAMPLE.len() as f32;
+        let width = avg * f32::from(chars);
+        self.width.set(Some((generation, width)));
+        Some(width)
     }
 
     pub fn reshown(&mut self) { (self.follow, self.known) = (true, false) }
@@ -236,13 +273,15 @@ impl State {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
         let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
     }
 
     pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
+        let default_width = width(LayoutRole::ComposerWidth);
+        let message_width = self.line_width().unwrap_or(default_width);
         let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
@@ -251,7 +290,8 @@ impl State {
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
-                let row = container(container(content).width(Fill).max_width(width(LayoutRole::ComposerWidth))).center_x(Fill).padding([PADDING / 2.0, sp(Sp::Gutter)]);
+                let max = if matches!(item.kind, ItemKind::Decision | ItemKind::Activity) { default_width } else { message_width };
+                let row = container(container(content).width(Fill).max_width(max)).center_x(Fill).padding([PADDING / 2.0, sp(Sp::Gutter)]);
                 let row = sensor(row).key(key.0).anticipate(OVERSCAN).on_show(move |size| on_show(Message::Measured { key, height: size.height }))
                     .on_resize(move |size| on_resize(Message::Measured { key, height: size.height }));
                 (key.0, Element::from(row))
@@ -680,5 +720,119 @@ mod tests {
         let _ = following.update(Message::Mounted);
         let _ = following.update(metrics(0.0));
         assert_eq!(following.saved_scroll(), None, "a following transcript keeps following through a remount");
+    }
+
+    fn transcript_dom(user: &str, assistant: &str, system: Option<&str>) -> Dom {
+        use omgui_core::{DomWriter, MemorySink, TurnStatus, Value};
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("reading-width")),
+            (attr::HARNESS, "test".into()),
+            (attr::NODE, "test".into()),
+            (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done.as_str())], "").unwrap();
+        w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User.as_str())], user).unwrap();
+        w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant.as_str())], assistant).unwrap();
+        if let Some(system) = system {
+            w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::System.as_str())], system).unwrap();
+        }
+        sink.dom()
+    }
+
+    #[test]
+    fn system_rows_wrap_at_configured_line_length_and_viewport() {
+        use iced::Size;
+        fn text_width(text: &str, ui: &mut iced_test::Simulator<'_, Message>) -> f32 {
+            ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text { bounds, content, .. } if content == text => Some(bounds.width),
+                _ => None,
+            }).unwrap()
+        }
+        fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            text_width(text, &mut ui)
+        }
+        let text = "the quick brown fox jumps over the lazy dog".repeat(20);
+        let dom = transcript_dom("", "", Some(&text));
+        let mut state = State::default();
+        state.load(&dom);
+        let default = render(&text, &state, &dom, Size::new(1200.0, 800.0));
+        state.set_line_length(Some(40), Some(&dom));
+        let forty = render(&text, &state, &dom, Size::new(1200.0, 800.0));
+        state.set_line_length(Some(80), Some(&dom));
+        let eighty = render(&text, &state, &dom, Size::new(1200.0, 800.0));
+        state.set_line_length(Some(200), Some(&dom));
+        let two_hundred = render(&text, &state, &dom, Size::new(1200.0, 800.0));
+        assert!(forty < eighty && eighty < two_hundred, "wider settings wrap later: {forty} < {eighty} < {two_hundred}");
+        assert!(forty < default, "a configured line length narrows the theme default: {forty} vs {default}");
+        assert!(two_hundred > default, "a configured width replaces the composer cap: {two_hundred} vs {default}");
+        state.set_line_length(None, Some(&dom));
+        let fit_default = render(&text, &state, &dom, Size::new(360.0, 600.0));
+        state.set_line_length(Some(40), Some(&dom));
+        let fit_forty = render(&text, &state, &dom, Size::new(360.0, 600.0));
+        state.set_line_length(Some(200), Some(&dom));
+        let fit_two_hundred = render(&text, &state, &dom, Size::new(360.0, 600.0));
+        assert!(fit_forty <= fit_default, "a narrow viewport still bounds the 40-char width: {fit_forty} vs {fit_default}");
+        assert_eq!(fit_two_hundred, fit_default, "the viewport, not the setting, bounds very wide settings");
+        assert!(fit_default <= 360.0, "nothing exceeds the viewport: {fit_default}");
+    }
+
+    #[test]
+    fn configured_width_wraps_user_and_assistant_rows_taller() {
+        use iced::{Event, Size};
+        use std::collections::HashMap;
+        let user = "Please think carefully about the following request and provide a detailed answer covering every single point raised here ".repeat(8);
+        let assistant = "Here is a very thorough response that keeps going on and on across many long words and clauses without stopping until it reaches the end of the paragraph ".repeat(8);
+        let dom = transcript_dom(&user, &assistant, None);
+        let mut state = State::default();
+        state.load(&dom);
+        let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
+        let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
+        let measured = |state: &State, size: Size| {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
+            for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
+            let mut heights: HashMap<NodeId, f32> = HashMap::new();
+            for message in ui.into_messages() {
+                if let Message::Measured { key, height } = message {
+                    heights.insert(key, height);
+                }
+            }
+            assert!(heights.contains_key(&user_key) && heights.contains_key(&assistant_key), "sensors measured both rows: {heights:?}");
+            heights
+        };
+        let base = measured(&state, Size::new(1200.0, 800.0));
+        state.set_line_length(Some(40), Some(&dom));
+        let capped = measured(&state, Size::new(1200.0, 800.0));
+        assert!(capped[&user_key] > base[&user_key], "user wraps taller under a configured line length: {} vs {}", capped[&user_key], base[&user_key]);
+        assert!(capped[&assistant_key] > base[&assistant_key], "assistant wraps taller under a configured line length: {} vs {}", capped[&assistant_key], base[&assistant_key]);
+        // A viewport narrower than every cap makes the setting irrelevant: identical heights.
+        state.set_line_length(None, Some(&dom));
+        let tight_base = measured(&state, Size::new(250.0, 600.0));
+        state.set_line_length(Some(40), Some(&dom));
+        let tight_capped = measured(&state, Size::new(250.0, 600.0));
+        assert_eq!(tight_base[&user_key], tight_capped[&user_key]);
+        assert_eq!(tight_base[&assistant_key], tight_capped[&assistant_key]);
+    }
+
+    #[test]
+    fn estimates_track_configured_chars_per_line_and_invalidate_reestimates() {
+        let user = "A somewhat long user message that will wrap onto several lines under a tighter line length setting ".repeat(4);
+        let assistant = "An even longer assistant reply whose wrapping determines the estimate for the row ".repeat(6);
+        let dom = transcript_dom(&user, &assistant, None);
+        let mut state = State::default();
+        state.load(&dom);
+        let before: Vec<f32> = (0..state.heights.len()).map(|i| state.heights.get(i).unwrap()).collect();
+        let user_index = state.items.iter().position(|i| i.kind == ItemKind::User).unwrap();
+        let assistant_index = state.items.iter().position(|i| i.kind == ItemKind::Assistant).unwrap();
+        let _ = state.measure(state.items[user_index].key, 100.0);
+        state.set_line_length(Some(40), Some(&dom));
+        assert!(state.measured.is_empty(), "width changes drop stale measurements");
+        assert!(state.heights.get(user_index).unwrap() > before[user_index], "user estimate grows under a narrower line length");
+        assert!(state.heights.get(assistant_index).unwrap() > before[assistant_index], "assistant estimate grows under a narrower line length");
+        state.set_line_length(None, Some(&dom));
+        assert_eq!((0..state.heights.len()).map(|i| state.heights.get(i).unwrap()).collect::<Vec<_>>(), before, "theme default restores original estimates");
     }
 }

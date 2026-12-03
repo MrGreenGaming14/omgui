@@ -1,4 +1,4 @@
-use super::{Config, DecisionDefault, Relay, invalid};
+use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Config, DecisionDefault, Relay, invalid};
 use omgui_util::error::Result;
 use omgui_util::text::is_http_url;
 use omgui_contracts::harness::McpTransport;
@@ -36,6 +36,7 @@ static RULES: &[Rule] = &[
         Relay::Url(url) => when(!is_http_url(url), format!("must be \"default\", \"off\" or an http(s) URL, found {url:?}")),
         _ => Ok(()),
     } },
+    Rule { key: "chat_line_length", check: |c| when(c.chat_line_length.is_some_and(|l| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&l)), format!("must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")) },
     Rule { key: "updater.check_interval_secs", check: |c| when(c.updater.check_interval_secs == 0, POSITIVE) },
     Rule { key: "unattended.*.timeout_secs", check: |c| each(unattended(c), |(d, _)| (d.timeout_secs == 0).then_some(POSITIVE)) },
     Rule { key: "unattended.*.answer", check: |c| each(unattended(c), |(d, rule)| rule.check(&d.answer).err()) },

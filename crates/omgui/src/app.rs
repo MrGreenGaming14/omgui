@@ -96,6 +96,7 @@ pub fn sync_config(app: &mut App) {
     app.harness.access = config.harness.approval_modes;
     app.decisions.policy = config.unattended;
     profiles::configured(app, &config.profile);
+    chat::set_line_length(app, config.chat_line_length);
 }
 
 impl App {
@@ -159,6 +160,7 @@ impl App {
         };
         app.harness.access = saved.harness.approval_modes;
         app.decisions.policy = saved.unattended;
+        chat::set_line_length(&mut app, saved.chat_line_length);
         if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
         chat::boot(&mut app);
         let boots = [

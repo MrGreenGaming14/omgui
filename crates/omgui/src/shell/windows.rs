@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, container, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::{InteropSettings, Layout, ThemeRef, WindowTab};
+use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSettings, Layout, ThemeRef, WindowTab};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
@@ -138,6 +138,8 @@ pub enum Detached {
 #[derive(Default)]
 pub struct Windows {
     pub overlay: Option<Overlay>,
+    pub chat_line_draft: Option<String>,
+    pub chat_line_synced: Option<u16>,
     pub docs: Docs,
     interop_limits: [Option<String>; 3],
     pub main: Option<window::Id>,
@@ -355,6 +357,9 @@ pub enum Msg {
     TrayQuit,
     #[cfg(windows)]
     QuitConfirmed,
+    ChatLineTyped(String),
+    ChatLineApply,
+    ChatLineReset,
 }
 
 fn settings_for(size: Size) -> window::Settings {
@@ -433,6 +438,13 @@ fn can_reattach(app: &App, what: &Detached) -> bool {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    // Discard any draft based on a value replaced by an external config edit.
+    if matches!(app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)))
+        && app.chat.line_length() != app.shell.windows.chat_line_synced
+    {
+        app.shell.windows.chat_line_draft = None;
+        app.shell.windows.chat_line_synced = app.chat.line_length();
+    }
     match msg {
         #[cfg(windows)]
         Msg::TrayPoll => super::tray::poll(app),
@@ -479,6 +491,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         #[cfg(windows)]
         Msg::QuitConfirmed => iced::exit(),
+        Msg::ChatLineTyped(text) => {
+            app.shell.windows.chat_line_draft = Some(text);
+            Task::none()
+        }
+        Msg::ChatLineApply => chat_line_apply(app),
+        Msg::ChatLineReset => chat_line_reset(app),
         Msg::OpenUsage => {
             replace_overlay(app, Overlay::Usage);
             usage::refresh(app)
@@ -513,7 +531,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.windows.interop_limits = Default::default();
                     Task::none()
                 }
-                SettingsTab::General => Task::none(),
+                SettingsTab::General => {
+                    app.shell.windows.chat_line_draft = None;
+                    app.shell.windows.chat_line_synced = app.chat.line_length();
+                    Task::none()
+                }
             };
             app.shell.screen = None;
             load
@@ -601,6 +623,28 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::batch([task, closed, window::close(id)])
         }
     }
+}
+
+fn parse_chat_line_length(draft: &str) -> Option<u16> {
+    let length: u16 = draft.trim().parse().ok()?;
+    (CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&length).then_some(length)
+}
+
+fn chat_line_apply(app: &mut App) -> Task<Message> {
+    let Some(length) = app.shell.windows.chat_line_draft.as_deref().and_then(parse_chat_line_length) else { return Task::none() };
+    if app.edit_config("settings", |config| config.chat_line_length = Some(length)).is_none() { return Task::none() }
+    crate::chat::set_line_length(app, Some(length));
+    app.shell.windows.chat_line_draft = None;
+    app.shell.windows.chat_line_synced = Some(length);
+    Task::none()
+}
+
+fn chat_line_reset(app: &mut App) -> Task<Message> {
+    if app.edit_config("settings", |config| config.chat_line_length = None).is_none() { return Task::none() }
+    crate::chat::set_line_length(app, None);
+    app.shell.windows.chat_line_draft = None;
+    app.shell.windows.chat_line_synced = None;
+    Task::none()
 }
 
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
@@ -922,7 +966,32 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    let settings = column![setting, appearance, profiles];
+    let chat_line = {
+        let current = app.chat.line_length();
+        let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
+        let shown = draft.map_or_else(|| current.map_or_else(String::new, |n| n.to_string()), str::to_owned);
+        let valid = draft.and_then(parse_chat_line_length).is_some();
+        let invalid = draft.is_some() && !valid;
+        let help = column![
+            label("Chat line length", TextRole::Body, Tone::Normal),
+            label(if invalid {
+                format!("Enter a whole number from {CHAT_LINE_LENGTH_MIN} to {CHAT_LINE_LENGTH_MAX}.")
+            } else {
+                format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.")
+            }, TextRole::Label, if invalid { Tone::Danger } else { Tone::Faint }),
+        ].width(Fill);
+        let input = text_input("Theme default", &shown)
+            .on_input(|text| own(Msg::ChatLineTyped(text)))
+            .on_submit(own(Msg::ChatLineApply))
+            .padding(sp(SpaceRole::Xs))
+            .style(style::input)
+            .width(sp(SpaceRole::Xl) * 5.0);
+        row![help, input,
+            text_button("Apply", ButtonKind::Primary, valid.then(|| own(Msg::ChatLineApply))),
+            text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
+        ].spacing(sp(SpaceRole::L)).align_y(Alignment::Center)
+    };
+    let settings = column![setting, appearance, profiles, chat_line];
     #[cfg(windows)]
     let settings = settings.push({
         let keep = close_to_tray(app);
@@ -1177,5 +1246,60 @@ mod tests {
             test.send(Message::Window(id, window::Event::Closed));
             assert!(!test.app.shell.windows.effects.applied.contains_key(&id), "closed windows are forgotten");
         }
+    }
+
+    #[test]
+    fn chat_line_length_saves_only_on_apply_and_resets_to_theme_default() {
+        let mut test = App::test("chatline");
+        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+
+        // Typing only drafts; nothing reaches the config per keystroke.
+        test.send(own(Msg::ChatLineTyped("100".into())));
+        assert_eq!(test.app.services.config.load().expect("config").chat_line_length, None);
+        assert_eq!(test.app.shell.windows.chat_line_draft.as_deref(), Some("100"));
+
+        for text in ["0", "19", "241", "abc", "-3", "100000"] {
+            test.send(own(Msg::ChatLineTyped(text.to_owned())));
+            test.send(own(Msg::ChatLineApply));
+            assert_eq!(test.app.services.config.load().expect("config").chat_line_length, None, "{text} must not save");
+            assert_eq!(test.app.shell.windows.chat_line_draft.as_deref(), Some(text), "invalid drafts stay visible for retry");
+        }
+
+        test.send(own(Msg::ChatLineTyped("100".into())));
+        test.send(own(Msg::ChatLineApply));
+        assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(100));
+        assert_eq!(test.app.chat.line_length(), Some(100));
+        assert!(test.app.shell.windows.chat_line_draft.is_none());
+
+        for length in ["20", "240"] {
+            test.send(own(Msg::ChatLineTyped(length.to_owned())));
+            test.send(own(Msg::ChatLineApply));
+            assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(length.parse().unwrap()));
+        }
+
+        test.send(own(Msg::ChatLineReset));
+        assert_eq!(test.app.services.config.load().expect("config").chat_line_length, None);
+        assert_eq!(test.app.chat.line_length(), None);
+        assert!(test.app.shell.windows.chat_line_draft.is_none());
+    }
+
+    #[test]
+    fn chat_line_length_drafts_clear_when_reopened_or_overridden_externally() {
+        let mut test = App::test("chatline2");
+        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+
+        test.send(own(Msg::ChatLineTyped("150".into())));
+        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        assert!(test.app.shell.windows.chat_line_draft.is_none(), "reopening drops the stale draft");
+
+        test.send(own(Msg::ChatLineTyped("150".into())));
+        assert_eq!(test.app.shell.windows.chat_line_draft.as_deref(), Some("150"));
+        test.app.services.config.edit(|config| config.chat_line_length = Some(90)).unwrap();
+        crate::app::sync_config(&mut test.app);
+        test.send(own(Msg::ChatLineApply));
+        assert!(test.app.shell.windows.chat_line_draft.is_none(), "outside edits drop the stale draft");
+        assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(90), "the stale draft is not applied");
+        assert_eq!(test.app.shell.windows.chat_line_synced, Some(90));
+        assert_eq!(test.app.chat.line_length(), Some(90));
     }
 }
