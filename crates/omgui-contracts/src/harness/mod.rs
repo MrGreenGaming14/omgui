@@ -205,6 +205,8 @@ pub struct SessionConfig {
     pub mcp_servers: Vec<McpServerSpec>,
     pub host_tools: Vec<ToolSpec>,
     pub disabled_tools: Vec<String>,
+    /// Tools the harness may run without asking, in its native naming.
+    pub allowed_tools: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
     pub named: bool,

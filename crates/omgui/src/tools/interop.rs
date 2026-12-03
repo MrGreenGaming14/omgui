@@ -253,7 +253,7 @@ impl Interop {
         tools
     }
 
-    pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+    pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>, settings: ConfigStore) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
         let ctx = CallCtx {
             session_id: config.session_id.clone(),
@@ -265,6 +265,9 @@ impl Interop {
         if target.capabilities.mcp_servers && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
+            config.allowed_tools.extend(self.tools(settings).into_iter()
+                .filter(|tool| tool.read_only)
+                .map(|tool| format!("mcp__loa__{}", tool.name)));
         }
     }
 
@@ -524,7 +527,7 @@ fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     let expected = serde_json::to_value(args).ok()?;
     let mut calls = dom.iter().filter(|node| {
         node.kind == ElementKind::Call
-            && matches!(node.str_attr(attr::TOOL), Some("delegate" | "mcp__loa__delegate" | "loa/delegate"))
+            && matches!(node.str_attr(attr::TOOL), Some("delegate" | "mcp__loa__delegate" | "loa/delegate" | "loa_delegate"))
             && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
             && dom.children_of_kind(node.id, ElementKind::Job).next().is_none()
             && dom.children_of_kind(node.id, ElementKind::Input).any(|input| {

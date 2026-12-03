@@ -235,6 +235,34 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
 }
 
 #[tokio::test]
+async fn a_loa_server_is_registered_and_its_preapproved_tools_reach_the_launch_args() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let mut config = files.config(None);
+    config.mcp_servers.push(McpServerSpec {
+        name: "loa".into(),
+        transport: McpTransport::Http {
+            url: "http://127.0.0.1:9/loa".into(),
+            headers: [("Authorization".to_owned(), "Bearer loa-token".to_owned())].into(),
+        },
+    });
+    config.allowed_tools = vec!["mcp__loa__session_info".into(), "mcp__loa__delegate".into()];
+    let session = claude().start(config, sink.clone()).await.unwrap();
+
+    let args = files.args();
+    let pair = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    assert_eq!(pair("--allowedTools").as_deref(), Some("mcp__loa__session_info,mcp__loa__delegate"));
+    assert_eq!(pair("--disallowedTools").as_deref(), Some("WebFetch"));
+    session.shutdown().await.unwrap();
+
+    let stdin = files.stdin();
+    let servers = &stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap()["request"]["servers"];
+    let loa = &servers["loa"];
+    assert_eq!((loa["type"].as_str(), loa["url"].as_str()), (Some("http"), Some("http://127.0.0.1:9/loa")));
+    assert_eq!(loa["headers"]["Authorization"], "Bearer loa-token");
+}
+
+#[tokio::test]
 async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
