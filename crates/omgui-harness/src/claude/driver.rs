@@ -5,7 +5,7 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
@@ -29,6 +29,9 @@ const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
 use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
+
+use super::FORK_OWNER_ATTR;
+const ORDINARY_FORK_ATTR: &str = "x-omgui-host-claude-fork-source";
 
 struct RecoveryFork {
     source: Uuid,
@@ -99,7 +102,8 @@ impl ClaudeAdapter {
         self.launch_with_retry(config, mapper, resume, LaunchRecovery::AllowFreshSession).await
     }
 
-    async fn launch_with_retry(&self, config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
+    async fn launch_with_retry(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
+        mapper.restore_effort(&mut config);
         let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
         let (error, retry) = match self.launch_once(config, mapper, resume, false).await {
             Ok(session) => return Ok(session),
@@ -112,7 +116,7 @@ impl ClaudeAdapter {
             Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
             None => return Err(error),
         };
-        let confirmed_fork = resume.iter().any(|arg| arg.starts_with("--session-id="))
+        let confirmed_fork = resume.iter().any(|arg| arg == "--fork-session")
             .then(|| mapper.native_id().map(|id| [format!("--resume={id}")])).flatten();
         let resume = confirmed_fork.as_ref().map_or(resume, |args| args.as_slice());
         self.launch_once(config, mapper, resume, legacy).await.map_err(|(error, _)| error)
@@ -126,8 +130,9 @@ impl ClaudeAdapter {
         if !config.host_tools.is_empty() {
             launch_servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
         }
+        let requested = mapper.requested_permission(&config).map(str::to_owned);
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
-        command.args(command_args(&config, resume, &launch_servers));
+        command.args(command_args(&config, resume, &launch_servers, requested.as_deref()));
         command.env_remove("CLAUDECODE");
         if !resume.is_empty() {
             command.env("CLAUDE_CODE_RESUME_REASON", "user_resume");
@@ -140,10 +145,10 @@ impl ClaudeAdapter {
         let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None, changes: tokio::sync::Mutex::new(()) };
-        let init = match tokio::time::timeout(self.boot_limit, session.request("initialize", json!({"hooks": null}))).await {
-            Ok(Ok(init)) => init,
-            Ok(Err(error)) => {
+        let mut session = ClaudeSession::new(shared, rpc);
+        let (init, revision) = match tokio::time::timeout(self.boot_limit, session.request_permission("initialize", json!({"hooks": null}))).await {
+            Ok((Ok(init), revision)) => (init, revision),
+            Ok((Err(error), _)) => {
                 let error = session.startup_error(error, !resume.is_empty());
                 session.abort_startup().await;
                 return Err((error, None));
@@ -155,7 +160,7 @@ impl ClaudeAdapter {
             }
         };
         if !legacy && !servers.is_empty() {
-            match tokio::time::timeout(self.mcp_limit, session.request("mcp_set_servers", json!({"servers": servers}))).await {
+            match tokio::time::timeout(self.mcp_limit, session.request_control("mcp_set_servers", json!({"servers": servers}))).await {
                 Ok(Ok(reply)) => {
                     if let Some(errors) = reply["errors"].as_object().filter(|errors| !errors.is_empty()) {
                         tracing::warn!(failed = errors.len(), "Claude could not start some configured MCP servers");
@@ -183,6 +188,21 @@ impl ClaudeAdapter {
         if session.state() == SessionState::Closed && resume.iter().any(|arg| arg.starts_with("--session-id=")) {
             session.abort_startup().await;
             return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
+        }
+        let settings = session.settings().await;
+        let finished = (|| {
+            if let Some(effective) = native_mode(&init["current_permission_mode"])
+                && session.shared.mapped(|mapper| mapper.acknowledge_permission(revision.at_reply(), effective))?
+                && let Some(requested) = requested.as_deref().filter(|requested| *requested != effective)
+            {
+                session.notify_permission_fallback(requested, effective, None, &settings)?;
+            }
+            session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))?;
+            session.record_effort(session.shared.config.effort.as_deref(), &settings)
+        })();
+        if let Err(error) = finished {
+            session.abort_startup().await;
+            return Err((error, None));
         }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
@@ -226,14 +246,62 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
     }
 }
 
-fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>) -> Vec<String> {
+fn native_mode(value: &Value) -> Option<&str> {
+    value.as_str().filter(|mode| super::PERMISSION_MODES.contains(mode))
+}
+
+fn mode_name(mode: &str) -> &str {
+    match mode {
+        "default" => "Default",
+        "plan" => "Plan",
+        "dontAsk" => "Approved tools only",
+        "acceptEdits" => "Accept edits",
+        "bypassPermissions" => "Bypass permissions",
+        "auto" => "Automatic",
+        _ => mode,
+    }
+}
+
+fn policy_source(reply: &Value, mode: &str) -> Option<&'static str> {
+    let disables = |settings: &Value| match mode {
+        "bypassPermissions" => settings.pointer("/permissions/disableBypassPermissionsMode").is_some_and(|value| value == "disable"),
+        "auto" => settings["disableAutoMode"] == "disable" || settings["permissions"]["disableAutoMode"] == "disable",
+        _ => false,
+    };
+    if !disables(&reply["effective"]) {
+        return None;
+    }
+    let sources = reply["sources"].as_array()?;
+    [
+        ("policySettings", "Managed Claude settings"),
+        ("userSettings", "Your Claude settings"),
+        ("localSettings", "Your local project settings"),
+        ("projectSettings", "This project's Claude settings"),
+    ].into_iter().find_map(|(key, label)| {
+        sources.iter().any(|source| source["source"] == key && disables(&source["settings"])).then_some(label)
+    })
+}
+
+fn permission_unavailable(code: Option<&str>) -> Option<&'static str> {
+    match code? {
+        "auto_mode_settings" | "bypass_disabled" => Some("Claude settings disable this mode."),
+        "bypass_restricted" => Some("This Claude session restricts permission bypass."),
+        "bypass_not_launched" => Some("This Claude session did not start with permission bypass available."),
+        "auto_mode_fast_mode" => Some("Automatic mode is unavailable in Fast mode."),
+        "auto_mode_model" => Some("The current model does not support Automatic mode."),
+        "auto_mode_circuit_breaker" | "auto_mode_unavailable" => Some("Claude reports that Automatic mode is unavailable."),
+        _ => None,
+    }
+}
+
+fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>, permission: Option<&str>) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
     let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
-    let plan = (config.mode == Some(SessionMode::Plan)).then_some("plan");
+
     let context = config.context.as_deref().filter(|c| !c.is_empty());
     let disabled = (!config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
-    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", plan), ("--append-system-prompt", context)];
+    let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
     for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref())]) {
         if let Some(value) = value {
             flag(name, value);
@@ -241,6 +309,9 @@ fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<
     }
     if !launch_servers.is_empty() {
         flag("--mcp-config", &json!({ "mcpServers": launch_servers }).to_string());
+    }
+    if permission == Some("plan") && config.approval_mode.as_deref() == Some("bypassPermissions") {
+        args.push("--allow-dangerously-skip-permissions".to_owned());
     }
     args.extend(resume.iter().cloned());
     args
@@ -256,25 +327,74 @@ fn mcp_servers(config: &SessionConfig) -> Map<String, Value> {
     }).collect()
 }
 
+struct OrdinaryFork<'a> {
+    source: &'a str,
+    cursor: Option<&'a str>,
+}
+
+impl<'a> OrdinaryFork<'a> {
+    fn read(dom: &'a Dom) -> Result<Option<Self>> {
+        let Some(value) = dom.root().and_then(|root| root.attr(ORDINARY_FORK_ATTR)) else { return Ok(None) };
+        if let Some([source, cursor]) = value.as_list()
+            && let (Some(source), Some(cursor)) = (source.as_str(), cursor.as_str())
+            && !source.is_empty()
+        {
+            return Ok(Some(Self { source, cursor: (!cursor.is_empty()).then_some(cursor) }));
+        }
+        fail(Errc::Parse, "Invalid Claude fork lineage")
+    }
+
+    fn pending(&self, dom: &Dom) -> Result<bool> {
+        match dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) {
+            None => Ok(true),
+            Some(id) if id != self.source => Ok(false),
+            _ => fail(Errc::Parse, "The Claude fork destination aliases its source"),
+        }
+    }
+
+    fn record(&self, root: NodeId) -> Draft {
+        Draft::set(root, ORDINARY_FORK_ATTR, V::List(vec![V::from(self.source), V::from(self.cursor.unwrap_or_default())]))
+    }
+
+    fn launch_args(&self) -> Vec<String> {
+        let mut args = vec![format!("--resume={}", self.source), "--fork-session".to_owned()];
+        args.extend(self.cursor.map(|cursor| format!("--resume-session-at={cursor}")));
+        args
+    }
+
+    fn from_prefix(dom: &'a Dom) -> Result<Self> {
+        if let Some(fork) = Self::read(dom)? && fork.pending(dom)? { return Ok(fork) }
+        let source = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID))
+            .ok_or_else(|| Error::new(Errc::Parse, "the session has no Claude Code session id"))?;
+        let cursor = dom.iter().filter(|node| confirmed_message(node)).filter_map(|node| {
+            let id = match node.kind {
+                ElementKind::Message => node.str_attr(attr::ID),
+                ElementKind::Call | ElementKind::Result => node.str_attr(UUID_ATTR),
+                _ => None,
+            }?;
+            Some((cursor_order(node), id))
+        }).max_by_key(|(order, _)| *order).map(|(_, id)| id);
+        Ok(Self { source, cursor })
+    }
+}
+
+fn require_fork_owner(dom: &Dom) -> Result<()> {
+    if let Some(root) = dom.root() && root.attr(attr::PARENT_SESSION).is_some()
+        && !root.str_attr(attr::ID).is_some_and(|id| root.str_attr(FORK_OWNER_ATTR) == Some(id))
+    {
+        return fail(Errc::Conflict, "Open the local Claude journal to verify this fork's destination before resuming");
+    }
+    Ok(())
+}
+
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
+    if fork { return Ok(OrdinaryFork::from_prefix(dom)?.launch_args()) }
+    require_fork_owner(dom)?;
     let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) else {
         return fail(Errc::Parse, "the session has no Claude Code session id");
     };
     let mut args = vec![format!("--resume={id}")];
-    if fork {
-        fn uuid(n: &omgui_core::Node) -> Option<&str> {
-            match n.kind {
-                ElementKind::Message => n.str_attr(attr::ID),
-                ElementKind::Call | ElementKind::Result => n.str_attr(UUID_ATTR),
-                _ => None,
-            }
-        }
-        let at = dom.iter().filter(|n| confirmed_message(n)).filter_map(|n| Some((cursor_order(n), uuid(n)?))).max_by_key(|(id, _)| *id);
-        args.push("--fork-session".to_owned());
-        args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
-    } else if let Some(cursor) = resume_cursor(dom) {
-        args.push(format!("--resume-session-at={cursor}"));
-    }
+    args.extend(resume_cursor(dom).map(|cursor| format!("--resume-session-at={cursor}")));
     Ok(args)
 }
 
@@ -307,13 +427,19 @@ impl Adapter for ClaudeAdapter {
         HARNESS
     }
 
+    fn launch_session_mode(&self, _projected: Option<SessionMode>) -> Option<SessionMode> { None }
+
+    fn saved_approval_mode<'a>(&self, journal: &'a Dom, configured: Option<&str>, selection: Option<&str>) -> Option<&'a str> {
+        super::permission::saved_approval_mode(journal, configured, selection)
+    }
+
     async fn availability(&self) -> Availability {
         Availability::probe(&self.executable, &["--version"]).await
     }
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth, Feature::FastMode, Feature::NativeTitles]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
@@ -324,6 +450,11 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        require_fork_owner(dom)?;
+        if let Some(fork) = OrdinaryFork::read(dom)? && fork.pending(dom)? {
+            let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+            return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
+        }
         let fork = RecoveryFork::read(dom)?;
         if let Some(fork) = &fork && !fork.confirmed(dom)? {
             let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
@@ -340,7 +471,7 @@ impl Adapter for ClaudeAdapter {
         let resume = resume_args(dom, false)?;
         let cursor = resume_cursor(dom);
         let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
-        let recovery = if fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
+        let recovery = if root.attr(ORDINARY_FORK_ATTR).is_some() || fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
         let audit = resume::audit(&config, dom, cursor).await;
         let mapper = Mapper::attach(sink, dom)?;
         let mapper = if matches!(recovery, LaunchRecovery::PreserveLineage) { mapper.preserve_native_id() } else { mapper };
@@ -356,6 +487,9 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        if let Some(fork) = OrdinaryFork::read(dom)? && fork.pending(dom)? {
+            return fail(Errc::Busy, "The Claude fork has no destination session yet");
+        }
         if let Some(fork) = RecoveryFork::read(dom)? && !fork.confirmed(dom)? {
             return fail(Errc::Busy, "The Claude recovery fork has no distinct destination session yet");
         }
@@ -364,12 +498,59 @@ impl Adapter for ClaudeAdapter {
         self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
     }
 
-    async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let resume = resume_args(dom, true)?;
-        if let Some(root) = dom.root().filter(|root| root.attr(RECOVERY_FORK_ATTR).is_some()) {
-            DomWriter::new(&*sink).clear(root.id, RECOVERY_FORK_ATTR)?;
+    fn restore_fork_lineage(&self, dom: &Dom, prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
+        let Some(root) = dom.root().filter(|root| root.attr(attr::PARENT_SESSION).is_some()) else { return Ok(Vec::new()) };
+        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude journal identity"))?;
+        if root.str_attr(FORK_OWNER_ATTR) == Some(owner) { return Ok(Vec::new()) }
+        let mut drafts = vec![Draft::set(root.id, FORK_OWNER_ATTR, owner)];
+        // Linked sessions created by compaction start in their own journal without a copied prefix.
+        let Some(prefix) = prefix()? else {
+            if [FORK_OWNER_ATTR, RECOVERY_FORK_ATTR, ORDINARY_FORK_ATTR].iter().any(|key| root.attr(key).is_some()) {
+                return fail(Errc::Conflict, "The local Claude fork prefix is unavailable");
+            }
+            return Ok(drafts);
+        };
+        let parent = prefix.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork prefix"))?;
+        let recovery = root.attr(RECOVERY_FORK_ATTR);
+        if recovery.is_some() && recovery != parent.attr(RECOVERY_FORK_ATTR) {
+            if let Some(fork) = RecoveryFork::read(dom)? { fork.confirmed(dom)?; }
+            return Ok(drafts);
         }
-        self.launch(config, Mapper::attach(sink, dom)?, &resume).await
+        let ordinary = root.attr(ORDINARY_FORK_ATTR);
+        if ordinary.is_some() && (ordinary != parent.attr(ORDINARY_FORK_ATTR) || root.str_attr(attr::NATIVE_ID).is_none()) {
+            OrdinaryFork::read(dom)?;
+            return Ok(drafts);
+        }
+        // An old ordinary fork could crash just after journal publication, before its
+        // adapter cleared the copied recovery marker or received a distinct native init.
+        let fork = OrdinaryFork::from_prefix(&prefix)?;
+        drafts.push(fork.record(root.id));
+        if recovery.is_some() { drafts.push(Draft::clear(root.id, RECOVERY_FORK_ATTR)); }
+        if root.str_attr(attr::NATIVE_ID) == Some(fork.source) {
+            drafts.extend([attr::NATIVE_ID, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
+                .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+        }
+        Ok(drafts)
+    }
+
+    fn prepare_fork(&self, dom: &Dom) -> Result<Vec<Draft>> {
+        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork root"))?;
+        let fork = OrdinaryFork::from_prefix(dom)?;
+        let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+        let mut drafts = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner)];
+        drafts.extend([attr::NATIVE_ID, RECOVERY_FORK_ATTR, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
+            .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+        Ok(drafts)
+    }
+
+    async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        // Session journals stage these drafts atomically. Direct adapter callers supply an unprepared copy.
+        let fork = OrdinaryFork::from_prefix(dom)?;
+        if dom.root().is_some_and(|root| root.attr(attr::NATIVE_ID).is_some()) {
+            for draft in self.prepare_fork(dom)? { DomWriter::new(&*sink).commit(draft)?; }
+        }
+        let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+        self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await
     }
 
     fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
@@ -394,8 +575,10 @@ impl Adapter for ClaudeAdapter {
                 return fail(Errc::Parse, "The Claude recovery checkpoint does not match the retained session history");
             }
             let fork = RecoveryFork { source, checkpoint, destination: Uuid::new_v4() };
-            let initial = vec![fork.record(root.id), Draft::clear(root.id, attr::NATIVE_ID),
+            let owner = root.str_attr(attr::ID).ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork identity"))?;
+            let mut initial = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner), Draft::clear(root.id, attr::NATIVE_ID),
                 Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
+            if root.attr(ORDINARY_FORK_ATTR).is_some() { initial.push(Draft::clear(root.id, ORDINARY_FORK_ATTR)); }
             let adapter = adapter.clone();
             Ok(PreparedRewindFork::new(initial, move |config, dom, sink| Box::pin(async move {
                 let mapper = Mapper::attach(sink, &dom)?.expect_fork(fork.destination);
@@ -450,7 +633,8 @@ impl Framing for ClaudeControl {
         let result = match response["subtype"].as_str() {
             Some("error") => {
                 let message = response["error"].as_str().unwrap_or("control request failed").to_owned();
-                Err(RpcError::Command { command: "control".to_owned(), message, code: None })
+                let code = response["error_code"].as_str().map(str::to_owned);
+                Err(RpcError::Command { command: "control".to_owned(), message, code })
             }
             _ => Ok(response["response"].take()),
         };
@@ -514,6 +698,16 @@ fn mcp_error(message: &Value, text: String) -> Value {
     json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&Value::Null), "error": {"code": crate::kit::jsonrpc::METHOD_NOT_FOUND, "message": text}})
 }
 
+struct PermissionRequest {
+    id: String,
+    sent: u64,
+    received: Option<u64>,
+}
+
+impl PermissionRequest {
+    fn at_reply(&self) -> u64 { self.received.unwrap_or(self.sent) }
+}
+
 struct Shared {
     me: Weak<Shared>,
     mapper: Mutex<Mapper>,
@@ -521,6 +715,8 @@ struct Shared {
     writer: OnceLock<Writer<ClaudeControl>>,
     reset: Mutex<Option<Reset>>,
     delivery: Mutex<Option<PromptReceipt>>,
+    mode_switch: tokio::sync::Mutex<()>,
+    permission_request: Mutex<Option<PermissionRequest>>,
     config: SessionConfig,
     pdf_bytes: Mutex<usize>,
     activity: Mutex<Activity>,
@@ -544,7 +740,7 @@ impl Shared {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
             me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config,
-            reset: Mutex::default(), delivery: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
+            reset: Mutex::default(), delivery: Mutex::default(), mode_switch: Default::default(), permission_request: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
 
@@ -623,17 +819,25 @@ impl Inbound for Shared {
         match self.map_progress(|mapper| {
             if !mapper.accepts_frame(kind, &msg) { return (Ok(None), false); }
             let mut delivery = self.delivery.locked();
-            if kind == "system" && msg["subtype"] == "init"
-                && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
+            let foreground_init = kind == "system" && msg["subtype"] == "init" && msg["parent_tool_use_id"].is_null();
+            if foreground_init
+                && let Some(expected) = delivery.as_ref().and_then(|receipt| receipt.destination.as_deref())
+                && msg["session_id"] != expected
             {
-                if receipt.destination.as_deref().is_some_and(|expected| expected != id) {
-                    delivery.take();
-                    return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
-                }
-                receipt.destination = Some(id.to_owned());
+                delivery.take();
+                return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
             }
             let progress = mapper.is_turn_progress(kind, &msg);
+            let attaching = foreground_init && mapper.native_id().is_some() && mapper.confirmed_destination().is_none();
             let result = mapper.handle(msg);
+            if attaching && result.is_ok() && mapper.confirmed_destination().is_some()
+                && let Some(events) = &self.config.session_events
+            {
+                let _ = events.send(SessionEvent::NativeTitleReady);
+            }
+            if foreground_init && let (Some(receipt), Some(id)) = (delivery.as_mut(), mapper.confirmed_destination()) {
+                receipt.destination.get_or_insert_with(|| id.to_owned());
+            }
             if delivery.as_ref().is_some_and(|receipt| mapper.prompt_confirmed(&receipt.uuid))
                 && let Some(receipt) = delivery.take()
             {
@@ -668,6 +872,14 @@ impl Inbound for Shared {
                 }
             }
             Err(err) => tracing::warn!(%err, "mapping a claude event failed"),
+        }
+    }
+
+    async fn on_response(&self, id: &str, _result: &std::result::Result<Value, RpcError>) {
+        if let Some(pending) = self.permission_request.locked().as_mut()
+            .filter(|pending| pending.id == id && pending.received.is_none())
+        {
+            pending.received = Some(self.mapper.locked().permission_revision());
         }
     }
 
@@ -728,11 +940,20 @@ async fn tail_shell_tasks(shared: Weak<Shared>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Rename<'a> {
+    Live,
+    Recovered,
+    Offline(&'a str),
+}
+
 struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: Arc<StdioRpc<ClaudeControl>>,
     models: Option<Vec<HarnessModel>>,
     changes: tokio::sync::Mutex<()>,
+    rename: tokio::sync::Mutex<()>,
+    flags: tokio::sync::Mutex<()>,
 }
 
 async fn watch_activity(
@@ -762,9 +983,35 @@ async fn watch_activity(
 }
 
 impl ClaudeSession {
-    async fn request(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
-        // MCP registration can carry credentials in headers and environment values.
-        let prefix = if subtype == "mcp_set_servers" { PRIVATE_REQUEST } else { "omgui_" };
+    fn new(shared: Arc<Shared>, rpc: Arc<StdioRpc<ClaudeControl>>) -> Self {
+        Self { shared, rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() }
+    }
+
+    async fn apply_flags(&self, settings: Value) -> Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
+            .await.map_err(|_| Error::new(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
+        match result {
+            Err(error) if error.msg == "Unsupported control request subtype: apply_flag_settings" => {
+                fail(Errc::Unsupported, "This Claude Code version cannot change session settings live")
+            }
+            other => other.map(drop),
+        }
+    }
+
+    async fn settings(&self) -> Value {
+        tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+            .await.ok().and_then(|reply| reply.ok()).unwrap_or(Value::Null)
+    }
+
+    fn record_effort(&self, preference: Option<&str>, settings: &Value) -> Result<()> {
+        // The flag acknowledgement confirms storage. Only applied.effort accounts for
+        // the active model and policy. Older CLIs may omit it or reject get_settings.
+        self.shared.mapped(|mapper| mapper.record_effort(preference, settings["applied"]["effort"].as_str()))
+    }
+
+    async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
+        // These controls may carry credentials in requests or replies.
+        let prefix = if subtype.starts_with("mcp_") || subtype == "get_settings" { PRIVATE_REQUEST } else { "omgui_" };
         let id = Value::from(format!("{prefix}{}", self.rpc.next_id()));
         self.rpc.request_as(id, subtype, request).await
     }
@@ -783,16 +1030,57 @@ impl ClaudeSession {
     }
 
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
-        self.request(subtype, request).await.map_err(|error| {
-            let mut error = match error {
-                RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
-                other => other.into(),
-            };
+        self.request_control(subtype, request).await.map_err(|error| {
+            let mut error = control_error(error);
             if let Some(detail) = self.shared.mapper.locked().version_guidance(&error.msg) {
                 error.msg = detail;
             }
             error
         })
+    }
+
+    fn notify_permission_fallback(&self, requested: &str, effective: &str, code: Option<&str>, settings: &Value) -> Result<()> {
+        let source = policy_source(settings, requested);
+        let reason = source.map(|source| format!("{source} disable {} mode.", mode_name(requested)))
+            .or_else(|| permission_unavailable(code).map(str::to_owned))
+            .unwrap_or_else(|| format!("Claude reports that {} mode is unavailable.", mode_name(requested)));
+        let notice = format!("Using {} mode. {reason}", mode_name(effective));
+        self.shared.mapped(|mapper| mapper.permission_notice(effective, &notice))
+    }
+
+    async fn request_permission(&self, subtype: &str, request: Value) -> (std::result::Result<Value, RpcError>, PermissionRequest) {
+        // Startup and live mode switches issue one permission request at a time.
+        let id = format!("omgui_{}", self.rpc.next_id());
+        let sent = self.shared.mapper.locked().permission_revision();
+        *self.shared.permission_request.locked() = Some(PermissionRequest { id: id.clone(), sent, received: None });
+        let result = self.rpc.request_as(id.into(), subtype, request).await;
+        let request = self.shared.permission_request.locked().take().expect("permission request in flight");
+        (result, request)
+    }
+
+    async fn switch_permission_mode(&self, requested: &str) -> Result<()> {
+        let _switch = self.shared.mode_switch.lock().await;
+        let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": requested })).await;
+        let (response, revision, fallback, rejected) = match response {
+            Ok(response) => (response, revision, requested, None),
+            Err(RpcError::Command { code, .. }) if permission_unavailable(code.as_deref()).is_some() => {
+                let (response, revision) = self.request_permission("set_permission_mode", json!({ "mode": "default" })).await;
+                (response.map_err(control_error)?, revision, "default", code)
+            }
+            Err(error) => return Err(control_error(error)),
+        };
+        // Explicit replies are ordered at dispatch. For older replies without an
+        // effective mode, only infer the requested mode if no native update arrived.
+        let (applied, revision) = native_mode(&response["mode"])
+            .map_or((fallback, revision.sent), |mode| (mode, revision.at_reply()));
+        let current = self.shared.mapped(|mapper| mapper.acknowledge_permission(revision, applied))?;
+        if current && applied != requested {
+            let settings = if matches!(requested, "auto" | "bypassPermissions")
+                && matches!(rejected.as_deref(), None | Some("auto_mode_settings" | "bypass_disabled"))
+            { self.settings().await } else { Value::Null };
+            self.notify_permission_fallback(requested, applied, rejected.as_deref(), &settings)?;
+        }
+        Ok(())
     }
 
     fn startup_error(&self, error: RpcError, resumed: bool) -> Error {
@@ -802,6 +1090,61 @@ impl ClaudeSession {
     async fn abort_startup(&self) {
         self.rpc.kill();
         self.rpc.shutdown(EXIT_GRACE).await;
+    }
+
+    fn prompt_title(prompt: &Prompt) -> Option<&str> {
+        if !prompt.attachments.is_empty() { return None; }
+        let title = prompt.text.trim().strip_prefix("/rename")?;
+        (title.is_empty() || title.starts_with(char::is_whitespace)).then(|| title.trim())
+    }
+
+    async fn rename_title(&self, title: &str, source: Rename<'_>) -> Result<(), DeliveryError> {
+        use DeliveryError::{Rejected, Uncertain};
+        if title.is_empty() {
+            return Err(Rejected(Error::new(Errc::Parse, "Enter a Claude session title")));
+        }
+        let until = Instant::now() + EXIT_GRACE;
+        let _rename = tokio::time::timeout_at(until, self.rename.lock()).await
+            .map_err(|_| Rejected(Error::new(Errc::Busy, "A previous Claude rename is still pending")))?;
+        let (revision, destination, request) = {
+            let mut mapper = self.shared.mapper.locked();
+            if mapper.state() == SessionState::Closed {
+                return Err(Rejected(Error::new(Errc::Closed, "the session is closed")));
+            }
+            let destination = match source {
+                Rename::Live => None,
+                Rename::Recovered => Some(mapper.bind_recovered_control().map_err(Rejected)?),
+                Rename::Offline(expected) => {
+                    if mapper.confirmed_destination() != Some(expected) {
+                        return Err(Rejected(Error::new(Errc::Conflict, "Claude has not confirmed the destination for the offline rename")));
+                    }
+                    // A live rename or native title event after launch supersedes the stopped edit.
+                    if mapper.title_revision() != 0 { return Ok(()) }
+                    Some(expected.to_owned())
+                }
+            };
+            let id = format!("omgui_{}", self.rpc.next_id());
+            let request = self.rpc.begin_request_as(id.into(), "rename_session", json!({"title": title, "source": "host"}))
+                .map_err(|error| Rejected(control_error(error)))?;
+            (mapper.title_revision(), destination, request)
+        };
+        match tokio::time::timeout_at(until, request).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
+                if matches!(source, Rename::Recovered) {
+                    return Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions")));
+                }
+            }
+            Ok(Err(error @ RpcError::Command { .. })) => return Err(Rejected(control_error(error))),
+            Ok(Err(error)) => return Err(Uncertain(control_error(error))),
+            Err(_) => return Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),
+        }
+        self.shared.mapped(|mapper| {
+            if destination.as_deref().is_some_and(|id| mapper.confirmed_destination() != Some(id)) {
+                return Err(Uncertain(Error::new(Errc::Protocol, "Claude did not confirm the rename in this session")));
+            }
+            mapper.acknowledge_title(revision, title).map_err(Uncertain)
+        })
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
@@ -892,8 +1235,7 @@ impl ClaudeSession {
     }
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
-        let id = Value::from(format!("{PRIVATE_REQUEST}{}", self.rpc.next_id()));
-        tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.rpc.request_as(id, subtype, request)).await
+        tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.request_control(subtype, request)).await
             .map_err(|_| Error::new(Errc::Timeout, format!("{error}: the request timed out")))?
             .map_err(|err| Error::new(Error::from(err).code, error))
     }
@@ -907,6 +1249,13 @@ impl ClaudeSession {
         let servers = response["mcpServers"].take();
         self.shared.mapped(|m| m.record_mcp_status(&servers))?;
         Ok(servers)
+    }
+}
+
+fn control_error(err: RpcError) -> Error {
+    match err {
+        RpcError::Command { message, .. } => Error::new(Errc::Protocol, message),
+        other => other.into(),
     }
 }
 
@@ -953,6 +1302,10 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        if let Some(title) = Self::prompt_title(&prompt) {
+            let _change = self.changes.lock().await;
+            return self.rename(title.to_owned()).await;
+        }
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
@@ -960,6 +1313,10 @@ impl HarnessSession for ClaudeSession {
         let RecoveredInput::Prompt(prompt) = input else {
             return Err(DeliveryError::Rejected(omgui_contracts::harness::unsupported(HARNESS, "shell commands")));
         };
+        if let Some(title) = Self::prompt_title(&prompt) {
+            let _change = self.changes.lock().await;
+            return self.rename_title(title, Rename::Recovered).await;
+        }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
         self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
@@ -1023,10 +1380,17 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
-        match self.shared.mapped(|m| m.answer(decision, answer))? {
-            Some(line) => self.shared.write(&line),
-            None => Ok(()),
+        let (line, restore) = self.shared.mapped(|mapper| {
+            let line = mapper.answer(decision, answer)?;
+            Ok::<_, Error>((line, mapper.take_plan_restore()))
+        })?;
+        if let Some(line) = line {
+            self.shared.write(&line)?;
         }
+        if restore {
+            self.set_mode(SessionMode::Plan).await?;
+        }
+        Ok(())
     }
 
     async fn mcp_auth_status(&self) -> Result<McpAuthStatus> {
@@ -1078,13 +1442,20 @@ impl HarnessSession for ClaudeSession {
         if selection.role.is_some() {
             return fail(Errc::Unsupported, "claude-code doesn't support model roles");
         }
+        let _flags = self.flags.lock().await;
         self.control("set_model", json!({"model": selection.model})).await?;
-        self.shared.mapper.locked().record_model(&selection.model)
+        let preference = self.shared.mapped(|mapper| {
+            mapper.record_model(&selection.model)?;
+            Ok::<_, Error>(mapper.effort_preference().map(str::to_owned))
+        })?;
+        self.record_effort(preference.as_deref(), &self.settings().await)
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
-        self.control("set_permission_mode", json!({"mode": if mode == SessionMode::Plan { "plan" } else { "default" }})).await?;
-        self.shared.mapper.locked().record_mode(mode)
+        let requested = if mode == SessionMode::Plan { "plan" } else {
+            self.shared.config.approval_mode.as_deref().filter(|mode| *mode != "plan" && super::PERMISSION_MODES.contains(mode)).unwrap_or("default")
+        };
+        self.switch_permission_mode(requested).await
     }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
@@ -1128,7 +1499,9 @@ impl HarnessSession for ClaudeSession {
                 Ok(id) => id,
                 Err(error) => return self.unknown_rewind(error).await,
             };
-            if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source)) {
+            if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source))
+                || source.root().and_then(|r| r.attr(ORDINARY_FORK_ATTR)).and_then(V::as_list)
+                    .and_then(|record| record.first()).and_then(V::as_str) == Some(id.as_str()) {
                 let error = Error::new(Errc::Protocol, "Claude returned the source session ID when resetting the recovery fork");
                 return self.unknown_rewind(error).await;
             }
@@ -1235,6 +1608,41 @@ impl HarnessSession for ClaudeSession {
         };
         tokio::time::timeout(Duration::from_secs(2), stop).await
             .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
+    }
+
+    async fn set_effort(&self, effort: String) -> Result<()> {
+        let known = super::account::EFFORTS.contains(&effort.as_str())
+            || self.models.iter().flatten().any(|model| model.efforts.contains(&effort));
+        if !known {
+            return fail(Errc::InvalidArgument, "Claude Code does not recognize this effort level");
+        }
+        let _flags = self.flags.lock().await;
+        self.apply_flags(json!({"effortLevel": effort})).await?;
+        self.record_effort(Some(&effort), &self.settings().await)
+    }
+
+    async fn set_option(&self, option: SessionOption) -> Result<()> {
+        match option {
+            SessionOption::Fast(enabled) => {
+                let _flags = self.flags.lock().await;
+                self.apply_flags(json!({"fastMode": enabled})).await
+            }
+            _ => fail(Errc::Unsupported, "Claude Code only supports the fast session option"),
+        }
+    }
+
+    fn publishes_rename(&self) -> bool { true }
+
+    fn is_recovered_rename(&self, prompt: &Prompt) -> bool { Self::prompt_title(prompt).is_some() }
+
+    async fn restore_offline_title(&self, destination: &str, title: &str) -> Result<()> {
+        self.rename_title(title, Rename::Offline(destination)).await.map_err(DeliveryError::into_error)
+    }
+
+    fn effective_approval_mode(&self) -> Option<String> { self.shared.mapper.locked().effective_approval_mode() }
+
+    async fn rename(&self, name: String) -> Result<()> {
+        self.rename_title(name.trim(), Rename::Live).await.map_err(DeliveryError::into_error)
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
@@ -1382,7 +1790,7 @@ mod tests {
         let mut state = shared.state.subscribe();
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         tokio::time::timeout(Duration::from_secs(5), async {
             while shared.mapper.locked().native_id() != Some(native.as_str()) { state.changed().await.unwrap(); }
         }).await.unwrap();
@@ -1424,7 +1832,7 @@ mod tests {
         child.args(["-c", "exec cat >/dev/null"]);
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         for (kind, scoped) in [("result", false), ("command_lifecycle", false), ("command_lifecycle", true)] {
             let mut changes = shared.state.subscribe();
             let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: kind.to_owned(), ..Default::default() }));
@@ -1463,7 +1871,7 @@ mod tests {
         child.args(["-c", "exec cat >/dev/null"]);
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: "recover".into(), ..Default::default() }));
         tokio::pin!(dispatch);
         assert!(futures::poll!(&mut dispatch).is_pending());
@@ -1553,6 +1961,22 @@ mod tests {
             assert_eq!(user.str_attr(attr::STATUS), Some("done"));
             assert_eq!(rewind_checkpoint(&dom).map(|(_, id)| id.to_string()), (evidence != "uncorrelated").then_some(uuid));
         }
+    }
+
+    #[test]
+    fn recovered_rename_waits_for_a_queued_steer_between_turns() {
+        let (shared, _sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [native, opening, queued] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+        mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.steer(prompt, &queued).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":opening})).unwrap();
+        assert!(!mapper.turn_open());
+        assert_eq!(mapper.state(), SessionState::Running);
+        assert_eq!(mapper.confirmed_destination(), Some(native.as_str()));
+        assert_eq!(mapper.bind_recovered_control().unwrap_err().code, Errc::Busy);
     }
 
     #[test]
@@ -1755,6 +2179,20 @@ mod tests {
         shared.on_notification("system", json!({
             "type": "system", "subtype": "api_retry", "attempt": 1, "maxAttempts": 4, "retryDelayMs": 500
         })).await;
+    }
+
+    #[tokio::test]
+    async fn native_permission_event_after_reply_takes_precedence() {
+        let (shared, sink) = fixture();
+        let id = "omgui_1";
+        *shared.permission_request.locked() = Some(PermissionRequest { id: id.into(), sent: 0, received: None });
+        let response = Ok(json!({ "mode": "plan" }));
+        shared.on_response(id, &response).await;
+        shared.on_notification("system", json!({ "type": "system", "subtype": "status", "permissionMode": "acceptEdits" })).await;
+        let request = shared.permission_request.locked().take().unwrap();
+        assert_eq!(request.received, Some(0));
+        assert!(!shared.mapped(|mapper| mapper.acknowledge_permission(request.at_reply(), "plan")).unwrap());
+        sink.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr("x-claude-permission-mode"), Some("acceptEdits")));
     }
 
     #[tokio::test(start_paused = true)]

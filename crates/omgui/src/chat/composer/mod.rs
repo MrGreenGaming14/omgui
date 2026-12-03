@@ -640,7 +640,11 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
-    if let Some((command, args)) = crate::commands::find_slash(app, text) {
+    let native_title = recovered && key.as_ref().and_then(|id| app.sessions.get(id.as_str()))
+        .and_then(|session| session.harness_id()).is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
+    if let Some((command, args)) = crate::commands::find_slash(app, text)
+        && !(native_title && command.id == "sessions.rename")
+    {
         if recovered && let Some(id) = key { sessions::rewind::remember_draft(app, id); }
         let task = (command.run)(app, args);
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.

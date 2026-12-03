@@ -649,6 +649,7 @@ fn settled_rewind_target(test: &mut TestApp) -> (omgui_bus::SessionId, omgui_cor
 #[test]
 fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_draft() {
     let mut test = claude_rewind_fixture("declined");
+    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
     let (id, target) = settled_rewind_target(&mut test);
     let rewind = sessions::rewind(&mut test.app, &id, target);
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
@@ -664,7 +665,9 @@ fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_dra
     test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
     test.until("the verified fork is active", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
-    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 1);
+    let fork = test.app.sessions.active().unwrap();
+    assert_eq!(fork.harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
+    assert_eq!(sessions::turns(&fork.dom).count(), 1);
     assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
 }
 
@@ -1432,4 +1435,314 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
     let (text, files) = chat::recovered_editor(&test.app, &source).unwrap();
     assert_eq!(text, merged);
     assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
+}
+
+#[test]
+fn access_picker_follows_native_policy_leaves_plan_and_isolates_other_adapters() {
+    use crate::settings::harness::{Msg, access_options};
+    use omgui_harness::claude::HARNESS;
+
+    let mut test = App::test(HARNESS);
+    let script = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
+        r#"#!/bin/sh
+ARGS_FILE="$0.args"
+LOG_FILE="$0.stdin"
+FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
+    omgui_util::exec::write_executable(&test.dir.path().join("claude"), script).unwrap();
+    install_claude_fixture(&mut test);
+    let omp = ScriptedAdapter::new("omp");
+    test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, None);
+
+    test.send(Message::Harness(Msg::Access("auto".into())));
+    let id = test.session("rollback fixture first");
+    assert_eq!(access_options(&test.app).1, "default");
+    let pick_and_resume = |test: &mut TestApp, mode: &str, turns: usize| {
+        test.send(Message::Harness(Msg::Access(mode.into())));
+        test.prompt("rollback fixture next");
+        test.until("the resumed prompt completed", |app| app.sessions.active().is_some_and(|s|
+            s.harness.is_some() && crate::sessions::turns(&s.dom).count() == turns && !s.busy()));
+        assert_eq!(access_options(&test.app).1, mode);
+    };
+    pick_and_resume(&mut test, "plan", 2);
+    pick_and_resume(&mut test, "acceptEdits", 3);
+    let binding = test.app.sessions.active().unwrap().harness.clone().unwrap();
+    test.send(Message::Harness(Msg::Pick("omp".into())));
+    assert_eq!(access_options(&test.app).1, "always-ask");
+    assert_eq!(omp.seen().configs.len(), 1);
+    assert_eq!(omp.seen().configs[0].approval_mode, None);
+    test.send(Message::Harness(Msg::Access("write".into())));
+    let claude = test.app.sessions.get(&id).unwrap();
+    assert!(Arc::ptr_eq(claude.harness.as_ref().unwrap(), &binding));
+    assert!(!claude.restart_for_access);
+    let settings = test.app.services.config.load().unwrap();
+    assert_eq!(settings.harness.approval_modes[HARNESS].mode, "acceptEdits");
+    assert_eq!(settings.harness.approval_modes["omp"].mode, "write");
+    test.runtime.block_on(binding.shutdown()).unwrap();
+}
+
+#[test]
+fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
+    use crate::settings::harness::{Msg, access_options};
+    use omgui_core::{DomWriter, SessionMode, attr};
+
+    let mut test = claude_rewind_fixture("");
+    test.send(Message::Harness(Msg::Access("plan".into())));
+    let source = test.session("rollback fixture first");
+    let session = test.app.sessions.active().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    DomWriter::new(writer.as_ref()).set(root, attr::MODE, SessionMode::Normal).unwrap();
+    drop(writer);
+    test.command("sessions.fork");
+    assert_ne!(test.active(), Some(source.as_str()), "{}", test.notice());
+    assert_eq!(test.app.sessions.active().unwrap().harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
+
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.command("composer.mode.normal");
+    assert_eq!(access_options(&test.app).1, "default");
+    let source_session = test.app.sessions.active().unwrap();
+    DomWriter::new(source_session.writer.as_deref().unwrap()).set(root, attr::MODE, SessionMode::Plan).unwrap();
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.prompt("rollback fixture resumed normally");
+    test.until("the normal mode persists on resume", |app| app.sessions.active().is_some_and(|s|
+        s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("default") && !s.busy()));
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
+    assert!(test.app.sessions.active().unwrap().harness.is_none());
+    assert_eq!(access_options(&test.app).1, "default");
+    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.prompt("rollback fixture next");
+    test.until("the reopened session runs in Plan", |app| app.sessions.active().is_some_and(|s|
+        s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("plan") && !s.busy()));
+}
+
+#[test]
+fn leaving_a_migrated_plan_preference_survives_resume_and_fork() {
+    use crate::settings::harness::access_options;
+    use omgui_harness::claude::HARNESS;
+
+    let test = claude_rewind_fixture("");
+    std::fs::write(test.app.services.config.path(), "version = 1\n[harness]\ndefault = \"claude-code\"\napproval_mode = \"plan\"\n").unwrap();
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    let preference = &test.app.harness.access[HARNESS];
+    assert_eq!(preference.mode, "plan");
+    assert!(preference.selection.is_empty());
+    let source = test.session("rollback fixture first");
+    let native_mode = |app: &App| app.sessions.active().and_then(|s| s.harness.as_ref())?.effective_approval_mode();
+    assert_eq!(native_mode(&test.app).as_deref(), Some("plan"));
+    test.command("composer.mode.normal");
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    assert_eq!(access_options(&test.app).1, "default");
+    test.command("sessions.fork");
+    assert_ne!(test.active(), Some(source.as_str()));
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
+    test.prompt("rollback fixture resumed");
+    test.until("the original finishes its resumed turn", |app| app.sessions.active().is_some_and(|s|
+        sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
+}
+
+#[test]
+fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
+    use omgui_contracts::harness::SessionConfig;
+    use omgui_core::{Dom, Draft, PatchSink, attr};
+    use omgui_harness::claude::ClaudeAdapter;
+
+    let mut test = App::test("claude");
+    test.session("Initial title");
+    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::NATIVE_ID, "cc-fake")).unwrap();
+    writer.commit(Draft::set(root, attr::TITLE, "Initial title")).unwrap();
+    let title = || writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned());
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("claude");
+    omgui_util::exec::write_executable(&path, include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh")).unwrap();
+    let path = omgui_util::exec::resolve(&path);
+    let env = [("ARGS_FILE", "args"), ("LOG_FILE", "stdin")].into_iter().map(|(key, file)| {
+        (key.to_owned(), directory.path().join(file).to_string_lossy().into_owned())
+    }).collect();
+    let config = SessionConfig { cwd: directory.path().to_owned(), env, ..Default::default() };
+    let dom = writer.with_dom(Dom::clone);
+    let session = test.runtime.block_on(async {
+        ClaudeAdapter::with_executable(path).resume(config, &dom, Arc::clone(&writer) as Arc<dyn PatchSink>).await.unwrap()
+    });
+    let session: Arc<dyn HarnessSession> = Arc::from(session);
+    test.app.sessions.active_mut().unwrap().harness = Some(Arc::clone(&session));
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+
+    let task = rename(&mut test.app, "Rejected title");
+    assert_eq!(title(), "Initial title");
+    test.run(task);
+    assert_eq!(title(), "Initial title");
+    assert!(test.notice().contains("rename denied"));
+
+    let task = rename(&mut test.app, "Approved title");
+    assert_eq!(title(), "Initial title");
+    test.run(task);
+    assert_eq!(title(), "Approved title");
+
+    let task = rename(&mut test.app, "Unsupported title");
+    assert_eq!(title(), "Approved title");
+    test.run(task);
+    assert_eq!(title(), "Unsupported title");
+
+    let task = rename(&mut test.app, "Approved title");
+    test.run(task);
+    assert_eq!(title(), "Approved title");
+
+    test.runtime.block_on(session.shutdown()).unwrap();
+    assert_eq!(session.state(), SessionState::Closed);
+    test.app.shell.notice = None;
+    let task = rename(&mut test.app, "Stopped title");
+    test.run(task);
+    assert_eq!(title(), "Stopped title");
+    assert!(test.app.shell.notice.is_none());
+}
+
+#[test]
+fn reopening_a_titled_claude_session_does_not_replay_its_title_during_recovery() {
+    use omgui_core::{Draft, PatchSink, attr};
+
+    let (test, id) = live_claude_draft();
+    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::TITLE, "Cached title")).unwrap();
+    drop(writer);
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    chat::replace_recovered_draft(&mut test.app, &id, "/rename Recovered title", Default::default());
+    sessions::rewind::remember_draft(&mut test.app, &id);
+    let send = submit_recovered_draft(&mut test);
+    test.run(send);
+
+    // The fixture confirms its destination only after a user turn.
+    assert_eq!(test.composer(), "/rename Recovered title");
+    let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+    assert!(!frames.lines().any(|frame| frame.contains("rename_session")), "{frames}");
+}
+
+#[test]
+fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
+    use omgui_core::attr;
+    for latest in ["Latest title", "Unsupported title"] {
+        let mut test = claude_rewind_fixture("");
+        let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+        let close = sessions::close(&mut test.app, id.as_str(), false);
+        test.run(close);
+        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+        for name in ["Earlier title", latest] {
+            let task = rename(&mut test.app, name);
+            test.run(task);
+        }
+
+        for _ in 0..2 {
+            test = test.reopen();
+            install_claude_fixture(&mut test);
+            test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+            let resume = sessions::resume(&mut test.app, id.clone(), None);
+            test.run(resume);
+            let frame_log = test.dir.path().join("claude-frames");
+            let previous = std::fs::read_to_string(&frame_log).unwrap();
+            test.prompt("rollback fixture confirmed destination");
+            test.until("the offline rename settles", |app| app.sessions.active().is_some_and(|session| {
+                !session.busy() && session.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
+            }));
+            let frames = std::fs::read_to_string(&frame_log).unwrap();
+            let edits: Vec<_> = frames.lines().filter(|line| line.contains("rename_session")).collect();
+            assert_eq!(edits.len(), 1);
+            assert!(edits[0].contains(latest));
+            if !previous.contains("rename_session") {
+                assert!(frames.find("rollback fixture confirmed destination").unwrap() < frames.find("rename_session").unwrap());
+            }
+            assert_eq!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned()), latest);
+        }
+    }
+}
+
+#[test]
+fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
+    let (mut test, id) = live_claude_draft();
+    // The acknowledged rename reuses the current title and creates no turn.
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+    let seed = rename(&mut test.app, "Gated title");
+    let gate = test.dir.path().join("claude-frames.allow-rename");
+    std::fs::write(&gate, "").unwrap();
+    test.run(seed);
+    std::fs::remove_file(&gate).unwrap();
+    chat::replace_recovered_draft(&mut test.app, &id, "/rename Gated title", Default::default());
+    sessions::rewind::remember_draft(&mut test.app, &id);
+    let send = submit_recovered_draft(&mut test);
+    let mut messages = iced_runtime::task::into_stream(send).unwrap();
+    let completion = async move {
+        while let Some(action) = messages.next().await {
+            if let RuntimeAction::Output(message @ Message::Sessions(sessions::Msg::DraftSent { .. })) = action { return message }
+        }
+        panic!("the recovered rename must produce a receipt");
+    };
+    tokio::pin!(completion);
+    let frames = test.dir.path().join("claude-frames");
+    test.runtime.block_on(async {
+        tokio::select! {
+            _ = &mut completion => panic!("rename completed before the native acknowledgement"),
+            result = tokio::time::timeout(PATIENCE, async {
+                while std::fs::read_to_string(&frames).unwrap().lines().filter(|line| line.contains("rename_session") && line.contains("Gated title")).count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => result.unwrap(),
+        }
+    });
+    let dispatched = test.app.sessions.active().unwrap().writer.as_ref().unwrap().seq();
+    test.until("the idle journal feed observes the dispatched rename", |app| app.sessions.active().unwrap().dom.seq() >= dispatched);
+    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
+    assert!(test.app.sessions.active().unwrap().harness.is_some());
+    std::fs::write(&gate, "").unwrap();
+    let receipt = test.runtime.block_on(completion);
+    assert!(matches!(&receipt, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    test.send(receipt);
+    let session = test.app.sessions.active().unwrap();
+    assert!(session.harness.is_none());
+    assert!(!session.busy());
+    assert!(test.composer().is_empty());
+}
+
+#[test]
+fn a_native_title_durably_supersedes_an_offline_edit_even_when_the_reply_is_lost() {
+    use omgui_core::attr;
+    let mut test = claude_rewind_fixture("");
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    let close = sessions::close(&mut test.app, id.as_str(), false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+    let edit = rename(&mut test.app, "Offline title with lost reply");
+    test.run(edit);
+    test.prompt("rollback fixture first resume");
+    test.until("Claude publishes the newer title and exits before acknowledging", |app| {
+        app.sessions.active().is_some_and(|s| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Closed)
+            && s.with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")))
+    });
+
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.prompt("rollback fixture second resume");
+    test.until("the superseded edit is retired", |app| app.sessions.active().is_some_and(|s| {
+        !s.busy() && s.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
+    }));
+    let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+    assert_eq!(frames.lines().filter(|line| line.contains("Offline title with lost reply")).count(), 1);
+    assert!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")));
 }

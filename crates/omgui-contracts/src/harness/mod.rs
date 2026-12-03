@@ -160,6 +160,7 @@ pub enum SessionEvent {
     BtwDelta { record_id: String, delta: String },
     Notice(String),
     McpAuthChanged,
+    NativeTitleReady,
 }
 
 #[derive(Clone, Default)]
@@ -173,6 +174,7 @@ pub struct SessionConfig {
     pub effort: Option<String>,
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
+    pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
@@ -250,6 +252,15 @@ pub enum SessionState {
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> &'static str;
 
+    /// Initial conversation mode for a desktop launch. Adapters with native permission
+    /// state can defer this decision until they attach to the host journal.
+    fn launch_session_mode(&self, projected: Option<SessionMode>) -> Option<SessionMode> {
+        Some(projected.unwrap_or(SessionMode::Normal))
+    }
+
+    /// Display the persisted effective permission for the current host preference.
+    fn saved_approval_mode<'a>(&self, _journal: &'a Dom, _configured: Option<&str>, _selection: Option<&str>) -> Option<&'a str> { None }
+
     async fn availability(&self) -> Availability {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
     }
@@ -263,6 +274,15 @@ pub trait Adapter: Send + Sync {
     async fn resume_for_rewind(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "reconnecting to rewind"))
     }
+
+    /// Restore adapter lineage on a local journal. The loader returns its copied parent prefix,
+    /// or None when the host created this journal independently.
+    fn restore_fork_lineage(&self, _dom: &Dom, _prefix: &dyn Fn() -> Result<Option<Dom>>) -> Result<Vec<Draft>> {
+        Ok(Vec::new())
+    }
+
+    /// Initialize adapter lineage before publishing a new fork journal.
+    fn prepare_fork(&self, _dom: &Dom) -> Result<Vec<Draft>> { Ok(Vec::new()) }
 
     async fn fork(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "fork"))
@@ -399,6 +419,17 @@ pub trait HarnessSession: Send + Sync {
     async fn set_effort(&self, _effort: String) -> Result<()> { Err(unsupported(self.harness(), "set_effort")) }
 
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
+
+    /// A live adapter may project the acknowledged title into the journal itself.
+    fn publishes_rename(&self) -> bool { false }
+
+    /// This recovered input is a native rename control and will not start a turn.
+    fn is_recovered_rename(&self, _prompt: &Prompt) -> bool { false }
+
+    /// Apply an explicit offline title edit only to the confirmed destination.
+    async fn restore_offline_title(&self, _destination: &str, _title: &str) -> Result<()> { Err(unsupported(self.harness(), "offline rename")) }
+
+    fn effective_approval_mode(&self) -> Option<String> { None }
 
     async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
 

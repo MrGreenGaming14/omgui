@@ -93,7 +93,7 @@ pub fn sync_config(app: &mut App) {
     let Some(config) = app.read_config("settings") else { return };
     app.shell.apply_config(&config);
     shell::sidebar::reorder(app);
-    app.harness.access = config.harness.approval_mode;
+    app.harness.access = config.harness.approval_modes;
     app.decisions.policy = config.unattended;
     profiles::configured(app, &config.profile);
 }
@@ -156,7 +156,7 @@ impl App {
             appearance: Default::default(),
             config_stamp,
         };
-        app.harness.access = saved.harness.approval_mode;
+        app.harness.access = saved.harness.approval_modes;
         app.decisions.policy = saved.unattended;
         if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
         if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")) }

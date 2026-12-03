@@ -3,6 +3,7 @@ pub mod feed;
 mod hooks;
 pub(crate) mod mcp_auth;
 mod ops;
+mod title;
 pub mod plan;
 pub mod remote;
 pub(crate) mod rewind;
@@ -56,10 +57,11 @@ pub enum Msg {
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
-    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<String>, result: Started },
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
+    Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
     ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
-    DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, result: Result<(), String> },
+    DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
@@ -148,6 +150,7 @@ pub struct Session {
     pub btw_target: Option<String>,
     pub restart_for_access: bool,
     pub sent: bool,
+    pending_renames: usize,
     pub stop: bool,
     rewinding: bool,
     rewind_recovery: Option<rewind::Recovery>,
@@ -175,7 +178,7 @@ impl Session {
         Self {
             source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            pending_renames: 0, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -507,16 +510,20 @@ pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
 pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfig {
     let workspace = &app.shell.workspace;
     let attr = |name| dom.and_then(Dom::root).and_then(|root| root.str_attr(name));
+    let access = settings::harness::configured_access(app, target.harness);
     let base = SessionConfig {
         session_id: target.session.to_string(),
         node: app.services.node.key.clone(),
         cwd: attr(attr::CWD).map_or_else(|| workspace.cwd.clone(), PathBuf::from),
         project: attr(attr::PROJECT).map(str::to_owned).or_else(|| workspace.project.clone()),
         executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
-        approval_mode: app.harness.access.clone(),
+        approval_mode: access.map(|pref| pref.mode.clone()),
+        approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
         ..SessionConfig::default()
     };
-    let mut c = SessionConfig { mode: Some(attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)), ..base.clone() };
+    let projected = attr(attr::MODE).and_then(SessionMode::parse);
+    let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
+    let mut c = SessionConfig { mode, ..base.clone() };
     tools::contribute(app, &mut c, target);
     surfaces::contribute(app, &mut c, target);
     settings::models::contribute(app, &mut c, target);

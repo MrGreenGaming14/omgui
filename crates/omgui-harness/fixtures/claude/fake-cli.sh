@@ -32,6 +32,21 @@ if [ -n "$RECOVERY_TRANSCRIPTS" ]; then
     exit 1
   fi
 fi
+
+mode=default
+applied_effort=null
+if [ -n "$FAKE_NATIVE_EFFORT" ]; then applied_effort=\"$FAKE_NATIVE_EFFORT\"; fi
+previous=
+for arg do
+  if [ "$previous" = --permission-mode ]; then mode=$arg; fi
+  if [ "$previous" = --effort ]; then applied_effort=\"$arg\"; fi
+  previous=$arg
+done
+denied_mode() {
+  [ -n "${FAKE_CLAUDE_POLICY_SOURCE:-}" ] && { [ "$1" = auto ] || [ "$1" = bypassPermissions ]; }
+}
+if denied_mode "$mode"; then mode=default; fi
+
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
@@ -42,6 +57,15 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"control_response"'*)
       case "$line" in
+        *'"request_id":"exit-plan"'*)
+          case "$line" in
+            *'"behavior":"allow"'*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}' ;;
+            *) denied_plan=yes ;;
+          esac
+          ;;
+        *'"request_id":"rm-1"'*)
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
         *'"mcp_response"'*)
           printf '%s\n' '{"type":"user","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"u-2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"file-a\nfile-b","is_error":false}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-2","message":{"id":"msg_2","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Done."}]}}'
@@ -65,7 +89,7 @@ while IFS= read -r line; do
               printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"private-startup-value"}}\n' "$(rid "$line")"
               ;;
             *)
-              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"%s","commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")" "$mode"
               ;;
           esac
           ;;
@@ -81,6 +105,32 @@ while IFS= read -r line; do
               ;;
             *) ok "$(rid "$line")" ;;
           esac
+          ;;
+        *'"subtype":"get_settings"'*)
+          if [ "$FAKE_CLAUDE_LEGACY_SETTINGS" = yes ]; then ok "$(rid "$line")"; continue; fi
+          policies='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}'
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"applied":{"effort":%s},"effective":%s,"sources":[{"source":"%s","settings":%s}]}}}\n' "$(rid "$line")" "$applied_effort" "$policies" "$FAKE_CLAUDE_POLICY_SOURCE" "$policies"
+          ;;
+        *'"subtype":"set_permission_mode"'*)
+          requested=$(printf '%s' "$line" | sed 's/.*"mode":"\([^"]*\)".*/\1/')
+          if [ "$FAKE_CLAUDE_COMPETING_PERMISSION" = yes ]; then
+            printf '%s\n' '{"type":"system","subtype":"status","session_id":"cc-fake","permissionMode":"acceptEdits"}'
+            printf '%s\n' '{"type":"system","subtype":"status","session_id":"another-session","permissionMode":"bypassPermissions"}'
+            ok "$(rid "$line")"
+          elif [ "$denied_plan" = yes ]; then
+            denied_plan=no
+            printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"default"}'
+            mode=$requested
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$(rid "$line")" "$mode"
+          elif denied_mode "$requested"; then
+            code=auto_mode_settings
+            if [ "$requested" = bypassPermissions ]; then code=bypass_disabled; fi
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"mode disabled","error_code":"%s"}}\n' "$(rid "$line")" "$code"
+          else
+            mode=$requested
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mode":"%s"}}}\n' "$(rid "$line")" "$mode"
+            printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode"
+          fi
           ;;
         *'"subtype":"mcp_status"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"browser","status":"%s"},{"name":"other","status":"failed"}]}}}\n' "$(rid "$line")" "$mcp_status"
@@ -98,8 +148,19 @@ while IFS= read -r line; do
           if [ "$callback_accepted" = yes ]; then mcp_status=connected; fi
           ok "$(rid "$line")"
           ;;
+        *'"subtype":"apply_flag_settings"'*)
+          case "$line" in
+            *'"effortLevel":"xhigh"'*)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"effort is unavailable"}}\n' "$(rid "$line")"
+              ;;
+            *'"effortLevel":"high"'*|*'"effortLevel":"medium"'*) applied_effort='"medium"'; ok "$(rid "$line")" ;;
+            *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$(rid "$line")" ;;
+          esac
+          ;;
         *'"subtype":"set_model"'*)
           case "$line" in
+            *'"model":"low-effort"'*) applied_effort='"low"'; ok "$(rid "$line")" ;;
+            *'"model":"no-effort"'*) applied_effort=null; ok "$(rid "$line")" ;;
             *'"model":"release-stop-result"'*)
               stopped_result
               ok "$(rid "$line")"
@@ -141,6 +202,47 @@ while IFS= read -r line; do
                 printf '%s\n' '{"type":"system","subtype":"task_updated","task_id":"agent-other","patch":{"status":"killed"}}'
               fi
               ;;
+          esac
+          ;;
+        *'"subtype":"rename_session"'*)
+          title=$(printf '%s' "$line" | sed 's/.*"title":"\([^"]*\)".*/\1/')
+          case "$title" in
+            'Gated title')
+              for attempt in $(seq 1 250); do
+                if [ -f "$LOG_FILE.allow-rename" ]; then break; fi
+                sleep 0.02
+              done
+              ok "$(rid "$line")"
+              ;;
+            'Offline title with lost reply')
+              printf '{"type":"system","subtype":"session_title_changed","session_id":"%s","title":"Newer native title"}\n' "$native_id"
+              exit 0
+              ;;
+            'Silent title') ;;
+            'Changed destination')
+              printf '%s\n' '{"type":"system","subtype":"init","session_id":"different-session"}'
+              ok "$(rid "$line")"
+              ;;
+            'Nested title')
+              printf '%s\n' '{"type":"system","subtype":"init","session_id":"child-session","parent_tool_use_id":"task"}'
+              ok "$(rid "$line")"
+              ;;
+            'Rejected title')
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"rename denied"}}\n' "$(rid "$line")"
+              ;;
+            'Unsupported title')
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Unsupported control request subtype: rename_session"}}\n' "$(rid "$line")"
+              ;;
+            'App title during native round trip')
+              printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Intermediate native title"}'
+              printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Newer native title"}'
+              ok "$(rid "$line")"
+              ;;
+            'App title before native change')
+              printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Newer native title"}'
+              ok "$(rid "$line")"
+              ;;
+            *) ok "$(rid "$line")" ;;
           esac
           ;;
         *'"subtype":"interrupt"'*)
@@ -211,14 +313,42 @@ while IFS= read -r line; do
           esac
           native_id=${resume_id:-11111111-aaaa-4333-8444-555555555555}
           if [ "$fork_session" = yes ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
-            native_id=$destination_id
+            native_id=${destination_id:-99999999-bbbb-4333-8444-555555555555}
           fi
           if [ -n "$RECOVERY_TRANSCRIPTS" ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
             printf '%s\n' "$line" >> "$RECOVERY_TRANSCRIPTS/$native_id"
           fi
+          if [ "$CLAUDE_TEST_NESTED_INIT" = yes ]; then
+            printf '%s\n' '{"type":"system","subtype":"init","session_id":"child-session","parent_tool_use_id":"task"}'
+            printf '%s\n' '{"type":"result","session_id":"child-session","parent_tool_use_id":"task","subtype":"success"}'
+          fi
           printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
           printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"
           printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","user_message_uuid":"%s"}\n' "$native_id" "$(uid "$line")"
+          ;;
+        *'native title fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Claude title"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"another-session","title":"Unrelated title"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":" "}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
+        *'permission notifications fixture'*)
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","permissionMode":"default"}'
+          printf '%s\n' '{"type":"system","subtype":"status","session_id":"another-session","permissionMode":"bypassPermissions"}'
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"another-session","permissionMode":"bypassPermissions"}'
+          printf '%s\n' '{"type":"system","subtype":"status","session_id":"cc-fake","parent_tool_use_id":"child-agent","permissionMode":"bypassPermissions"}'
+          printf '%s\n' '{"type":"system","subtype":"session_title_changed","session_id":"cc-fake","title":"Native title","permissionMode":"bypassPermissions"}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
+          ;;
+        *'review the plan'*)
+          printf '%s\n' '{"type":"control_request","request_id":"exit-plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"fixture plan"}}}'
+          if [ "$FAKE_CLAUDE_PLAN_EXIT_STATUS" = yes ]; then
+            printf '%s\n' '{"type":"system","subtype":"status","permissionMode":"acceptEdits"}'
+          fi
+          ;;
+        *'request unsafe removal'*)
+          printf '%s\n' '{"type":"control_request","request_id":"rm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"fixture command"},"decision_reason":"Dangerous rm operation on system root"}}'
           ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'
