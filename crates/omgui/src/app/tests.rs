@@ -475,9 +475,10 @@ fn claude_rewind_fixture(ack: &str) -> TestApp {
 
     let mut test = App::test(HARNESS);
     let executable = test.dir.path().join("claude");
+    std::fs::create_dir(test.dir.path().join("claude-transcripts")).unwrap();
     let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
         "#!/bin/sh\n",
-        &format!("#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=\"$(dirname \"$0\")/claude-frames\"\nREWIND_ACK={ack}\n"),
+        &format!("#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=\"$(dirname \"$0\")/claude-frames\"\nRECOVERY_TRANSCRIPTS=\"$(dirname \"$0\")/claude-transcripts\"\nREWIND_ACK={ack}\n"),
         1,
     );
     omgui_util::exec::write_executable(&executable, &fixture).unwrap();
