@@ -6,7 +6,7 @@ use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
     PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
 };
 use omgui_util::time::now_ms;
@@ -174,7 +174,12 @@ struct Opening {
     evidence: OpeningEvidence,
 }
 
+fn unconsumed_status(status: TurnStatus) -> MessageStatus {
+    if status == TurnStatus::Error { MessageStatus::Error } else { MessageStatus::Cancelled }
+}
+
 struct Steer {
+    interrupt_disposition: Option<MessageStatus>,
     node: NodeId,
     turn: NodeId,
     prompt: Prompt,
@@ -251,6 +256,7 @@ pub struct Mapper {
     pending_opening: Option<Opening>,
     restore_plan: bool,
     active_prompts: BTreeSet<String>,
+    queued_opening_order: Option<u64>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
     mcp_auth_required: BTreeSet<String>,
@@ -431,7 +437,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_selection: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_selection: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -513,11 +519,15 @@ impl Mapper {
     // A streamed message or queued steer can be confirmed after newer journal nodes.
     fn allocate_cursor(&mut self, turn: NodeId, node: NodeId) -> Result<Cursor> {
         let order = node.0.max(self.native.last_order.saturating_add(1));
+        self.native.last_order = order;
+        self.cursor_at_order(turn, node, order)
+    }
+
+    fn cursor_at_order(&self, turn: NodeId, node: NodeId, order: u64) -> Result<Cursor> {
         if order != node.0 {
             let value = i64::try_from(order).map_err(|_| Error::new(Errc::Protocol, "Claude cursor order overflow"))?;
             self.w().set(node, CURSOR_ORDER, value)?;
         }
-        self.native.last_order = order;
         Ok(Cursor { turn, node, order })
     }
 
@@ -580,7 +590,7 @@ impl Mapper {
         let turn = active.or_else(|| self.steers.values().map(|steer| steer.turn).max())
             .ok_or_else(|| Error::new(Errc::Busy, "no turn is running"))?;
         let node = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
-        self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt });
+        self.steers.insert(uuid.to_owned(), Steer { node, turn, prompt, interrupt_disposition: None });
         Ok(())
     }
 
@@ -590,24 +600,38 @@ impl Mapper {
 
     pub fn finish_steer(&mut self, uuid: &str, status: MessageStatus) -> Result<()> {
         let Some(steer) = self.steers.remove(uuid) else { return Ok(()) };
-        let (turn, user) = if status == MessageStatus::Done && self.turn() != Some(steer.turn) {
+        let (turn, user, opening_order) = if status == MessageStatus::Done && self.turn() != Some(steer.turn) {
             // The CLI can drain a queued steer as its next turn after the old result has arrived.
             let turn = match self.turn() {
                 Some(turn) => turn,
                 None => self.begin_turn(uuid)?,
             };
-            let user = self.w().commit(steer.prompt.journal_message(turn, user_attrs(uuid, &steer.prompt.by, status))?)?;
+            let opening_order = self.queued_opening_order.take();
+            let mut message = steer.prompt.journal_message(turn, user_attrs(uuid, &steer.prompt.by, status))?;
+            if opening_order.is_some() && let Draft::Insert { index, .. } = &mut message {
+                *index = Some(0);
+            }
+            let user = self.w().commit(message)?;
             self.w().remove(steer.node)?;
-            (turn, user)
+            (turn, user, opening_order)
         } else {
             self.w().set(steer.node, attr::STATUS, status)?;
-            (steer.turn, steer.node)
+            (steer.turn, steer.node, None)
         };
         if status == MessageStatus::Done {
-            let cursor = self.allocate_cursor(turn, user)?;
+            let cursor = if let Some(order) = opening_order {
+                self.w().set(turn, attr::ID, uuid)?;
+                self.cursor_at_order(turn, user, order)?
+            } else {
+                self.allocate_cursor(turn, user)?
+            };
             self.native.cursors.insert(uuid.to_owned(), cursor);
             self.active_prompts.insert(uuid.to_owned());
-            if self.session.resume_at.is_some() && uuid::Uuid::parse_str(uuid).is_ok() { self.record_resume_at(Some(uuid))?; }
+            if self.session.resume_at.is_some() && uuid::Uuid::parse_str(uuid).is_ok()
+                && cursor.order == self.native.last_order
+            {
+                self.record_resume_at(Some(uuid))?;
+            }
         }
         Ok(())
     }
@@ -636,6 +660,12 @@ impl Mapper {
         if !id.is_empty() {
             self.w().set(node, attr::ID, id)?;
         }
+        // Foreground output may identify a new turn before its queued opening
+        // command is named. Reserve the opening's native position before output.
+        self.queued_opening_order = (id.is_empty() && self.has_pending_steers()).then(|| {
+            self.native.last_order = node.0.max(self.native.last_order.saturating_add(1));
+            self.native.last_order
+        });
         self.active_prompts.clear();
         if !id.is_empty() { self.active_prompts.insert(id.to_owned()); }
         self.native.uncompacted.push(node);
@@ -696,20 +726,22 @@ impl Mapper {
             self.w().set(node, attr::ENDED, now_ms())?;
         }
         self.active_prompts.clear();
+        self.queued_opening_order = None;
         self.finish_retry(if status == TurnStatus::Done { "completed" } else { status.as_str() })?;
         // A result can already be in stdout when we write the next command to stdin.
         // Only an interrupt, shutdown or explicit command disposition settles that command.
-        if !retain_steers {
-            self.settle_steers(status)?;
-        }
+        self.settle_steers((!retain_steers).then(|| unconsumed_status(status)))?;
         self.pending.clear();
         self.stream = None;
         Ok(())
     }
 
-    fn settle_steers(&mut self, status: TurnStatus) -> Result<()> {
-        for steer in std::mem::take(&mut self.steers).into_values() {
-            self.w().set(steer.node, attr::STATUS, if status == TurnStatus::Error { MessageStatus::Error } else { MessageStatus::Cancelled })?;
+    fn settle_steers(&mut self, fallback: Option<MessageStatus>) -> Result<()> {
+        let settled: Vec<_> = self.steers.iter().filter_map(|(id, steer)| {
+            Some((id.clone(), steer.interrupt_disposition.or(fallback)?))
+        }).collect();
+        for (id, status) in settled {
+            self.finish_steer(&id, status)?;
         }
         Ok(())
     }
@@ -947,7 +979,18 @@ impl Mapper {
         match stop.phase {
             StopPhase::Result(status) => {
                 self.stopping = None;
-                self.settle_steers(status)
+                let disposition = unconsumed_status(status);
+                if self.turn_open() {
+                    // The successor can emit foreground output before naming the
+                    // queued commands it consumed. Resolve these candidates at
+                    // that turn's boundary, after applying its positive receipts.
+                    for steer in self.steers.values_mut() {
+                        steer.interrupt_disposition = Some(disposition);
+                    }
+                    Ok(())
+                } else {
+                    self.settle_steers(Some(disposition))
+                }
             }
             _ => {
                 stop.phase = StopPhase::AwaitingResult;
