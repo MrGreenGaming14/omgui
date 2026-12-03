@@ -465,18 +465,26 @@ fn has_binding(app: &App, id: &SessionId, binding: &Weak<dyn HarnessSession>) ->
 pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     if session.rewind_block().is_some() { return Task::none() }
-    let Some(harness) = session.harness.clone().filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent)) else { return Task::none() };
-    let ids = super::cancellable_subagents(&session.dom).map(str::to_owned).collect::<Vec<_>>();
-    Task::batch(ids.into_iter().map(move |subagent| {
-        let harness = harness.clone();
-        fallible(async move {
-            match harness.cancel_subagent(&subagent).await {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(format!("{subagent} was no longer running")),
-                Err(error) => Err(error.msg),
+    let mut tasks = Vec::new();
+    let mut delegated = Vec::new();
+    for target in super::cancellable_subagents(app, id) {
+        match target {
+            super::StopTarget::Delegated(child) => delegated.push(child.to_owned()),
+            super::StopTarget::Native(harness, child) => {
+                let harness = Arc::clone(harness);
+                let child = child.to_owned();
+                tasks.push(fallible(async move {
+                    match harness.cancel_subagent(&child).await {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(format!("{child} was no longer running")),
+                        Err(error) => Err(error.msg),
+                    }
+                }));
             }
-        })
-    }))
+        }
+    }
+    tasks.extend(delegated.into_iter().map(|child| crate::tools::cancel_delegation(app, id.as_str(), &child)));
+    Task::batch(tasks)
 }
 
 pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {

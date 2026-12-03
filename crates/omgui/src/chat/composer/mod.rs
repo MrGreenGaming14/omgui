@@ -1048,12 +1048,10 @@ fn activity(app: &App, key: Option<&SessionId>) -> Activity {
 fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
     let status = || key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let background = || {
-        use omgui_core::{ElementKind, JobKind, JobStatus, attr};
+        use omgui_core::{JobKind, attr};
         let session = key.and_then(|id| app.sessions.get(id.as_str()))?;
         session.harness.as_ref()?;
-        let job = session.dom.iter().find(|node| node.kind == ElementKind::Job
-            && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
-            && node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))?;
+        let job = sessions::running_jobs(&session.dom, JobKind::Subagent).next()?;
         let name = crate::panels::agents::job_label(job);
         Some(match job.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
             Some(tool) => format!("{name} · {tool}"),
@@ -1260,6 +1258,25 @@ fn edit_kind(edit: &Edit) -> EditKind {
 mod tests {
     use super::*;
     use omgui_contracts::harness::Answer;
+
+    #[test]
+    fn detached_jobs_leave_the_parent_indicator_and_quit_count() {
+        use omgui_core::{Draft, ElementKind, PatchSink, attr};
+        let mut test = App::test("omp");
+        let parent = SessionId::from(test.session("Parent"));
+        let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+        let turn = writer.with_dom(|dom| sessions::turns(dom).last().unwrap().id);
+        let baseline = indicator(&test.app, Some(&parent));
+        let job = writer.commit(Draft::insert(turn, ElementKind::Job, [(attr::ID, "worker"), (attr::TITLE, "Worker"),
+            (attr::KIND, "subagent"), (attr::STATUS, "running"), (attr::DELEGATED_ACCESS, "read-only")], "")).unwrap().node;
+        test.app.sessions.get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
+        assert_eq!(indicator(&test.app, Some(&parent)).as_deref(), Some("Worker working…"));
+        assert_eq!(crate::shell::tray::active_work(&test.app).1, 1);
+        writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)).unwrap();
+        test.app.sessions.get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
+        assert_eq!(indicator(&test.app, Some(&parent)), baseline);
+        assert_eq!(crate::shell::tray::active_work(&test.app).1, 0);
+    }
 
     fn open_upload(app: &mut App, key: &Key) -> u64 {
         drop(app.update(crate::shell::picker::picked(own(key, Message::UploadFile))));

@@ -202,13 +202,14 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
     async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
 }
 
-struct TestBinding {
+pub(crate) struct TestBinding {
     state: SessionState,
     cancelled: std::sync::Mutex<Vec<String>>,
 }
 
 impl TestBinding {
-    fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+    pub(crate) fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+    pub(crate) fn cancelled(&self) -> Vec<String> { self.cancelled.lock().unwrap().clone() }
 }
 
 #[async_trait::async_trait]

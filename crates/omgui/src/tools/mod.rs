@@ -660,6 +660,8 @@ pub(crate) fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<M
 
 pub(crate) fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
 
+pub(crate) fn is_active_child(app: &App, parent: &str, id: &str) -> bool { interop::is_active_child(app, parent, id) }
+
 pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
 
 pub fn subscription(app: &App) -> Subscription<Message> {

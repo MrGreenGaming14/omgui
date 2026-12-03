@@ -417,7 +417,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             follow_active(app)
         }
         Change::Patch(id, patch) => {
-            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagent_count(app, id) == 0 {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagents(app, id).next().is_none() {
                 app.shell.ask = None;
             }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
@@ -603,26 +603,35 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
 fn running_job(job: &Node) -> bool { job.kind == ElementKind::Job && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) }
 
 pub(crate) fn running_jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> {
-    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()))
+    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
 }
 
 pub(crate) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
 
 pub(crate) fn can_stop_job(job: &Node) -> bool { running_job(job) && allows_cancel(job) }
 
-fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
-    running_jobs(dom, JobKind::Subagent).filter(|job| allows_cancel(job))
-        .filter_map(|job| job.str_attr(attr::ID).filter(|id| !id.is_empty()))
+enum StopTarget<'a> {
+    Native(&'a Arc<dyn HarnessSession>, &'a str),
+    Delegated(&'a str),
 }
 
-fn cancellable_subagent_count(app: &App, id: &SessionId) -> usize {
-    app.sessions.get(id.as_str()).map_or(0, |s| cancellable_subagents(&s.dom).count())
+fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterator<Item = StopTarget<'a>> {
+    let session = app.sessions.get(parent.as_str());
+    let native = session.and_then(Session::live_harness).filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent));
+    session.into_iter().flat_map(|session| running_jobs(&session.dom, JobKind::Subagent)).filter(|job| allows_cancel(job)).filter_map(move |job| {
+        if job.attr(attr::DELEGATED_ACCESS).is_some() {
+            let id = job.str_attr(attr::SESSION)?;
+            tools::is_active_child(app, parent.as_str(), id).then_some(StopTarget::Delegated(id))
+        } else {
+            let id = job.str_attr(attr::ID).filter(|id| !id.is_empty())?;
+            Some(StopTarget::Native(native?, id))
+        }
+    })
 }
 
 fn ask_stop_subagents(app: &mut App, id: &SessionId) {
-    let supported = app.sessions.get(id.as_str()).and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, Feature::CancelSubagent));
-    let running = cancellable_subagent_count(app, id);
-    if !supported || running == 0 || !app.sessions.is_active(id.as_str()) {
+    let running = cancellable_subagents(app, id).count();
+    if running == 0 || !app.sessions.is_active(id.as_str()) {
         return;
     }
     let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };

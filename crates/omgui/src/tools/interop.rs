@@ -858,7 +858,7 @@ pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     }
 }
 
-fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
+pub(super) fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
     if app.sessions.get(parent).is_some_and(|s| s.with_journal(|dom| task_job(dom, id)
         .is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)))) { return false; }
     app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent)
@@ -1064,6 +1064,55 @@ mod tests {
         let request = requests.try_recv().unwrap();
         assert_eq!(request.session, "parent");
         assert!(matches!(request.operation, Operation::Wake(id, state) if id == "child" && Arc::ptr_eq(&state, &delivery)));
+    }
+
+    #[test]
+    fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_owners() {
+        use omgui_contracts::harness::{Feature, SessionState};
+        use crate::app::tests::TestBinding;
+
+        for native in [true, false] {
+            let mut test = App::test("claude");
+            let adapter = target(&mut test.app).with_question();
+            test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+            let parent = SessionId::from(test.session("Parent prompt"));
+            let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+            let mut launch = |title: &str| {
+                let args = json!({"harness":"omp","task":title,"title":title});
+                call(&writer, &args);
+                let (message, mut recv) = request(parent.as_str(), Operation::Delegate(serde_json::from_value(args).unwrap()));
+                test.send(message);
+                let Reply::Delegate(Ok((id, _, _))) = recv.try_recv().unwrap() else { panic!("expected child") };
+                test.until("child is waiting", |app| task_job(&app.sessions.get(parent.as_str()).unwrap().dom, &id)
+                    .is_some_and(|job| job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true)));
+                id
+            };
+            let keep = launch("Independent");
+            let stop = launch("Attached");
+            let detached = detach(&mut test.app, parent.as_str(), &keep);
+            test.run(detached);
+            let reopen = sessions::open(&mut test.app, parent.clone());
+            test.run(reopen);
+            let features = if native { &[Feature::CancelSubagent][..] } else { &[] };
+            let fake = ScriptedAdapter::new("fake").capabilities(Capabilities::builder().features(features).build());
+            test.app.services.harnesses.add_adapter(Arc::new(fake), "fake", true, None, None);
+            let binding = Arc::new(TestBinding::new(SessionState::Idle));
+            let session = test.app.sessions.get_mut(parent.as_str()).unwrap();
+            session.harness = Some(binding.clone());
+            let turn = writer.with_dom(|dom| sessions::turns(dom).last().unwrap().id);
+            writer.commit(Draft::insert(turn, ElementKind::Job, [(attr::ID, "coordinator"), (attr::KIND, "subagent"), (attr::STATUS, "running")], "")).unwrap();
+            session.dom = writer.with_dom(Clone::clone);
+            session.stop = true;
+            let ended = sessions::react(&mut test.app, &Change::TurnEnded { session: parent.clone(), turn, status: TurnStatus::Cancelled });
+            test.run(ended);
+            let ask = test.app.shell.ask.take().expect("attached workers can be stopped");
+            assert_eq!(ask.text, if native { "2 agents are still running. Stop them too?" } else { "1 agent is still running. Stop them too?" });
+            test.send(ask.yes);
+            assert!(test.app.sessions.get(&stop).is_none());
+            assert!(test.app.sessions.get(&keep).is_some());
+            assert_eq!(adapter.seen().interrupts, 1);
+            assert_eq!(binding.cancelled(), if native { vec!["coordinator".to_owned()] } else { Vec::new() });
+        }
     }
 
     #[test]
