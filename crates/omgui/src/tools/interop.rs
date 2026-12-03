@@ -994,17 +994,18 @@ mod tests {
             assert_eq!(job.str_attr(attr::STATUS), Some("done"));
         });
         use iced::futures::FutureExt;
-        let tools = test.app.tools.interop.tools(test.app.services.config.clone());
+        let transport = Interop::default();
+        let tools = transport.tools(test.app.services.config.clone());
         let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, serde_json::to_value(args).unwrap());
         assert!(retry.as_mut().now_or_never().is_none());
-        let request = test.app.tools.interop.recv.try_lock().unwrap().try_recv().unwrap();
+        let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
         test.send(Message::Tools(super::super::Msg::Interop(request)));
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
         assert!(test.app.tools.interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
-        assert!(test.app.tools.interop.recv.try_lock().unwrap().try_recv().is_err());
+        assert!(transport.recv.try_lock().unwrap().try_recv().is_err());
         assert_eq!(target.seen().configs.len(), 1);
     }
 
