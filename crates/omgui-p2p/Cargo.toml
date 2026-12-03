@@ -24,4 +24,5 @@ tracing.workspace = true
 data-encoding = "2"
 
 [dev-dependencies]
+omgui-harness = { path = "../omgui-harness", default-features = false, features = ["opencode"] }
 tempfile.workspace = true

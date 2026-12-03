@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use iced::Subscription;
 use omgui_bus::{Event, Policy, SessionWriter};
+use omgui_contracts::harness::SessionEvent;
 use omgui_core::Dom;
 
 use super::Msg;
@@ -67,8 +68,52 @@ impl Source for WriterFeed {
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
         let writer = Arc::clone(session.writer.as_ref()?);
-        let key = PtrKey(session.writer.as_ref()?);
+        // The subscription tracker can retain a finished recipe after the writer is
+        // freed. A reopened journal may receive the same allocation address.
+        let generation = session.feed_generation;
         let open = move || WriterFeed { writer, subscription: None, ended: false };
-        Some(watch(key, open, Some).with(id.clone()).map(|(id, feed)| Message::Sessions(Msg::Feed(id, feed))))
+        Some(watch(generation, open, Some).with((id.clone(), generation)).map(|((id, generation), feed)| Message::Sessions(Msg::Feed(id, generation, feed))))
+    }))
+}
+
+struct Events {
+    rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>>,
+    ended: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum QueueEvent {
+    Event(SessionEvent),
+    Ended,
+}
+
+impl Source for Events {
+    type Item = QueueEvent;
+
+    async fn next(&mut self) -> Option<QueueEvent> {
+        if self.ended {
+            return None;
+        }
+        match self.rx.lock().await.recv().await {
+            Some(event) => Some(QueueEvent::Event(event)),
+            None => {
+                self.ended = true;
+                Some(QueueEvent::Ended)
+            }
+        }
+    }
+}
+
+pub fn events(app: &App) -> Subscription<Message> {
+    Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
+        let events = session.events.as_ref()?;
+        let token = Arc::as_ptr(events) as usize;
+        let rx = Arc::clone(events);
+        let key = PtrKey(events);
+        let open = move || Events { rx, ended: false };
+        Some(watch(key, open, Some).with((id.clone(), token)).map(|((id, token), event)| Message::Sessions(match event {
+            QueueEvent::Event(event) => Msg::Event(token, id, event),
+            QueueEvent::Ended => Msg::QueueEnded(token, id),
+        })))
     }))
 }

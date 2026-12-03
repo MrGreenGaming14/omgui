@@ -187,7 +187,7 @@ impl Omp2Mapper {
     pub fn begin(&mut self, w: &DomWriter, prompt: &Prompt) -> Result<NodeId> {
         let attrs = Attrs::from([(attr::STATUS.to_owned(), Value::from("running")), (attr::STARTED.to_owned(), Value::Int(w.now()))]);
         let turn = w.commit(Draft::Insert { parent: self.ledger.session, index: self.turn_index(), kind: K::Turn, attrs, text: String::new() })?;
-        let user = w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, "done"), (attr::BY, prompt.by.as_str())], prompt.text.as_str())?;
+        let user = w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, "done"), (attr::BY, prompt.by.as_str())])?)?;
         (self.pending, self.turn) = (Some((turn, Some(user))), Some(turn));
         self.ledger.adopt(turn);
         Ok(turn)

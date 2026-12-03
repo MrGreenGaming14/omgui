@@ -1,5 +1,5 @@
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
-use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
+use omgui_contracts::harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -15,11 +15,12 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
+const AUDIO_CAPACITY: usize = 256;
 const DEFAULT_REASSEMBLY_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -40,6 +41,8 @@ pub enum Command {
         streaming_behavior: Option<&'static str>,
     },
     Steer { message: String },
+    RemoveQueuedMessage { message: String, queue: QueuedQueue },
+    PromoteQueuedMessage { message: String },
     Abort,
     NewSession,
     AbortAndRestoreQueue,
@@ -96,12 +99,84 @@ pub enum Command {
     Goal { #[serde(flatten)] op: GoalOp },
     Handoff { #[serde(skip_serializing_if = "Option::is_none")] custom_instructions: Option<String> },
     ExportHtml { #[serde(skip_serializing_if = "Option::is_none")] output_path: Option<String> },
+    LiveStart {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+    },
+    LiveConnect {
+        sdp_offer: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+    },
+    LiveStop,
+    LiveMute {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
+    },
     GetModelPicker {
         #[serde(skip_serializing_if = "Option::is_none")]
         query: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    DictationStart { capture_id: String },
+    DictationStop,
+    Btw {
+        question: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    BtwCancel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record_id: Option<String>,
+    },
+    GetBtwHistory,
+    PredictWord { text: String, cursor: u32 },
+    PredictWordFeedback { text: String, cursor: u32, suggestion: String, accepted: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueuedQueue {
+    Steering,
+    FollowUp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QueuedMessages {
+    pub steering: Vec<String>,
+    pub follow_up: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct RemoveQueuedResult {
+    pub removed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct PromoteQueuedResult {
+    pub promoted: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwResult {
+    pub record: BtwRecord,
+}
+
+#[derive(Deserialize)]
+pub struct BtwCancelResult {
+    pub cancelled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct BtwHistory {
+    #[serde(default)]
+    pub records: Vec<BtwRecord>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -160,9 +235,12 @@ pub struct SessionState {
     pub model: Option<ModelInfo>,
     #[serde(default)]
     pub is_streaming: bool,
+    pub is_settled: Option<bool>,
     pub session_file: Option<String>,
     #[serde(default)]
     pub session_id: String,
+    #[serde(default)]
+    pub queued_messages: Option<QueuedMessages>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -203,6 +281,12 @@ pub struct ClearContextResult {
 pub struct RpcModelPickerResult {
     pub rows: Vec<RpcModelPickerRow>,
     pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WordPrediction {
+    pub suffix: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -336,6 +420,12 @@ pub enum Event {
     SessionInfoUpdate { title: Option<String>, #[serde(default)] session_id: String },
     AdvisorCostChanged,
     GoalUpdated { goal: Option<GoalInfo> },
+    QueueUpdate { #[serde(default)] steering: Vec<String>, #[serde(default)] follow_up: Vec<String> },
+    DictationState { capture_id: String, state: String },
+    DictationTranscript { capture_id: String, text: String },
+    DictationEnd { capture_id: String, text: String, error: Option<String> },
+    BtwRecord { record: BtwRecord },
+    BtwDelta { record_id: String, delta: String },
     #[serde(skip)]
     Unknown(Value),
 }
@@ -436,6 +526,7 @@ pub enum UiResponse {
 pub enum Incoming {
     Event(Event),
     Ui(UiRequest),
+    Audio(Option<AudioEvent>),
     Exited { status: Option<ExitStatus>, stderr: String },
 }
 
@@ -443,6 +534,10 @@ impl Incoming {
     pub fn from_json(frame: Value) -> Self {
         if frame["type"] == "extension_ui_request" {
             return UiRequest::deserialize(&frame).map_or_else(|_| Incoming::Event(Event::Unknown(frame)), Incoming::Ui);
+        }
+        if frame["type"].as_str().is_some_and(|kind| kind.starts_with("live_")) {
+            // Keep malformed and newer audio frames out of the journal too.
+            return Incoming::Audio(AudioEvent::deserialize(&frame).ok());
         }
         Incoming::Event(Event::deserialize(&frame).unwrap_or(Event::Unknown(frame)))
     }
@@ -490,6 +585,7 @@ impl SpawnOptions {
 }
 
 struct OmpInbound {
+    audio: broadcast::Sender<AudioEvent>,
     events: mpsc::Sender<Incoming>,
     ready: Mutex<Option<oneshot::Sender<Ready>>>,
     tools: Vec<ToolSpec>,
@@ -526,10 +622,16 @@ impl Inbound for OmpInbound {
             "response" => Incoming::Event(Event::Unknown(params)),
             _ => Incoming::from_json(params),
         };
+        if let Incoming::Audio(event) = incoming {
+            // Publish before a following command response can wake its caller.
+            if let Some(event) = event { let _ = self.audio.send(event); }
+            return;
+        }
         let _ = self.events.send(incoming).await;
     }
 
     async fn on_closed(&self, status: Option<ExitStatus>, stderr: &str) {
+        let _ = self.audio.send(AudioEvent::Closed);
         let _ = self.events.send(Incoming::Exited { status, stderr: stderr.to_owned() }).await;
     }
 }
@@ -537,6 +639,7 @@ impl Inbound for OmpInbound {
 struct Inner {
     rpc: StdioRpc<OmpFrames>,
     ready: Ready,
+    audio: broadcast::Sender<AudioEvent>,
 }
 
 #[derive(Clone)]
@@ -557,7 +660,8 @@ impl RpcClient {
     pub async fn spawn(opts: SpawnOptions) -> Result<(RpcClient, Events)> {
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
-        let inbound = OmpInbound { events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools.clone(), ctx: opts.ctx.clone() };
+        let audio = broadcast::Sender::new(AUDIO_CAPACITY);
+        let inbound = OmpInbound { audio: audio.clone(), events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools.clone(), ctx: opts.ctx.clone() };
         let rpc = StdioRpc::spawn(opts.command(), OmpFrames::default(), Arc::new(inbound))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
             Ok(Ok(ready)) => ready,
@@ -572,11 +676,15 @@ impl RpcClient {
             rpc.kill();
             return Err(RpcError::Version { offered, min: MIN_PROTOCOL, max: MAX_PROTOCOL });
         };
-        let client = RpcClient { inner: Arc::new(Inner { rpc, ready }) };
+        let client = RpcClient { inner: Arc::new(Inner { rpc, ready, audio }) };
         if chosen >= 2 && opts.negotiate {
             client.request::<Value>(Command::NegotiateProtocol { protocol_version: chosen }).await?;
         }
         Ok((client, rx))
+    }
+
+    pub fn audio_events(&self) -> broadcast::Receiver<AudioEvent> {
+        self.inner.audio.subscribe()
     }
 
     pub fn ready(&self) -> &Ready {
@@ -592,13 +700,21 @@ impl RpcClient {
     }
 
     pub async fn request_as<T: DeserializeOwned>(&self, id: String, command: Command) -> Result<T> {
+        rpc::decode(self.begin_request_as(id, command)?.await?)
+    }
+
+    pub(super) fn begin_request_as(&self, id: String, command: Command) -> Result<impl Future<Output = Result<Value>> + use<>> {
         let frame = serde_json::to_value(&command)?;
         let method = frame["type"].as_str().unwrap_or_default().to_owned();
-        rpc::decode(self.inner.rpc.request_as(Value::String(id), &method, frame).await?)
+        self.inner.rpc.begin_request_as(Value::String(id), &method, frame)
     }
 
     pub async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.request_as(self.reserve_id(), command).await
+    }
+
+    pub fn send(&self, command: Command) -> Result<()> {
+        self.inner.rpc.send(&serde_json::to_value(&command)?)
     }
 
     pub fn respond_ui(&self, response: &UiResponse) -> Result<()> {

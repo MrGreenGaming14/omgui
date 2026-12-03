@@ -19,7 +19,11 @@ pub enum Auth {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removal { Listed, Command(omgui_contracts::harness::SignInMethod), Unsupported }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderEntry {
+    pub removal: Removal,
     pub key: ProviderKey,
     pub name: String,
     pub harness_name: String,

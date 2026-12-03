@@ -11,6 +11,4 @@ omgui-core.workspace = true
 tokio.workspace = true
 prost.workspace = true
 crc32fast = "1.5"
-
-[dev-dependencies]
 tempfile.workspace = true

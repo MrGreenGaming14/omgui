@@ -6,18 +6,19 @@ use iced::{theme::palette::mix, widget::canvas::{self, Action, Event, Frame, Geo
 
 use super::{GridSize, Msg, Tab, ViewportCell};
 use crate::app::Message;
-use crate::kit::theme::{AlphaRole, ColorRole as C, for_theme};
+use crate::kit::theme::{AlphaRole, ColorRole as C, LineRole, for_theme, line};
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
-const LINE_HEIGHT: f32 = 1.25;
+/// Cell geometry for a font, size and `line.terminal` height; a change to any of them compares unequal.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Metrics { pub font: Font, pub font_size: f32, pub cell: Size }
+pub struct Metrics { pub font: Font, pub font_size: f32, pub line_height: f32, pub cell: Size }
 impl Metrics {
     pub fn measure(font: Font, font_size: f32) -> Self {
         const SAMPLE: &str = "MMMMMMMMMMMMMMMMMMMM";
-        let (align_x, align_y, line_height) = (text::Alignment::Left, alignment::Vertical::Top, text::LineHeight::Relative(LINE_HEIGHT));
+        let relative = line(LineRole::Terminal);
+        let (align_x, align_y, line_height) = (text::Alignment::Left, alignment::Vertical::Top, text::LineHeight::Relative(relative));
         let p = Paragraph::with_text(text::Text { content: SAMPLE, bounds: Size::INFINITE, size: Pixels(font_size), line_height, font, align_x, align_y, shaping: text::Shaping::Basic, wrapping: text::Wrapping::None });
-        Self { font, font_size, cell: Size::new(p.min_bounds().width / SAMPLE.len() as f32, p.min_bounds().height) }
+        Self { font, font_size, line_height: relative, cell: Size::new(p.min_bounds().width / SAMPLE.len() as f32, p.min_bounds().height) }
     }
     fn grid_for(&self, area: Size) -> GridSize {
         let fit = |space: f32, cell: f32| if cell <= 0.0 { 0 } else { (space / cell).floor().clamp(0.0, f32::from(u16::MAX)) as u16 };
@@ -182,7 +183,7 @@ impl TermPalette {
         Self { ansi: std::array::from_fn(|n| t.color(C::term(n))), foreground: t.color(C::Text), background: t.color(C::Ground), cursor: t.color(C::CursorRing), selection }
     }
     fn resolve(&self, color: AnsiColor, overrides: &Colors) -> Color {
-        let rgb = |c: Rgb| color!(c.r, c.g, c.b);
+        let rgb = |c: Rgb| color!(c.r, c.g, c.b); // lint:allow
         match color {
             AnsiColor::Spec(c) => rgb(c),
             AnsiColor::Indexed(i) => overrides[usize::from(i)].map_or_else(|| self.indexed(i), rgb),
@@ -203,8 +204,8 @@ impl TermPalette {
         let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
         match i {
             0..16 => self.ansi[usize::from(i)],
-            16..232 => color!(level((i - 16) / 36), level((i - 16) / 6 % 6), level((i - 16) % 6)),
-            232.. => color!(8 + (i - 232) * 10, 8 + (i - 232) * 10, 8 + (i - 232) * 10),
+            16..232 => color!(level((i - 16) / 36), level((i - 16) / 6 % 6), level((i - 16) % 6)), // lint:allow
+            232.. => color!(8 + (i - 232) * 10, 8 + (i - 232) * 10, 8 + (i - 232) * 10), // lint:allow
         }
     }
 }

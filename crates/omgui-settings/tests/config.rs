@@ -53,6 +53,19 @@ fn full_config_loads_typed_and_round_trips() {
 }
 
 #[test]
+fn legacy_access_moves_to_the_adapter_that_supported_the_value() {
+    for (mode, owner) in [("acceptEdits", "claude-code"), ("write", "omp")] {
+        let (_dir, store) = store_with(&format!("version = 1\n[harness]\ndefault = \"omp\"\napproval_mode = \"{mode}\""));
+        let config = store.load().unwrap();
+        assert_eq!(config.harness.approval_modes.len(), 1);
+        assert_eq!(config.harness.approval_modes[owner].mode, mode);
+        store.save(&config).unwrap();
+        assert!(raw(&store)["harness"].get("approval_mode").is_none());
+        assert_eq!(load_from_disk(&store), config);
+    }
+}
+
+#[test]
 fn unknown_keys_survive_load_edit_save() {
     let (_dir, store) = store_with(include_str!("fixtures/unknown.toml"));
     store.edit(|c| c.mcp_servers.remove("drop")).unwrap();

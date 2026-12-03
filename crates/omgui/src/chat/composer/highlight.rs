@@ -22,10 +22,9 @@ const KEYWORDS: [Keyword; 5] = [
     Keyword { word: "jevify", hue: (300.0, 420.0), lightness: None },
 ];
 
-use crate::kit::theme::{IMAGE_COLORS, MENTION};
-
+/// The composer chip colour for image `#n` (`chip.1`..`chip.5`, cycling).
 pub(crate) fn image_color(n: u32) -> Color {
-    IMAGE_COLORS[(n.saturating_sub(1) as usize) % IMAGE_COLORS.len()]
+    tokens().color(ColorRole::chip(n))
 }
 
 pub(crate) fn image_token(n: u32) -> String {
@@ -35,6 +34,8 @@ pub(crate) fn image_token(n: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Settings {
     pub phase: u8,
+    /// Line, start column and end column of the predicted ghost text.
+    pub ghost: Option<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,10 +44,12 @@ pub enum Highlight {
     Mention,
     Image(u32),
     Keyword(Color),
+    Ghost,
 }
 
 pub struct Highlighter {
     phase: u8,
+    ghost: Option<(usize, usize, usize)>,
     line: usize,
 }
 
@@ -56,12 +59,13 @@ impl highlighter::Highlighter for Highlighter {
     type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Highlight)>;
 
     fn new(settings: &Settings) -> Self {
-        Self { phase: settings.phase, line: 0 }
+        Self { phase: settings.phase, ghost: settings.ghost, line: 0 }
     }
 
     fn update(&mut self, settings: &Settings) {
-        if settings.phase != self.phase {
+        if settings.phase != self.phase || settings.ghost != self.ghost {
             self.phase = settings.phase;
+            self.ghost = settings.ghost;
             self.line = 0;
         }
     }
@@ -71,7 +75,8 @@ impl highlighter::Highlighter for Highlighter {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let spans = spans(line, self.line == 0, self.phase);
+        let ghost = self.ghost.filter(|(at, ..)| *at == self.line).map(|(_, start, end)| (start, end));
+        let spans = spans(line, self.line == 0, self.phase, ghost);
         self.line += 1;
         spans.into_iter()
     }
@@ -82,12 +87,13 @@ impl highlighter::Highlighter for Highlighter {
 }
 
 pub fn format(highlight: &Highlight, theme: &Theme) -> Format<Font> {
-    let bold = Font { weight: font::Weight::Semibold, ..tokens().font(T::Body) };
+    let (t, bold) = (for_theme(theme), Font { weight: font::Weight::Semibold, ..tokens().font(T::Body) });
     match *highlight {
-        Highlight::Command => Format { color: Some(for_theme(theme).color(ColorRole::Accent)), font: Some(bold) },
-        Highlight::Mention => Format { color: Some(MENTION), font: None },
-        Highlight::Image(n) => Format { color: Some(image_color(n)), font: Some(bold) },
+        Highlight::Command => Format { color: Some(t.color(ColorRole::Accent)), font: Some(bold) },
+        Highlight::Mention => Format { color: Some(t.color(ColorRole::Mention)), font: None },
+        Highlight::Image(n) => Format { color: Some(t.color(ColorRole::chip(n))), font: Some(bold) },
         Highlight::Keyword(color) => Format { color: Some(color), font: Some(bold) },
+        Highlight::Ghost => Format { color: Some(t.color(ColorRole::Text2)), font: None },
     }
 }
 
@@ -95,18 +101,19 @@ pub(crate) fn has_keyword(line: &str) -> bool {
     KEYWORDS.iter().any(|keyword| keyword_ranges(line, keyword.word).next().is_some())
 }
 
-fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
+fn spans(line: &str, first: bool, phase: u8, ghost: Option<(usize, usize)>) -> Vec<(Range<usize>, Highlight)> {
+    let committed = ghost.map_or(line, |(start, _)| &line[..start]);
     let mut spans = Vec::new();
-    if first && let Some(rest) = line.strip_prefix('/') {
+    if first && let Some(rest) = committed.strip_prefix('/') {
         let name = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))).unwrap_or(rest.len());
         if name > 0 {
             spans.push((0..1 + name, Highlight::Command));
         }
     }
-    spans.extend(mentions(line).map(|range| (range, Highlight::Mention)));
-    spans.extend(images(line));
+    spans.extend(mentions(committed).map(|range| (range, Highlight::Mention)));
+    spans.extend(image_tokens(committed).map(|(span, n)| (span, Highlight::Image(n))));
     for keyword in &KEYWORDS {
-        for range in keyword_ranges(line, keyword.word) {
+        for range in keyword_ranges(committed, keyword.word) {
             if spans.iter().any(|(taken, _)| taken.start < range.end && range.start < taken.end) {
                 continue;
             }
@@ -118,6 +125,9 @@ fn spans(line: &str, first: bool, phase: u8) -> Vec<(Range<usize>, Highlight)> {
                 start = end;
             }
         }
+    }
+    if let Some((start, end)) = ghost {
+        spans.push((start..end, Highlight::Ghost));
     }
     spans.sort_by_key(|(range, _)| range.start);
     spans
@@ -141,12 +151,12 @@ pub(super) fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-fn images(line: &str) -> impl Iterator<Item = (Range<usize>, Highlight)> + '_ {
+pub(super) fn image_tokens(line: &str) -> impl Iterator<Item = (Range<usize>, u32)> + '_ {
     line.match_indices("[Image #").filter_map(move |(at, prefix)| {
         let rest = &line[at + prefix.len()..];
         let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
         let n = rest[..digits].parse().ok()?;
-        rest[digits..].starts_with(']').then(|| (at..at + prefix.len() + digits + 1, Highlight::Image(n)))
+        rest[digits..].starts_with(']').then(|| (at..at + prefix.len() + digits + 1, n))
     })
 }
 

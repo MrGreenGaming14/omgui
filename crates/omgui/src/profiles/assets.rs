@@ -54,11 +54,14 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
     // The font registry is additive: removals need no load, just a theme refresh.
     if loads.is_empty() {
         return if removed {
+            // `fonts_loaded` ends a load batch, so this refresh counts as one.
+            crate::kit::fonts::begin_load();
             Task::done(Message::Shell(shell::Msg::ProfileFontsLoaded(None)))
         } else {
             Task::none()
         };
     }
+    crate::kit::fonts::begin_load();
     Task::batch(loads).collect().map(|results| {
         let errors: Vec<_> = results.into_iter().flatten().collect();
         Message::Shell(shell::Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))

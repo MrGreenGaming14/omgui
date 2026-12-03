@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, HarnessAccount, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -70,6 +70,39 @@ fn a_cancelled_turn_keeps_running_subagents_and_late_lifecycles_update_the_same_
         assert_eq!(cards(&dom), vec![("sub-a".into(), expected.into(), "build it".into()), ("sub-b".into(), "running".into(), "build it".into())], "{status}");
         assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1, "{status}: a carried-over card opens no turn");
     }
+}
+
+#[test]
+fn background_subagent_progress_updates_the_original_job() {
+    let lifecycle = |status| json!({"type": "subagent_lifecycle", "payload": {"id": "sub-a", "agent": "builder", "status": status}});
+    let mut frames = vec![
+        json!({"$": "send", "id": "p1", "text": "go"}),
+        json!({"type": "agent_start"}),
+        lifecycle("started"),
+        json!({"type": "session_settled"}),
+        json!({"type": "subagent_progress", "payload": {"progress": {"id": "sub-a", "currentTool": "grep"}}}),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let original = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+    assert_eq!(original.str_attr(attr::CURRENT_TOOL), Some("grep"));
+
+    assert_eq!(original.str_attr(attr::STATUS), Some("running"));
+
+    frames.push(json!({"type": "subagent_progress", "payload": {"progress": {"id": "sub-a"}}}));
+    let (mapper, dom) = feed(Mapper::new, &frames);
+    let job = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+    assert_eq!(job.str_attr(attr::CURRENT_TOOL), None);
+    assert_eq!(job.str_attr(attr::STATUS), Some("running"));
+    assert_eq!(mapper.state(), SessionState::Idle);
+
+    frames.extend([lifecycle("completed"), json!({"type": "session_settled"}), lifecycle("completed")]);
+    let (_, dom) = feed(Mapper::new, &frames);
+    let jobs: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Job).collect();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, original.id);
+    assert_eq!(jobs[0].parent, original.parent);
+    assert_eq!(jobs[0].str_attr(attr::STATUS), Some("done"));
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 1);
 }
 
 #[test]
@@ -188,21 +221,161 @@ fn failure(command: &str, error: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":false,\"error\":\"{error}\"}}\n")
 }
 
-fn session_script(state: &str) -> String {
+fn session_script(state: &str, audio: bool) -> String {
     let mut script = handshake_v2();
     for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
         script.push_str(&reply(command, "{}"));
     }
-    script + &reply("get_state", state)
+    script.push_str(&reply("get_state", state));
+    if audio {
+        script.push_str(&reply("live_stop", "null"));
+    } else {
+        script.push_str(&failure("live_stop", "Unknown command: live_stop"));
+    }
+    script
 }
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
 }
 
+const REWIND_TREE: &str = r#"[{"entry":{"id":"e1","parentId":null,"type":"message","message":{"role":"user","content":"target"}},"children":[]}]"#;
+
+fn rewind_tree(leaf: Value) -> String {
+    json!({"leafId":leaf, "tree":serde_json::from_str::<Value>(REWIND_TREE).unwrap()}).to_string()
+}
+
+#[tokio::test]
+async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
+    for (response, leaf, error) in [
+        (r#"{"cancelled":false,"editorText":"wrong draft"}"#, Some(Value::Null), None),
+        (r#"{"cancelled":true}"#, Some(json!("e1")), Some(Errc::Cancelled)),
+        (r#"{"cancelled":false}"#, Some(json!("wrong-leaf")), Some(Errc::Protocol)),
+        (r#"{}"#, None, Some(Errc::Protocol)),
+    ] {
+        let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+        script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+        script.push_str(&reply("navigate_tree", response));
+        if let Some(leaf) = leaf {
+            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+        let writer = DomWriter::new(&sink.inner);
+        let root = sink.inner.dom().root().unwrap().id;
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", r#"{"id":"e1"}"#)], "target").unwrap();
+        let source = sink.inner.dom();
+        let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };
+        let bound = binding.clone();
+        let record_sink = sink.clone();
+        let record = move |receipt: &RewindReceipt| {
+            assert!(error.is_none());
+            assert_eq!(receipt.binding, bound);
+            assert_eq!(receipt.root_attrs, vec![("x-rewind-entry".to_owned(), Some("e1".to_owned()))]);
+            assert!(record_sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
+            Ok(())
+        };
+        let wrong = session.rewind_in_place(&binding, &source, 0, "wrong prompt", &record).await;
+        assert!(matches!(wrong, RewindOutcome::Unchanged(error) if error.code == Errc::InvalidArgument));
+        let outcome = session.rewind_in_place(&binding, &source, 0, "target", &record).await;
+        match error {
+            None => assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.editor_text == "target")),
+            Some(Errc::Cancelled) => assert!(matches!(outcome, RewindOutcome::Unchanged(error) if error.code == Errc::Cancelled)),
+            Some(code) => assert!(matches!(outcome, RewindOutcome::Unknown(error) if error.code == code)),
+        }
+        assert!(sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
+    for (initial_leaf, restored_leaf, verified) in [
+        (json!("e1"), Some(Value::Null), true),
+        (json!("e1"), Some(json!("different-leaf")), false),
+        (Value::Null, None, true),
+    ] {
+        let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+        script.push_str(&reply("get_tree", &rewind_tree(initial_leaf)));
+        let should_navigate = restored_leaf.is_some();
+        if let Some(leaf) = restored_leaf {
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let writer = DomWriter::new(&sink.inner);
+        let cfg = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()),
+            ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
+        ];
+        writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let dom = sink.inner.dom();
+        match adapter(dir.path(), &fake).resume(cfg, &dom, sink.clone()).await {
+            Ok(session) if verified => session.shutdown().await.unwrap(),
+            Err(error) if !verified => assert_eq!(error.code, Errc::Protocol),
+            _ => panic!("unexpected reopen result for verified={verified}"),
+        }
+        assert_eq!(fake.received().iter().any(|frame| frame["type"] == "navigate_tree" && frame["entryId"] == "e1"), should_navigate);
+    }
+}
+
+#[tokio::test]
+async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_requested_target() {
+    for actual_id in ["native-1", "wrong-session"] {
+        let matches = actual_id == "native-1";
+        let state = json!({"sessionId":actual_id, "sessionFile":"native.jsonl", "isStreaming":false});
+        let mut script = session_script(&state.to_string(), false);
+        if matches {
+            script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(Value::Null)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let writer = DomWriter::new(&sink.inner);
+        let config = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
+            ("x-rewind-entry", "prior-rewind-entry".into()), ("x-omp-session-file", "native.jsonl".into()),
+        ];
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", "e1")], "target").unwrap();
+        let source = sink.inner.dom();
+        let reopened = adapter(dir.path(), &fake).resume_for_rewind(config, &source, sink.clone()).await;
+        if matches {
+            let reopened = reopened.expect("the native session matches the journal");
+            assert!(!fake.received().iter().any(|frame| frame["type"] == "navigate_tree"));
+            let binding = RewindBinding { session_id: "app-1".into(), operation_id: "dormant".into(), target };
+            let record = |_: &RewindReceipt| Ok(());
+            let outcome = reopened.rewind_in_place(&binding, &source, 0, "target", &record).await;
+            assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.binding == binding));
+            reopened.shutdown().await.unwrap();
+        } else {
+            let error = reopened.err().expect("a different native session must fail before rewinding");
+            assert_eq!(error.code, Errc::Conflict);
+            assert_eq!(sink.inner.dom().seq(), source.seq());
+        }
+        let received = fake.received();
+        let navigated: Vec<_> = received.iter().filter(|frame| frame["type"] == "navigate_tree")
+            .map(|frame| frame["entryId"].as_str().unwrap()).collect();
+        assert_eq!(navigated, if matches { vec!["e1"] } else { Vec::new() });
+    }
+}
+
 #[tokio::test]
 async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
-    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"native-1","sessionFile":"/tmp/native-1.jsonl","isStreaming":false}"#, false);
     script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
     let update = |event: &str| format!("> {{\"type\":\"message_update\",\"messageId\":\"m1\",\"message\":{{\"role\":\"assistant\"}},\"assistantMessageEvent\":{event}}}\n");
     script.push_str("> {\"type\":\"agent_start\"}\n");
@@ -222,6 +395,8 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let sink = Arc::new(WatchSink::default());
     let start = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), context: Some("Digest".into()), instructions: Some("Role".into()), ..Default::default() };
     let session = adapter(dir.path(), &fake).start(start, sink.clone()).await.unwrap();
+    assert!(!session.supports_live_voice());
+    assert!(matches!(session.audio_request(AudioCommand::StartLive), Err(error) if error.code == Errc::Unsupported));
     session.send(Prompt { text: "Please read".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     let waiting = |dom: &Dom| dom.iter().find(|n| n.kind == ElementKind::Decision).map(|n| n.id);
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
@@ -248,8 +423,102 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn live_voice_events_stay_ephemeral() {
+    let mut script = session_script(r#"{"sessionId":"audio","isStreaming":false}"#, true);
+    script.push_str(&reply("live_start", r#"{"voice":"sol"}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"listening"}
+> {"type":"live_levels","input":0.5,"output":0.25}
+> {"type":"live_transcript","role":"assistant","turn":2,"text":"private live speech","final":true}
+> {"type":"live_transcript","role":"future-role","turn":3,"text":"private unknown audio","final":true}
+"#);
+    script.push_str(&reply("live_mute", r#"{"muted":true}"#));
+    script.push_str(r#"> {"type":"live_phase","phase":"muted"}
+< live_stop stop
+> {"type":"live_end"}
+> {"id":"{{stop}}","type":"response","command":"live_stop","success":true}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(MemorySink::new());
+    let config = SessionConfig { session_id: "audio".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    assert!(session.supports_live_voice());
+    let mut events = session.audio_events().unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = Vec::new();
+        assert_eq!(session.audio_request(AudioCommand::StartLive).unwrap().await.unwrap(), AudioResponse::LiveStarted { voice: "sol".into() });
+        assert_eq!(session.audio_request(AudioCommand::MuteLive(true)).unwrap().await.unwrap(), AudioResponse::LiveMuted { muted: true });
+        assert_eq!(session.audio_request(AudioCommand::StopLive).unwrap().await.unwrap(), AudioResponse::LiveStopped);
+
+        loop {
+            let event = events.recv().await.unwrap();
+            let terminal = matches!(&event, AudioEvent::LiveEnd { .. });
+            seen.push(event);
+            if terminal { break }
+        }
+        seen
+    }).await.unwrap();
+    assert_eq!(seen, [
+        AudioEvent::LivePhase { phase: LivePhase::Listening },
+        AudioEvent::LiveLevels { input: 0.5, output: 0.25 },
+        AudioEvent::LiveTranscript { role: LiveRole::Assistant, turn: 2, text: "private live speech".into(), is_final: true },
+        AudioEvent::LivePhase { phase: LivePhase::Muted },
+        AudioEvent::LiveEnd { error: None },
+    ]);
+    session.shutdown().await.unwrap();
+    assert!(sink.dom().iter().all(|node| !node.text.contains("private")));
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["type"] == "live_mute" && frame["muted"] == true));
+    assert!(frames.iter().all(|frame| frame["type"] != "prompt"));
+}
+
+#[tokio::test]
+async fn shutdown_cancels_only_unfinished_background_agents() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    for (id, status) in [("alpha", "started"), ("beta", "started"), ("beta", "completed")] {
+        let event = json!({"type": "subagent_lifecycle", "payload": {"id": id, "agent": "builder", "status": status}});
+        script.push_str(&format!("> {event}\n"));
+    }
+    script.push_str("> {\"type\":\"session_settled\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    sink.until("the foreground settles", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && !node.is_open_turn())).await;
+    session.shutdown().await.unwrap();
+    let dom = sink.inner.dom();
+    for (id, expected) in [("alpha", "cancelled"), ("beta", "done")] {
+        let job = dom.iter().find(|node| node.kind == ElementKind::Job && node.str_attr(attr::ID) == Some(id)).unwrap();
+        assert_eq!(job.str_attr(attr::STATUS), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn interrupt_closes_a_turn_that_omp_already_settled() {
+    let mut script = session_script(r#"{"sessionId":"native-2","isStreaming":false}"#, false);
+    script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+    script.push_str("> {\"type\":\"agent_start\"}\n");
+    script.push_str(&reply("abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#));
+    script.push_str(&reply("get_state", r#"{"sessionId":"native-2","isStreaming":false}"#));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-2".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn opens", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && node.is_open_turn())).await;
+    session.interrupt().await.unwrap();
+    let dom = sink.inner.dom();
+    let turn = dom.iter().find(|node| node.kind == ElementKind::Turn).expect("a turn");
+    assert_eq!((turn.str_attr(attr::STATUS), turn.is_open_turn()), (Some("cancelled"), false));
+    assert_eq!(session.state(), SessionState::Idle);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
-    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#);
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     let header = json!({"type":"session","version":3,"id":"child"});
     let message = json!({"type":"message","id":"5de0cb6e","parentId":null,"timestamp":"2026-11-26T04:18:15.732Z","message":{"role":"user","content":[{"type":"text","text":"PINEAPPLE-307"}]}});
     let second = json!({"type":"message","id":"second","parentId":"5de0cb6e","message":{"role":"user","content":[{"type":"text","text":"SECOND"}]}});
@@ -286,6 +555,85 @@ async fn subagent_transcripts_and_messages_use_the_parent_rpc() {
     assert_eq!(reads, [0, 100, 200]);
     let steer = frames.iter().find(|frame| frame["type"] == "steer_subagent").unwrap();
     assert_eq!((&steer["subagentId"], &steer["message"]), (&json!("alpha"), &json!("hello")));
+}
+
+#[tokio::test]
+async fn queued_messages_stream_to_the_host_and_can_be_promoted_against_a_fake_omp() {
+    let mut script = session_script(r#"{"sessionId":"native-q","isStreaming":false}"#, false);
+    script.push_str("> {\"type\":\"queue_update\",\"steering\":[\"steer\"],\"followUp\":[\"next\"]}\n");
+    script.push_str(&reply("promote_queued_message", r#"{"promoted":true}"#));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-q".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, Arc::new(MemorySink::new())).await.unwrap();
+    let update = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(update, SessionEvent::QueueUpdate { steering: vec!["steer".into()], follow_up: vec!["next".into()] });
+    assert!(session.promote_queued("next".into()).await.unwrap());
+    session.shutdown().await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().is_none(), "the harness releases the event stream on shutdown");
+    assert!(fake.received().iter().any(|frame| frame["type"] == "promote_queued_message" && frame["message"] == "next"));
+}
+
+#[tokio::test]
+async fn dictation_frames_reach_the_host_and_stop_returns_the_text() {
+    let mut script = session_script(r#"{"sessionId":"native-d","isStreaming":false}"#, false);
+    script.push_str("< dictation_start ds\n");
+    script.push_str("> {\"type\":\"dictation_state\",\"captureId\":\"cap-1\",\"state\":\"starting\"}\n");
+    script.push_str("> {\"type\":\"dictation_transcript\",\"captureId\":\"cap-1\",\"text\":\"hello there\"}\n");
+    script.push_str("> {\"type\":\"dictation_end\",\"captureId\":\"cap-1\",\"text\":\"hello there\"}\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{ds}}\",\"command\":\"dictation_start\",\"success\":true,\"data\":{}}\n");
+    script.push_str("< dictation_stop stop\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{stop}}\",\"command\":\"dictation_stop\",\"success\":true,\"data\":{\"text\":\"hello there\"}}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-d".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, Arc::new(MemorySink::new())).await.unwrap();
+    session.dictation_start("cap-1".into()).await.unwrap();
+    let state = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(state, SessionEvent::DictationState { capture_id: "cap-1".into(), state: "starting".into() });
+    let transcript = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(transcript, SessionEvent::DictationTranscript { capture_id: "cap-1".into(), text: "hello there".into() });
+    let end = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(end, SessionEvent::DictationEnd { capture_id: "cap-1".into(), text: "hello there".into(), error: None });
+    assert_eq!(session.dictation_stop().await.unwrap(), "hello there");
+    session.shutdown().await.unwrap();
+    let frames = fake.received();
+    assert!(frames.iter().any(|frame| frame["type"] == "dictation_start" && frame["captureId"] == "cap-1"));
+    assert!(frames.iter().any(|frame| frame["type"] == "dictation_stop"));
+}
+
+#[tokio::test]
+async fn side_questions_stream_records_and_deltas_against_a_fake_omp() {
+    let started = r#"{"id":"r1","leafId":null,"question":"why","answer":"","status":"running","updatedAt":1}"#;
+    let done = r#"{"id":"r1","leafId":null,"question":"why","answer":"Two ","status":"complete","updatedAt":3}"#;
+    let mut script = session_script(r#"{"sessionId":"native-btw","isStreaming":false}"#, false);
+    script.push_str("< btw btw\n");
+    script.push_str(&format!("> {{\"type\":\"btw_record\",\"record\":{started}}}\n"));
+    script.push_str(&format!("> {{\"type\":\"response\",\"id\":\"{{{{btw}}}}\",\"command\":\"btw\",\"success\":true,\"data\":{{\"record\":{started}}}}}\n"));
+    script.push_str("> {\"type\":\"btw_delta\",\"recordId\":\"r1\",\"delta\":\"Two \"}\n");
+    script.push_str(&format!("> {{\"type\":\"btw_record\",\"record\":{done}}}\n"));
+    script.push_str("> {\"type\":\"notice\",\"level\":\"error\",\"source\":\"btw-history\",\"message\":\"side question answer was lost\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SessionConfig { session_id: "app-btw".into(), cwd: dir.path().to_owned(), session_events: Some(tx), ..Default::default() };
+    let sink = Arc::new(MemorySink::new());
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let asked = session.btw("why".into(), None).await.unwrap();
+    assert_eq!(asked, BtwRecord { id: "r1".into(), question: "why".into(), status: "running".into(), updated_at: 1.0, ..BtwRecord::default() });
+    let first = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(first, SessionEvent::BtwRecord(asked.clone()));
+    let second = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(second, SessionEvent::BtwDelta { record_id: "r1".into(), delta: "Two ".into() });
+    let third = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(third, SessionEvent::BtwRecord(BtwRecord { answer: "Two ".into(), status: "complete".into(), updated_at: 3.0, ..asked.clone() }));
+    let fourth = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(fourth, SessionEvent::Notice("side question answer was lost".into()));
+    assert!(!sink.dom().iter().any(|node| node.text.contains("answer was lost")), "the notice stays out of the transcript");
+    session.shutdown().await.unwrap();
+    assert!(fake.received().iter().any(|frame| frame["type"] == "btw" && frame["question"] == "why"));
 }
 
 #[derive(Default)]

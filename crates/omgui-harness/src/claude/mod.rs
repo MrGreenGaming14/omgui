@@ -1,13 +1,23 @@
 pub mod account;
+mod activity;
+mod attachments;
 mod driver;
 mod mapper;
+mod permission;
+mod task_output;
+mod workflow;
 pub mod native;
+mod resume;
+mod version;
 pub use driver::{ClaudeAdapter, HOST_SERVER};
 use omgui_core::attr;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+const FORK_OWNER_ATTR: &str = "x-omgui-host-claude-fork-owner";
 pub const HARNESS: &str = "claude-code";
+pub const PERMISSION_MODES: &[&str] = &["default", "plan", "dontAsk", "acceptEdits", "bypassPermissions", "auto"];
 pub const EXECUTABLE: &str = "claude";
 
 const USAGE: [(&str, &str); 4] = [
@@ -16,6 +26,13 @@ const USAGE: [(&str, &str); 4] = [
     (attr::CACHE_READ_TOKENS, "cache_read_input_tokens"),
     (attr::CACHE_WRITE_TOKENS, "cache_creation_input_tokens"),
 ];
+
+fn servers_with_status(servers: &Value, status: &str) -> BTreeSet<String> {
+    servers.as_array().into_iter().flatten()
+        .filter(|row| row["status"] == status)
+        .filter_map(|row| row["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned))
+        .collect()
+}
 
 fn call_title(input: &Value) -> Option<String> {
     const KEYS: [&str; 9] = ["description", "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "prompt"];

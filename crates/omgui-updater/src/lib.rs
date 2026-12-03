@@ -7,7 +7,7 @@ mod service;
 mod stage;
 mod unpack;
 
-pub use service::{TurnGate, Updater, UpdaterConfig, default_products};
+pub use service::{LaunchLease, TurnGate, Updater, UpdaterConfig, default_products};
 pub use stage::parse_public_key;
 
 use crate::model::{GateReport, HeldUpdate, HoldChoice, ProductKind};
@@ -48,6 +48,16 @@ pub struct Product {
     pub installed: Installed,
     pub executable: Option<String>,
     pub gates: Gates,
+}
+
+impl Product {
+    pub fn harness_id(&self) -> Option<&str> {
+        match &self.kind {
+            ProductKind::App => None,
+            ProductKind::Omp => Some("omp"),
+            ProductKind::Harness(id) => Some(id),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

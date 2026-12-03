@@ -72,6 +72,8 @@ pub struct State {
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
+    /// Offset to put back once the rebuilt scrollable reports in; it starts at the top.
+    restoring: Option<f32>,
     look: std::cell::Cell<prose::Look>,
     scroll_id: widget::Id,
 }
@@ -91,6 +93,7 @@ impl Default for State {
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
+            restoring: None,
             look: prose::Look::new(&tokens()).into(),
             scroll_id: widget::Id::unique(),
         }
@@ -101,11 +104,12 @@ impl State {
     pub fn saved_scroll(&self) -> Option<f32> { (!self.follow).then_some(self.metrics.offset) }
 
     pub fn restore(&mut self, saved: Option<f32>) -> Task<Message> {
+        self.restoring = saved;
         match saved {
             Some(offset) => {
                 self.follow = false;
                 self.metrics.offset = offset;
-                widget::operation::scroll_to(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: None, y: Some(offset) })
+                self.scroll_to(offset)
             }
             None => {
                 self.follow = true;
@@ -113,6 +117,11 @@ impl State {
             }
         }
     }
+
+    fn scroll_to(&self, offset: f32) -> Task<Message> {
+        widget::operation::scroll_to(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: None, y: Some(offset) })
+    }
+
     fn look(&self) -> prose::Look {
         let look = self.look.get();
         if look.generation == generation() { return look }
@@ -176,7 +185,7 @@ impl State {
             Message::Rewind(_) | Message::Link(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
-                self.follow = true;
+                (self.follow, self.restoring) = (true, None);
                 widget::operation::snap_to_end(self.scroll_id.clone())
             }
         }
@@ -189,13 +198,13 @@ impl State {
         Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind })
     }
 
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: bool, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
         let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
-                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, rewind) {
+                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
                     _ if item.kind == ItemKind::Decision => slot(key),
                     Some(cx) => rows::view(item, &cx).map(map.clone()),
                     None => space().into(),
@@ -209,14 +218,14 @@ impl State {
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
         let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::SCROLLBAR).scroller_width(crate::kit::widgets::SCROLLBAR);
-        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).on_scroll(move |v| {
+        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
         let root = stack![transcript];
         if self.follow {
             return root.into();
         }
-        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
+        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding(kit::button_padding(ButtonKind::Primary, [sp(Sp::S), sp(Sp::L)])).on_press(Message::JumpToLatest);
         let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
         root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
     }
@@ -231,6 +240,14 @@ impl State {
     }
 
     fn scrolled(&mut self, metrics: ScrollMetrics) -> Task<Message> {
+        if let Some(saved) = self.restoring {
+            let target = saved.min((metrics.content - metrics.viewport).max(0.0));
+            if (metrics.offset - target).abs() > HEIGHT_EPSILON {
+                (self.metrics, self.known) = (ScrollMetrics { offset: target, ..metrics }, true);
+                return self.scroll_to(target);
+            }
+            self.restoring = None;
+        }
         let at_bottom = metrics.offset + metrics.viewport >= metrics.content - BOTTOM_SLACK;
         if at_bottom {
             self.follow = true;
@@ -254,6 +271,7 @@ impl State {
             return Task::none();
         }
         self.metrics.offset += delta;
+        if let Some(saved) = self.restoring.as_mut() { *saved += delta }
         self.metrics.content += delta;
         widget::operation::scroll_by(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: 0.0, y: delta })
     }
@@ -489,6 +507,24 @@ mod tests {
         let task = chat::changed(&mut test.app, &Change::Activated(Some(first.into())));
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "switching back issues a scroll restore task");
+    }
+
+    #[test]
+    fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
+        let mut test = App::test("fake");
+        let id = test.session("first");
+        let key: crate::chat::Key = Some(id.clone().into());
+        let scrolled = |test: &mut crate::app::tests::TestApp, offset: f32| test.app.update(AppMsg::Chat(chat::Msg::Transcript(key.clone(), Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content: 1000.0 }))));
+        let _ = scrolled(&mut test, 400.0);
+        let _ = scrolled(&mut test, 120.0);
+        test.send(AppMsg::Models(ModelsMsg::Show(Page::Model)));
+        let _ = test.app.update(AppMsg::Models(ModelsMsg::Close));
+        let task = scrolled(&mut test, 0.0);
+        assert!(iced_runtime::task::into_stream(task).is_some(), "the rebuilt scrollable is moved back to the saved offset");
+        assert_eq!(test.app.sessions.get(id.as_str()).and_then(|s| s.scroll), Some(120.0));
+        let _ = scrolled(&mut test, 120.0);
+        let _ = scrolled(&mut test, 60.0);
+        assert_eq!(test.app.sessions.get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
     }
 
     #[test]

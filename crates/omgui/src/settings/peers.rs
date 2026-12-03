@@ -257,7 +257,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
         NodeEvent::PromptRequested { peer, session, text } => {
             let opened = crate::shell::sidebar::open_session(app, session.clone());
             let notice = format!("{} sent a prompt to this session", app.peers.panel.data.peer_name(peer));
-            let sent = sessions::send(app, SessionId::from(session), Prompt { text, attachments: Vec::new(), by: peer.to_string() });
+            let sent = sessions::send(app, SessionId::from(session), Prompt { text, by: peer.to_string(), ..Default::default() });
             app.notify(notice);
             Task::batch([opened, sent])
         }

@@ -117,7 +117,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
         let Err(error) = result else { return Task::none() };
         let peer = session.remote().map_or_else(String::new, |r| r.peer_name.clone());
-        return super::undelivered(app, &id, &text, format!("{peer} didn't take the prompt: {error}"));
+        return super::undelivered(app, &id, Prompt { text, ..Default::default() }, format!("{peer} didn't take the prompt: {error}"));
     }
     let Some(remote) = shown_mut(app) else { return Task::none() };
     match msg {

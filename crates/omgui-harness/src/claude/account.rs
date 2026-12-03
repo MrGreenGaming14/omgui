@@ -10,7 +10,7 @@ use std::path::PathBuf;
 const MODEL_KEY: &str = "model";
 const EFFORT_KEY: &str = "effortLevel";
 const DEFAULT_MODEL: &str = "default";
-const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+pub(super) const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 #[derive(Clone, Debug)]
 pub struct ClaudeCode {
@@ -42,6 +42,7 @@ fn parse_auth_status(code: Option<i32>, stdout: &str) -> SignInState {
     struct Status {
         auth_method: Option<String>,
         logged_in: Option<bool>,
+        email: Option<String>,
     }
     let unknown = |reason: String| SignInState::Unknown { reason };
     match code {
@@ -67,7 +68,7 @@ fn parse_auth_status(code: Option<i32>, stdout: &str) -> SignInState {
         }
         _ => SignInMethod::Other("unknown".to_owned()),
     };
-    SignInState::SignedIn { method }
+    SignInState::SignedIn { method, account: status.email.filter(|email| !email.trim().is_empty()) }
 }
 
 #[async_trait]
@@ -143,8 +144,9 @@ mod tests {
 
     #[test]
     fn auth_status_maps_to_sign_in_state() {
-        let signed_in = |method| SignInState::SignedIn { method };
+        let signed_in = |method| SignInState::SignedIn { method, account: None };
         let cases = [
+            (Some(0), r#"{"authMethod":"claude.ai","email":"me@example.org"}"#, SignInState::SignedIn { method: SignInMethod::Subscription, account: Some("me@example.org".into()) }),
             (Some(0), r#"{"loggedIn": true, "authMethod": "claude.ai", "somethingNew": {"x": 1}}"#, signed_in(SignInMethod::Subscription)),
             (Some(0), r#"{"authMethod": "api_key_helper"}"#, signed_in(SignInMethod::ApiKeyHelper)),
             (Some(0), r#"{"authMethod": "future_method"}"#, signed_in(SignInMethod::Other("future_method".into()))),
