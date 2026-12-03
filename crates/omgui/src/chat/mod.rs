@@ -48,7 +48,13 @@ pub struct State {
     shimmer: u8,
     now: i64,
     bar_width: Cell<f32>,
+    line_length: Option<u16>,
     audio: audio::State,
+}
+
+impl State {
+    /// The configured chat transcript line length in characters; `None` uses the theme default.
+    pub fn line_length(&self) -> Option<u16> { self.line_length }
 }
 
 pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
@@ -163,6 +169,7 @@ fn ensure(app: &mut App, key: &Key) {
         return;
     }
     let mut conv = Conv::default();
+    conv.transcript.set_line_length(app.chat.line_length, None);
     if let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
     app.chat.convs.insert(key.clone(), conv);
 }
@@ -337,6 +344,15 @@ pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<Message> {
 pub fn draft_text(app: &App, key: Option<&SessionId>) -> String { app.chat.convs.get(&key.cloned()).map(|c| c.composer.draft()).unwrap_or_default() }
 
 pub fn bar_width(app: &App) -> f32 { app.chat.bar_width.get() }
+pub(crate) fn set_line_length(app: &mut App, length: Option<u16>) {
+    if app.chat.line_length == length { return }
+    app.chat.line_length = length;
+    let sessions = &app.sessions;
+    for (key, conv) in &mut app.chat.convs {
+        let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
+        conv.transcript.set_line_length(length, dom);
+    }
+}
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
@@ -350,3 +366,16 @@ pub const COMMANDS: &[Command] = &[
     })
     .keys(&[(C('l'), PRIMARY)]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use crate::app::sync_config;
+
+    #[test]
+    fn sync_config_adopts_external_chat_line_length() {
+        let mut test = crate::app::App::test("fake");
+        test.app.services.config.edit(|config| config.chat_line_length = Some(90)).unwrap();
+        sync_config(&mut test.app);
+        assert_eq!(test.app.chat.line_length(), Some(90));
+    }
+}

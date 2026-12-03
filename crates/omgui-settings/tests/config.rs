@@ -92,6 +92,7 @@ fn refused_files_name_the_key_and_are_left_alone() {
         ("[unattended.approval]\ntimeout_secs = 5\nanswer = \"maybe\"", "unattended.approval.answer"),
         ("[unattended.form]\ntimeout_secs = 5\nanswer = \"[1]\"", "unattended.form.answer"),
         ("[unattended.question]\ntimeout_secs = 0\nanswer = \"yes\"", "unattended.question.timeout_secs"),
+        ("chat_line_length = \"long\"", "chat_line_length"),
         ("version = -1", "version"),
     ];
     for (snippet, key) in invalid {
@@ -174,4 +175,34 @@ fn profile_and_approved_scripts_round_trip() {
     assert_eq!((c.profile.as_str(), c.approved_scripts.iter().next().map(String::as_str)), ("second", Some("x.rhai")));
     let saved = raw(&store);
     assert_eq!((saved["profile"].as_str(), saved["approved_scripts"].as_array().map(|a| a.len())), (Some("second"), Some(1)));
+}
+
+#[test]
+fn chat_line_length_defaults_to_theme_and_is_not_saved() {
+    assert_eq!(Config::default().chat_line_length, None);
+    let (_dir, store) = store_with("version = 1\n");
+    let c = store.load().unwrap();
+    assert_eq!(c.chat_line_length, None);
+    store.save(&c).unwrap();
+    assert!(!fs::read_to_string(store.path()).unwrap().contains("chat_line_length"));
+}
+
+#[test]
+fn chat_line_length_accepts_bounds_and_round_trips() {
+    for length in [20, 120, 240] {
+        let (_dir, store) = store_with(&format!("version = 1\nchat_line_length = {length}\n"));
+        let c = store.load().unwrap();
+        assert_eq!(c.chat_line_length, Some(length));
+        store.save(&c).unwrap();
+        assert_eq!(raw(&store)["chat_line_length"].as_integer(), Some(i64::from(length)));
+        assert_eq!(load_from_disk(&store), c);
+    }
+}
+
+#[test]
+fn chat_line_length_refuses_out_of_range_values() {
+    for bad in [19, 241, -5] {
+        let err = store_with(&format!("version = 1\nchat_line_length = {bad}\n")).1.load().unwrap_err();
+        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
+    }
 }
