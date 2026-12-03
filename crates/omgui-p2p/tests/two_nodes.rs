@@ -111,6 +111,46 @@ fn first_message(dom: &Dom) -> DomNodeId { dom.iter().find(|n| n.kind == Element
 fn given(node: &Node) -> Vec<GrantId> { node.grants().into_iter().filter(|g| g.direction == GrantDirection::Given && !g.ended).map(|g| g.id).collect() }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drive_preserves_native_file_identity_and_the_owner_payload() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-native-part";
+    let (writer, _) = session(&owner, id);
+    let turn = writer.with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+    let attrs = [(attr::HARNESS, "opencode"), (attr::TYPE, "part")];
+    let file = r#"{"type":"file","url":"file:///owner/private.txt"}"#;
+    let native = writer.commit(Draft::insert(turn, ElementKind::Ext, attrs, file)).unwrap().node;
+    for action in [Action::Drive, Action::Fork] {
+        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
+    }
+    let owner_key = owner.node.key().to_string();
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let visible = view.writer().with_dom(|dom| {
+        let part = dom.iter().find(|node| node.kind == ElementKind::Ext).unwrap();
+        assert_eq!(part.text, r#"{"type":"file"}"#);
+        part.id
+    });
+
+    let before = writer.seq();
+    for edit in [
+        Draft::set(visible, attr::HARNESS, "other"),
+        Draft::set(visible, attr::TYPE, "annotation"),
+        Draft::clear(visible, attr::TYPE),
+        Draft::set_text(visible, "replacement"),
+        Draft::append(visible, " "),
+    ] {
+        assert_eq!(view.drive(edit).await.unwrap_err().code, Errc::Rejected);
+    }
+    assert_eq!(writer.seq(), before);
+    assert_eq!(view.drive(Draft::set(visible, "x-label", "reviewed")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
+    writer.with_dom(|dom| assert_eq!(dom.get(native).unwrap().text, file));
+    let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
+    let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
+    let part = fork.iter().find(|node| node.kind == ElementKind::Ext).unwrap();
+    assert_eq!(part.text, r#"{"type":"file"}"#);
+    assert_eq!(part.str_attr("x-label"), Some("reviewed"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let seen = guest.node.peers();

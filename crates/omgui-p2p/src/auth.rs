@@ -54,8 +54,31 @@ fn target(draft: &Draft) -> DomNodeId {
     }
 }
 
+// The extension identity controls how older OpenCode part text is shared.
+// Only the owner can change that identity or edit a redacted payload.
+fn writes_private_part(draft: &Draft, dom: &Dom) -> bool {
+    use omgui_contracts::session::{FILE_PART_PLACEHOLDER, is_opencode_part, shared_text};
+    use omgui_core::{attr, schema::TEXT};
+
+    let (id, field) = match draft {
+        Draft::Set { node, name, .. } => (*node, name.as_str()),
+        Draft::Append { node, .. } => (*node, TEXT),
+        _ => return false,
+    };
+    let Some(node) = dom.get(id) else { return false };
+    if !is_opencode_part(node.kind, &node.attrs) { return false; }
+    match field {
+        attr::HARNESS | attr::TYPE => true,
+        TEXT => shared_text(node.kind, &node.attrs, &node.text) == FILE_PART_PLACEHOLDER,
+        _ => false,
+    }
+}
+
 impl Authorize for GrantAccess {
     fn authorize(&self, session: &SessionId, requester: &NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
+        if writes_private_part(draft, dom) {
+            return fail(Errc::PermissionDenied, "only the host can change native part identity or private file contents");
+        }
         let host_only = match draft {
             Draft::Insert { kind, attrs, .. } => attrs.keys().any(|name| is_host_only_field(*kind, name)),
             Draft::Set { node, name, .. } => dom.get(*node).is_some_and(|n| is_host_only_field(n.kind, name)),
