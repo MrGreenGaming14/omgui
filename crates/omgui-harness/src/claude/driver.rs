@@ -126,10 +126,7 @@ impl ClaudeAdapter {
         if !config.host_tools.is_empty() {
             launch_servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
         }
-        // A new explicit access choice supersedes a saved Plan. On later resumes
-        // preserve mode changes the user made within that session.
-        let new_selection = config.approval_selection.as_deref().is_some_and(|id| Some(id) != mapper.approval_selection());
-        let requested = requested_mode(&config, new_selection).map(str::to_owned);
+        let requested = mapper.requested_permission(&config).map(str::to_owned);
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume, &launch_servers, requested.as_deref()));
         command.env_remove("CLAUDECODE");
@@ -202,8 +199,7 @@ impl ClaudeAdapter {
                 return Err((error, None));
             }
         }
-        if let Some(selection) = session.shared.config.approval_selection.as_deref()
-            && let Err(error) = session.shared.mapped(|mapper| mapper.record_approval_selection(selection))
+        if let Err(error) = session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))
         {
             session.abort_startup().await;
             return Err((error, None));
@@ -247,19 +243,6 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
         RpcError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied =>
             Error::new(Errc::PermissionDenied, "Claude Code could not start because access was denied. Verify the executable and project directory permissions."),
         other => Error::new(Error::from(other).code, format!("Claude Code did not complete startup. {hint}")),
-    }
-}
-
-fn requested_mode(config: &SessionConfig, new_selection: bool) -> Option<&str> {
-    if !new_selection && config.mode == Some(SessionMode::Plan) {
-        Some("plan")
-    } else if !new_selection && config.approval_selection.is_some() && config.approval_mode.as_deref() == Some("plan")
-        && config.mode == Some(SessionMode::Normal)
-    {
-        // This session left the selected Plan mode after the previous launch.
-        Some("default")
-    } else {
-        config.approval_mode.as_deref().filter(|mode| super::PERMISSION_MODES.contains(mode))
     }
 }
 

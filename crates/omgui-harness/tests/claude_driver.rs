@@ -1179,6 +1179,72 @@ async fn permission_modes_follow_claude_startup_and_runtime_policy() {
 }
 
 #[tokio::test]
+async fn fork_and_resume_scope_native_plan_changes_to_the_host_selection() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.approval_mode = Some("plan".into());
+    config.approval_selection = Some("selected-plan".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config.clone(), sink.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let root = sink.inner.dom().root().unwrap().id;
+    let writer = DomWriter::new(&*sink);
+    writer.set(root, attr::MODE, SessionMode::Normal).unwrap();
+    writer.set(root, "x-claude-permission-mode", "bypassPermissions").unwrap();
+    let dom = sink.inner.dom();
+    let forked = claude().fork(config.clone(), &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(forked.effective_approval_mode().as_deref(), Some("plan"));
+    forked.shutdown().await.unwrap();
+
+    session.set_mode(SessionMode::Normal).await.unwrap();
+    session.shutdown().await.unwrap();
+    writer.set(root, attr::MODE, SessionMode::Plan).unwrap();
+    let dom = sink.inner.dom();
+    let resumed = claude().resume(config.clone(), &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("default"));
+    resumed.shutdown().await.unwrap();
+
+    config.approval_selection = Some("reselected-plan".into());
+    let resumed = claude().resume(config.clone(), &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("plan"));
+    resumed.shutdown().await.unwrap();
+
+    // Legacy journals have only the public projections and possibly an older selection ID.
+    writer.clear(root, "x-omgui-host-claude-launch-permission").unwrap();
+    writer.set(root, "x-omgui-host-claude-approval-selection", "reselected-plan").unwrap();
+    config.approval_mode = Some("dontAsk".into());
+    let legacy = sink.inner.dom();
+    let resumed = claude().resume(config, &legacy, sink_from(&legacy)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("dontAsk"));
+    resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_native_plan_survives_fork_until_a_new_host_access_choice() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.approval_mode = Some("acceptEdits".into());
+    config.approval_selection = Some("first".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config.clone(), sink.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.set_mode(SessionMode::Plan).await.unwrap();
+    session.shutdown().await.unwrap();
+    let dom = sink.inner.dom();
+
+    let fork = claude().fork(config.clone(), &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(fork.effective_approval_mode().as_deref(), Some("plan"));
+    fork.shutdown().await.unwrap();
+    config.approval_mode = Some("dontAsk".into());
+    config.approval_selection = Some("next".into());
+    let resumed = claude().resume(config, &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("dontAsk"));
+    resumed.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn effective_permission_ignores_unrelated_events_and_preserves_native_changes() {
     const NATIVE_MODE: &str = "x-claude-permission-mode";
     let files = Files::new();

@@ -137,7 +137,12 @@ pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &
     let effective = app.sessions.active().and_then(|s| s.harness.as_ref())
         .filter(|h| h.state() != omgui_contracts::harness::SessionState::Closed)
         .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
-    let current = effective.unwrap_or_else(|| configured_access(app, adapter).map(|pref| pref.mode.as_str())
+    let preference = configured_access(app, adapter);
+    let effective = effective.or_else(|| {
+        let session = app.sessions.active().filter(|s| s.is_local() && adapter == omgui_harness::claude::HARNESS)?;
+        session.with_journal(|dom| omgui_harness::claude::saved_approval_mode(dom, preference.map(|p| p.selection.as_str())).map(str::to_owned))
+    });
+    let current = effective.unwrap_or_else(|| preference.map(|pref| pref.mode.as_str())
         .or_else(|| modes.first().copied()).unwrap_or(ACCESS_DEFAULT).to_owned());
     (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), current)
 }

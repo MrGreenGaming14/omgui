@@ -563,6 +563,7 @@ fn settled_rewind_target(test: &mut TestApp) -> (omgui_bus::SessionId, omgui_cor
 #[test]
 fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_draft() {
     let mut test = claude_rewind_fixture("declined");
+    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
     let (id, target) = settled_rewind_target(&mut test);
     let rewind = sessions::rewind(&mut test.app, &id, target);
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
@@ -578,7 +579,9 @@ fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_dra
     test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
     test.until("the verified fork is active", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
-    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 1);
+    let fork = test.app.sessions.active().unwrap();
+    assert_eq!(fork.harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
+    assert_eq!(sessions::turns(&fork.dom).count(), 1);
     assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
 }
 
@@ -1352,6 +1355,45 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     assert_eq!(settings.harness.approval_modes[HARNESS].mode, "acceptEdits");
     assert_eq!(settings.harness.approval_modes["omp"].mode, "write");
     test.runtime.block_on(binding.shutdown()).unwrap();
+}
+
+#[test]
+fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
+    use crate::settings::harness::{Msg, access_options};
+    use omgui_core::{DomWriter, SessionMode, attr};
+
+    let mut test = claude_rewind_fixture("");
+    test.send(Message::Harness(Msg::Access("plan".into())));
+    let source = test.session("rollback fixture first");
+    let session = test.app.sessions.active().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    DomWriter::new(writer.as_ref()).set(root, attr::MODE, SessionMode::Normal).unwrap();
+    drop(writer);
+    test.command("sessions.fork");
+    assert_ne!(test.active(), Some(source.as_str()), "{}", test.notice());
+    assert_eq!(test.app.sessions.active().unwrap().harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
+
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.command("composer.mode.normal");
+    assert_eq!(access_options(&test.app).1, "default");
+    let source_session = test.app.sessions.active().unwrap();
+    DomWriter::new(source_session.writer.as_deref().unwrap()).set(root, attr::MODE, SessionMode::Plan).unwrap();
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.prompt("rollback fixture resumed normally");
+    test.until("the normal mode persists on resume", |app| app.sessions.active().is_some_and(|s|
+        s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("default") && !s.busy()));
+    let close = sessions::close(&mut test.app, &source, false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
+    assert!(test.app.sessions.active().unwrap().harness.is_none());
+    assert_eq!(access_options(&test.app).1, "default");
+    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.prompt("rollback fixture next");
+    test.until("the reopened session runs in Plan", |app| app.sessions.active().is_some_and(|s|
+        s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("plan") && !s.busy()));
 }
 
 #[test]

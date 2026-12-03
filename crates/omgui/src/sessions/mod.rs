@@ -520,7 +520,10 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
         ..SessionConfig::default()
     };
-    let mut c = SessionConfig { mode: Some(attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)), ..base.clone() };
+    // Claude restores its launch permission from the host-owned journal record.
+    let mode = (target.harness != omgui_harness::claude::HARNESS)
+        .then(|| attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal));
+    let mut c = SessionConfig { mode, ..base.clone() };
     tools::contribute(app, &mut c, target);
     surfaces::contribute(app, &mut c, target);
     settings::models::contribute(app, &mut c, target);

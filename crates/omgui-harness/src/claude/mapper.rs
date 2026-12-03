@@ -2,6 +2,7 @@ mod tasks;
 use tasks::{TaskOutcome, TaskProjection};
 
 use crate::claude::{HARNESS, USAGE, call_title, workflow::{self, Workflow}};
+use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
@@ -22,7 +23,6 @@ pub enum Output {
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
-const APPROVAL_SELECTION_ATTR: &str = "x-omgui-host-claude-approval-selection";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
 // Older journals have no marker and retain their original checkpoint semantics.
@@ -187,7 +187,7 @@ struct SessionProjection {
     mode: Option<SessionMode>,
     title: Option<String>,
     permission_mode: Option<String>,
-    approval_selection: Option<String>,
+    launch_permission: Option<LaunchPermission>,
     // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
     preserve_native_id: bool,
@@ -223,6 +223,7 @@ pub struct Mapper {
     permission_revision: u64,
     confirmed_init: bool,
     confirmed_permission: bool,
+    launch_selection: Option<String>,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
@@ -341,8 +342,7 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         mapper.session.title = text(attr::TITLE);
-        mapper.session.approval_selection = text(APPROVAL_SELECTION_ATTR);
-        mapper.session.permission_mode = text("x-claude-permission-mode");
+        mapper.session.launch_permission = LaunchPermission::read(dom);
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => {
@@ -404,7 +404,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_selection: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -765,12 +765,27 @@ impl Mapper {
 
     pub fn title_revision(&self) -> u64 { self.title_revision }
 
-    pub(super) fn approval_selection(&self) -> Option<&str> { self.session.approval_selection.as_deref() }
+    pub(super) fn requested_permission<'a>(&self, config: &'a SessionConfig) -> Option<&'a str> {
+        permission::requested(config, self.session.launch_permission.as_ref())
+    }
 
-    pub(super) fn record_approval_selection(&mut self, selection: &str) -> Result<()> {
-        if self.approval_selection() != Some(selection) {
-            self.w().set(self.ledger.session, APPROVAL_SELECTION_ATTR, selection)?;
-            self.session.approval_selection = Some(selection.to_owned());
+    pub(super) fn finish_permission_startup(&mut self, config: &SessionConfig, requested: Option<&str>) -> Result<()> {
+        self.launch_selection = Some(config.approval_selection.clone().unwrap_or_default());
+        if let Some(mode) = self.effective_approval_mode() {
+            self.save_permission(&mode)?;
+        } else if let Some(mode) = requested {
+            // Older CLIs can accept the launch flag without reporting the effective mode.
+            self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
+            self.save_permission(mode)?;
+        }
+        Ok(())
+    }
+
+    fn save_permission(&mut self, mode: &str) -> Result<()> {
+        let Some(selection) = self.launch_selection.as_deref() else { return Ok(()) };
+        if self.session.launch_permission.as_ref().is_none_or(|p| p.selection != selection || p.mode != mode) {
+            self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.into(), mode.into()]))?;
+            self.session.launch_permission = Some(LaunchPermission { selection: selection.into(), mode: mode.into() });
         }
         Ok(())
     }
@@ -846,7 +861,7 @@ impl Mapper {
         }
         self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
         self.confirmed_permission = true;
-        Ok(())
+        self.save_permission(mode)
     }
 
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
@@ -1846,6 +1861,7 @@ impl Mapper {
         if pending.kind == DecisionKind::Plan {
             if response["behavior"] == "allow" {
                 self.record_mode(SessionMode::Normal)?;
+                self.save_permission("default")?;
             } else {
                 self.restore_plan = true;
             }
