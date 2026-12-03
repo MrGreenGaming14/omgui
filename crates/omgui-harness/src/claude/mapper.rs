@@ -24,8 +24,21 @@ pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
+// Older journals have no marker and retain their original checkpoint semantics.
+const OPENING_UNCONFIRMED: &str = "x-omgui-host-claude-opening-unconfirmed";
+
+pub(super) fn acknowledged_prompt(kind: &str, msg: &Value, uuid: &str) -> bool {
+    if !msg["parent_tool_use_id"].is_null() { return false; }
+    match kind {
+        "user" => msg["isReplay"] == true && msg["uuid"] == uuid && msg["message"]["role"] == "user",
+        "result" => msg["user_message_uuid"] == uuid || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == uuid)),
+        _ => false,
+    }
+}
+
 pub(super) fn confirmed_message(node: &Node) -> bool {
-    !node.is_user_message() || matches!(node.str_attr(attr::STATUS), None | Some("done"))
+    !node.is_user_message() || (node.bool_attr(OPENING_UNCONFIRMED) != Some(true)
+        && matches!(node.str_attr(attr::STATUS), None | Some("done")))
 }
 
 pub(super) fn cursor_order(node: &Node) -> u64 {
@@ -201,6 +214,7 @@ pub struct Mapper {
     terminal_tasks: HashMap<String, JobStatus>,
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
+    pending_opening: Option<(String, Cursor)>,
     active_prompts: BTreeSet<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
@@ -347,7 +361,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -419,7 +433,7 @@ impl Mapper {
     }
 
     // A streamed message or queued steer can be confirmed after newer journal nodes.
-    fn confirmed_cursor(&mut self, turn: NodeId, node: NodeId) -> Result<Cursor> {
+    fn allocate_cursor(&mut self, turn: NodeId, node: NodeId) -> Result<Cursor> {
         let order = node.0.max(self.native.last_order.saturating_add(1));
         if order != node.0 {
             let value = i64::try_from(order).map_err(|_| Error::new(Errc::Protocol, "Claude cursor order overflow"))?;
@@ -442,18 +456,33 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let user = self.w().commit(prompt.journal_message(turn, user_attrs(uuid, &prompt.by, MessageStatus::Streaming))?)?;
+        let attrs = user_attrs(uuid, &prompt.by, MessageStatus::Streaming).into_iter().chain([(OPENING_UNCONFIRMED, true.into())]);
+        let user = self.w().commit(prompt.journal_message(turn, attrs)?)?;
         self.announce_mcp_auth()?;
         if let Err(error) = write() {
             self.w().set(user, attr::STATUS, MessageStatus::Error).and(self.exited())?;
             return Err(error);
         }
-        // Opening UUIDs become eligible on submission. Recovered delivery
-        // still waits for a correlated native replay or result.
-        let cursor = self.confirmed_cursor(turn, user)?;
-        self.w().set(user, attr::STATUS, MessageStatus::Done)?;
-        self.native.cursors.insert(uuid.to_owned(), cursor);
+        // A result may confirm this UUID after the assistant or a steer. Keep
+        // its original place in the turn without granting checkpoint eligibility.
+        self.pending_opening = Some((uuid.to_owned(), self.allocate_cursor(turn, user)?));
         Ok(turn)
+    }
+
+    fn observe_opening(&mut self, kind: &str, raw: &Value) -> Result<()> {
+        let Some((uuid, cursor)) = &self.pending_opening else { return Ok(()) };
+        if raw["session_id"].as_str().zip(self.native_id()).is_some_and(|(observed, expected)| observed != expected) {
+            return Ok(());
+        }
+        let started = kind == "command_lifecycle" && raw["parent_tool_use_id"].is_null() && raw["command_uuid"] == uuid.as_str()
+            && matches!(raw["state"].as_str(), Some("started" | "completed"));
+        if started || acknowledged_prompt(kind, raw, uuid) {
+            self.w().set(cursor.node, attr::STATUS, MessageStatus::Done)?;
+            self.w().clear(cursor.node, OPENING_UNCONFIRMED)?;
+            self.native.cursors.insert(uuid.clone(), *cursor);
+            self.pending_opening = None;
+        }
+        Ok(())
     }
 
     pub fn steer(&mut self, prompt: Prompt, uuid: &str) -> Result<()> {
@@ -487,7 +516,7 @@ impl Mapper {
             (steer.turn, steer.node)
         };
         if status == MessageStatus::Done {
-            let cursor = self.confirmed_cursor(turn, user)?;
+            let cursor = self.allocate_cursor(turn, user)?;
             self.native.cursors.insert(uuid.to_owned(), cursor);
             self.active_prompts.insert(uuid.to_owned());
             if self.session.resume_at.is_some() && uuid::Uuid::parse_str(uuid).is_ok() { self.record_resume_at(Some(uuid))?; }
@@ -555,6 +584,12 @@ impl Mapper {
     }
 
     fn end_turn(&mut self, status: TurnStatus, retain_steers: bool) -> Result<()> {
+        if let Some((_, cursor)) = &self.pending_opening {
+            // An uncorrelated terminal frame closes the visible turn, but cannot
+            // establish that its opening UUID exists in the native transcript.
+            self.w().set(cursor.node, attr::STATUS, status.as_str())?;
+            self.pending_opening = None;
+        }
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
             let messages: Vec<_> = open.filter_map(|(key, node)| matches!(key, Key::Message(_)).then_some(*node)).collect();
@@ -782,6 +817,7 @@ impl Mapper {
                 _ => return Ok(None),
             }
         }
+        self.observe_opening(raw["type"].as_str().unwrap_or_default(), &raw)?;
         if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
             self.finish_retry("completed")?;
         }
@@ -1200,7 +1236,7 @@ impl Mapper {
                 None => self.open_message(turn, kind, body["model"].as_str().map(str::to_owned), &text)?.node,
             };
             if let Some(uuid) = uuid {
-                let cursor = self.confirmed_cursor(turn, node)?;
+                let cursor = self.allocate_cursor(turn, node)?;
                 self.native.assistant_cursors.insert(uuid.to_owned(), cursor);
             }
             if kind == "tool_use" {
@@ -1287,7 +1323,7 @@ impl Mapper {
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
         attrs.extend(json.then(|| (attr::FORMAT, "json".into())));
         let result = self.w().insert(node, E::Result, attrs, text)?;
-        if uuid.is_some() && let Some(turn) = self.turn() { self.confirmed_cursor(turn, result)?; }
+        if uuid.is_some() && let Some(turn) = self.turn() { self.allocate_cursor(turn, result)?; }
         self.w().close(node, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         self.ledger.take(&Key::Call(id.to_owned()));
         let status = if is_error { JobStatus::Error } else { JobStatus::Done };
