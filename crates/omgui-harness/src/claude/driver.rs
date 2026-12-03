@@ -26,6 +26,7 @@ pub const HOST_SERVER: &str = "omgui-host";
 const MCP_VERSION: &str = "2025-06-18";
 const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
+const REWIND_RESET_ATTR: &str = "x-claude-rewind-reset";
 
 const BOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MCP_BOOT_LIMIT: Duration = Duration::from_secs(90);
@@ -251,7 +252,10 @@ impl Adapter for ClaudeAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let resume = resume_args(dom, false)?;
-        let audit = resume::audit(&config, dom, resume_cursor(dom)).await;
+        let cursor = resume_cursor(dom);
+        let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
+        let recovery = if cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
+        let audit = resume::audit(&config, dom, cursor).await;
         let mapper = Mapper::attach(sink, dom)?;
         if audit.unseen {
             mapper.resume_notice("Claude’s transcript contains messages this app did not receive before reconnecting.")?;
@@ -261,7 +265,7 @@ impl Adapter for ClaudeAdapter {
         } else if audit.interrupted {
             mapper.resume_notice("Claude resumed from a recorded interruption.")?;
         }
-        self.launch(config, mapper, &resume).await
+        self.launch_with_retry(config, mapper, &resume, recovery).await
     }
 
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -845,7 +849,11 @@ impl HarnessSession for ClaudeSession {
             };
             let receipt = RewindReceipt {
                 binding: binding.clone(), editor_text: text.to_owned(),
-                root_attrs: vec![(attr::NATIVE_ID.to_owned(), Some(id.clone())), (RESUME_AT_ATTR.to_owned(), None)],
+                root_attrs: vec![
+                    (attr::NATIVE_ID.to_owned(), Some(id.clone())),
+                    (RESUME_AT_ATTR.to_owned(), None),
+                    (REWIND_RESET_ATTR.to_owned(), Some("true".to_owned())),
+                ],
             };
             if let Err(error) = record(&receipt) {
                 return self.unknown_rewind(error).await;
@@ -1087,6 +1095,57 @@ mod startup_tests {
                 assert_eq!(root.str_attr(attr::NATIVE_ID), Some("fresh-after-timeout"));
                 assert_eq!(resume_cursor(&stored), None);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn reopening_a_confirmed_rewind_keeps_its_native_lineage_on_mcp_timeout() {
+        const NATIVE_ID: &str = "99999999-2222-4333-8444-555555555555";
+        const CURSOR: &str = "11111111-2222-4333-8444-555555555555";
+        for (attribute, value) in [(RESUME_AT_ATTR, CURSOR), (REWIND_RESET_ATTR, "true")] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = |name| directory.path().join(name);
+            let executable = path("fixture");
+            omgui_util::exec::write_executable(&executable, include_str!("../../fixtures/claude/fake-cli.sh")).unwrap();
+            let adapter = ClaudeAdapter {
+                executable,
+                boot_limit: Duration::from_millis(500),
+                mcp_limit: Duration::from_millis(300),
+            };
+            let config = SessionConfig {
+                session_id: "rewind-reopen-fixture".into(),
+                node: "fixture-node".into(),
+                cwd: directory.path().into(),
+                env: [
+                    ("ARGS_FILE", path("argv").display().to_string()),
+                    ("LOG_FILE", path("requests").display().to_string()),
+                    ("STARTUP_ATTEMPTS", path("attempts").display().to_string()),
+                    ("STARTUP_KIND", "mcp-timeout".to_owned()),
+                ].into_iter().map(|(key, value)| (key.to_owned(), value)).collect(),
+                mcp_servers: vec![McpServerSpec {
+                    name: "fixture-mcp".into(),
+                    transport: McpTransport::Http { url: "http://127.0.0.1:9/mcp".into(), headers: Default::default() },
+                }],
+                ..SessionConfig::default()
+            };
+            let sink = Arc::new(MemorySink::new());
+            Mapper::create(sink.clone(), &config).unwrap();
+            let root = sink.dom().root().unwrap().id;
+            let writer = DomWriter::new(&*sink);
+            writer.set(root, attr::NATIVE_ID, NATIVE_ID).unwrap();
+            writer.set(root, attribute, value).unwrap();
+
+            let error = adapter.resume(config, &sink.dom(), sink.clone()).await.err().expect("a rewind must not launch a fresh conversation");
+            assert_eq!(error.code, Errc::Timeout);
+            assert!(error.msg.contains("MCP registration"), "{error}");
+            let launches = std::fs::read_to_string(path("attempts")).unwrap();
+            assert_eq!(launches.lines().count(), 1);
+            assert!(launches.contains(&format!("--resume={NATIVE_ID}")));
+            assert_eq!(launches.contains(&format!("--resume-session-at={CURSOR}")), attribute == RESUME_AT_ATTR);
+            let stored = sink.dom();
+            let root = stored.root().unwrap();
+            assert_eq!(root.str_attr(attr::NATIVE_ID), Some(NATIVE_ID));
+            assert_eq!(root.str_attr(attribute), Some(value));
         }
     }
 }

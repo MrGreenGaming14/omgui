@@ -387,6 +387,7 @@ async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
     assert_eq!((root_attr(&sink, attr::MODEL), root_attr(&sink, attr::MODE)), before_reset);
     assert_ne!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()));
     assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some("99999999-2222-4333-8444-555555555555"));
+    assert_eq!(root_attr(&sink, "x-claude-rewind-reset").as_deref(), Some("true"));
     let dom = sink.inner.dom();
     resumed.shutdown().await.unwrap();
     let reset = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
