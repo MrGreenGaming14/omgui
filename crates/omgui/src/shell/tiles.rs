@@ -228,7 +228,8 @@ fn stack_body<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> Element<'a, Mes
         Some(id) => view_kind(app, id),
         None => space().into(),
     };
-    let body = container(body).width(Fill).height(Fill).clip(true).into();
+    let body: Element<'a, Message> = container(body).width(Fill).height(Fill).clip(true).into();
+    let body = crate::kit::ground::tile(app, pane, body);
     if app.shell.layout_locked { body } else { drag::body(app, pane, body) }
 }
 

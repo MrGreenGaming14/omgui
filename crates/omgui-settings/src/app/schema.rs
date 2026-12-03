@@ -51,6 +51,9 @@ pub struct Config {
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_hint_seen: bool,
+    /// The **Reduce motion** setting: `None` follows the system, `Some(true)` always reduces, `Some(false)` never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
     #[serde(default)]
     pub harness: HarnessSettings,
     #[serde(default)]
@@ -316,4 +319,22 @@ impl ProjectTools {
 
 impl Config {
     pub fn project_tools(&self, id: &str) -> ProjectTools { self.projects.get(id).cloned().unwrap_or_default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(text: &str) -> Config { text.parse::<Table>().unwrap().try_into().unwrap() }
+
+    #[test]
+    fn reduce_motion_is_system_unless_set_and_only_saved_when_set() {
+        assert_eq!(Config::default().reduce_motion, None);
+        assert!(!toml::to_string(&Config::default()).unwrap().contains("reduce_motion"));
+        for (text, expected) in [("reduce_motion = true", Some(true)), ("reduce_motion = false", Some(false))] {
+            let loaded = config(text);
+            assert_eq!(loaded.reduce_motion, expected);
+            assert!(toml::to_string(&loaded).unwrap().contains(text), "{text} survives a save");
+        }
+    }
 }

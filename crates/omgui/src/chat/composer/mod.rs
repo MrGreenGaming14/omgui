@@ -995,11 +995,7 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
 pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
     let keyword = app.chat.convs.values().any(|c| c.composer.keyword());
     let working = app.chat.convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
-    let tick = match (!crate::shell::windows::main_blurred(app), keyword) {
-        (true, true) => Some(working::EVERY_STEP),
-        (true, false) => working.then_some(working::FRAME),
-        (false, _) => working.then_some(working::UNFOCUSED),
-    };
+    let tick = working::tick_every(!crate::shell::windows::main_blurred(app), keyword, working);
     Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::Chat(super::Msg::Shimmer(now)))))
 }
 
@@ -1052,7 +1048,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).style(kit::editor_flat);
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
-    let phase = if state.keyword() { chat.shimmer } else { 0 };
+    let phase = if state.keyword() && !crate::kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
@@ -1093,7 +1089,9 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         Activity::Working { started, .. } => started,
         _ => None,
     };
-    let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
+    // Reduce motion stops the shimmer ticks that refresh `chat.now`; the 1 s busy tick still redraws, so read the clock here.
+    let now = if crate::kit::motion::reduced() { omgui_util::time::now_ms() } else { chat.now };
+    let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
     let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
@@ -1341,5 +1339,16 @@ mod tests {
         assert_eq!(test.harness.seen().promoted, ["follow-up"]);
         test.send(action(current));
         assert_eq!(test.harness.seen().promoted, ["follow-up", "follow-up"]);
+    }
+
+    #[test]
+    fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
+        let mut test = App::test("omp");
+        composer(&mut test.app, &None).unwrap().set_text("ultrathink");
+        crate::kit::motion::set_preference(Some(false));
+        assert_eq!(subscription(&test.app).units(), 1, "the keyword shimmer ticks");
+        crate::kit::motion::set_preference(Some(true));
+        assert_eq!(subscription(&test.app).units(), 0, "Reduce motion schedules no ticks");
+        crate::kit::motion::set_preference(None);
     }
 }

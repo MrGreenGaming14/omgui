@@ -192,6 +192,16 @@ impl App {
 
     pub fn notify(&mut self, text: impl Into<String>) { self.shell.notice = Some(text.into()) }
 
+    /// Adds `text` to the current notice instead of replacing it; text already shown is not repeated.
+    pub fn add_notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.shell.notice = Some(match self.shell.notice.take() {
+            Some(previous) if previous.contains(&text) => previous,
+            Some(previous) => format!("{previous}; {text}"),
+            None => text,
+        });
+    }
+
     pub fn ask(&mut self, session: omgui_bus::SessionId, text: impl Into<String>, yes: Message) { self.shell.ask = Some(shell::Ask { session, text: text.into(), yes }) }
 
     pub fn open_link(&mut self, link: &str) {

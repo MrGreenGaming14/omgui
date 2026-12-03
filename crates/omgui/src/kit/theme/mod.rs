@@ -4,12 +4,13 @@ mod tests;
 mod tokens;
 mod user;
 
-pub use tokens::{Look, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, family, font_name, hex_string, override_value, set_override};
-pub use user::{SIZING_KINDS, UserTheme, delete_theme, export_theme, save_as_theme, scan_themes, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
+pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, family, font_name, hex_string, override_value, set_override};
+pub use user::{SIZING_KINDS, UserTheme, delete_theme, export_theme, save_as_theme, scan_themes, theme_chain, theme_children, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
 
 use iced::Theme;
 use omgui_settings::app::Appearance;
 use omgui_util::error::{Errc, Error};
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::{LazyLock, RwLock};
@@ -34,6 +35,7 @@ roles! {
         SyntaxComment = "syntax.comment", SyntaxVariable = "syntax.variable", SyntaxString = "syntax.string",
         SyntaxType = "syntax.type", SyntaxFunction = "syntax.function", SyntaxKeyword = "syntax.keyword",
         SyntaxSupport = "syntax.support", SyntaxNumber = "syntax.number", SyntaxConstant = "syntax.constant",
+        ShimmerBase = "shimmer.base", ShimmerPeak = "shimmer.peak", ShimmerMid = "shimmer.mid", Loader = "loader",
     }
     TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
     LineRole { Prose = "prose", Terminal = "terminal", Code = "code" }
@@ -66,17 +68,22 @@ impl ColorRole {
     /// The `n`th (1-based, cycling) image-chip colour in the composer.
     pub fn chip(n: u32) -> Self { Self::ALL[Self::Chip1 as usize + (n.saturating_sub(1) as usize % 5)] }
 
-    /// Roles that follow another role until a theme sets them: syntax colours track the terminal palette.
-    pub fn fallback(self) -> Option<Self> {
+    /// Roles that follow another role until a theme sets them: syntax colours track the terminal palette,
+    /// shimmer roles track the text/accent palette, and the spinner follows accent.
+    pub fn fallback(self) -> Option<Paint> {
         Some(match self {
-            Self::SyntaxComment => Self::Text3,
-            Self::SyntaxVariable => Self::Term1,
-            Self::SyntaxString => Self::Term2,
-            Self::SyntaxType => Self::Term3,
-            Self::SyntaxFunction => Self::Term4,
-            Self::SyntaxKeyword => Self::Term5,
-            Self::SyntaxSupport => Self::Term6,
-            Self::SyntaxNumber | Self::SyntaxConstant => Self::Warn,
+            Self::SyntaxComment => Paint::Role(Self::Text3),
+            Self::SyntaxVariable => Paint::Role(Self::Term1),
+            Self::SyntaxString => Paint::Role(Self::Term2),
+            Self::SyntaxType => Paint::Role(Self::Term3),
+            Self::SyntaxFunction => Paint::Role(Self::Term4),
+            Self::SyntaxKeyword => Paint::Role(Self::Term5),
+            Self::SyntaxSupport => Paint::Role(Self::Term6),
+            Self::SyntaxNumber | Self::SyntaxConstant => Paint::Role(Self::Warn),
+            Self::ShimmerBase => Paint::Role(Self::Text2),
+            Self::ShimmerPeak => Paint::Role(Self::Accent),
+            Self::ShimmerMid => Paint::Alpha(Self::ShimmerPeak, AlphaRole::Muted),
+            Self::Loader => Paint::Role(Self::Accent),
             _ => return None,
         })
     }
@@ -88,9 +95,20 @@ pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
     let mut errors = Vec::new();
     let id = a.theme.as_str();
     let mut set = if let Some(theme) = user::user_theme(id) {
+        let chain = user::theme_chain(id);
         let mut base = (*builtin::tokens(theme.base)).clone();
-        base.fonts = theme.fonts;
-        errors.extend(base.apply_table(&theme.table));
+        let mut fonts: Vec<PathBuf> = Vec::new();
+        for t in &chain {
+            fonts.extend(t.fonts.iter().cloned());
+        }
+        fonts.sort_unstable();
+        fonts.dedup();
+        base.fonts = fonts;
+        // Chain layers apply root first, active theme last, so a child's keys win over its parents';
+        // each layer resolves its image/icon paths against its own folder.
+        for t in &chain {
+            errors.extend(base.apply_table_in(&t.table, t.folder.as_deref()));
+        }
         base
     } else {
         let variant = match THEMES.iter().find(|(tid, ..)| *tid == id) {
@@ -103,7 +121,7 @@ pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
         };
         (*builtin::tokens(variant)).clone()
     };
-    errors.extend(set.apply_table(&a.overrides));
+    errors.extend(set.apply_table_in(&a.overrides, None));
     (set, errors)
 }
 

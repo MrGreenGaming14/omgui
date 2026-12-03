@@ -22,6 +22,8 @@ pub struct State {
     confirm_delete: Option<String>,
     /// Leave fonts and sizing out of a saved theme; off by default so they're included.
     skip_sizing: bool,
+    /// Write the saved theme as an `extends` child of the active user theme.
+    extend: bool,
 }
 
 impl State {
@@ -42,6 +44,9 @@ pub enum Msg {
     Reset(String),
     SaveName(String),
     IncludeSizing(bool),
+    ExtendTheme(bool),
+    ReduceMotion(Option<bool>),
+    PlainBackground(bool),
     Save,
     Export,
     AskDelete(String),
@@ -96,6 +101,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Export => return export(app),
         Msg::AskDelete(id) => app.appearance.confirm_delete = Some(id),
         Msg::DeleteTheme(id) => return delete_theme(app, id),
+        Msg::ExtendTheme(on) => app.appearance.extend = on,
+        Msg::ReduceMotion(choice) => {
+            if app.edit_config("settings", |config| config.reduce_motion = choice).is_some() {
+                crate::kit::motion::set_preference(choice);
+            }
+        }
+        Msg::PlainBackground(on) => {
+            let themed = theme::theme_value(app.shell.appearance.theme.as_str(), "window.plain").and_then(|v| v.as_bool()) == Some(true);
+            let value = if on { Some(toml::Value::Boolean(true)) } else { themed.then_some(toml::Value::Boolean(false)) };
+            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
+        }
         Msg::CancelDelete => app.appearance.confirm_delete = None,
         Msg::ToggleAdvanced => app.appearance.advanced_open = !app.appearance.advanced_open,
         Msg::ToggleColors => app.appearance.colors_open = !app.appearance.colors_open,
@@ -109,7 +125,8 @@ fn save(app: &mut App, name: String) -> Task<Message> {
     let current = app.shell.appearance.clone();
     let variant = tokens().variant;
     let include_sizing = !app.appearance.skip_sizing;
-    match theme::save_as_theme(&dir, &name, &current, variant, include_sizing) {
+    let extend = app.appearance.extend && extendable(app);
+    match theme::save_as_theme(&dir, &name, &current, variant, include_sizing, extend) {
         Ok((_, new)) => {
             shell::edit_appearance(app, |a| *a = new);
             app.notify(format!("Theme saved as {name}"));
@@ -210,6 +227,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let s = &app.appearance;
     scroll(column![
         section(None, "Theme", theme_row(app)),
+        section(None, "Background", check(tokens().window.plain, "Plain background", |on| own(Msg::PlainBackground(on)))),
+        section(None, "Reduce motion", motion_row()),
         font_section(app, "UI font", "font.ui"),
         font_section(app, "Mono font", "font.mono"),
         slider_section(app, "Text size", "scale.text", 0.5..=3.0, true),
@@ -220,6 +239,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         section(None, "Save as theme…", save_body(app)),
         section(None, "Your themes", themes_body(app)),
     ].spacing(sp(SpaceRole::M)))
+}
+
+fn motion_row<'a>() -> Element<'a, Message> {
+    let current = crate::kit::motion::preference();
+    let mut row = row![].spacing(sp(SpaceRole::S));
+    for (name, choice) in [("System", None), ("On", Some(true)), ("Off", Some(false))] {
+        let kind = if choice == current { ButtonKind::Primary } else { ButtonKind::Ghost };
+        row = row.push(text_button(name, kind, Some(own(Msg::ReduceMotion(choice)))));
+    }
+    row.into()
 }
 
 fn theme_row(app: &App) -> Element<'_, Message> {
@@ -322,7 +351,30 @@ fn save_body(app: &App) -> Element<'_, Message> {
         text_button("Save", ButtonKind::Primary, can_save.then_some(own(Msg::Save))),
         text_button("Export resolved theme", ButtonKind::Ghost, Some(own(Msg::Export))),
     ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-    column![name, check(!s.skip_sizing, "Include fonts and sizing", |on| own(Msg::IncludeSizing(on)))].spacing(sp(SpaceRole::S)).into()
+    let mut body = column![name, check(!s.skip_sizing, "Include fonts and sizing", |on| own(Msg::IncludeSizing(on)))].spacing(sp(SpaceRole::S));
+    if extendable(app) {
+        body = body.push(check(s.extend, EXTEND_LABEL, |on| own(Msg::ExtendTheme(on))));
+    }
+    body.into()
+}
+
+const EXTEND_LABEL: &str = "Extend the current theme";
+
+/// Whether the active theme is a user theme, the only kind a new theme can extend.
+fn extendable(app: &App) -> bool {
+    let active = app.shell.appearance.theme.as_str();
+    theme::user_themes().iter().any(|t| t.id == active)
+}
+
+/// The question shown before deleting `id`, naming the themes that extend it.
+fn delete_question(id: &str, children: &[String]) -> String {
+    if children.is_empty() { return "Delete this theme?".to_owned() }
+    let names: Vec<String> = children.iter().map(|child| theme_name(child)).collect();
+    format!("Delete this theme? {} extend{} {}.", names.join(", "), if names.len() == 1 { "s" } else { "" }, theme_name(id))
+}
+
+fn theme_name(id: &str) -> String {
+    theme::theme_choices().into_iter().find(|(choice, _)| choice == id).map_or_else(|| id.to_owned(), |(_, name)| name)
 }
 
 fn themes_body(app: &App) -> Element<'_, Message> {
@@ -333,9 +385,10 @@ fn themes_body(app: &App) -> Element<'_, Message> {
     }
     Column::with_children(themes.iter().map(|t| {
         if s.confirm_delete.as_ref() == Some(&t.id) {
-            confirm("Delete this theme?", "Delete", "Cancel", Some(own(Msg::DeleteTheme(t.id.clone()))), own(Msg::CancelDelete))
+            confirm(delete_question(&t.id, &theme::theme_children(&t.id)), "Delete", "Cancel", Some(own(Msg::DeleteTheme(t.id.clone()))), own(Msg::CancelDelete))
         } else {
-            row![label(t.name.clone(), TextRole::Body, Tone::Normal), Space::new().width(Fill), text_button("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(t.id.clone()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
+            let extends = t.extends.as_deref().map(|parent| label(format!("extends {}", theme_name(parent)), TextRole::Caption, Tone::Muted));
+            row![label(t.name.clone(), TextRole::Body, Tone::Normal)].push(extends).push(Space::new().width(Fill)).push(text_button("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(t.id.clone()))))).spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
         }
     })).spacing(sp(SpaceRole::S)).into()
 }
@@ -502,5 +555,64 @@ mod tests {
         let mut test = App::test("fake");
         let _ = super::step_text(&mut test.app, 10.0);
         assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").and_then(|v| v.as_float()), Some(3.0));
+    }
+
+    #[test]
+    fn reduce_motion_choice_is_saved_and_applied() {
+        let mut test = App::test("fake");
+        for choice in [Some(true), Some(false), None] {
+            send(&mut test, Msg::ReduceMotion(choice));
+            assert_eq!(test.app.services.config.load().unwrap().reduce_motion, choice);
+            assert_eq!(crate::kit::motion::preference(), choice);
+        }
+        send(&mut test, Msg::ReduceMotion(Some(true)));
+        assert!(crate::kit::motion::reduced());
+        send(&mut test, Msg::ReduceMotion(None));
+    }
+
+    #[test]
+    fn plain_background_writes_the_window_plain_override() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::PlainBackground(true));
+        assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "window.plain"), Some(&toml::Value::Boolean(true)));
+        assert!(theme::resolve(&test.app.shell.appearance, Variant::Dark).0.window.plain);
+        send(&mut test, Msg::PlainBackground(false));
+        assert!(theme::override_value(&test.app.shell.appearance.overrides, "window.plain").is_none());
+        assert!(!theme::resolve(&test.app.shell.appearance, Variant::Dark).0.window.plain);
+    }
+
+    #[test]
+    fn extending_saves_a_child_and_deleting_the_parent_names_it() {
+        let mut test = App::test("fake");
+        let dir = crate::shell::themes_dir(&test.app);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("parent.toml"), "name = \"Parent\"\nbase = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
+        let task = crate::shell::rescan_themes(&mut test.app);
+        test.run(task);
+        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
+        send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
+        send(&mut test, Msg::ExtendTheme(true));
+        send(&mut test, Msg::SaveName("Child".to_owned()));
+        send(&mut test, Msg::Save);
+        let child = theme::user_themes().into_iter().find(|t| t.id == "child").expect("the child theme");
+        assert_eq!(child.extends.as_deref(), Some("parent"));
+        let question = super::delete_question("parent", &theme::theme_children("parent"));
+        assert!(question.contains("Child") && question.contains("Parent"), "{question}");
+        assert_eq!(super::delete_question("child", &theme::theme_children("child")), "Delete this theme?");
+
+        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
+        send(&mut test, Msg::ExtendTheme(false));
+        send(&mut test, Msg::SaveName("Flat".to_owned()));
+        send(&mut test, Msg::Save);
+        assert_eq!(theme::user_themes().into_iter().find(|t| t.id == "flat").expect("the flat theme").extends, None);
+    }
+
+    #[test]
+    fn extending_a_built_in_theme_saves_a_standalone_theme() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::ExtendTheme(true));
+        send(&mut test, Msg::SaveName("Alone".to_owned()));
+        send(&mut test, Msg::Save);
+        assert_eq!(theme::user_themes().into_iter().find(|t| t.id == "alone").expect("the theme").extends, None);
     }
 }
