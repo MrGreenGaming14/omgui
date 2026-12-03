@@ -1885,6 +1885,13 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     std::fs::remove_file(&root).unwrap();
     std::fs::rename(&saved, &root).unwrap();
 
+    test.command("session.new");
+    let unrelated = test.app.sessions.active.clone().unwrap();
+    assert!(test.composer().is_empty());
+    assert_eq!(chat::draft_text(&test.app, None).trim(), draft.trim());
+    let close = sessions::close(&mut test.app, unrelated.as_str(), false);
+    test.run(close);
+    assert!(test.app.sessions.active.is_none());
     test.send(Message::Harness(Pick("second".into())));
     let id = test.app.sessions.active.clone().unwrap();
     let (restored, bindings) = chat::recovered_editor(&test.app, &id).unwrap();

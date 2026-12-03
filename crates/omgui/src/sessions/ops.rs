@@ -54,7 +54,11 @@ fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option
     prompt.map_or_else(Task::none, |prompt| chat::unsent_prompt(app, key, prompt))
 }
 
-pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
+pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, false) }
+
+pub(crate) fn start_from_center(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, true) }
+
+fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Task<Message> {
     if app.sessions.starting.is_some() { return refuse(app, None, "A session is already starting".to_owned(), prompt) }
     let Some(harness) = app.harness.default.clone() else { return refuse(app, None, "No harness is available on this machine".to_owned(), prompt) };
     let Some(adapter) = app.services.harnesses.runnable(&harness) else {
@@ -72,7 +76,7 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     let id = SessionId::from(id);
     let mut session = Session::new(Source::Local, Some(Arc::clone(&writer)), Dom::new());
     session.sent = prompt.is_some();
-    chat::starting(app, session.sent);
+    chat::starting(app, from_center, session.sent);
     app.sessions.open.insert(id.clone(), session);
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);

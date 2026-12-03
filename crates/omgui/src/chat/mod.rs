@@ -235,8 +235,8 @@ fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
     if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
 }
 
-pub fn starting(app: &mut App, has_prompt: bool) {
-    app.chat.pending = app.sessions.active.is_none() && (has_prompt || app.chat.convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
+pub fn starting(app: &mut App, from_center: bool, has_prompt: bool) {
+    app.chat.pending = from_center && (has_prompt || app.chat.convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
 }
 
 pub fn pending_center_send(app: &App) -> bool { app.chat.pending }

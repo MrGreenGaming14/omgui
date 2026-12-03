@@ -655,7 +655,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
-        None => sessions::start(app, Some(prompt)),
+        None => sessions::start_from_center(app, Some(prompt)),
     }
 }
 

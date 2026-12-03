@@ -161,7 +161,7 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
     }
     app.harness.default = Some(id.clone());
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
-    let Some(session) = app.sessions.active() else { return sessions::start(app, None) };
+    let Some(session) = app.sessions.active() else { return sessions::start_from_center(app, None) };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
     }
