@@ -159,7 +159,7 @@ pub(super) fn different_activity(first: &Node, node: &Node) -> bool {
     first.kind != ElementKind::Call || node.kind != ElementKind::Call || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
 }
 
-// Jobs may reference their call directly, or mirror an OMP shell call as a sibling.
+// OMP journals predating explicit job references paired shell siblings by native ID.
 fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, Vec<&'a Node>)> {
     let omp = entries.first().and_then(|id| dom.ancestors(*id).find(|n| n.kind == ElementKind::Session))
         .and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp");
@@ -197,11 +197,21 @@ fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, 
 
 fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
     let mut counts = Vec::new();
-    for (node, _) in invocations {
+    for (node, members) in invocations {
         let words = if node.kind == ElementKind::Call {
             let tool = node.str_attr(attr::TOOL).unwrap_or_default();
             let (verb, one, many) = tool_words(tool);
-            if verb == tool { ("Used", "tool", "tools") } else { (verb, one, many) }
+            if verb != tool {
+                (verb, one, many)
+            } else {
+                match members.iter().find(|member| member.kind == ElementKind::Job)
+                    .and_then(|job| job.str_attr(attr::KIND)).and_then(JobKind::parse)
+                {
+                    Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
+                    Some(JobKind::Shell) => ("Ran", "command", "commands"),
+                    None => ("Used", "tool", "tools"),
+                }
+            }
         } else {
             match node.str_attr(attr::KIND).and_then(JobKind::parse) {
                 Some(JobKind::Subagent) => ("Ran", "agent", "agents"),

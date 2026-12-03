@@ -323,7 +323,7 @@ impl Mapper {
         let call = w.insert(turn, K::Call, attrs, "")?;
         self.open.calls.insert(id.to_owned(), call);
         if matches!(tool, "bash" | "shell" | "exec" | "remote_bash") {
-            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into())];
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
             self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
@@ -879,6 +879,17 @@ mod tests {
         let attrs: Vec<(&str, Value)> = vec![(attr::ID, "s1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "n1".into()), (attr::CREATED, 1_i64.into())];
         let session = sink.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, "")).unwrap().node;
         (sink, Mapper::new(session))
+    }
+
+    #[test]
+    fn shell_job_references_its_tool_call() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        mapper.tool_start(&w, "run", "bash", None, None).unwrap();
+        let dom = sink.dom();
+        let call = dom.iter().find(|node| node.kind == K::Call).unwrap();
+        let job = dom.iter().find(|node| node.kind == K::Job).unwrap();
+        assert_eq!(job.attr(attr::CALL), Some(&Value::from(call.id)));
     }
 
     #[test]

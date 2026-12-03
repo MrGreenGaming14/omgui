@@ -127,7 +127,7 @@ fn streaming_a_different_tool_keeps_visible_call_details_open() {
 
 #[test]
 fn activity_counts_linked_and_independent_jobs() {
-    for (harness, tool) in [("opencode", "task"), ("claude", "Agent"), ("omp", "bash")] {
+    for (harness, tool) in [("opencode", "task"), ("claude", "Agent"), ("codex", "spawn_agent"), ("omp", "bash")] {
         let mut dom = Dom::new();
         let mut insert = |parent, kind, attrs: Attrs| dom.commit(Draft::insert(parent, kind, attrs, ""), 0).unwrap().node;
         let session = insert(NodeId::DOCUMENT, ElementKind::Session, [
@@ -142,6 +142,11 @@ fn activity_counts_linked_and_independent_jobs() {
         if harness == "omp" {
             insert(turn, ElementKind::Job, [
                 (attr::KIND, "shell"), (attr::STATUS, "error"), (attr::ID, "invocation"),
+            ].into_attrs());
+        } else if harness == "codex" {
+            insert(turn, ElementKind::Job, [
+                (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Error.into()),
+                (attr::ID, "child-thread".into()), (attr::CALL, call.into()),
             ].into_attrs());
         } else {
             insert(call, ElementKind::Job, [

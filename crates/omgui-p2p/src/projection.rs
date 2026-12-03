@@ -1,7 +1,7 @@
 use crate::protocol;
 use omgui_contracts::session::{is_opencode_record, shared_text};
 use omgui_bus::{Journal, Store};
-use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, attr, schema::{TEXT, is_shared_field}};
+use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, Value, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
 use omgui_util::error::{Errc, Result};
 use std::collections::HashMap;
@@ -20,7 +20,10 @@ impl Projection {
     pub fn source_draft(&self, draft: Draft) -> Option<Draft> {
         let source = |visible: NodeId| self.source_node(visible);
         Some(match draft {
-            Draft::Insert { parent, index, kind, attrs, text } => {
+            Draft::Insert { parent, index, kind, mut attrs, text } => {
+                if has_call_reference(kind) && let Some(reference) = attrs.get_mut(attr::CALL) {
+                    *reference = source(call_id(reference)?)?.into();
+                }
                 let parent_source = source(parent)?;
                 let index = match index {
                     None => None,
@@ -33,7 +36,12 @@ impl Projection {
                 };
                 Draft::Insert { parent: parent_source, index, kind, attrs, text }
             }
-            Draft::Set { node, name, value } => Draft::Set { node: source(node)?, name, value },
+            Draft::Set { node, name, mut value } => {
+                if name == attr::CALL && has_call_reference(self.visible.get(node)?.kind) && let Some(reference) = &mut value {
+                    *reference = source(call_id(reference)?)?.into();
+                }
+                Draft::Set { node: source(node)?, name, value }
+            }
             Draft::Append { node, text } => Draft::Append { node: source(node)?, text },
             Draft::Remove { node } => Draft::Remove { node: source(node)? },
         })
@@ -43,20 +51,31 @@ impl Projection {
         let mut projection = Self { source: source.clone(), visible: Dom::new(), ids: HashMap::new() };
         let whole = access(source, Action::View, None);
         let mut patches = Vec::new();
+        let mut forward_calls = Vec::new();
         let ts = source.root().and_then(|root| root.int_attr(attr::CREATED)).unwrap_or_default();
         for node in source.iter() {
             let draft = if node.kind == ElementKind::Session {
-                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: visible_attrs(node.kind, &node.attrs, Some(whole)), text: String::new() }
+                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, Some(whole)), text: String::new() }
             } else {
                 let Some(&parent) = projection.ids.get(&node.parent) else { continue };
                 if !access(source, Action::View, Some(node.id)) {
                     continue;
                 }
-                Draft::Insert { parent, index: None, kind: node.kind, attrs: visible_attrs(node.kind, &node.attrs, None), text: shared_text(node.kind, &node.attrs, &node.text).into() }
+                Draft::Insert { parent, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, None), text: shared_text(node.kind, &node.attrs, &node.text).into() }
             };
             let patch = projection.visible.commit(draft, ts)?;
+            if has_call_reference(node.kind) && let Some(call) = node.attr(attr::CALL).and_then(call_id)
+                && !projection.ids.contains_key(&call)
+            {
+                forward_calls.push((patch.node, call));
+            }
             projection.ids.insert(node.id, patch.node);
             patches.push(patch);
+        }
+        for (node, call) in forward_calls {
+            if let Some(&visible) = projection.ids.get(&call) {
+                patches.push(projection.visible.commit(Draft::set(node, attr::CALL, visible), ts)?);
+            }
         }
         Ok((projection, patches))
     }
@@ -75,20 +94,25 @@ impl Projection {
                 parent: NodeId::DOCUMENT,
                 index: None,
                 kind: ElementKind::Session,
-                attrs: visible_attrs(ElementKind::Session, attrs, Some(access(&self.source, Action::View, None))),
+                attrs: self.visible_attrs(ElementKind::Session, attrs, Some(access(&self.source, Action::View, None))),
                 text: String::new(),
             },
             Op::Insert { parent, kind, attrs, text, .. } if allowed => {
                 let Some(&visible_parent) = self.ids.get(parent) else { return Ok(None) };
                 let preceding = self.source.children(*parent).take_while(|child| child.id != source_patch.node).filter(|child| self.ids.contains_key(&child.id)).count();
-                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: visible_attrs(*kind, attrs, None), text: shared_text(*kind, attrs, text).into() }
+                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: self.visible_attrs(*kind, attrs, None), text: shared_text(*kind, attrs, text).into() }
             }
             Op::Set { name, .. } if name == TEXT && allowed && old_visible && root_access.is_none() => {
                 let node = source.expect("updated node");
                 Draft::set_text(self.ids[&node.id], shared_text(node.kind, &node.attrs, &node.text))
             }
             Op::Set { name, value } if old_visible && (root_access.is_some() || allowed) && source.is_some_and(|n| is_shared_field(n.kind, name, root_access.unwrap_or_default())) => {
-                Draft::Set { node: self.ids[&source_patch.node], name: name.clone(), value: value.clone() }
+                let value = if name == attr::CALL && source.is_some_and(|n| has_call_reference(n.kind)) {
+                    value.as_ref().and_then(|value| self.visible_call(value))
+                } else {
+                    value.clone()
+                };
+                Draft::Set { node: self.ids[&source_patch.node], name: name.clone(), value }
             }
             Op::Append { .. } if allowed && old_visible && source.is_some_and(|n| is_opencode_record(n.kind, &n.attrs)) => {
                 let node = source.expect("appended node");
@@ -108,10 +132,23 @@ impl Projection {
         }
         Ok(Some(patch))
     }
+
+    fn visible_call(&self, value: &Value) -> Option<Value> {
+        Some((*self.ids.get(&call_id(value)?)?).into())
+    }
+
+    fn visible_attrs(&self, kind: ElementKind, attrs: &Attrs, root: Option<bool>) -> Attrs {
+        attrs.iter().filter(|(name, _)| is_shared_field(kind, name, root.unwrap_or_default())).filter_map(|(name, value)| {
+            let value = if name == attr::CALL && has_call_reference(kind) { self.visible_call(value)? } else { value.clone() };
+            Some((name.clone(), value))
+        }).collect()
+    }
 }
 
-fn visible_attrs(kind: ElementKind, attrs: &Attrs, root: Option<bool>) -> Attrs {
-    attrs.iter().filter(|(name, _)| is_shared_field(kind, name, root.unwrap_or_default())).map(|(name, value)| (name.clone(), value.clone())).collect()
+fn has_call_reference(kind: ElementKind) -> bool { matches!(kind, ElementKind::Job | ElementKind::Decision) }
+
+fn call_id(value: &Value) -> Option<NodeId> {
+    Some(NodeId(u64::try_from(value.as_int()?).ok()?))
 }
 
 pub(crate) fn fork(store: &Store, patches: &[Patch], new_id: &str, local_node: &str) -> Result<Journal> {
@@ -146,6 +183,36 @@ mod tests {
     use super::*;
     use omgui_contracts::harness::{DraftAttachments, Prompt};
     use omgui_core::{Value, schema::is_host_only_field};
+
+    #[test]
+    fn job_call_references_follow_visible_node_numbers() {
+        use ElementKind as K;
+        let mut source = Dom::new();
+        let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
+        let root = source.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
+        let turn = source.commit(Draft::insert(root, K::Turn, Attrs::new(), ""), 1).unwrap().node;
+        let mut add_call = || source.commit(Draft::insert(turn, K::Call, [(attr::TOOL, "bash")], ""), 1).unwrap().node;
+        let hidden = add_call();
+        let call = add_call();
+        let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
+        let (mut live, _) = Projection::seeded(&source, &access).unwrap();
+        let job = source.commit(Draft::Insert { parent: turn, index: Some(0), kind: K::Job,
+            attrs: [(attr::KIND.into(), Value::from("shell")), (attr::CALL.into(), call.into())].into_iter().collect(),
+            text: String::new() }, 1).unwrap();
+        live.accept(&job, &access).unwrap().unwrap();
+        let (seed, _) = Projection::seeded(&source, &access).unwrap();
+        for projection in [&live, &seed] {
+            let visible_call = projection.ids[&call];
+            let visible_job = projection.ids[&job.node];
+            assert_eq!(projection.visible.get(visible_job).unwrap().attr(attr::CALL), Some(&visible_call.into()));
+            assert_eq!(projection.source_draft(Draft::set(visible_job, attr::CALL, visible_call)), Some(Draft::set(job.node, attr::CALL, call)));
+        }
+        let update = source.commit(Draft::set(job.node, attr::CALL, hidden), 2).unwrap();
+        live.accept(&update, &access).unwrap().unwrap();
+        assert!(live.visible.get(live.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
+        let (seed, _) = Projection::seeded(&source, &access).unwrap();
+        assert!(seed.visible.get(seed.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
+    }
 
     #[test]
     fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
