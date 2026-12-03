@@ -65,7 +65,7 @@ async fn account_status_comes_from_session_list() {
     let unknown = "cannot check Antigravity sign-in: the harness rejected `request`: Method not found";
     for (response, expected) in [
         (r#""error":{"code":-32000,"message":"Authentication required"}"#, SignInState::SignedOut),
-        (r#""result":{"sessions":[]}"#, SignInState::SignedIn { method: SignInMethod::Other("unknown".into()) }),
+        (r#""result":{"sessions":[]}"#, SignInState::SignedIn { method: SignInMethod::Other("unknown".into()), account: None }),
         (r#""error":{"code":-32601,"message":"Method not found"}"#, SignInState::Unknown { reason: unknown.into() }),
     ] {
         let dir = tempfile::tempdir().unwrap();

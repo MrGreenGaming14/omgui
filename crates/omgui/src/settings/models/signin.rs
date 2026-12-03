@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use iced::futures::SinkExt;
 use iced::widget::{column, row};
 use iced::{Alignment, Element, Fill, Task};
-use omgui_settings::models::login::{Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey};
+use omgui_settings::models::login::{Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal};
 use omgui_util::error::Result;
 
 use super::{Load, Msg as ModelsMsg, own};
@@ -20,7 +20,7 @@ pub enum Msg {
     Submit(ProviderKey),
     Dismiss(ProviderKey),
     SignOut(ProviderKey),
-    Remove(ProviderKey, Option<i64>),
+    Remove(ProviderKey, u64, Credential),
     CancelSignOut(ProviderKey),
     OpenUrl(String),
     CopyUrl(String),
@@ -44,9 +44,9 @@ struct Prompt { message: String, placeholder: Option<String>, input: String }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SignOut {
-    Reading,
-    Confirm(Vec<Credential>),
-    Removing,
+    Reading(u64),
+    Confirm(u64, Vec<Credential>),
+    Removing(u64),
     Done { message: String, tone: Tone },
 }
 
@@ -55,7 +55,7 @@ impl SignOut {
 }
 
 #[derive(Debug, Default)]
-pub struct State { providers: Vec<ProviderEntry>, logins: HashMap<ProviderKey, Login>, sign_outs: HashMap<ProviderKey, SignOut> }
+pub struct State { next_request: u64, providers: Vec<ProviderEntry>, logins: HashMap<ProviderKey, Login>, sign_outs: HashMap<ProviderKey, SignOut> }
 
 impl State {
     pub fn new(providers: Vec<ProviderEntry>) -> Self { Self { providers, ..Self::default() } }
@@ -63,24 +63,29 @@ impl State {
     pub fn set_providers(&mut self, providers: Vec<ProviderEntry>) {
         let present = |key: &ProviderKey| providers.iter().any(|e| &e.key == key);
         self.logins.retain(|key, _| present(key));
-        self.sign_outs.retain(|key, _| present(key));
+        self.sign_outs.retain(|key, flow| {
+            if !flow.open() { return present(key) }
+            let old = self.providers.iter().find(|entry| &entry.key == key);
+            let new = providers.iter().find(|entry| &entry.key == key);
+            old.zip(new).is_some_and(|(old, new)| old.auth == new.auth && old.removal == new.removal && removal_action(new).is_some())
+        });
         self.providers = providers;
     }
 
     fn running(&self, key: &ProviderKey) -> bool { self.logins.get(key).is_some_and(Login::running) }
     fn sign_out_open(&self, key: &ProviderKey) -> bool { self.sign_outs.get(key).is_some_and(SignOut::open) }
 
-    pub fn credentials(&mut self, key: &ProviderKey, result: Result<Vec<Credential>>) {
-        let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Reading) else { return };
+    pub fn credentials(&mut self, key: &ProviderKey, request: u64, result: Result<Vec<Credential>>) {
+        let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Reading(request)) else { return };
         *sign_out = match result {
             Ok(credentials) if credentials.is_empty() => SignOut::Done { message: "No stored sign in to remove".into(), tone: Tone::Muted },
-            Ok(credentials) => SignOut::Confirm(credentials),
+            Ok(credentials) => SignOut::Confirm(request, credentials),
             Err(error) => SignOut::Done { message: format!("Can't read the stored sign ins: {error}"), tone: Tone::Danger },
         };
     }
 
-    pub fn signed_out(&mut self, key: &ProviderKey, result: &Result<Option<String>>) {
-        let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Removing) else { return };
+    pub fn signed_out(&mut self, key: &ProviderKey, request: u64, result: &Result<Option<String>>) {
+        let Some(sign_out) = self.sign_outs.get_mut(key).filter(|s| **s == SignOut::Removing(request)) else { return };
         *sign_out = match result {
             Ok(None) => SignOut::Done { message: "Sign in removed".into(), tone: Tone::Ok },
             Ok(Some(source)) => SignOut::Done { message: format!("Sign in removed; still signed in through {source}"), tone: Tone::Warn },
@@ -152,22 +157,23 @@ impl State {
                 None
             }
             Msg::SignOut(key) => {
-                let signed_in = self.providers.iter().any(|e| e.key == key && matches!(e.auth, Auth::Login { signed_in: true, .. }));
+                let signed_in = self.providers.iter().any(|e| e.key == key && removal_action(e).is_some());
                 (signed_in && !self.running(&key) && !self.sign_out_open(&key)).then(|| {
                     self.logins.remove(&key);
-                    self.sign_outs.insert(key.clone(), SignOut::Reading);
+                    self.next_request += 1;
+                    self.sign_outs.insert(key.clone(), SignOut::Reading(self.next_request));
                     Msg::SignOut(key)
                 })
             }
-            Msg::Remove(key, credential) => {
-                let listed = matches!(self.sign_outs.get(&key), Some(SignOut::Confirm(c)) if c.iter().any(|c| c.id == credential));
+            Msg::Remove(key, request, credential) => {
+                let listed = matches!(self.sign_outs.get(&key), Some(SignOut::Confirm(current, c)) if *current == request && c.contains(&credential));
                 listed.then(|| {
-                    self.sign_outs.insert(key.clone(), SignOut::Removing);
-                    Msg::Remove(key, credential)
+                    self.sign_outs.insert(key.clone(), SignOut::Removing(request));
+                    Msg::Remove(key, request, credential)
                 })
             }
             Msg::CancelSignOut(key) => {
-                if matches!(self.sign_outs.get(&key), Some(SignOut::Reading | SignOut::Confirm(_))) {
+                if matches!(self.sign_outs.get(&key), Some(SignOut::Reading(_) | SignOut::Confirm(_, _))) {
                     self.sign_outs.remove(&key);
                 }
                 None
@@ -203,12 +209,20 @@ impl State {
         };
         let head = row![dot(if on { Tone::Ok } else { Tone::Faint }), label(&entry.name, TextRole::Body, Tone::Normal), label(status, TextRole::Caption, if on { Tone::Ok } else { Tone::Muted })];
         let enabled = |m: Msg, enabled: bool| (enabled && !self.sign_out_open(key)).then(|| own(ModelsMsg::SignIn(m)));
-        let signed_in = matches!(entry.auth, Auth::Login { signed_in: true, .. });
         let head = head.push(sign_in.map(|s| action(s, ButtonKind::Secondary, enabled(Msg::SignIn(key.clone()), true))));
-        let head = head.push(sign_in.map(|_| action("Remove stored sign-ins", ButtonKind::Danger, enabled(Msg::SignOut(key.clone()), signed_in))));
+        let head = head.push(sign_in.and(removal_action(entry)).map(|title| action(title, ButtonKind::Secondary, enabled(Msg::SignOut(key.clone()), true))));
         let detail = detail.map(|d| label(d, TextRole::Caption, Tone::Muted));
         let sign_out = self.sign_outs.get(key).map(|s| sign_out_view(key, s));
         column![head.spacing(sp(SpaceRole::S)).align_y(Alignment::Center), detail, login.map(|l| login_view(key, l)), sign_out].spacing(sp(SpaceRole::Xs)).width(Fill).into()
+    }
+}
+
+fn removal_action(entry: &ProviderEntry) -> Option<&'static str> {
+    if !matches!(entry.auth, Auth::Login { signed_in: true, .. }) { return None }
+    match entry.removal {
+        Removal::Listed => Some("Check for stored sign-ins"),
+        Removal::Command(_) => Some("Review sign out"),
+        Removal::Unsupported => None,
     }
 }
 
@@ -242,16 +256,16 @@ fn sign_out_view<'a>(key: &ProviderKey, sign_out: &'a SignOut) -> Element<'a, Me
     let note = |s: &'a str, tone| label(s, TextRole::Label, tone);
     let cancel = || action("Cancel", ButtonKind::Ghost, on(Msg::CancelSignOut(key.clone())));
     let lines = match sign_out {
-        SignOut::Reading => column![note("Reading the stored sign ins…", Tone::Muted), cancel()],
-        SignOut::Confirm(credentials) => {
+        SignOut::Reading(_) => column![note("Reading the stored sign ins…", Tone::Muted), cancel()],
+        SignOut::Confirm(request, credentials) => {
             let rows = credentials.iter().map(|c| {
                 let about = column![label(c.label.as_str(), TextRole::Body, Tone::Normal), label(c.detail.as_str(), TextRole::Caption, Tone::Muted)].width(Fill);
-                let remove = action("Remove", ButtonKind::Danger, on(Msg::Remove(key.clone(), c.id)));
+                let remove = action("Remove", ButtonKind::Danger, on(Msg::Remove(key.clone(), *request, c.clone())));
                 row![about].push(c.active.then(|| label("In use", TextRole::Caption, Tone::Ok))).push(remove).spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
             });
             column![note("Remove which sign in?", Tone::Normal)].extend(rows).push(cancel())
         }
-        SignOut::Removing => column![note("Signing out…", Tone::Muted)],
+        SignOut::Removing(_) => column![note("Signing out…", Tone::Muted)],
         SignOut::Done { message, tone } => column![note(message, *tone), action("Dismiss", ButtonKind::Ghost, on(Msg::Dismiss(key.clone())))],
     };
     lines.spacing(sp(SpaceRole::Xs)).into()
@@ -290,12 +304,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::SignOut(key) => {
+            let request = state.next_request;
             let provider = key.clone();
-            Task::perform(async move { backend.credentials(&provider).await }, move |r| own(ModelsMsg::Credentials(key.clone(), r)))
+            Task::perform(async move { backend.credentials(&provider).await }, move |r| own(ModelsMsg::Credentials(key.clone(), request, r)))
         }
-        Msg::Remove(key, credential) => {
-            let provider = key.clone();
-            Task::perform(async move { backend.sign_out(&provider, credential).await }, move |r| own(ModelsMsg::SignedOut(key.clone(), r)))
+        Msg::Remove(key, request, credential) => {
+            let Some(provider) = state.providers.iter().find(|e| e.key == key).cloned() else { return Task::none() };
+            Task::perform(async move { backend.sign_out(&provider, &credential).await }, move |r| own(ModelsMsg::SignedOut(key.clone(), request, r)))
         }
         _ => Task::none(),
     }
@@ -308,32 +323,80 @@ mod tests {
 
     fn key() -> ProviderKey { ProviderKey::new("omp", "anthropic") }
 
-    #[test]
-    fn refreshing_provider_rows_keeps_confirmation_and_reports_remaining_sign_in() {
-        let provider = |key| ProviderEntry {
-            key, name: "Anthropic".into(), harness_name: "OMP".into(),
+    fn provider() -> ProviderEntry {
+        ProviderEntry {
+            key: key(), removal: Removal::Listed, name: "Anthropic".into(), harness_name: "OMP".into(),
             auth: Auth::Login { signed_in: true, account: None },
-        };
-        let mut state = State::new(vec![provider(key())]);
-        let sign_out = Msg::SignOut(key());
-        assert_eq!(state.reduce(sign_out.clone()), Some(sign_out));
-        state.credentials(&key(), Ok(vec![Credential {
-            id: Some(7), label: "Saved account".into(), detail: "OAuth".into(), active: true,
-        }]));
+        }
+    }
 
-        state.set_providers(vec![provider(ProviderKey::new("codex", "openai")), provider(key())]);
-        let remove = Msg::Remove(key(), Some(7));
-        assert_eq!(state.reduce(remove.clone()), Some(remove));
-        state.signed_out(&key(), &Ok(Some("an environment variable".into())));
+    fn saved() -> Credential {
+        Credential { id: Some(7), label: "Saved account".into(), detail: "OAuth".into(), active: true }
+    }
+
+    #[test]
+    fn residual_sign_in_survives_the_model_update_and_provider_reload() {
+        let mut test = App::test("omp");
+        let mut dispatch = |msg| drop(test.app.update(own(msg)));
+        dispatch(ModelsMsg::Providers(0, vec![provider()]));
+        dispatch(ModelsMsg::SignIn(Msg::SignOut(key())));
+        dispatch(ModelsMsg::Credentials(key(), 1, Ok(vec![saved()])));
+        let unrelated = ProviderEntry { key: ProviderKey::new("codex", "codex"), ..provider() };
+        dispatch(ModelsMsg::Providers(0, vec![unrelated, provider()]));
+        dispatch(ModelsMsg::SignIn(Msg::Remove(key(), 1, saved())));
+        dispatch(ModelsMsg::SignedOut(key(), 1, Ok(Some("ANTHROPIC_API_KEY".into()))));
+        dispatch(ModelsMsg::Providers(1, vec![provider()]));
+        dispatch(ModelsMsg::Providers(0, Vec::new()));
+        let Load::Ready(state) = &test.app.models.signin else { panic!("missing sign in rows") };
+        assert_eq!(state.providers, [provider()]);
         assert_eq!(state.sign_outs.get(&key()), Some(&SignOut::Done {
-            message: "Sign in removed; still signed in through an environment variable".into(),
-            tone: Tone::Warn,
+            message: "Sign in removed; still signed in through ANTHROPIC_API_KEY".into(), tone: Tone::Warn,
         }));
     }
 
     #[test]
+    fn removal_requires_native_support_and_a_listed_account() {
+        let unsupported = ProviderEntry { removal: Removal::Unsupported, ..provider() };
+        assert_eq!(removal_action(&unsupported), None);
+        let mut state = State::new(vec![unsupported]);
+        assert!(state.reduce(Msg::SignOut(key())).is_none());
+
+        let listed = provider();
+        assert_eq!(removal_action(&listed), Some("Check for stored sign-ins"));
+        state.set_providers(vec![listed]);
+        assert!(state.reduce(Msg::SignOut(key())).is_some());
+        state.credentials(&key(), 1, Ok(Vec::new()));
+        assert_eq!(state.sign_outs[&key()], SignOut::Done { message: "No stored sign in to remove".into(), tone: Tone::Muted });
+        assert!(state.reduce(Msg::Remove(key(), 1, saved())).is_none());
+    }
+
+    #[test]
+    fn replaced_identity_invalidates_confirmation_and_stale_replies() {
+        let identity = |name: &str| Auth::Login { signed_in: true, account: Some(name.into()) };
+        let alice = ProviderEntry { auth: identity("Alice"), ..provider() };
+        let bob = ProviderEntry { auth: identity("Bob"), ..provider() };
+        let mut state = State::new(vec![alice.clone()]);
+        state.reduce(Msg::SignOut(key()));
+        state.credentials(&key(), 1, Ok(vec![saved()]));
+        state.set_providers(vec![alice]);
+        assert!(matches!(state.sign_outs[&key()], SignOut::Confirm(1, _)));
+        state.set_providers(vec![bob.clone()]);
+        assert!(state.reduce(Msg::Remove(key(), 1, saved())).is_none());
+        state.reduce(Msg::SignOut(key()));
+        state.credentials(&key(), 1, Ok(vec![saved()]));
+        assert_eq!(state.sign_outs[&key()], SignOut::Reading(2));
+        state.credentials(&key(), 2, Ok(vec![saved()]));
+        assert!(state.reduce(Msg::Remove(key(), 1, saved())).is_none());
+        assert!(state.reduce(Msg::Remove(key(), 2, saved())).is_some());
+        state.signed_out(&key(), 1, &Ok(None));
+        assert_eq!(state.sign_outs[&key()], SignOut::Removing(2));
+        state.set_providers(vec![ProviderEntry { auth: Auth::Login { signed_in: false, account: None }, ..bob }]);
+        assert!(!state.sign_outs.contains_key(&key()));
+    }
+
+    #[test]
     fn logins_and_sign_outs_reduce_to_intents() {
-        let entry = |harness: &str, signed_in| ProviderEntry { key: ProviderKey::new(harness, "anthropic"), name: "anthropic".into(), harness_name: harness.into(), auth: Auth::Login { signed_in, account: None } };
+        let entry = |harness: &str, signed_in| ProviderEntry { removal: Removal::Listed, key: ProviderKey::new(harness, "anthropic"), name: "anthropic".into(), harness_name: harness.into(), auth: Auth::Login { signed_in, account: None } };
         let url = LoginUpdate::Url { url: "https://auth.example".into(), launch_url: Some("http://localhost/go".into()), instructions: None };
         let listed = || Ok(vec![Credential { id: Some(7), label: "me".into(), detail: "OAuth".into(), active: true }]);
         let (start, out) = (Msg::SignIn(key()), Msg::SignOut(key()));
@@ -342,8 +405,8 @@ mod tests {
             (vec![start.clone(), start.clone()], Box::new(|_| {}), vec![start.clone()], "starting"),
             (vec![start.clone(), Msg::Cancel(key())], Box::new(|s| s.login_update(&key(), LoginUpdate::Succeeded { account: None })), vec![start.clone(), Msg::Cancel(key())], "cancelled"),
             (vec![start.clone()], Box::new(move |s| s.login_update(&key(), url.clone())), vec![start.clone()], "browser"),
-            (vec![out.clone(), out.clone()], Box::new(move |s| s.credentials(&key(), listed())), vec![out.clone()], "confirm"),
-            (vec![out.clone()], Box::new(|s| s.credentials(&key(), Err(Error::new(Errc::Closed, "gone")))), vec![out.clone()], "can't read"),
+            (vec![out.clone(), out.clone()], Box::new(move |s| s.credentials(&key(), 1, listed())), vec![out.clone()], "confirm"),
+            (vec![out.clone()], Box::new(|s| s.credentials(&key(), 1, Err(Error::new(Errc::Closed, "gone")))), vec![out.clone()], "can't read"),
         ];
         for (i, (messages, step, want, shown)) in cases.into_iter().enumerate() {
             let mut s = State::new(vec![entry("omp", true), entry("codex", false)]);

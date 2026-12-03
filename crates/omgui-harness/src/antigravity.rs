@@ -53,7 +53,7 @@ impl Antigravity {
         let query = async {
             rpc.request_as(rpc.next_id().into(), "initialize", acp::initialize_params(json!({}))).await?;
             match rpc.request_as(rpc.next_id().into(), "session/list", json!({})).await {
-                Ok(_) => Ok(SignInState::SignedIn { method: SignInMethod::Other("unknown".into()) }),
+                Ok(_) => Ok(SignInState::SignedIn { method: SignInMethod::Other("unknown".into()), account: None }),
                 Err(err) if err.code() == Some(AUTH_REQUIRED) => Ok(SignInState::SignedOut),
                 Err(err) => Err(err),
             }

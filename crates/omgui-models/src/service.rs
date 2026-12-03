@@ -5,7 +5,7 @@ use omgui_contracts::harness::{CommandSpec, HarnessAccount, LoginControl, LoginK
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
 use omgui_settings::models::keys::{self, KeySource};
-use omgui_settings::models::login::{Auth, Credential, OmpProviderAccount, ProviderEntry, ProviderKey};
+use omgui_settings::models::login::{Auth, Credential, OmpProviderAccount, ProviderEntry, ProviderKey, Removal};
 use omgui_settings::models::models_yml::ModelsYml;
 use omgui_settings::models::rpc::{self, LoginProvider, OmpRpc};
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, Selector};
@@ -119,6 +119,7 @@ impl Backend {
                 let rank = |p: &LoginProvider| if p.authenticated { 0 } else if p.available { 1 } else { 2 };
                 providers.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
                 entries.extend(providers.into_iter().map(|provider| ProviderEntry {
+                    removal: Removal::Listed,
                     key: ProviderKey::new(OMP, &provider.id),
                     name: provider.name,
                     harness_name: OMP.to_owned(),
@@ -130,6 +131,7 @@ impl Backend {
                 }));
             }
             Err(error) => entries.push(ProviderEntry {
+                removal: Removal::Unsupported,
                 key: ProviderKey::new(OMP, OMP),
                 name: OMP.into(),
                 harness_name: OMP.to_owned(),
@@ -138,12 +140,15 @@ impl Backend {
         }
         entries.extend(self.api_key_rows().await);
         for harness in &self.0.parts.harnesses {
-            let auth = match harness.sign_in_state().await {
-                SignInState::SignedIn { .. } => Auth::Login { signed_in: true, account: None },
-                SignInState::SignedOut => Auth::Login { signed_in: false, account: None },
-                SignInState::Unknown { reason } => Auth::Unavailable { reason },
+            let (auth, removal) = match harness.sign_in_state().await {
+                SignInState::SignedIn { method, account } => {
+                    let removal = harness.logout_command().map_or(Removal::Unsupported, |_| Removal::Command(method));
+                    (Auth::Login { signed_in: true, account }, removal)
+                }
+                SignInState::SignedOut => (Auth::Login { signed_in: false, account: None }, Removal::Unsupported),
+                SignInState::Unknown { reason } => (Auth::Unavailable { reason }, Removal::Unsupported),
             };
-            entries.push(ProviderEntry { key: ProviderKey::new(harness.id(), harness.id()), name: harness.name().into(), harness_name: harness.name().into(), auth });
+            entries.push(ProviderEntry { removal, key: ProviderKey::new(harness.id(), harness.id()), name: harness.name().into(), harness_name: harness.name().into(), auth });
         }
         entries
     }
@@ -154,14 +159,14 @@ impl Backend {
         let oauth: Vec<String> = self.0.login_providers.locked().iter().map(|p| p.id.clone()).collect();
         let source = |provider: &str| keys::credential_source(&models, provider, keys::builtin_environment_names(provider), &keys::env_present);
         let custom = models.providers().into_iter().filter(|e| (e.api_key.is_some() || e.base_url.is_some()) && !oauth.contains(&e.id)).map(|e| e.id);
-        let builtin = keys::listed_builtins().filter(|p| models.provider(p).is_none() && matches!(source(*p), KeySource::Environment(_))).map(str::to_owned);
+        let builtin = keys::listed_builtins().filter(|p| !oauth.iter().any(|id| id.as_str() == *p) && models.provider(p).is_none() && matches!(source(*p), KeySource::Environment(_))).map(str::to_owned);
         custom
             .chain(builtin)
             .map(|provider| {
                 let source = source(provider.as_str());
                 let configured_via = source.configured_via();
                 let instructions = keys::key_instructions(&provider, &source, keys::builtin_environment_names(&provider));
-                ProviderEntry { key: ProviderKey::new(OMP, &provider), name: provider, harness_name: "omp API keys".to_owned(), auth: Auth::ApiKey { configured_via, instructions } }
+                ProviderEntry { removal: Removal::Unsupported, key: ProviderKey::new(OMP, &provider), name: provider, harness_name: "omp API keys".to_owned(), auth: Auth::ApiKey { configured_via, instructions } }
             })
             .collect()
     }
@@ -238,23 +243,37 @@ impl Backend {
     pub async fn credentials(&self, key: &ProviderKey) -> Result<Vec<Credential>> {
         if key.harness == OMP {
             let accounts = self.0.parts.rpc.get_logout_accounts(&key.provider).await?;
-            return Ok(accounts.into_iter().map(|a| Credential { id: Some(a.credential_id), label: a.label, detail: a.detail, active: a.active }).collect());
+            return Ok(accounts.into_iter().filter(|a| a.provider == key.provider).map(|a| Credential { id: Some(a.credential_id), label: a.label, detail: a.detail, active: a.active }).collect());
         }
         let (harness, command) = self.logout_command(key)?;
         Ok(vec![Credential { id: None, label: harness.name().to_owned(), detail: format!("Runs `{}`", command_line(&command)), active: true }])
     }
 
-    pub async fn sign_out(&self, key: &ProviderKey, credential: Option<i64>) -> Result<Option<String>> {
-        match (key.harness == OMP, credential) {
-            (true, Some(id)) => self.0.parts.rpc.logout(&key.provider, id).await,
+    pub async fn sign_out(&self, entry: &ProviderEntry, credential: &Credential) -> Result<Option<String>> {
+        let key = &entry.key;
+        match (key.harness == OMP, credential.id) {
+            (true, Some(id)) => {
+                let current = self.credentials(key).await?;
+                if !current.iter().any(|c| c.id == Some(id) && c.label == credential.label && c.detail == credential.detail) {
+                    return fail(Errc::InvalidArgument, "The stored sign in changed. Check the account again");
+                }
+                self.0.parts.rpc.logout(&key.provider, id).await
+            }
             (false, None) => {
                 let (harness, command) = self.logout_command(key)?;
+                let (Removal::Command(method), Auth::Login { signed_in: true, account }) = (&entry.removal, &entry.auth) else {
+                    return fail(Errc::InvalidArgument, "No confirmed command sign in");
+                };
+                let expected = SignInState::SignedIn { method: method.clone(), account: account.clone() };
+                if harness.sign_in_state().await != expected {
+                    return fail(Errc::InvalidArgument, "The active sign in changed. Check the account again");
+                }
                 let process = command.command();
                 if let Err(error) = omgui_util::exec::run_checked(process).await {
                     return fail(Errc::Io, format!("`{}` failed: {error}", command_line(&command)));
                 }
                 Ok(match harness.sign_in_state().await {
-                    SignInState::SignedIn { method } => Some(method_name(method)),
+                    SignInState::SignedIn { method, .. } => Some(method_name(method)),
                     SignInState::SignedOut | SignInState::Unknown { .. } => None,
                 })
             }

@@ -35,7 +35,7 @@ fn sign_in_state(code: Option<i32>, stdout: &str) -> SignInState {
     };
     match code {
         Some(1) => SignInState::SignedOut,
-        Some(0) => SignInState::SignedIn { method },
+        Some(0) => SignInState::SignedIn { method, account: None },
         _ => SignInState::Unknown { reason: "codex login status did not complete successfully".into() },
     }
 }
@@ -115,7 +115,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "# keep this\nmodel = 'old' # user's note\nmodel_reasoning_effort = 'medium'\n[projects.'/work']\ntrust_level = 'trusted'\n").unwrap();
         let codex = Codex::new(program, &path);
-        assert_eq!(codex.sign_in_state().await, SignInState::SignedIn { method: SignInMethod::Subscription });
+        assert_eq!(codex.sign_in_state().await, SignInState::SignedIn { method: SignInMethod::Subscription, account: None });
         assert_eq!(sign_in_state(Some(1), ""), SignInState::SignedOut);
         let settings = ModelSettings { model: Some("gpt-5.4".into()), effort: Some("high".into()) };
         codex.write_model(&settings).unwrap();

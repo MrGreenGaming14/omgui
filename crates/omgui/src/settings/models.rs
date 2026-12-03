@@ -55,11 +55,11 @@ pub enum Msg {
     PendingRole { session: Option<String>, harness: String, role: String, model: String, effort: Option<String> },
     EffortSlid(u8),
     EffortReleased,
-    Providers(Vec<ProviderEntry>),
+    Providers(u64, Vec<ProviderEntry>),
     SignIn(signin::Msg),
     Login(ProviderKey, LoginUpdate),
-    Credentials(ProviderKey, Result<Vec<Credential>>),
-    SignedOut(ProviderKey, Result<Option<String>>),
+    Credentials(ProviderKey, u64, Result<Vec<Credential>>),
+    SignedOut(ProviderKey, u64, Result<Option<String>>),
     Query(String),
     Up,
     Down,
@@ -95,6 +95,7 @@ pub struct Current { pub model: Option<String>, pub role: Option<String> }
 pub struct State {
     page: Page,
     signin: Load<signin::State>,
+    provider_request: u64,
     picker: (String, Load<Picker>),
     settings: Load<settings::State>,
     listed: HashMap<String, Vec<HarnessModel>>,
@@ -146,9 +147,11 @@ pub(crate) fn omp_selectors(app: &App) -> Vec<String> {
     roles.into_iter().chain(ids).collect()
 }
 
-fn read_providers(app: &App) -> Task<Message> {
+fn read_providers(app: &mut App) -> Task<Message> {
+    app.models.provider_request += 1;
+    let request = app.models.provider_request;
     let backend = app.services.models.clone();
-    Task::perform(async move { backend.providers().await }, |r| own(Msg::Providers(r)))
+    Task::perform(async move { backend.providers().await }, move |r| own(Msg::Providers(request, r)))
 }
 
 fn harness_id(app: &App) -> &str {
@@ -583,7 +586,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
-        Msg::Providers(providers) => {
+        Msg::Providers(request, providers) => {
+            if request != app.models.provider_request { return Task::none() }
             match &mut app.models.signin {
                 Load::Ready(state) => state.set_providers(providers),
                 load => *load = Load::Ready(signin::State::new(providers)),
@@ -598,15 +602,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             if succeeded { Task::batch([read_providers(app), refresh_models(app)]) } else { Task::none() }
         }
-        Msg::Credentials(key, result) => {
+        Msg::Credentials(key, request, result) => {
             if let Load::Ready(state) = &mut app.models.signin {
-                state.credentials(&key, result);
+                state.credentials(&key, request, result);
             }
             Task::none()
         }
-        Msg::SignedOut(key, result) => {
+        Msg::SignedOut(key, request, result) => {
             if let Load::Ready(state) = &mut app.models.signin {
-                state.signed_out(&key, &result);
+                state.signed_out(&key, request, &result);
             }
             let providers = read_providers(app);
             if result.is_ok() { Task::batch([providers, refresh_models(app)]) } else { providers }
