@@ -315,7 +315,7 @@ impl HarnessSession for OpenCodeSession {
         if *inner.mode.locked() == SessionMode::Plan {
             body["agent"] = json!("plan");
         }
-        let turn = inner.write(|mapper, w| mapper.begin_turn(w, &id, &prompt.text, &prompt.by))?;
+        let turn = inner.write(|mapper, w| mapper.begin_turn(w, &id, &prompt))?;
         if let Err(error) = inner.client.endpoint(Method::POST, &format!("/session/{}/prompt_async", inner.id()), Some(body)).await {
             inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.msg))?;
             return Err(error);

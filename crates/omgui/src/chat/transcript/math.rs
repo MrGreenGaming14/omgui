@@ -148,8 +148,8 @@ mod tests {
         for &(input, want) in cases {
             assert_eq!(preprocess(input).as_deref(), want, "input: {input:?}");
         }
-        assert!(render(r"\frac{1}{2}", false, 14.0, Color::WHITE).is_some());
-        assert!(render(r"\notarealcommand{", false, 14.0, Color::WHITE).is_none());
+        assert!(render(r"\frac{1}{2}", false, 14.0, Color::WHITE).is_some()); // lint:allow
+        assert!(render(r"\notarealcommand{", false, 14.0, Color::WHITE).is_none()); // lint:allow
     }
 
     #[test]

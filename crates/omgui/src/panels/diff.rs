@@ -7,7 +7,7 @@ use similar::{Algorithm, DiffOp, TextDiff};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole as T, for_theme, pad_x, sp, text_size as ts, tokens};
+use crate::kit::theme::{AlphaRole, ColorRole as C, LineRole, SpaceRole as Sp, TextRole as T, for_theme, line, pad_x, sp, text_size as ts, tokens};
 use crate::kit::widgets::{code, label, plain};
 
 const OVERSCAN: usize = 20;
@@ -132,8 +132,8 @@ impl Default for State {
 }
 #[derive(Clone, Debug)]
 pub enum Msg { Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
-fn row_height() -> f32 { ts(T::Mono) + 2.0 * sp(Sp::Xs) }
-fn file_row_height() -> f32 { ts(T::Label) + 2.0 * sp(Sp::Xs) }
+fn row_height() -> f32 { ts(T::Mono) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
+fn file_row_height() -> f32 { ts(T::Label) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
 fn on(m: Msg) -> Message { Message::Diff(m) }
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn refresh(app: &mut App) -> Task<Message> {
@@ -189,7 +189,8 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     Some(column![toolbar(s, file), rule::horizontal(1).style(kit::rule), (s.files.len() > 1).then(|| file_list(s)), body].into())
 }
 fn toolbar<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
-    let flat = |content: Element<'a, Message>, msg| button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::button(ButtonKind::Row { selected: false })).on_press(on(msg));
+    let kind = ButtonKind::Row { selected: false };
+    let flat = |content: Element<'a, Message>, msg| button(content).padding(kit::button_padding(kind, [sp(Sp::Xs), sp(Sp::S)])).style(kit::button(kind)).on_press(on(msg));
     let chevron = muted(if s.collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, ts(T::Body));
     let counts = [label(format!("+{}", file.count(Tag::Insert)), T::Caption, Tone::Ok), label(format!("-{}", file.count(Tag::Delete)), T::Caption, Tone::Danger)].map(Element::from);
     let head = row![flat(chevron.into(), Msg::Toggle), flat(plain(file.path(), T::Body).wrapping(text::Wrapping::None).into(), Msg::Toggle), space::horizontal()];
@@ -197,13 +198,15 @@ fn toolbar<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     head.extend(counts).push(switch).spacing(sp(Sp::Xs)).padding([sp(Sp::Xs), sp(Sp::S)]).align_y(Alignment::Center).into()
 }
 fn file_list(s: &State) -> Element<'_, Message> {
-    let small = |t: String, tone| label(t, T::Label, tone).line_height(1.0);
+    let small = |t: String, tone| label(t, T::Label, tone).line_height(line(LineRole::Code));
+    let padding = kit::button_padding(ButtonKind::Row { selected: false }, [sp(Sp::Xs), sp(Sp::S)]);
+    let height = file_row_height() - 2.0 * sp(Sp::Xs) + padding.y();
     let entries = s.files.iter().enumerate().map(|(i, f)| {
         let line = row![small(f.marker().into(), Tone::Muted).font(tokens().font(T::Mono)), small(f.path().into(), Tone::Normal).wrapping(text::Wrapping::None).width(Fill), small(format!("+{}", f.count(Tag::Insert)), Tone::Ok), small(format!("-{}", f.count(Tag::Delete)), Tone::Danger)];
         let style = kit::button(ButtonKind::Row { selected: i == s.selected });
-        button(line.spacing(sp(Sp::S))).width(Fill).height(file_row_height()).padding([sp(Sp::Xs), sp(Sp::S)]).style(style).on_press(on(Msg::Select(i))).into()
+        button(line.spacing(sp(Sp::S))).width(Fill).height(height).padding(padding).style(style).on_press(on(Msg::Select(i))).into()
     });
-    scrollable(column(entries)).height((s.files.len() as f32 * file_row_height()).min(FILE_LIST_HEIGHT)).into()
+    scrollable(column(entries)).height((s.files.len() as f32 * height).min(FILE_LIST_HEIGHT)).style(kit::scrollbar_iced).into()
 }
 fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let first = (s.offset / row_height()).floor().max(0.0) as usize;
@@ -212,7 +215,7 @@ fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let (above, below) = (range.start as f32 * row_height(), (s.rows.len() - range.end) as f32 * row_height());
     let rows = s.rows[range].iter().map(|r| sized(row_view(file, *r, file.digits())));
     let content = column![space().height(above), column(rows), space().height(below)].width(Fill);
-    scrollable(content).id(s.scroll.clone()).height(Fill).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
+    scrollable(content).id(s.scroll.clone()).height(Fill).style(kit::scrollbar_iced).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
 }
 pub fn patch_view<'a, M: 'a>(patch: &str, limit: usize) -> Element<'a, M> {
     let Ok(files) = parse(patch) else { return column(patch.lines().take(limit).map(|l| mono(l.to_owned()).into())).into() };
@@ -224,9 +227,9 @@ pub fn patch_view<'a, M: 'a>(patch: &str, limit: usize) -> Element<'a, M> {
     column(rows.into_iter().take(limit)).width(Fill).into()
 }
 fn sized<'a, M: 'a>(row: Element<'a, M>) -> Element<'a, M> { container(row).width(Fill).height(row_height()).clip(true).into() }
-fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { code(content, T::Mono).line_height(1.0).wrapping(text::Wrapping::None) }
+fn mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { code(content, T::Mono).line_height(line(LineRole::Code)).wrapping(text::Wrapping::None) }
 fn muted_mono<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { toned_mono(content, Tone::Muted) }
-fn toned_mono<'a>(content: impl text::IntoFragment<'a>, tone: Tone) -> text::Text<'a> { label(content, T::Mono, tone).line_height(1.0).wrapping(text::Wrapping::None) }
+fn toned_mono<'a>(content: impl text::IntoFragment<'a>, tone: Tone) -> text::Text<'a> { label(content, T::Mono, tone).line_height(line(LineRole::Code)).wrapping(text::Wrapping::None) }
 fn paint<'a, M: 'a>(content: Element<'a, M>, tag: Tag) -> Element<'a, M> {
     let painted = container(content).width(Fill).height(Fill);
     match tag { Tag::Delete => painted.style(kit::fill(C::RemovedBg, 0.0)).into(), Tag::Insert => painted.style(kit::fill(C::AddedBg, 0.0)).into(), _ => painted.into() }

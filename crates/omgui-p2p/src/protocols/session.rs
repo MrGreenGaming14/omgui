@@ -1,10 +1,10 @@
-use crate::auth::{GrantAccess, Refuse, target};
+use crate::auth::{GrantAccess, Refuse};
 use crate::node::{Node, NodeEvent};
 use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
+use omgui_bus::{Authorize, Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch};
 use omgui_trust::{Action, PublicKey, SessionFacts};
 use omgui_util::LockExt;
@@ -160,8 +160,8 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
         Err(error) => return failed(error.to_string()),
     };
     let Some(draft) = projection.source_draft(draft) else { return failed("the change names a node outside the grant".into()) };
-    if !writer.with_dom(|dom| access.allows_in(&peer, dom, Action::Drive, Some(target(&draft)))) {
-        return failed(format!("no drive grant on {}", writer.session()));
+    if let Err(error) = writer.with_dom(|dom| access.authorize(writer.session(), &peer, &draft, dom)) {
+        return failed(error.to_string());
     }
     match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },
@@ -246,13 +246,18 @@ pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<Rem
         persist: Box::new(Recorder(Arc::clone(&patches))),
         authorize: Arc::new(Refuse),
     }));
-    for patch in wire::patches(seed.patches)? {
-        writer.replicate(patch)?;
+    for patch in seed.patches {
+        replicate(&writer, patch)?;
     }
     let (source_seq, pending, ended) = (Arc::new(AtomicU64::new(seed.source_seq)), Pending::default(), Arc::new(Mutex::new(None)));
     let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
     let actions = wire::actions(&seed.actions);
     Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
+}
+
+fn replicate(writer: &SessionWriter, patch: omgui_bus::proto::Patch) -> Result<()> {
+    let patch = writer.with_dom(|dom| wire::replica_patch(dom, patch))?;
+    writer.replicate(patch)
 }
 
 async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
@@ -267,8 +272,7 @@ async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU6
             if update.source_seq != last + 1 {
                 break format!("patch {} is not next after {last}", update.source_seq);
             }
-            let applied = wire::patches(update.patch.into_iter().collect()).and_then(|patches| patches.into_iter().try_for_each(|patch| writer.replicate(patch)));
-            if let Err(error) = applied {
+            if let Some(patch) = update.patch && let Err(error) = replicate(&writer, patch) {
                 break error.to_string();
             }
             source.store(update.source_seq, Ordering::Release);

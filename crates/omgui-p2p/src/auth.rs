@@ -2,7 +2,7 @@ use crate::transport::Stream;
 use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, PresentedGrant};
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, NodeKey, SessionId};
-use omgui_core::{Dom, Draft, NodeId as DomNodeId};
+use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_field};
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
@@ -47,15 +47,50 @@ impl GrantAccess {
     }
 }
 
-pub(crate) fn target(draft: &Draft) -> DomNodeId {
+fn target(draft: &Draft) -> DomNodeId {
     match draft {
         Draft::Insert { parent, .. } => *parent,
         Draft::Set { node, .. } | Draft::Append { node, .. } | Draft::Remove { node } => *node,
     }
 }
 
+// Native records and the fields that classify them are owner-managed.
+fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
+    use omgui_contracts::session::is_opencode_record;
+    use omgui_core::{attr, schema::TEXT};
+
+    match draft {
+        Draft::Insert { kind, attrs, .. } => is_opencode_record(*kind, attrs),
+        Draft::Set { node, name, value } => {
+            let Some(n) = dom.get(*node) else { return false };
+            let private = is_opencode_record(n.kind, &n.attrs);
+            match name.as_str() {
+                attr::HARNESS | attr::TYPE if private => true,
+                attr::HARNESS | attr::TYPE if n.kind == omgui_core::ElementKind::Ext => {
+                    let Some(value) = value else { return false };
+                    let mut proposed = n.attrs.clone();
+                    proposed.insert(name.clone(), value.clone());
+                    is_opencode_record(n.kind, &proposed)
+                }
+                TEXT => private,
+                _ => false,
+            }
+        }
+        Draft::Append { node, .. } | Draft::Remove { node } => dom.get(*node).is_some_and(|n| is_opencode_record(n.kind, &n.attrs)),
+    }
+}
+
 impl Authorize for GrantAccess {
     fn authorize(&self, session: &SessionId, requester: &NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
+        if writes_private_record(draft, dom) {
+            return fail(Errc::PermissionDenied, "only the host can change native OpenCode records");
+        }
+        let host_only = match draft {
+            Draft::Insert { kind, attrs, .. } => attrs.keys().any(|name| is_host_only_field(*kind, name)),
+            Draft::Set { node, name, .. } => dom.get(*node).is_some_and(|n| is_host_only_field(n.kind, name)),
+            Draft::Append { .. } | Draft::Remove { .. } => false,
+        };
+        if host_only { return fail(Errc::PermissionDenied, "only the host can write local session metadata"); }
         if self.allows_in(requester, dom, Action::Drive, Some(target(draft))) { Ok(()) } else { fail(Errc::PermissionDenied, format!("no drive grant on {session} for this peer")) }
     }
 }
@@ -175,5 +210,31 @@ impl GrantService {
         }
         self.store.record_revocation(id, &held.issuer, now_ms())?;
         self.store.mark_refused(id, now_ms())
+    }
+}
+
+
+#[cfg(test)]
+mod native_write_tests {
+    use super::writes_private_record;
+    use omgui_core::{Dom, Draft, ElementKind as K, NodeId, Value, attr};
+
+    #[test]
+    fn native_record_identity_is_owner_managed() {
+        let mut dom = Dom::new();
+        let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "opencode".into()), (attr::CREATED, Value::Int(1))];
+        let root = dom.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
+        for kind in ["message", "part"] {
+            let insert = Draft::insert(root, K::Ext, [(attr::HARNESS, "opencode"), (attr::TYPE, kind)], "{}");
+            assert!(writes_private_record(&insert, &dom));
+            let record = dom.commit(insert, 2).unwrap().node;
+            assert!(writes_private_record(&Draft::clear(record, attr::HARNESS), &dom));
+            assert!(writes_private_record(&Draft::set_text(record, "{}"), &dom));
+            let other = Draft::insert(root, K::Ext, [(attr::HARNESS, "other"), (attr::TYPE, kind)], "public");
+            assert!(!writes_private_record(&other, &dom));
+            let public = dom.commit(other, 3).unwrap().node;
+            assert!(!writes_private_record(&Draft::append(public, " text"), &dom));
+            assert!(writes_private_record(&Draft::set(public, attr::HARNESS, "opencode"), &dom));
+        }
     }
 }

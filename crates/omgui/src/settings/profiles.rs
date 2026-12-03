@@ -96,9 +96,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ImportChosen(None) => {}
         Msg::Imported((slug, warnings)) => {
             profiles::refresh_rows(app);
-            shell::rescan_themes(app);
+            let fonts = shell::rescan_themes(app);
             let notice = with_warnings(format!("Imported profile {slug}"), warnings);
             app.profile_ui.imported = Some((slug, notice));
+            return fonts;
         }
         Msg::SwitchImported => {
             if let Some((slug, _)) = app.profile_ui.imported.take() {
@@ -360,6 +361,58 @@ mod tests {
         assert_eq!(test.app.profiles.slug, "live-edits");
         assert_eq!(test.app.profiles.profile.origin, omgui_settings::app::Origin::Imported);
         assert!(import_notice(&test.app).is_none());
+    }
+
+    #[test]
+    fn imported_folder_theme_registers_its_font_in_fresh_data_dir() {
+        use crate::kit::{fonts, theme::{self, TextRole}};
+        use omgui_settings::app::{Appearance, ProfileStore, ThemeRef};
+
+        const FAMILY: &str = "KaTeX_Main";
+        const UNKNOWN: &str = "No Such Portable Font 590";
+        const FILE: &str = "KaTeX_Main-Regular.ttf";
+        let source = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(source.path().join("profiles"));
+        let folder = source.path().join("themes/space-font");
+        std::fs::create_dir_all(folder.join("fonts")).unwrap();
+        // RaTeX already ships these SIL OFL-licensed KaTeX bytes for math rendering.
+        let bytes = ratex_katex_fonts::ttf_bytes(FILE).unwrap();
+        std::fs::write(folder.join("fonts").join(FILE), bytes.as_ref()).unwrap();
+        std::fs::write(folder.join("theme.toml"), format!(
+            "base = \"dark\"\nfont.ui = \"{FAMILY}\"\nfont.title = \"{UNKNOWN}\"\n"
+        )).unwrap();
+        let profile = Profile {
+            name: "Space Font".into(),
+            appearance: Appearance { theme: ThemeRef("space-font".into()), ..Default::default() },
+            ..Default::default()
+        };
+        let slug = store.create("Space Font", &profile).unwrap();
+        let archive = source.path().join("space.omgui-profile");
+        assert!(store.export(&slug, &archive).unwrap().is_empty());
+
+        let count_faces = || iced_graphics::text::font_system().write().unwrap()
+            .raw().db().faces().filter(|face| face.families.iter().any(|(name, _)| name == FAMILY)).count();
+        let before = count_faces();
+        let mut test = App::test("fake");
+        // Prime the family cache before importing. Loading must invalidate it.
+        fonts::families();
+        test.send(own(Msg::ImportChosen(Some(archive))));
+        assert_eq!(test.app.profiles.slug, "default");
+        assert_eq!(count_faces(), before, "import must not load inactive profile fonts");
+
+        let load = test.app.update(own(Msg::SwitchImported));
+        assert!(test.app.shell.font_notice.is_none(), "don't diagnose fonts while loading");
+        test.run(load);
+        assert_eq!(count_faces(), before + 1, "the imported font reached iced's database");
+        assert!(fonts::families().iter().any(|name| name == FAMILY));
+        assert_eq!(theme::font_name(theme::tokens().font(TextRole::Body)), Some(FAMILY));
+        let notice = test.app.shell.font_notice.as_deref().unwrap_or_default();
+        assert!(!notice.contains(FAMILY), "{notice}");
+        assert_eq!(notice.matches(UNKNOWN).count(), 1, "{notice}");
+
+        test.send(Message::Appearance(crate::settings::appearance::Msg::RescanFonts));
+        assert_eq!(count_faces(), before + 1, "rescan does not reload unchanged fonts");
+        assert_eq!(test.app.shell.font_notice.as_deref().unwrap_or_default().matches(UNKNOWN).count(), 1);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, row, rule, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
-use omgui_core::{ElementKind, JobKind, JobStatus, attr};
+use omgui_core::{ElementKind, JobKind, JobStatus, NodeId, attr};
 use omgui_util::error::Errc;
 
 use super::agents::{job_label, job_status, subagent};
@@ -25,7 +25,7 @@ pub enum Msg {
 }
 
 struct Child {
-    id: String, generation: u64, title: String, tab_label: String, status: Option<JobStatus>,
+    id: String, generation: u64, job: Option<NodeId>, title: String, tab_label: String, status: Option<JobStatus>,
     addressable: bool, addressable_stale: bool, loading: bool, refetch: bool, fetch_error: Option<String>,
 }
 
@@ -67,8 +67,12 @@ fn capability(app: &App, parent: &str, feature: Feature) -> Option<Arc<dyn Harne
     app.services.harnesses.has(harness.harness(), feature).then_some(harness)
 }
 
+fn transcript_harness(app: &App, parent: &str) -> Option<Arc<dyn HarnessSession>> {
+    capability(app, parent, Feature::SubagentTranscripts).or_else(|| capability(app, parent, Feature::SubagentMessages))
+}
+
 fn fetch(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    let Some(harness) = capability(app, parent, Feature::SubagentMessages) else { return Task::none() };
+    let Some(harness) = transcript_harness(app, parent) else { return Task::none() };
     let Some(tab) = child(app, parent, id) else { return Task::none() };
     if tab.loading {
         tab.refetch = true;
@@ -90,6 +94,7 @@ fn refresh_selected(app: &mut App, poll: bool) -> Task<Message> {
 pub fn open_child(app: &mut App, id: String) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
     let job = subagent(app, |n| n.str_attr(attr::ID) == Some(id.as_str()));
+    let job_node = job.map(|job| job.id);
     let (title, status) = job.map_or_else(|| (id.clone(), None), |job| (job_label(job).to_owned(), Some(job_status(job))));
     app.subagents.next_generation += 1;
     let generation = app.subagents.next_generation;
@@ -97,11 +102,12 @@ pub fn open_child(app: &mut App, id: String) -> Task<Message> {
     match tabs.tabs.iter_mut().find(|t| t.id == id) {
         Some(tab) => {
             tab.set_title(title);
+            tab.job = job_node;
             tab.status = status.or(tab.status);
         }
         None => {
             let mut tab = Child {
-                id: id.clone(), generation, title: String::new(), tab_label: String::new(), status,
+                id: id.clone(), generation, job: job_node, title: String::new(), tab_label: String::new(), status,
                 addressable: false, addressable_stale: false, loading: false, refetch: false, fetch_error: None,
             };
             tab.set_title(title);
@@ -130,6 +136,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Cancel(id) => {
             let Some(parent) = active(app) else { return Task::none() };
             let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
+            let addressable = child(app, &parent, &id).is_some_and(|c| c.addressable);
+            let job = subagent(app, |job| job.str_attr(attr::ID) == Some(id.as_str()));
+            if !can_stop_child(job, addressable) { return Task::none() }
             let child = id.clone();
             Task::perform(async move { harness.cancel_subagent(&id).await.map_err(|e| e.msg) }, move |result| {
                 own(Msg::Cancelled { parent: parent.clone(), child: child.clone(), result })
@@ -185,7 +194,9 @@ fn split(app: &App, key: &SessionId) -> Option<(String, String)> {
 
 pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
     let Some((parent, id)) = split(app, key) else { return Err(String::new()) };
-    let tab = app.sessions.get(&parent).and_then(|p| p.subagents.tabs.iter().find(|t| t.id == id));
+    let parent_session = app.sessions.get(&parent).ok_or_else(String::new)?;
+    if let Some(reason) = parent_session.binding_send_block() { return Err(reason.to_owned()); }
+    let tab = parent_session.subagents.tabs.iter().find(|tab| tab.id == id);
     match tab {
         Some(_) if capability(app, &parent, Feature::SubagentMessages).is_none() => Err(String::new()),
         Some(c) if c.addressable => Ok(()),
@@ -225,6 +236,9 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             let status = job_status(node);
             let title = node.str_attr(attr::TITLE).or_else(|| node.str_attr(attr::AGENT)).filter(|t| !t.is_empty()).map(str::to_owned);
             let Some(tab) = child(app, session.as_str(), &id) else { return Task::none() };
+            // A resumed agent can keep its native ID across multiple job rows.
+            if tab.job.is_some_and(|latest| patch.node < latest) { return Task::none() }
+            tab.job = Some(patch.node);
             if let Some(title) = title {
                 tab.set_title(title);
             }
@@ -238,7 +252,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let poll = active(app).is_some_and(|p| capability(app, &p, Feature::SubagentMessages).is_some() && selected(app, &p).is_some_and(Child::live));
+    let poll = active(app).is_some_and(|p| transcript_harness(app, &p).is_some() && selected(app, &p).is_some_and(Child::live));
     if poll { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Poll)) } else { Subscription::none() }
 }
 
@@ -269,15 +283,20 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
     column![strip, container(body).height(Fill)].into()
 }
 
+fn can_stop_child(job: Option<&omgui_core::Node>, addressable: bool) -> bool {
+    job.is_some_and(sessions::can_stop_job) || (addressable && job.is_none_or(sessions::allows_cancel))
+}
+
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
-    let messaging = capability(app, parent_id, Feature::SubagentMessages).is_some();
+    let readable = transcript_harness(app, parent_id).is_some();
+    let cancellable = can_stop_child(c.job.and_then(|node| parent.dom.get(node)), c.addressable);
     let tone = match c.status {
         Some(JobStatus::Done) => Tone::Ok,
         Some(JobStatus::Error) => Tone::Danger,
         _ => Tone::Muted,
     };
-    let syncing = (messaging && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
-    let stop = (c.live() && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
+    let syncing = (readable && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
+    let stop = (cancellable && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
         button(label("Stop", T::Caption, Tone::Danger)).on_press(own(Msg::Cancel(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::S)])
     });
     let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing, stop];
@@ -286,8 +305,8 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
         container(card(column![label(title, T::Label, Tone::Normal), label(body, T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)))).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).into()
     };
     let explanation = if parent.harness.is_none() {
-        Some(note("Parent session is not running", "This conversation isn't running, so its subagents can't be reached. Resume it to message live subagents.".to_owned()))
-    } else if !messaging {
+        Some(note("Parent session is paused", "Resume the parent session to refresh its subagent transcripts.".to_owned()))
+    } else if !readable {
         let harness = app.services.harnesses.label(parent.harness_id().unwrap_or_default());
         Some(note("Subagent messaging not supported", format!("{harness} doesn't let Oh My GUI message its subagents. Use Transcript in the Agents tab to read a copy.")))
     } else {
@@ -298,9 +317,39 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     let key = app.sessions.open.get_key_value(key(parent_id, &c.id).as_str()).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
         Some(key) => crate::chat::view(app, Some(key)),
-        None if messaging => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
+        None if readable => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };
     let line = || rule::horizontal(1).style(style::rule);
     column![header, line(), explanation, c.fetch_error.as_deref().map(error_box), container(transcript).width(Fill).height(Fill)].height(Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resumed_job_drives_open_tab_polling_after_an_old_job_patch() {
+        let mut test = App::test("fake");
+        let parent = test.session("launch agent");
+        let session = test.app.sessions.get(&parent).unwrap();
+        let sink = session.writer.clone().unwrap();
+        let writer = omgui_core::DomWriter::new(&*sink);
+        let root = session.dom.root().unwrap().id;
+        let job = |status: &str| writer.insert(root, ElementKind::Job,
+            [(attr::KIND, "subagent"), (attr::ID, "worker"), (attr::STATUS, status)], "").unwrap();
+        let old = job("done");
+        let resumed = job("running");
+        test.until("both agent executions arrived", |app| app.sessions.get(&parent).unwrap().dom.contains(resumed));
+        let open = open_child(&mut test.app, "worker".into());
+        test.run(open);
+        let tab = selected(&test.app, &parent).unwrap();
+        assert_eq!(tab.job, Some(resumed));
+        assert!(tab.live());
+        writer.set(old, attr::TITLE, "Old execution").unwrap();
+        test.until("the old execution updated", |app| app.sessions.get(&parent).unwrap().dom.get(old).unwrap().str_attr(attr::TITLE).is_some());
+        let tab = selected(&test.app, &parent).unwrap();
+        assert_eq!(tab.status, Some(JobStatus::Running));
+        assert_ne!(tab.title, "Old execution");
+    }
 }

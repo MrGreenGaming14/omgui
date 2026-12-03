@@ -1,4 +1,4 @@
-use super::mapper::{EXT_MESSAGE, EXT_PART, HARNESS, Mapper, X_MESSAGE, X_OC, X_PART, int_at, parse_object, str_at};
+use super::mapper::{EXT_MESSAGE, EXT_PART, HARNESS, Mapper, X_FILE, X_MESSAGE, X_OC, X_PART, int_at, parse_object, str_at};
 use crate::kit::{NativeCodec, NativeSession};
 use omgui_contracts::harness::SessionConfig;
 use omgui_core::{CallStatus, Dom, DomWriter, ElementKind as K, Node, NodeId, PatchSink, attr};
@@ -158,16 +158,23 @@ impl Ctx<'_> {
             let owner = node.str_attr(X_MESSAGE);
             let mut owner_of = |out: &mut Vec<Out>| self.owner(out, &mut synthetic, owner, &user_id, started, node.id);
             let (message, mut part) = match node.kind {
-                K::Ext if node.str_attr(attr::TYPE) == Some(EXT_MESSAGE) => {
-                    let Some(id) = owner else { return fail(Errc::Parse, format!("message ext {} has no x-message", node.id)) };
+                K::Ext if node.str_attr(attr::HARNESS) == Some(HARNESS) && node.str_attr(attr::TYPE) == Some(EXT_MESSAGE) => {
+                    // Projected envelopes have no native identity. The ordinary
+                    // assistant nodes below reconstruct their shared conversation.
+                    let Some(id) = owner else {
+                        if node.text == "{}" { continue }
+                        return fail(Errc::Parse, format!("message ext {} has no x-message", node.id));
+                    };
                     let mut info = object(&node.text, node)?;
                     fill(&mut info, [("/id", json!(id)), ("/sessionID", json!(self.session_id))]);
                     out.push(Out { id: id.to_owned(), info, parts: Vec::new() });
                     continue;
                 }
                 K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) && node.str_attr(attr::HARNESS) == Some(HARNESS) => {
-                    let mut part = object(&node.text, node)?;
-                    put(&mut part, "/id", json!(node.str_attr(X_PART).unwrap_or_default()));
+                    // A projected part is a label without an exportable payload.
+                    let Some(id) = node.str_attr(X_PART) else { continue };
+                    let mut part = object(node.str_attr(X_FILE).unwrap_or(&node.text), node)?;
+                    put(&mut part, "/id", json!(id));
                     (owner_of(&mut out), part)
                 }
                 K::Message => {

@@ -1,12 +1,13 @@
+use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, NavigateTreeResult, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient, WordPrediction};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, WeakRpcClient, WordPrediction};
 use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MemoryMode {
@@ -72,7 +73,8 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if let Some(mode) = session.approval_mode.as_ref().or(self.approval_mode.as_ref()) {
+        if let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
+            .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
             arg("--approval-mode", mode.into());
         }
         if let Some(model) = &session.model {
@@ -122,12 +124,23 @@ pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
 }
 
+enum LaunchSource<'a> {
+    New,
+    Reopen(&'a str),
+    PrepareRewind { file: &'a str, native_id: &'a str },
+}
+
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
         Self { config }
     }
 
-    async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+    async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+        let (resume, expected_id) = match source {
+            LaunchSource::New => (None, None),
+            LaunchSource::Reopen(file) => (Some(file), None),
+            LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
+        };
         let mut options = self.config.spawn_options(&config, resume)?;
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
@@ -158,6 +171,10 @@ impl OmpAdapter {
                 return Err(error.into());
             }
         };
+        if expected_id.is_some_and(|id| state.session_id != id) {
+            client.shutdown(self.config.shutdown_grace).await;
+            return fail(Errc::Conflict, "omp opened a different native session; the rewind was not sent");
+        }
         let w = DomWriter::new(&*sink);
         if !state.session_id.is_empty() {
             w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
@@ -186,7 +203,8 @@ impl OmpAdapter {
                 }
             }
         });
-        Ok(OmpSession { client, shared, shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0) })
+        let live_voice = audio::probe(&client).await;
+        Ok(OmpSession { client, shared, session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice })
     }
 }
 
@@ -201,7 +219,7 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras];
+        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -209,22 +227,34 @@ impl Adapter for OmpAdapter {
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;
-        Ok(Box::new(self.launch(config, None, sink, root, false).await?))
+        Ok(Box::new(self.launch(config, LaunchSource::New, sink, root, false).await?))
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
         crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
-        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
-            let _ = session.client.request::<NavigateTreeResult>(Command::NavigateTree { entry_id: entry.to_owned() }).await;
+            if let Err(error) = session.verify_navigation(entry, None).await {
+                session.client.kill();
+                session.shutdown().await?;
+                return Err(match error { NavigationError::Unchanged(error) | NavigationError::Unknown(error) => error });
+            }
         }
         Ok(Box::new(session))
     }
 
+    async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        let (root, file, titled) = session_file(dom)?;
+        let native_id = dom.get(root).and_then(|node| node.str_attr(attr::NATIVE_ID)).filter(|id| !id.is_empty())
+            .ok_or_else(|| Error::new(Errc::NotFound, "The session has no recorded native omp ID"))?;
+        let source = LaunchSource::PrepareRewind { file: &file, native_id };
+        Ok(Box::new(self.launch(config, source, sink, root, titled).await?))
+    }
+
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
@@ -263,7 +293,31 @@ fn picker_model(row: &RpcModelPickerRow) -> HarnessModel {
     HarnessModel { id, name, provider: row.provider.clone(), efforts: row.thinking.clone() }
 }
 
-const X_REWIND_ENTRY: &str = "x-rewind-entry";
+use omgui_core::schema::native_attr::OMP_REWIND_ENTRY as X_REWIND_ENTRY;
+
+enum NavigationError {
+    Unchanged(Error),
+    Unknown(Error),
+}
+
+fn tree_entry<'a>(nodes: &'a [Json], id: &str) -> Option<&'a Json> {
+    nodes.iter().find_map(|node| {
+        let entry = node.get("entry")?;
+        if entry["id"] == id {
+            Some(entry)
+        } else {
+            tree_entry(node["children"].as_array()?, id)
+        }
+    })
+}
+
+fn nullable_id(value: Option<&Json>) -> Option<Option<&str>> {
+    match value? {
+        Json::Null => Some(None),
+        Json::String(id) => Some(Some(id)),
+        _ => None,
+    }
+}
 
 fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
     fn path_to<'a>(nodes: &'a [Json], target: &str, out: &mut Vec<&'a Json>) -> bool {
@@ -405,10 +459,13 @@ impl Shared {
 
 pub struct OmpSession {
     client: RpcClient,
+    session_id: String,
+    changes: tokio::sync::Mutex<()>,
     shared: Arc<Shared>,
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
+    live_voice: bool,
 }
 
 #[derive(Default)]
@@ -438,6 +495,102 @@ impl OmpSession {
         }
     }
 
+    async fn read_rewind_tree(&self) -> Result<Json> {
+        tokio::time::timeout(Duration::from_secs(10), self.request(Command::GetTree)).await
+            .map_err(|_| Error::new(Errc::Timeout, "omp did not provide its active tree"))?
+    }
+
+    async fn rewind_entry(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<(String, Json)> {
+        let data = self.read_rewind_tree().await?;
+        let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
+        let messages = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
+        let (id, _) = messages.get(user_index).filter(|(id, native_text)| {
+            native_text == text && entry.is_none_or(|entry| entry == id)
+        }).ok_or_else(|| Error::new(Errc::NotFound, "The selected prompt did not match the active omp branch"))?;
+        Ok((id.clone(), data))
+    }
+
+    // OMP v19 rewinds a native user message to its parent. The NavigateTree response
+    // has no entry identity, so verify the active leaf with GetTree before confirming.
+    async fn verify_navigation(&self, entry: &str, before: Option<Json>) -> Result<(), NavigationError> {
+        use NavigationError::{Unchanged, Unknown};
+        let restoring = before.is_none();
+        let before = match before {
+            Some(before) => before,
+            None => self.read_rewind_tree().await.map_err(Unchanged)?,
+        };
+        let old_leaf = nullable_id(before.get("leafId")).ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report its active leaf")))?;
+        let target = before["tree"].as_array().and_then(|tree| tree_entry(tree, entry))
+            .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+            .ok_or_else(|| Unchanged(Error::new(Errc::NotFound, "omp did not report the selected user entry")))?;
+        let parent = nullable_id(target.get("parentId"))
+            .ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report the selected entry's parent")))?;
+        if restoring && old_leaf == parent {
+            return Ok(());
+        }
+        let request = self.client.request::<Json>(Command::NavigateTree { entry_id: entry.to_owned() });
+        let response = match tokio::time::timeout(Duration::from_secs(10), request).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) if matches!(error.code(), Some("entry_not_found" | "session_busy")) => return Err(Unchanged(error.into())),
+            Ok(Err(error)) => return Err(Unknown(error.into())),
+            Err(_) => return Err(Unknown(Error::new(Errc::Timeout, "omp did not acknowledge the requested rewind"))),
+        };
+        let Some(cancelled) = response["cancelled"].as_bool() else {
+            return Err(Unknown(Error::new(Errc::Protocol, "omp did not confirm the requested rewind")));
+        };
+        let after = self.read_rewind_tree().await.map_err(Unknown)?;
+        let leaf = nullable_id(after.get("leafId"));
+        if cancelled && leaf == Some(old_leaf) {
+            return Err(Unchanged(Error::new(Errc::Cancelled, "omp cancelled the requested rewind")));
+        }
+        if !cancelled && response["aborted"] != true && leaf == Some(parent) {
+            return Ok(());
+        }
+        Err(Unknown(Error::new(Errc::Protocol, "omp did not verify the selected rewind point as its active leaf")))
+    }
+
+    fn unknown_rewind(&self, error: Error) -> RewindOutcome {
+        self.client.kill();
+        self.shared.state.send_replace(SessionState::Closed);
+        RewindOutcome::Unknown(error)
+    }
+
+    async fn send_prompt(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+        let _change = self.changes.lock().await;
+        self.open().map_err(DeliveryError::Rejected)?;
+        let mut images = Vec::new();
+        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
+        let mut remaining_image_bytes = 20 * 1024 * 1024;
+        for attachment in &prompt.attachments {
+            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await.map_err(DeliveryError::Rejected)? {
+                images.push(ImageContent { data, mime_type: mime.into() });
+            }
+        }
+        let id = self.client.reserve_id();
+        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
+        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
+        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
+            Ok(ack) => ack,
+            Err(error) => {
+                self.shared.update(|mapper, _| {
+                    mapper.withdraw(&id);
+                    Ok(())
+                }).map_err(DeliveryError::Uncertain)?;
+                self.shared.rename_if_due();
+                return Err(match error {
+                    RpcError::Command { .. } => DeliveryError::Rejected(error.into()),
+                    _ => DeliveryError::Uncertain(error.into()),
+                });
+            }
+        };
+        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
+        if ack.agent_invoked == Some(false) {
+            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
+            self.shared.feed(Input::Frame(Incoming::Event(settled))).map_err(DeliveryError::Uncertain)?;
+        }
+        Ok(())
+    }
+
     fn open(&self) -> Result<()> {
         match self.state() {
             SessionState::Closed => Err(self.shared.closed()),
@@ -449,33 +602,17 @@ impl OmpSession {
 #[async_trait]
 impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        self.open()?;
-        let mut images = Vec::new();
-        for attachment in &prompt.attachments {
-            if let Some((mime, data)) = crate::kit::image_base64(attachment).await? {
-                images.push(ImageContent { data, mime_type: mime.into() });
-            }
+        self.send_prompt(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
+        match input {
+            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt).await,
+            RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await.map_err(|error| match error.code {
+                Errc::Rejected | Errc::Busy | Errc::Unsupported => DeliveryError::Rejected(error),
+                _ => DeliveryError::Uncertain(error),
+            }),
         }
-        let id = self.client.reserve_id();
-        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() })?;
-        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
-        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
-            Ok(ack) => ack,
-            Err(error) => {
-                self.shared.update(|mapper, _| {
-                    mapper.withdraw(&id);
-                    Ok(())
-                })?;
-                self.shared.rename_if_due();
-                return Err(error.into());
-            }
-        };
-        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
-        if ack.agent_invoked == Some(false) {
-            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
-            self.shared.feed(Input::Frame(Incoming::Event(settled)))?;
-        }
-        Ok(())
     }
 
     async fn interrupt(&self) -> Result<()> {
@@ -683,31 +820,45 @@ impl HarnessSession for OmpSession {
         }
     }
 
-    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
-        self.open()?;
-        let entry_id = match entry {
-            Some(id) => id.to_owned(),
-            None => {
-                let data: Json = self.request(Command::GetTree).await?;
-                let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
-                let msgs = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
-                let (id, msg_text) = msgs.get(user_index).ok_or_else(|| Error::new(Errc::NotFound, "branch message out of range"))?;
-                if msg_text != text {
-                    return fail(Errc::NotFound, "branch message text mismatch");
-                }
-                id.clone()
-            }
-        };
-        let res: NavigateTreeResult = self.request(Command::NavigateTree { entry_id: entry_id.clone() }).await?;
-        if res.cancelled || res.aborted {
-            return fail(Errc::Cancelled, "rewind cancelled");
+    async fn rewind_in_place(&self, binding: &RewindBinding, source: &Dom, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
+        let _change = self.changes.lock().await;
+        if !binding.matches_session(source, &self.session_id) {
+            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
-        self.shared.update(|mapper, _| {
-            mapper.reset_after_rewind();
-            Ok(())
-        })?;
-        self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, entry_id.as_str()))?;
-        Ok(res.editor_text.unwrap_or_default())
+        match self.state() {
+            SessionState::Idle => {}
+            SessionState::Closed => return RewindOutcome::Unchanged(self.shared.closed()),
+            _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
+        }
+        let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
+        };
+        if selected.text != text {
+            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
+        }
+        let entry = match native::message_entry_id(selected) {
+            Ok(entry) => entry,
+            Err(error) => return RewindOutcome::Unchanged(error),
+        };
+        let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, text).await {
+            Ok(entry) => entry,
+            Err(error) => return RewindOutcome::Unchanged(error),
+        };
+        match self.verify_navigation(&entry_id, Some(before)).await {
+            Ok(()) => {}
+            Err(NavigationError::Unchanged(error)) => return RewindOutcome::Unchanged(error),
+            Err(NavigationError::Unknown(error)) => return self.unknown_rewind(error),
+        }
+        let receipt = RewindReceipt {
+            binding: binding.clone(),
+            editor_text: text.to_owned(),
+            root_attrs: vec![(X_REWIND_ENTRY.to_owned(), Some(entry_id))],
+        };
+        if let Err(error) = record(&receipt) {
+            return self.unknown_rewind(error);
+        }
+        self.shared.mapper.locked().reset_after_rewind();
+        RewindOutcome::Confirmed(receipt)
     }
 
     async fn stats(&self) -> Result<SessionStats> {
@@ -731,6 +882,19 @@ impl HarnessSession for OmpSession {
         self.open()?;
         let res: Json = self.request(Command::ExportHtml { output_path }).await?;
         res.get("path").and_then(Json::as_str).map(str::to_owned).ok_or_else(|| Error::new(Errc::Protocol, "export_html missing path"))
+    }
+
+    fn supports_live_voice(&self) -> bool {
+        self.live_voice
+    }
+
+    fn audio_events(&self) -> Option<broadcast::Receiver<AudioEvent>> {
+        Some(self.client.audio_events())
+    }
+
+    fn audio_request(&self, command: AudioCommand) -> Result<AudioRequest> {
+        self.open()?;
+        audio::request(&self.client, self.live_voice, command)
     }
 
     async fn dictation_start(&self, capture_id: String) -> Result<()> {
@@ -803,6 +967,18 @@ mod tests {
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
         assert!(tools.starts_with("--tools=read,") && !tools.contains("find") && !tools.contains("lsp") && !tools.contains("bash"), "{tools}");
         assert!(!drop_unavailable_tools(&mut opts, "Error: Built-in tool unavailable in this session: find."));
+    }
+
+    #[test]
+    fn omp_launch_discards_approval_modes_from_other_adapters() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionConfig { approval_mode: Some("acceptEdits".into()), ..Default::default() };
+        let mut config = OmpAdapterConfig::new("owner", dir.path());
+        config.approval_mode = Some("always-ask".into());
+        let args = config.spawn_options(&session, None).unwrap().args;
+        assert!(args.windows(2).any(|w| w[0] == "--approval-mode" && w[1] == "always-ask"));
+        config.approval_mode = Some("bypassPermissions".into());
+        assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--approval-mode"));
     }
 
     #[test]

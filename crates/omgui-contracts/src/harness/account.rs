@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInState {
-    SignedIn { method: SignInMethod },
+    SignedIn { method: SignInMethod, account: Option<String> },
     SignedOut,
     Unknown { reason: String },
 }

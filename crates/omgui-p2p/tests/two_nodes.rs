@@ -111,6 +111,46 @@ fn first_message(dom: &Dom) -> DomNodeId { dom.iter().find(|n| n.kind == Element
 fn given(node: &Node) -> Vec<GrantId> { node.grants().into_iter().filter(|g| g.direction == GrantDirection::Given && !g.ended).map(|g| g.id).collect() }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drive_preserves_native_file_identity_and_the_owner_payload() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-native-part";
+    let (writer, _) = session(&owner, id);
+    let turn = writer.with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+    let attrs = [(attr::HARNESS, "opencode"), (attr::TYPE, "part")];
+    let file = r#"{"type":"file","url":"file:///owner/private.txt"}"#;
+    let native = writer.commit(Draft::insert(turn, ElementKind::Ext, attrs, file)).unwrap().node;
+    for action in [Action::Drive, Action::Fork] {
+        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
+    }
+    let owner_key = owner.node.key().to_string();
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let visible = view.writer().with_dom(|dom| {
+        let part = dom.iter().find(|node| node.kind == ElementKind::Ext).unwrap();
+        assert_eq!(part.text, r#"{"type":"file"}"#);
+        part.id
+    });
+
+    let before = writer.seq();
+    for edit in [
+        Draft::set(visible, attr::HARNESS, "other"),
+        Draft::set(visible, attr::TYPE, "annotation"),
+        Draft::clear(visible, attr::TYPE),
+        Draft::set_text(visible, "replacement"),
+        Draft::append(visible, " "),
+    ] {
+        assert_eq!(view.drive(edit).await.unwrap_err().code, Errc::Rejected);
+    }
+    assert_eq!(writer.seq(), before);
+    assert_eq!(view.drive(Draft::set(visible, "x-label", "reviewed")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
+    writer.with_dom(|dom| assert_eq!(dom.get(native).unwrap().text, file));
+    let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
+    let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
+    let part = fork.iter().find(|node| node.kind == ElementKind::Ext).unwrap();
+    assert_eq!(part.text, r#"{"type":"file"}"#);
+    assert_eq!(part.str_attr("x-label"), Some("reviewed"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     let (owner, guest) = pair("owner-box", "guest-box").await;
     let seen = guest.node.peers();
@@ -182,6 +222,51 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     assert!(guest.node.peers().iter().any(|p| p.key == stranger && !p.online));
     guest.node.stop().await;
     assert!(guest.node.peers().iter().all(|p| p.transport.is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_grants() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-editor-files";
+    let (writer, _) = session(&owner, id);
+    let message = writer.with_dom(first_message);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(message, attr::EDITOR_FILES, "owner file fixture")).unwrap();
+    writer.commit(Draft::set(root, attr::PENDING_REWIND, "owner editor fixture")).unwrap();
+    use omgui_core::schema::native_attr as native;
+    let root_fields = [attr::PENDING_REWIND, attr::NATIVE_ID, "x-omgui-host-offline-native-title", native::CLAUDE_FORK, native::CLAUDE_RESET,
+        native::CLAUDE_RESUME_AT, native::OMP_REWIND_ENTRY, native::OMP_SESSION_FILE, native::OPENCODE_REVERT];
+    for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }
+    let message_fields = [attr::EDITOR_FILES, attr::ID, native::CLAUDE_UUID, native::OMP_ENTRY, "x-omgui-host-future-adapter"];
+    for name in &message_fields[1..] { writer.commit(Draft::set(message, *name, "owner checkpoint")).unwrap(); }
+    for action in [Action::Drive, Action::Fork] {
+        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
+    }
+    let owner_key = owner.node.key().to_string();
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let visible_message = view.writer().with_dom(first_message);
+    let visible_root = view.writer().with_dom(|dom| dom.root().unwrap().id);
+    let before = writer.seq();
+    for (name, node) in message_fields.map(|name| (name, visible_message)).into_iter().chain(root_fields.map(|name| (name, visible_root))) {
+        assert!(view.writer().with_dom(|dom| dom.get(node).unwrap().attr(name).is_none()));
+        for draft in [
+            Draft::insert(visible_root, ElementKind::Message, [(attr::ROLE, "user"), (name, "guest fixture")], "sample"),
+            Draft::set(node, name, "guest fixture"),
+            Draft::clear(node, name),
+        ] {
+            assert_eq!(view.drive(draft).await.unwrap_err().code, Errc::Rejected);
+        }
+    }
+    assert_eq!(writer.seq(), before);
+    writer.with_dom(|dom| {
+        assert_eq!(dom.get(message).unwrap().str_attr(attr::EDITOR_FILES), Some("owner file fixture"));
+        assert_eq!(dom.get(root).unwrap().str_attr(attr::PENDING_REWIND), Some("owner editor fixture"));
+    });
+    assert_eq!(view.drive(Draft::set(visible_message, "x-shared", "public")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
+    let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
+    let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
+    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core::schema::is_host_only_attr(name))));
+    assert_eq!(fork.get(first_message(&fork)).unwrap().str_attr("x-shared"), Some("public"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

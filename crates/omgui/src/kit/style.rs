@@ -1,7 +1,7 @@
-use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, StyleKey, StyleState, TokenSet, for_theme};
+use crate::kit::theme::{AlphaRole, ColorRole as C, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
+use iced::{Background, Border, Color, Font, Padding, Theme, border};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
 use iced::widget::markdown as md;
-use iced::{Background, Border, Color, Font, Padding, Shadow, Theme, Vector, border};
 
 pub fn markdown(t: &TokenSet) -> md::Settings {
     let style = md::Style {
@@ -87,19 +87,24 @@ pub fn button(k: ButtonKind) -> impl Fn(&Theme, w::button::Status) -> w::button:
         };
         let look = t.look(k.key(), state);
         let text_color = look.fg.unwrap_or(t.color(C::Text));
-        w::button::Style { background: look.bg.map(Background::Color), text_color, border: look.border, ..w::button::Style::default() }
+        w::button::Style { background: look.bg.map(Background::Color), text_color, border: look.border, shadow: look.shadow, ..w::button::Style::default() }
     }
 }
 
+/// `default` with the `button.<kind>` recipe's `padding_x` / `padding_y` applied.
+pub fn button_padding(k: ButtonKind, default: impl Into<Padding>) -> Padding { tokens().look(k.key(), StyleState::Base).padding(default.into()) }
+
 pub fn container(s: Surface) -> impl Fn(&Theme) -> w::container::Style { move |theme| surface(&for_theme(theme), s) }
 
-fn surface(t: &TokenSet, s: Surface) -> w::container::Style {
-    let look = t.look(StyleKey { component: "container", part: s.as_str() }, StyleState::Base);
-    let shadow = match s {
-        Surface::Popup => Shadow { color: t.color(C::Shadow), offset: Vector::new(0.0, 16.0), blur_radius: 40.0 },
-        _ => Shadow::default(),
-    };
-    w::container::Style { background: look.bg.map(Background::Color), text_color: look.fg, border: look.border, shadow, ..w::container::Style::default() }
+fn surface_key(s: Surface) -> StyleKey { StyleKey { component: "container", part: s.as_str() } }
+
+fn surface(t: &TokenSet, s: Surface) -> w::container::Style { boxed(t.look(surface_key(s), StyleState::Base)) }
+
+/// `default` with the `container.<surface>` recipe's `padding_x` / `padding_y` applied.
+pub fn surface_padding(s: Surface, default: impl Into<Padding>) -> Padding { tokens().look(surface_key(s), StyleState::Base).padding(default.into()) }
+
+fn boxed(look: Look) -> w::container::Style {
+    w::container::Style { background: look.bg.map(Background::Color), text_color: look.fg, border: look.border, shadow: look.shadow, ..w::container::Style::default() }
 }
 
 pub fn fill(role: C, radius: f32) -> impl Fn(&Theme) -> w::container::Style {
@@ -110,70 +115,284 @@ pub fn text(t: Tone) -> impl Fn(&Theme) -> w::text::Style { move |theme| w::text
 
 pub fn tint(t: Tone) -> impl Fn(&Theme, svg::Status) -> svg::Style { move |theme, _| svg::Style { color: Some(t.color(theme)) } }
 
-pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let t = for_theme(theme);
-    let line = match status {
-        text_input::Status::Focused { .. } => C::Accent,
-        text_input::Status::Hovered => C::LineStrong,
-        text_input::Status::Active | text_input::Status::Disabled => C::Line,
-    };
-    text_input::Style {
-        background: t.color(C::Side).into(),
-        border: Border { color: t.color(line), width: 1.0, radius: t.radius(crate::kit::theme::RadiusRole::Chip).into() },
-        icon: t.color(C::Text3),
-        placeholder: t.color(C::Text3),
-        value: t.color(C::Text),
-        selection: t.color(C::Accent).scale_alpha(t.alpha(crate::kit::theme::AlphaRole::Tint)),
+const INPUT: StyleKey = StyleKey { component: "input", part: "field" };
+const INPUT_BARE: StyleKey = StyleKey { component: "input", part: "bare" };
+const EDITOR: StyleKey = StyleKey { component: "editor", part: "field" };
+const EDITOR_BARE: StyleKey = StyleKey { component: "editor", part: "bare" };
+const PICK: StyleKey = StyleKey { component: "pick", part: "field" };
+const CHECK: StyleKey = StyleKey { component: "check", part: "box" };
+const SCROLLER: StyleKey = StyleKey { component: "scrollbar", part: "scroller" };
+const RAIL: StyleKey = StyleKey { component: "slider", part: "rail" };
+const HANDLE: StyleKey = StyleKey { component: "slider", part: "handle" };
+
+fn bare_look(t: &TokenSet, key: StyleKey, state: StyleState) -> Look {
+    let mut look = t.look(key, state);
+    let spec = t.spec_of(key, state);
+    let base = builtin_tokens(t.variant).spec_of(key, state);
+    if spec.bg == base.bg { look.bg = None; }
+    if (spec.border, spec.border_width) == (base.border, base.border_width) {
+        look.border.width = 0.0;
+        look.border.color = Color::TRANSPARENT;
+    }
+    if look.bg.is_none() && look.border.width == 0.0 { look.border = Border::default(); }
+    look
+}
+
+/// `default` with the `input.field` recipe's `padding_x` / `padding_y` applied.
+pub fn input_padding(default: impl Into<Padding>) -> Padding { tokens().look(INPUT, StyleState::Base).padding(default.into()) }
+
+/// `default` with the `editor.field` recipe's `padding_x` / `padding_y` applied (inherits `input.field`).
+pub fn editor_padding(default: impl Into<Padding>) -> Padding { tokens().look(EDITOR, StyleState::Base).padding(default.into()) }
+
+/// `default` with the `pick.field` recipe's `padding_x` / `padding_y` applied.
+pub fn pick_padding(default: impl Into<Padding>) -> Padding { tokens().look(PICK, StyleState::Base).padding(default.into()) }
+
+pub(crate) fn input_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(INPUT_BARE, StyleState::Base).padding(default.into()) }
+pub(crate) fn editor_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(EDITOR_BARE, StyleState::Base).padding(default.into()) }
+
+fn input_state(status: text_input::Status) -> StyleState {
+    match status {
+        text_input::Status::Focused { .. } => StyleState::Focused,
+        text_input::Status::Hovered => StyleState::Hover,
+        text_input::Status::Disabled => StyleState::Disabled,
+        text_input::Status::Active => StyleState::Base,
     }
 }
 
-pub fn editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
-    let focused = matches!(status, text_editor::Status::Focused { .. });
-    let i = input(theme, if focused { text_input::Status::Focused { is_hovered: false } } else { text_input::Status::Active });
-    text_editor::Style { background: i.background, border: i.border, placeholder: i.placeholder, value: i.value, selection: i.selection }
+fn input_style(t: &TokenSet, look: Look) -> text_input::Style {
+    text_input::Style {
+        background: look.bg.unwrap_or(Color::TRANSPARENT).into(),
+        border: look.border,
+        icon: t.color(C::Text3),
+        placeholder: t.color(C::Text3),
+        value: look.fg.unwrap_or(t.color(C::Text)),
+        selection: t.color(C::Accent).scale_alpha(t.alpha(AlphaRole::Tint)),
+    }
 }
 
+pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let t = for_theme(theme);
+    input_style(&t, t.look(INPUT, input_state(status)))
+}
+
+/// Inputs that historically used iced's default style keep it until a recipe field changes.
+pub(crate) fn input_iced(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let t = for_theme(theme);
+    let state = input_state(status);
+    let spec = t.spec_of(INPUT, state);
+    let base = builtin_tokens(t.variant).spec_of(INPUT, state);
+    let mut style = text_input::default(theme, status);
+    if spec.bg != base.bg && let Some(bg) = spec.bg { style.background = t.paint(bg).into(); }
+    if spec.fg != base.fg && let Some(fg) = spec.fg { style.value = t.paint(fg); }
+    style.border = border_changes(&t, spec, base, style.border);
+    style
+}
+
+/// A `text_input` over a surface that keeps its own background (the command palette): transparent unless the
+/// `input.field` recipe explicitly sets a background or border.
+pub fn input_bare(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let t = for_theme(theme);
+    input_style(&t, bare_look(&t, INPUT_BARE, input_state(status)))
+}
+
+/// Text editors from `editor.field`; unset fields inherit `input.field`.
+pub fn editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    editor_from(&for_theme(theme), EDITOR, editor_state(status))
+}
+
+/// Like [`editor`], but for surfaces that keep their own background (the composer): transparent unless the
+/// `editor.field` or `input.field` recipe explicitly sets a background or border.
+pub fn editor_flat(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    editor_from(&for_theme(theme), EDITOR_BARE, editor_state(status))
+}
+
+fn editor_state(status: text_editor::Status) -> StyleState {
+    match status {
+        text_editor::Status::Focused { .. } => StyleState::Focused,
+        text_editor::Status::Disabled => StyleState::Disabled,
+        text_editor::Status::Hovered => StyleState::Hover,
+        text_editor::Status::Active => StyleState::Base,
+    }
+}
+
+fn editor_from(t: &TokenSet, key: StyleKey, state: StyleState) -> text_editor::Style {
+    let look = if key == EDITOR_BARE { bare_look(t, key, state) } else { t.look(key, state) };
+    text_editor::Style {
+        background: look.bg.unwrap_or(Color::TRANSPARENT).into(),
+        border: look.border,
+        placeholder: t.color(C::Text3),
+        value: look.fg.unwrap_or(t.color(C::Text)),
+        selection: t.color(C::Accent).scale_alpha(t.alpha(AlphaRole::Tint)),
+    }
+}
+
+/// Checkboxes from the `check.box` recipe (checked = `selected`); disabled ones fade by `alpha.disabled`.
 pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     let t = for_theme(theme);
-    let (on, hovered, a) = match status {
-        checkbox::Status::Active { is_checked } => (is_checked, false, 1.0),
-        checkbox::Status::Hovered { is_checked } => (is_checked, true, 1.0),
-        checkbox::Status::Disabled { is_checked } => (is_checked, false, t.alpha(crate::kit::theme::AlphaRole::Disabled)),
+    let (on, status, a) = match status {
+        checkbox::Status::Active { is_checked } => (is_checked, StyleState::Base, 1.0),
+        checkbox::Status::Hovered { is_checked } => (is_checked, StyleState::Hover, 1.0),
+        checkbox::Status::Disabled { is_checked } => (is_checked, StyleState::Disabled, t.alpha(AlphaRole::Disabled)),
     };
-    let line = if on { C::Accent } else if hovered { C::Text3 } else { C::LineStrong };
+    let state = if on { StyleState::Selected } else { StyleState::Base };
+    let mut look = t.look(CHECK, state);
+    if let Some(spec) = t.styles.get(&CHECK).and_then(|states| states.0[status as usize]).filter(|_| status != StyleState::Base) {
+        // Checked boxes previously kept the selected border on hover. Preserve it unless a theme overrides hover.
+        let default = builtin_tokens(t.variant);
+        let builtin = default.styles.get(&CHECK).and_then(|states| states.0[status as usize]).unwrap_or_default();
+        let base = if on { builtin } else { StyleSpec::default() };
+        if spec.bg != base.bg && let Some(bg) = spec.bg { look.bg = Some(t.paint(bg)); }
+        if spec.fg != base.fg && let Some(fg) = spec.fg { look.fg = Some(t.paint(fg)); }
+        look.border = border_changes(&t, spec, base, look.border);
+    }
     checkbox::Style {
-        background: if on { t.color(C::Accent).scale_alpha(a) } else { Color::TRANSPARENT }.into(),
-        icon_color: t.color(C::OnAccent),
-        border: Border { color: t.color(line).scale_alpha(a), width: 1.0, radius: t.radius(crate::kit::theme::RadiusRole::Chip).into() },
+        background: look.bg.unwrap_or(Color::TRANSPARENT).scale_alpha(a).into(),
+        icon_color: look.fg.unwrap_or(t.color(C::OnAccent)),
+        border: Border { color: look.border.color.scale_alpha(a), ..look.border },
         text_color: Some(t.color(C::Text).scale_alpha(a)),
     }
 }
 
 pub fn pick(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let t = for_theme(theme);
-    let line = match status {
-        pick_list::Status::Opened { .. } => C::Accent,
-        pick_list::Status::Hovered => C::LineStrong,
-        pick_list::Status::Active => C::Line,
+    let state = match status {
+        pick_list::Status::Opened { .. } => StyleState::Focused,
+        pick_list::Status::Hovered => StyleState::Hover,
+        pick_list::Status::Active => StyleState::Base,
     };
+    let look = t.look(PICK, state);
     pick_list::Style {
-        text_color: t.color(C::Text),
+        text_color: look.fg.unwrap_or(t.color(C::Text)),
         placeholder_color: t.color(C::Text3),
         handle_color: t.color(C::Text2),
-        background: t.color(C::Side).into(),
-        border: Border { color: t.color(line), width: 1.0, radius: t.radius(crate::kit::theme::RadiusRole::Chip).into() },
+        background: look.bg.unwrap_or(Color::TRANSPARENT).into(),
+        border: look.border,
     }
 }
 
 pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let t = for_theme(theme);
-    let role = match status {
-        scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. } => C::Text3,
-        scrollable::Status::Active { .. } => C::LineStrong,
+    let state = match status {
+        scrollable::Status::Dragged { .. } => StyleState::Pressed,
+        scrollable::Status::Hovered { .. } => StyleState::Hover,
+        scrollable::Status::Active { .. } => StyleState::Base,
     };
-    let scroller = scrollable::Scroller { background: t.color(role).into(), border: border::rounded(4) };
+    let look = t.look(SCROLLER, state);
+    let scroller = scrollable::Scroller { background: look.bg.unwrap_or(Color::TRANSPARENT).into(), border: look.border };
     let rail = scrollable::Rail { background: None, border: Border::default(), scroller };
     scrollable::Style { vertical_rail: rail, horizontal_rail: rail, ..scrollable::default(theme, status) }
+}
+
+/// Scrollables that historically used iced's default style keep each axis's status and geometry.
+pub(crate) fn scrollbar_iced(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let t = for_theme(theme);
+    let defaults = builtin_tokens(t.variant);
+    let mut style = scrollable::default(theme, status);
+    let states = match status {
+        scrollable::Status::Active { .. } => [StyleState::Base; 2],
+        scrollable::Status::Hovered { is_vertical_scrollbar_hovered, is_horizontal_scrollbar_hovered, .. } => {
+            [is_vertical_scrollbar_hovered, is_horizontal_scrollbar_hovered].map(|hover| if hover { StyleState::Hover } else { StyleState::Base })
+        }
+        scrollable::Status::Dragged { is_vertical_scrollbar_dragged, is_horizontal_scrollbar_dragged, .. } => {
+            [is_vertical_scrollbar_dragged, is_horizontal_scrollbar_dragged].map(|drag| if drag { StyleState::Pressed } else { StyleState::Base })
+        }
+    };
+    for (state, rail) in states.into_iter().zip([&mut style.vertical_rail, &mut style.horizontal_rail]) {
+        let spec = t.spec_of(SCROLLER, state);
+        let base = defaults.spec_of(SCROLLER, state);
+        if spec.bg != base.bg && let Some(bg) = spec.bg { rail.scroller.background = t.paint(bg).into(); }
+        rail.scroller.border = border_changes(&t, spec, base, rail.scroller.border);
+    }
+    style
+}
+
+fn slider_state(status: w::slider::Status) -> StyleState {
+    match status {
+        w::slider::Status::Active => StyleState::Base,
+        w::slider::Status::Hovered => StyleState::Hover,
+        w::slider::Status::Dragged => StyleState::Pressed,
+    }
+}
+
+pub fn appearance_slider(theme: &Theme, status: w::slider::Status) -> w::slider::Style {
+    slider_with(&for_theme(theme), slider_state(status), w::slider::default(theme, status))
+}
+
+pub fn effort_slider(track: f32, knob: f32) -> impl Fn(&Theme, w::slider::Status) -> w::slider::Style {
+    move |theme, status| {
+        let t = for_theme(theme);
+        let rail = w::slider::Rail {
+            backgrounds: (t.color(C::Accent).into(), t.color(C::Raised).into()),
+            width: track,
+            border: Border { color: t.color(C::Line), width: 1.0, radius: (track / 2.0).into() },
+        };
+        let handle = w::slider::Handle {
+            shape: w::slider::HandleShape::Circle { radius: knob },
+            background: t.color(C::EffortHandle).into(),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        };
+        slider_with(&t, slider_state(status), w::slider::Style { rail, handle })
+    }
+}
+
+pub fn effort_handle(t: &TokenSet) -> Color { t.look(HANDLE, StyleState::Base).bg.unwrap_or_else(|| t.color(C::EffortHandle)) }
+
+fn slider_with(t: &TokenSet, state: StyleState, mut style: w::slider::Style) -> w::slider::Style {
+    let rail = t.spec_of(RAIL, state);
+    if let Some(fg) = rail.fg { style.rail.backgrounds.0 = t.paint(fg).into(); }
+    if let Some(bg) = rail.bg { style.rail.backgrounds.1 = t.paint(bg).into(); }
+    style.rail.border = border_with(t, rail, style.rail.border);
+    let handle = t.spec_of(HANDLE, state);
+    if let Some(bg) = handle.bg { style.handle.background = t.paint(bg).into(); }
+    if let Some(radius) = handle.radius { style.handle.shape = w::slider::HandleShape::Circle { radius: t.radius(radius) }; }
+    let b = border_with(t, handle, Border { color: style.handle.border_color, width: style.handle.border_width, ..Border::default() });
+    style.handle.border_color = b.color;
+    style.handle.border_width = b.width;
+    style
+}
+
+fn border_with(t: &TokenSet, spec: StyleSpec, mut border: Border) -> Border {
+    if let Some(paint) = spec.border {
+        border.color = t.paint(paint);
+        if border.width == 0.0 { border.width = 1.0; }
+    }
+    if let Some(width) = spec.border_width { border.width = width; }
+    if let Some(radius) = spec.radius { border.radius = t.radius(radius).into(); }
+    border
+}
+
+fn border_changes(t: &TokenSet, spec: StyleSpec, base: StyleSpec, border: Border) -> Border {
+    border_with(t, StyleSpec {
+        border: spec.border.filter(|_| spec.border != base.border),
+        border_width: spec.border_width.filter(|_| spec.border_width != base.border_width),
+        radius: spec.radius.filter(|_| spec.radius != base.radius),
+        ..StyleSpec::default()
+    }, border)
+}
+
+omgui_util::str_enum! {
+    /// Parts of the `meter` recipe: the track, and the fill at normal, warning and danger levels.
+    pub MeterPart { Track => "track", Fill => "fill", Warn => "warn", Danger => "danger" }
+}
+
+fn meter_look(t: &TokenSet, part: MeterPart) -> Look { t.look(StyleKey { component: "meter", part: part.as_str() }, StyleState::Base) }
+
+/// A container style from a `meter.<part>` recipe.
+pub fn meter(part: MeterPart) -> impl Fn(&Theme) -> w::container::Style { move |theme| boxed(meter_look(&for_theme(theme), part)) }
+
+pub(crate) fn meter_padding(part: MeterPart) -> Padding { meter_look(&tokens(), part).padding(Padding::ZERO) }
+
+/// Audio level bars use the iced defaults with `progress` recipe overrides.
+pub fn progress(theme: &Theme) -> w::progress_bar::Style {
+    let t = for_theme(theme);
+    let track = t.spec_of(StyleKey { component: "progress", part: "track" }, StyleState::Base);
+    let fill = t.look(StyleKey { component: "progress", part: "fill" }, StyleState::Base);
+    let mut style = w::progress_bar::primary(theme);
+    if let Some(bg) = track.bg { style.background = t.paint(bg).into(); }
+    if let Some(bg) = fill.bg { style.bar = bg.into(); }
+    style.border = border_with(&t, track, style.border);
+    style
 }
 
 pub fn rule(theme: &Theme) -> w::rule::Style { w::rule::Style { color: for_theme(theme).color(C::Line), ..w::rule::default(theme) } }
@@ -182,4 +401,42 @@ pub fn composer_fade(theme: &Theme) -> w::container::Style {
     let g = for_theme(theme).color(C::Ground);
     let fade = iced::gradient::Linear::new(iced::Degrees(180.0)).add_stop(0.0, g.scale_alpha(0.0)).add_stop(0.14, g.scale_alpha(0.97)).add_stop(1.0, g);
     w::container::Style { background: Some(Background::Gradient(fade.into())), ..w::container::Style::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::theme::{TokenValue, Variant, set_active};
+
+    #[test]
+    fn default_slider_and_audio_styles_match_iced() {
+        for variant in [Variant::Dark, Variant::Light] {
+            let t = builtin_tokens(variant);
+            let theme = t.theme();
+            set_active((*t).clone());
+            for status in [w::slider::Status::Active, w::slider::Status::Hovered, w::slider::Status::Dragged] {
+                assert_eq!(appearance_slider(&theme, status), w::slider::default(&theme, status));
+                let effort = effort_slider(4.0, 7.0)(&theme, status);
+                assert_eq!(effort.handle.background, Color::WHITE.into()); // lint:allow
+                assert_eq!(effort.rail.border.radius, 2.0.into());
+            }
+            assert_eq!(progress(&theme), w::progress_bar::primary(&theme));
+        }
+    }
+
+    #[test]
+    fn composer_keeps_bare_defaults_but_inherits_field_overrides() {
+        let mut t = (*builtin_tokens(Variant::Dark)).clone();
+        let composer = |t: &TokenSet| editor_from(t, EDITOR_BARE, StyleState::Focused);
+        let plain = composer(&t);
+        assert_eq!(plain.background, Color::TRANSPARENT.into());
+        assert_eq!(plain.border, Border::default());
+        t.apply("style.input.field.base.bg", TokenValue::Ref("danger".into())).unwrap();
+        t.apply("style.input.field.base.padding_x", TokenValue::Number(17.0)).unwrap();
+        assert_eq!(composer(&t).background, t.color(C::Danger).into());
+        assert_eq!(t.look(EDITOR_BARE, StyleState::Base).padding(Padding::ZERO).left, 17.0);
+        t.apply("style.editor.field.base.bg", TokenValue::Ref("ok".into())).unwrap();
+        assert_eq!(composer(&t).background, t.color(C::Ok).into());
+        assert_eq!(t.look(INPUT, StyleState::Base).bg, Some(t.color(C::Danger)));
+    }
 }

@@ -101,7 +101,7 @@ async fn two_turns(lib: &Library, adapter: &EchoAdapter) -> Vec<NodeId> {
 }
 
 #[tokio::test]
-async fn sessions_persist_fork_rewind_import_and_export() {
+async fn sessions_persist_fork_import_and_export() {
     let dir = tempfile::tempdir().unwrap();
     let adapter = EchoAdapter { native_fork: true, ..Default::default() };
     let lib = library(&dir.path().join("store"));
@@ -121,7 +121,7 @@ async fn sessions_persist_fork_rewind_import_and_export() {
     let fallback = EchoAdapter::default();
     let target = lib.before_turn("s1", turns[1]).unwrap();
     assert!(target.get(turns[1]).is_none() && target.get(turns[0]).is_some());
-    omgui_session::rewind(&fallback, &lib, &dom, &target, config("r1")).await.unwrap();
+    omgui_session::fork(&fallback, &lib, &target, config("r1")).await.unwrap();
     let context = fallback.seen.contexts.lock().unwrap()[0].clone().unwrap();
     assert!(context.contains("user: first") && !context.contains("second"), "{context}");
     assert_eq!(root_of(&lib, "r1").int_attr(attr::FORKED_AT), Some(target.seq() as i64));
@@ -238,4 +238,241 @@ fn opening_a_live_session_twice_is_refused() {
     lib.create("s").unwrap();
     std::fs::remove_dir_all(dir.path().join("s")).unwrap();
     assert_eq!(lib.create("s").err().map(|e| e.code), Some(Errc::AlreadyExists), "one writer per live session");
+}
+
+#[tokio::test]
+async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the_draft() {
+    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_session::rewind::{self, Recovery};
+
+    // Model process exit after intent, receipt, cursor, and each suffix removal.
+    for boundary in 0..=4 {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = library(dir.path());
+        let turns = two_turns(&lib, &EchoAdapter::default()).await;
+        let live = lib.open("s1").unwrap();
+        let (root, target) = live.writer.with_dom(|dom| (dom.root().unwrap().id, dom.get(turns[0]).unwrap().children[0]));
+        let draft = if boundary % 2 == 0 { "unsent draft" } else { "" };
+        let seq = live.writer.seq();
+        assert!(rewind::begin(&live, seq - 1, target, draft).is_err());
+        assert_eq!(seq, live.writer.seq());
+        let op = rewind::begin(&live, seq, target, draft).unwrap();
+        assert!(rewind::begin(&live, live.writer.seq(), target, "replacement").is_err());
+        let receipt = RewindReceipt {
+            binding: RewindBinding { session_id: "s1".into(), operation_id: op.to_string(), target },
+            editor_text: "first".into(),
+            root_attrs: vec![("x-test-resume-at".into(), Some("cursor".into()))],
+        };
+        let mut wrong = receipt.clone();
+        wrong.binding.target = turns[1];
+        assert!(rewind::confirm(&live, op, &wrong).is_err());
+        if boundary > 0 {
+            rewind::confirm(&live, op, &receipt).unwrap();
+            rewind::confirm(&live, op, &receipt).unwrap();
+            assert!(rewind::reject(&live, op).is_err());
+        }
+        if boundary >= 2 { live.writer.commit(Draft::set(root, "x-test-resume-at", "cursor")).unwrap(); }
+        if boundary >= 3 { live.writer.commit(Draft::remove(turns[0])).unwrap(); }
+        if boundary >= 4 { live.writer.commit(Draft::remove(turns[1])).unwrap(); }
+        lib.close("s1").unwrap();
+
+        let live = lib.open("s1").unwrap();
+        let result = rewind::recover(&live).unwrap().unwrap();
+        if boundary == 0 {
+            let Recovery::Unconfirmed { operation, target: recorded, draft: saved, checkpoint } = &result else { panic!("missing intent") };
+            assert_eq!((*operation, *recorded, saved.text.as_str()), (op, target, draft));
+            assert!(!live.journal.load_at(*checkpoint).unwrap().contains(turns[0]));
+            assert!(live.writer.with_dom(|dom| turns.iter().all(|t| dom.contains(*t))));
+        } else {
+            let restored = if draft.is_empty() { "first" } else { draft };
+            assert_eq!(result, Recovery::Completed { operation: op, draft: restored.into() });
+            assert!(live.writer.with_dom(|dom| turns.iter().all(|t| !dom.contains(*t))));
+            assert_eq!(root_of(&lib, "s1").str_attr("x-test-resume-at"), Some("cursor"));
+        }
+        let seq = live.writer.seq();
+        lib.close("s1").unwrap();
+        let reopened = lib.open("s1").unwrap();
+        assert_eq!(rewind::recover(&reopened).unwrap(), Some(result));
+        assert_eq!(seq, reopened.writer.seq());
+        if boundary == 0 {
+            assert!(rewind::update_draft(&reopened, op, "foreign replacement").is_err());
+            assert!(rewind::consume(&reopened, op).is_err());
+            rewind::reject(&reopened, op).unwrap();
+        } else {
+            rewind::update_draft(&reopened, op, "edited after reopening").unwrap();
+            let edited_seq = reopened.writer.seq();
+            rewind::update_draft(&reopened, op, "edited after reopening").unwrap();
+            assert_eq!(reopened.writer.seq(), edited_seq);
+            lib.close("s1").unwrap();
+            let edited = lib.open("s1").unwrap();
+            assert_eq!(rewind::recover(&edited).unwrap(), Some(Recovery::Completed { operation: op, draft: "edited after reopening".into() }));
+            rewind::consume(&edited, op).unwrap();
+        }
+        lib.close("s1").unwrap();
+        assert_eq!(rewind::recover(&lib.open("s1").unwrap()).unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
+    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_session::rewind;
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let turns = two_turns(&lib, &EchoAdapter::default()).await;
+    let live = lib.open("s1").unwrap();
+    let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+    let target = turns[1];
+    let op = rewind::begin(&live, live.writer.seq(), target, "draft").unwrap();
+    let concurrent = live.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, Value::from("done"))], "")).unwrap().node;
+    let receipt = RewindReceipt { binding: RewindBinding { session_id: "s1".into(), operation_id: op.to_string(), target }, editor_text: "second".into(), root_attrs: vec![] };
+    rewind::confirm(&live, op, &receipt).unwrap();
+    let seq = live.writer.seq();
+    assert_eq!(rewind::recover(&live).unwrap_err().code, Errc::Conflict);
+    let (checkpoint, draft) = rewind::checkpoint(&live).unwrap().unwrap();
+    assert_eq!(draft.text, "draft");
+    assert!(!live.journal.load_at(checkpoint).unwrap().contains(target));
+    assert_eq!(seq, live.writer.seq());
+    assert!(live.writer.with_dom(|dom| dom.contains(target) && dom.contains(concurrent)));
+    assert!(rewind::reject(&live, op).is_err());
+}
+
+#[tokio::test]
+async fn closed_journal_prevents_native_rewind_dispatch() {
+    use omgui_session::rewind;
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let turns = two_turns(&lib, &EchoAdapter::default()).await;
+    let live = lib.open("s1").unwrap();
+    let seq = live.writer.seq();
+    live.journal.close().unwrap();
+    let mut native_calls = 0;
+    let result = rewind::begin(&live, seq, turns[1], "draft").map(|_| native_calls += 1);
+    assert_eq!(result.unwrap_err().code, Errc::Closed);
+    assert_eq!(native_calls, 0);
+    assert_eq!(live.writer.seq(), seq);
+    assert!(live.writer.with_dom(|dom| dom.contains(turns[1])));
+}
+
+#[tokio::test]
+async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
+    use omgui_session::rewind::{self, Recovery};
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let turns = two_turns(&lib, &EchoAdapter::default()).await;
+    let live = lib.open("s1").unwrap();
+    rewind::stage_draft(&live, "fresh destination").unwrap();
+    assert!(rewind::stage_draft(&live, "overwrite").is_err());
+    lib.fork("s1", live.writer.seq(), "fork").unwrap();
+    let published = lib.store().read("fork").unwrap();
+    assert!(!rewind::has_recovery_state(&published), "published history must be detached");
+    lib.close("fork").unwrap();
+    let fork = lib.open("fork").unwrap();
+    assert!(rewind::recover(&fork).unwrap().is_none(), "editor state belongs to the original session");
+    rewind::stage_draft(&fork, "fork draft").unwrap();
+    lib.close("s1").unwrap();
+    let reopened = lib.open("s1").unwrap();
+    let Some(Recovery::Completed { operation, draft }) = rewind::recover(&reopened).unwrap() else { panic!("missing staged draft") };
+    assert_eq!(draft, "fresh destination");
+    assert!(rewind::checkpoint(&reopened).unwrap().is_none());
+    assert!(reopened.writer.with_dom(|dom| turns.iter().all(|id| dom.contains(*id))));
+    rewind::consume(&reopened, operation).unwrap();
+    assert_eq!(rewind::recover(&reopened).unwrap(), None);
+}
+
+#[tokio::test]
+async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
+    use omgui_contracts::harness::{PreparedRewindFork, VerifiedRewindCheckpoint};
+    use omgui_session::rewind::{self, Recovery};
+
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(library(dir.path()));
+    two_turns(&lib, &EchoAdapter::default()).await;
+    let source = lib.open("s1").unwrap();
+    let root = source.writer.with_dom(|dom| dom.root().unwrap().id);
+    source.writer.commit(Draft::set(root, attr::NATIVE_ID, "native-source")).unwrap();
+    rewind::stage_draft(&source, "source draft").unwrap();
+    let seq = source.writer.seq();
+    let config = SessionConfig { session_id: "fork".into(), ..Default::default() };
+
+    let observers = Arc::clone(&lib);
+    let interrupted = VerifiedRewindCheckpoint::new(move |config, _| {
+        assert_eq!(observers.ids().unwrap(), ["s1"]);
+        assert_eq!(observers.store().read(&config.session_id).unwrap_err().code, Errc::NotFound);
+        fail(Errc::Io, "interrupted fork preparation")
+    });
+    let error = lib.fork_rewind("s1", seq, &config, &interrupted, "recovered draft").err().unwrap();
+    assert_eq!(error.code, Errc::Io);
+    assert_eq!(lib.ids().unwrap(), ["s1"]);
+
+    let invalid_draft = VerifiedRewindCheckpoint::new(move |_, _| {
+        Ok(PreparedRewindFork::new(
+            vec![Draft::clear(NodeId(u64::MAX), attr::NATIVE_ID)],
+            |_, _, _| panic!("failed initialization cannot launch"),
+        ))
+    });
+    assert!(lib.fork_rewind("s1", seq, &config, &invalid_draft, "recovered draft").is_err());
+    assert_eq!(lib.ids().unwrap(), ["s1"]);
+
+    let initialized = VerifiedRewindCheckpoint::new(move |_, _| {
+        Ok(PreparedRewindFork::new(
+            vec![Draft::set(root, attr::NATIVE_ID, "native-fork")],
+            |_, _, _| panic!("the fork is never launched in this test"),
+        ))
+    });
+    let (fork, _, launch) = lib.fork_rewind("s1", seq, &config, &initialized, "recovered draft").unwrap();
+    drop(launch);
+    assert_eq!(fork.journal.parent().unwrap().session_id, "s1");
+    assert_eq!(fork.journal.parent().unwrap().forked_at, seq);
+    lib.close("fork").unwrap();
+    let reopened = lib.open("fork").unwrap();
+    assert!(reopened.writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::NATIVE_ID) == Some("native-fork")));
+    assert!(matches!(rewind::recover(&reopened).unwrap(), Some(Recovery::Completed { draft, .. }) if draft == "recovered draft"));
+    assert!(source.writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::NATIVE_ID) == Some("native-source")));
+    assert!(matches!(rewind::recover(&source).unwrap(), Some(Recovery::Completed { draft, .. }) if draft == "source draft"));
+}
+
+#[tokio::test]
+async fn a_torn_rewind_projection_never_exposes_partial_truncation() {
+    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_session::rewind::{self, Recovery};
+
+    for after_restart_edit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = library(dir.path());
+        let turns = two_turns(&lib, &EchoAdapter::default()).await;
+        let live = lib.open("s1").unwrap();
+        let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+        let operation = rewind::begin(&live, live.writer.seq(), turns[0], "unsent").unwrap();
+        let receipt = RewindReceipt {
+            binding: RewindBinding { session_id: "s1".into(), operation_id: operation.to_string(), target: turns[0] },
+            editor_text: "first".into(),
+            root_attrs: vec![("x-test-resume-at".into(), Some("cursor".into()))],
+        };
+        rewind::confirm(&live, operation, &receipt).unwrap();
+        let confirmed = live.writer.with_dom(Dom::clone);
+        let path = dir.path().join("s1/journal.loaj");
+        let confirmed_len = path.metadata().unwrap().len();
+        assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation, draft: "unsent".into() }));
+        lib.close("s1").unwrap();
+
+        let projected_len = path.metadata().unwrap().len();
+        assert!(projected_len > confirmed_len);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(projected_len - 1).unwrap();
+        drop(file);
+        assert_eq!(lib.store().read("s1").unwrap(), confirmed);
+        let reopened = lib.open("s1").unwrap();
+        assert_eq!(path.metadata().unwrap().len(), confirmed_len);
+        assert_eq!(reopened.writer.with_dom(Dom::clone), confirmed);
+
+        if after_restart_edit {
+            let another = reopened.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, Value::from("done"))], "")).unwrap().node;
+            assert_eq!(rewind::recover(&reopened).unwrap_err().code, Errc::Conflict);
+            assert!(reopened.writer.with_dom(|dom| turns.iter().chain([&another]).all(|id| dom.contains(*id))));
+        } else {
+            assert_eq!(rewind::recover(&reopened).unwrap(), Some(Recovery::Completed { operation, draft: "unsent".into() }));
+            assert!(reopened.writer.with_dom(|dom| turns.iter().all(|id| !dom.contains(*id))));
+        }
+    }
 }

@@ -54,7 +54,12 @@ fn send(app: &mut App, question: &str, target: Option<String>, clear: bool) -> T
     let question = question.trim().to_owned();
     if question.is_empty() { return Task::none() }
     let Some(id) = app.sessions.active.clone().filter(|_| available(app)) else { return Task::none() };
-    if app.sessions.active().is_some_and(|session| session.btw_running()) {
+    let session = app.sessions.active().unwrap();
+    if let Some(reason) = session.binding_send_block() {
+        app.notify(reason);
+        return Task::none();
+    }
+    if session.btw_running() {
         app.notify("A side question is already running");
         return Task::none();
     }
