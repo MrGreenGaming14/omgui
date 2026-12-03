@@ -1565,9 +1565,9 @@ async fn mcp_apps_capture_trusted_resources_and_run_only_permitted_direct_calls(
         let result = find(&dom, ElementKind::Result)[0];
         assert_eq!(snapshot.result, result.id);
         assert_eq!(result.text, "Forecast");
-        let hidden = session.call_mcp_app_tool(snapshot.result, "hidden", json!({})).await.unwrap_err();
+        let hidden = session.call_mcp_app_tool(1, snapshot.result, "hidden", json!({})).await.unwrap_err();
         assert_eq!(hidden.code, Errc::Rejected);
-        let result = session.call_mcp_app_tool(snapshot.result, "refresh.weather", json!({"region": "TX"})).await;
+        let result = session.call_mcp_app_tool(1, snapshot.result, "refresh.weather", json!({"region": "TX"})).await;
         if permitted {
             let result = result.unwrap();
             assert_eq!(result["structuredContent"], json!({"weather": "sunny"}));
@@ -1606,7 +1606,7 @@ async fn mcp_apps_native_permission_stays_out_of_the_model_turn() {
         session.send(prompt("test mcp app")).await.unwrap();
         let result = tokio::time::timeout(limit, apps.wait_for(|apps| !apps.is_empty())).await.unwrap().unwrap()[0].result;
         session.wait_idle().await.unwrap();
-        let call = session.call_mcp_app_tool(result, "refresh.weather", json!({"region": "TX"}));
+        let call = session.call_mcp_app_tool(1, result, "refresh.weather", json!({"region": "TX"}));
         let approval = async {
             if let Some(allow) = answer {
                 let ask = permission.wait_for(Option::is_some).await.unwrap().as_ref().unwrap().clone();
@@ -1614,8 +1614,8 @@ async fn mcp_apps_native_permission_stays_out_of_the_model_turn() {
                 assert_eq!(ask.result, result);
                 assert_eq!(ask.tool, "mcp__example__refresh_weather");
                 assert_eq!(ask.arguments, json!({"region": "TX", "unit": "F"}));
-                assert!(session.answer_mcp_app_permission(result, "stale-id", true).is_err());
-                session.answer_mcp_app_permission(result, &ask.request_id, allow).unwrap();
+                assert!(session.answer_mcp_app_permission(1, result, "stale-id", true).is_err());
+                session.answer_mcp_app_permission(1, result, &ask.request_id, allow).unwrap();
             }
         };
         let (out, ()) = tokio::time::timeout(limit, async { tokio::join!(call, approval) }).await.unwrap();
@@ -1633,5 +1633,60 @@ async fn mcp_apps_native_permission_stays_out_of_the_model_turn() {
             let response = frames.iter().find(|frame| frame["response"]["request_id"] == "app-permission").unwrap();
             assert_eq!(response["response"]["response"]["updatedInput"], json!({"region": "TX", "unit": "F"}));
         }
+    }
+}
+
+#[tokio::test]
+async fn detached_mcp_call_keeps_the_session_busy_until_claude_replies() {
+    for timeout in [false, true] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        let release = files.dir.path().join("release");
+        config.env.insert("APP_RELEASE_FILE".into(), release.display().to_string());
+        config.env.insert("APP_TEST".into(), "yes".into());
+        config.env.insert("APP_NATIVE".into(), "ask".into());
+        let session = claude().start(config, Arc::<WatchSink>::default()).await.unwrap();
+        let mut apps = session.mcp_apps().unwrap();
+        let mut permission = session.mcp_app_permission().unwrap();
+        session.send(prompt("test mcp app")).await.unwrap();
+        let limit = Duration::from_secs(5);
+        let result = tokio::time::timeout(limit, apps.wait_for(|v| !v.is_empty())).await.unwrap().unwrap()[0].result;
+        session.wait_idle().await.unwrap();
+        let mut call = session.call_mcp_app_tool(1, result, "refresh.weather", json!({}));
+        let ask = tokio::select! {
+            out = &mut call => panic!("completed before permission: {out:?}"),
+            ask = tokio::time::timeout(limit, permission.wait_for(Option::is_some)) => ask.unwrap().unwrap().as_ref().unwrap().clone(),
+        };
+        assert_eq!(ask.request_id, "app-permission");
+        assert!(session.answer_mcp_app_permission(2, result, &ask.request_id, true).is_err());
+        if timeout {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(121)).await;
+            assert_eq!(call.await.unwrap_err().code, Errc::Timeout);
+            tokio::time::resume();
+        } else {
+            drop(call);
+        }
+        assert!(permission.borrow().is_none());
+        assert!(session.answer_mcp_app_permission(1, result, &ask.request_id, true).is_err());
+        assert_eq!(session.call_mcp_app_tool(2, result, "refresh.weather", json!({})).await.unwrap_err().code, Errc::Busy);
+        assert_eq!(session.send(prompt("next after stop")).await.unwrap_err().code, Errc::Busy);
+        assert_eq!(session.set_mode(SessionMode::Plan).await.unwrap_err().code, Errc::Busy);
+        std::fs::write(release, "").unwrap();
+        tokio::time::timeout(limit, async {
+            loop {
+                match session.send(prompt("next after stop")).await {
+                    Ok(()) => break,
+                    Err(err) if err.code == Errc::Busy => tokio::time::sleep(Duration::from_millis(10)).await,
+                    Err(err) => panic!("unexpected send error: {err}"),
+                }
+            }
+            session.wait_idle().await.unwrap();
+        }).await.unwrap();
+        session.shutdown().await.unwrap();
+        let frames = files.stdin();
+        assert_eq!(frames.iter().filter(|f| f["request"]["subtype"] == "mcp_call").count(), 1);
+        assert!(frames.iter().any(|f| f["response"]["request_id"] == "app-permission" && f["response"]["response"]["behavior"] == "deny"));
+        assert!(!frames.iter().any(|f| f["response"]["request_id"] == "foreign-permission"));
     }
 }

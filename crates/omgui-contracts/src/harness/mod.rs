@@ -132,6 +132,7 @@ pub struct McpApp {
 
 /// A native permission request from the harness while an MCP app tool is running.
 pub struct McpAppPermission {
+    pub view: u64,
     pub result: NodeId,
     pub request_id: String,
     pub tool: String,
@@ -434,13 +435,13 @@ pub trait HarnessSession: Send + Sync {
     fn mcp_apps(&self) -> Option<tokio::sync::watch::Receiver<Vec<Arc<McpApp>>>> { None }
 
     /// Run a call confirmed by the user, scoped to this result's live app server.
-    async fn call_mcp_app_tool(&self, _app: NodeId, _tool: &str, _arguments: serde_json::Value) -> Result<serde_json::Value> {
+    async fn call_mcp_app_tool(&self, _view: u64, _app: NodeId, _tool: &str, _arguments: serde_json::Value) -> Result<serde_json::Value> {
         Err(unsupported(self.harness(), "MCP Apps"))
     }
 
     fn mcp_app_permission(&self) -> Option<tokio::sync::watch::Receiver<Option<Arc<McpAppPermission>>>> { None }
 
-    fn answer_mcp_app_permission(&self, _result: NodeId, _request_id: &str, _allow: bool) -> Result<()> {
+    fn answer_mcp_app_permission(&self, _view: u64, _result: NodeId, _request_id: &str, _allow: bool) -> Result<()> {
         Err(unsupported(self.harness(), "MCP app permissions"))
     }
 

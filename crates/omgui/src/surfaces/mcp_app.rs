@@ -23,6 +23,7 @@ pub(super) struct State {
 }
 
 struct Open {
+    generation: u64,
     owner: SessionId,
     harness: Arc<dyn HarnessSession>,
     result: NodeId,
@@ -65,7 +66,7 @@ pub(crate) fn results(session: &Session) -> Vec<NodeId> {
 
 fn current(app: &App, open: &Open) -> bool {
     app.sessions.active.as_ref() == Some(&open.owner) && app.sessions.get(open.owner.as_str()).and_then(harness)
-        .is_some_and(|harness| Arc::ptr_eq(harness, &open.harness))
+        .is_some_and(|harness| Arc::ptr_eq(harness, &open.harness) && harness.mcp_apps().is_some_and(|apps| apps.borrow().iter().any(|app| app.result == open.result)))
 }
 
 impl State {
@@ -109,7 +110,7 @@ fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
     let state = &mut app.surfaces.mcp_app;
     state.close();
     let generation = state.generation;
-    state.open = Some(Open { owner, harness, result, server: snapshot.server.clone(), browser: None, view: None, requested: None, running: false, call: None, error: None });
+    state.open = Some(Open { generation, owner, harness, result, server: snapshot.server.clone(), browser: None, view: None, requested: None, running: false, call: None, error: None });
     let dark = tokens().is_dark();
     let open = Task::perform(async move {
         BrowserApp::open(config, &snapshot, dark).await.map(|browser| Shared(Arc::new(browser)))
@@ -163,7 +164,7 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
             let (harness, result) = (open.harness.clone(), open.result);
             let (task, handle) = Task::perform(async move {
                 let reply = if allowed {
-                    harness.call_mcp_app_tool(result, &request.name, request.arguments).await.map_err(|error| error.msg)
+                    harness.call_mcp_app_tool(g, result, &request.name, request.arguments).await.map_err(|error| error.msg)
                 } else {
                     Err("The user declined this tool call".to_owned())
                 };
@@ -174,7 +175,7 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
             return task;
         }
         Msg::NativeConfirm(g, id, allowed) if g == generation => {
-            if let Err(error) = open.harness.answer_mcp_app_permission(open.result, &id, allowed) {
+            if let Err(error) = open.harness.answer_mcp_app_permission(g, open.result, &id, allowed) {
                 open.error = Some(error.msg);
             }
         }
@@ -213,7 +214,7 @@ pub(super) fn view(app: &App) -> Option<Element<'_, Message>> {
 fn native_permission(open: &Open) -> Option<Arc<McpAppPermission>> {
     let permissions = open.harness.mcp_app_permission()?;
     let active = permissions.borrow();
-    active.as_ref().filter(|request| request.result == open.result).cloned()
+    active.as_ref().filter(|request| request.result == open.result && request.view == open.generation).cloned()
 }
 
 fn confirm(prompt: String, args: &Value, answer: impl Fn(bool) -> Message) -> Element<'static, Message> {

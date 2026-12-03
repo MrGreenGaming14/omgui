@@ -65,6 +65,9 @@ while IFS= read -r line; do
     *'"type":"control_response"'*)
       case "$line" in
         *'"request_id":"app-permission"'*)
+          if [ -n "$APP_RELEASE_FILE" ]; then
+            while [ ! -f "$APP_RELEASE_FILE" ]; do sleep 0.02; done
+          fi
           case "$line" in
             *'"behavior":"allow"'*) app_result "$app_call_id" ;;
             *) app_denied "$app_call_id" ;;
@@ -165,7 +168,13 @@ while IFS= read -r line; do
               if [ "$APP_NATIVE" = deny ]; then
                 app_denied "$app_call_id"
               else
+                if [ -n "$APP_RELEASE_FILE" ]; then
+                printf '%s\n' '{"type":"control_request","session_id":"other-session","request_id":"foreign-permission","request":{"subtype":"can_use_tool","tool_name":"mcp__example__refresh_weather","mcp_server":{"name":"example"},"input":{"region":"TX","unit":"F"},"tool_use_id":"toolu_mcp_call_fixture","suppress_always_allow_rule":true}}'
+                fi
                 printf '%s\n' '{"type":"control_request","request_id":"app-permission","request":{"subtype":"can_use_tool","tool_name":"mcp__example__refresh_weather","mcp_server":{"name":"example"},"input":{"region":"TX","unit":"F"},"tool_use_id":"toolu_mcp_call_fixture","suppress_always_allow_rule":true}}'
+                if [ -n "$APP_RELEASE_FILE" ]; then
+                  printf '%s\n' '{"type":"control_cancel_request","session_id":"other-session","request_id":"app-permission"}'
+                fi
               fi
               ;;
             *) app_result "$app_call_id" ;;
