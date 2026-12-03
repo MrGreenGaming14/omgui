@@ -76,11 +76,15 @@ pub(super) enum Artifact {
 }
 
 impl Artifact {
-    async fn exists(self, path: &Path) -> bool {
-        tokio::fs::metadata(path).await.is_ok_and(|metadata| match self {
+    pub(super) fn resolve(self, expected: PathBuf) -> Option<PathBuf> {
+        let actual = expected.canonicalize().ok()?;
+        if actual != expected { return None }
+        let metadata = std::fs::symlink_metadata(&actual).ok()?;
+        let valid = match self {
             Self::Transcript => metadata.is_file(),
             Self::Subagents => metadata.is_dir(),
-        })
+        };
+        valid.then_some(actual)
     }
 }
 
@@ -101,7 +105,7 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
         let home = env(home_key).map(PathBuf::from).or_else(omgui_util::fs::home)?;
         Some(home.join(".claude"))
     })?;
-    let projects = cwd.join(config_dir).join("projects");
+    let config_root = cwd.join(config_dir);
     let project: String = cwd
         .to_string_lossy()
         .encode_utf16()
@@ -111,19 +115,22 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
         Artifact::Transcript => PathBuf::from(format!("{id}.jsonl")),
         Artifact::Subagents => PathBuf::from(id.to_string()).join("subagents"),
     };
-    let direct = projects.join(project).join(&relative);
-    if artifact.exists(&direct).await { return Some(direct); }
-    let mut dirs = tokio::fs::read_dir(projects).await.ok()?;
-    let mut found = None;
-    while let Some(dir) = dirs.next_entry().await.ok()? {
-        let candidate = dir.path().join(&relative);
-        if artifact.exists(&candidate).await {
-            let candidate = tokio::fs::canonicalize(&candidate).await.ok()?;
-            if found.as_ref().is_some_and(|previous| previous != &candidate) { return None; }
-            found = Some(candidate);
+    tokio::task::spawn_blocking(move || {
+        // Configured roots may themselves be aliases. All descendants must resolve in place.
+        let projects = config_root.join("projects").canonicalize().ok()?;
+        let direct = projects.join(project).join(&relative);
+        if let Some(path) = artifact.resolve(direct) { return Some(path) }
+        let mut found = None;
+        for entry in std::fs::read_dir(projects).ok()? {
+            let entry = entry.ok()?;
+            if !entry.file_type().ok()?.is_dir() { continue }
+            if let Some(candidate) = artifact.resolve(entry.path().join(&relative)) {
+                if found.is_some() { return None }
+                found = Some(candidate);
+            }
         }
-    }
-    found
+        found
+    }).await.ok()?
 }
 
 async fn read_tail(path: &Path, limit: u64) -> Option<(Vec<u8>, bool)> {
@@ -262,6 +269,36 @@ fn classify(row: &Value) -> Option<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn configured_root_alias_allows_unique_native_project_and_skips_linked_projects() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        let mut config = SessionConfig { cwd: cwd.clone(), ..Default::default() };
+        config.env.insert("CLAUDE_CONFIG_DIR".into(), "alias".into());
+        let projects = cwd.join("relocated-projects");
+        std::fs::create_dir(&projects).unwrap();
+        std::fs::create_dir(cwd.join("config")).unwrap();
+        symlink(&projects, cwd.join("config/projects")).unwrap();
+        symlink(cwd.join("config"), cwd.join("alias")).unwrap();
+        let id = Uuid::new_v4();
+        let file = format!("{id}.jsonl");
+        let other = cwd.join("outside");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(&file), "").unwrap();
+        symlink(other, projects.join("linked")).unwrap();
+        assert!(native_path(&config, id, Artifact::Transcript).await.is_none());
+        let project = projects.join("long-name-alias");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join(&file), "").unwrap();
+        assert_eq!(native_path(&config, id, Artifact::Transcript).await, Some(project.join(&file)));
+        let duplicate = projects.join("second-alias");
+        std::fs::create_dir(&duplicate).unwrap();
+        std::fs::write(duplicate.join(file), "").unwrap();
+        assert!(native_path(&config, id, Artifact::Transcript).await.is_none());
+    }
 
     #[tokio::test]
     async fn resume_audit_accepts_a_line_at_the_read_boundary_and_skips_a_partial_append() {

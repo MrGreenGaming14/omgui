@@ -269,6 +269,11 @@ pub trait Adapter: Send + Sync {
         Err(unsupported(self.harness(), "fork"))
     }
 
+    /// Whether the journal identifies this user message as an in-place rewind target.
+    fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
+        dom.get(target).is_some_and(|node| node.is_user_message())
+    }
+
     fn verify_rewind_checkpoint(&self, _prefix: &Dom) -> Option<VerifiedRewindCheckpoint> { None }
 
     fn import(&self, _native: &Path, _sink: &dyn PatchSink) -> Result<()> { Err(unsupported(self.harness(), "import")) }
@@ -486,6 +491,10 @@ pub trait HarnessSession: Send + Sync {
     fn harness(&self) -> &'static str;
 
     fn state(&self) -> SessionState;
+
+    /// Whether already submitted input still occupies the foreground when the desktop
+    /// journal shows no open turn. Read consistently with the adapter's journal writes.
+    fn has_pending_input(&self) -> bool { false }
 
     async fn wait_idle(&self) -> Result<()>;
 

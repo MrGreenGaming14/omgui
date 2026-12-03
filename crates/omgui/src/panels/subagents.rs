@@ -136,6 +136,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Cancel(id) => {
             let Some(parent) = active(app) else { return Task::none() };
             let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
+            let addressable = child(app, &parent, &id).is_some_and(|c| c.addressable);
+            let job = subagent(app, |job| job.str_attr(attr::ID) == Some(id.as_str()));
+            if !can_stop_child(job, addressable) { return Task::none() }
             let child = id.clone();
             Task::perform(async move { harness.cancel_subagent(&id).await.map_err(|e| e.msg) }, move |result| {
                 own(Msg::Cancelled { parent: parent.clone(), child: child.clone(), result })
@@ -280,16 +283,20 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
     column![strip, container(body).height(Fill)].into()
 }
 
+fn can_stop_child(job: Option<&omgui_core::Node>, addressable: bool) -> bool {
+    job.is_some_and(sessions::can_stop_job) || (addressable && job.is_none_or(sessions::allows_cancel))
+}
+
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
     let readable = transcript_harness(app, parent_id).is_some();
-    let cancellable = c.job.and_then(|node| parent.dom.get(node)).and_then(|job| job.bool_attr(attr::CANCELLABLE)) != Some(false);
+    let cancellable = can_stop_child(c.job.and_then(|node| parent.dom.get(node)), c.addressable);
     let tone = match c.status {
         Some(JobStatus::Done) => Tone::Ok,
         Some(JobStatus::Error) => Tone::Danger,
         _ => Tone::Muted,
     };
     let syncing = (readable && c.loading).then(|| label("Syncing…", T::Caption, Tone::Faint));
-    let stop = (cancellable && c.live() && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
+    let stop = (cancellable && capability(app, parent_id, Feature::CancelSubagent).is_some()).then(|| {
         button(label("Stop", T::Caption, Tone::Danger)).on_press(own(Msg::Cancel(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::S)])
     });
     let header = row![label(c.title.as_str(), T::Body, Tone::Normal), c.status.map(|s| badge(s.as_str(), tone)), space().width(Fill), syncing, stop];

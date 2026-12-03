@@ -197,24 +197,87 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
     async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
 }
 
-struct ClosedHarness;
+struct TestBinding {
+    state: SessionState,
+    cancelled: std::sync::Mutex<Vec<String>>,
+}
+
+impl TestBinding {
+    fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+}
 
 #[async_trait::async_trait]
-impl HarnessSession for ClosedHarness {
-    async fn send(&self, _: Prompt) -> Result<()> { panic!("a closed transport must never receive a prompt") }
+impl HarnessSession for TestBinding {
+    async fn send(&self, _: Prompt) -> Result<()> { panic!("the test binding must never receive a prompt") }
     async fn interrupt(&self) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
     async fn answer(&self, _: omgui_core::NodeId, _: Answer) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
     fn harness(&self) -> &'static str { "fake" }
-    fn state(&self) -> SessionState { SessionState::Closed }
+    fn state(&self) -> SessionState { self.state }
+    async fn cancel_subagent(&self, id: &str) -> Result<bool> {
+        self.cancelled.lock().unwrap().push(id.to_owned());
+        Ok(id == "coordinator")
+    }
     async fn wait_idle(&self) -> Result<()> { Ok(()) }
     async fn shutdown(&self) -> Result<()> { Ok(()) }
+}
+
+#[test]
+fn a_stale_running_snapshot_does_not_hold_the_queue_after_the_final_dom_patch() {
+    use omgui_core::{DomWriter, TurnStatus, attr};
+
+    let mut test = App::test("fake");
+    let id = test.session("first");
+    test.prompt("ask");
+    test.until("the approval is pending", |app| sessions::turn_status(&app.sessions.get(&id).unwrap().dom) == Some("Waiting"));
+    test.prompt("/rename");
+    let notice = "Name the session: /rename <name>";
+    assert_ne!(test.notice(), notice);
+
+    let session = test.app.sessions.get_mut(&id).unwrap();
+    session.harness = Some(Arc::new(TestBinding::new(SessionState::Running)));
+    let turn = sessions::turns(&session.dom).last().unwrap().id;
+    DomWriter::new(session.writer.as_ref().unwrap().as_ref()).set(turn, attr::STATUS, TurnStatus::Done).unwrap();
+    test.until("the final patch releases the queued slash", |app| app.shell.notice.as_deref() == Some(notice));
+    assert!(!test.app.sessions.get(&id).unwrap().busy());
+}
+
+#[test]
+fn stopping_a_workflow_cancels_only_its_coordinator() {
+    use omgui_contracts::harness::{Capabilities, Feature};
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+
+    let mut test = App::test("fake");
+    let id = omgui_bus::SessionId::from(test.session("workflow"));
+    let caps = Capabilities::builder().features(&[Feature::CancelSubagent]).build();
+    test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone().capabilities(caps)), "fake", true, None, None);
+    let binding = Arc::new(TestBinding::new(SessionState::Idle));
+    let session = test.app.sessions.get_mut(id.as_str()).unwrap();
+    session.harness = Some(binding.clone());
+    let turn = sessions::turns(&session.dom).next().unwrap().id;
+    let writer = session.writer.clone().unwrap();
+    let w = DomWriter::new(&*writer);
+    for job in ["coordinator", "task#1", "task#2"] {
+        let node = w.insert(turn, ElementKind::Job, [(attr::ID, job), (attr::KIND, "subagent"), (attr::STATUS, "running")], "").unwrap();
+        if job != "coordinator" { w.set(node, attr::CANCELLABLE, false).unwrap(); }
+    }
+    w.insert(turn, ElementKind::Job, [(attr::ID, "unknown"), (attr::KIND, "subagent")], "").unwrap();
+    session.dom = writer.with_dom(Clone::clone);
+    session.stop = true;
+    let task = sessions::react(&mut test.app, &sessions::Change::TurnEnded { session: id.clone(), turn, status: TurnStatus::Cancelled });
+    test.run(task);
+    let ask = test.app.shell.ask.take().unwrap();
+    assert_eq!(ask.text, "1 agent is still running. Stop them too?");
+    let notice = test.notice().to_owned();
+    test.send(ask.yes);
+    assert_eq!(binding.cancelled.lock().unwrap().as_slice(), ["coordinator"]);
+    assert_eq!(test.notice(), notice);
 }
 
 #[test]
 fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
     let mut test = App::test("fake");
     let id = omgui_bus::SessionId::from(test.session("before timeout"));
-    let old: Arc<dyn HarnessSession> = Arc::new(ClosedHarness);
+    let old: Arc<dyn HarnessSession> = Arc::new(TestBinding::new(SessionState::Closed));
     let session = test.app.sessions.get_mut(id.as_str()).unwrap();
     session.harness = Some(old.clone());
     session.sent = true; // The old process exited before reporting the send.
@@ -490,6 +553,29 @@ fn install_claude_fixture(test: &mut TestApp) {
     use omgui_harness::claude::{ClaudeAdapter, HARNESS};
     let executable = omgui_util::exec::resolve(&test.dir.path().join("claude"));
     test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
+}
+
+#[test]
+fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
+    let mut test = claude_rewind_fixture("");
+    test.prompt("open queue boundary");
+    test.until("the opening turn starts", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
+    test.prompt("/rename");
+    test.prompt("hold queued command");
+    test.until("the opening result arrives", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 1 && !session.turn_busy()
+    }));
+    let rename_notice = "Name the session: /rename <name>";
+    assert_ne!(test.notice(), rename_notice);
+    assert!(test.app.sessions.active().unwrap().running());
+
+    test.prompt("send during drain one");
+    test.prompt("send during drain two");
+    test.until("the queued slash runs after the final result", |app| {
+        app.shell.notice.as_deref() == Some(rename_notice) && app.sessions.active().is_some_and(|session| {
+            sessions::turns(&session.dom).count() == 4 && !session.busy()
+        })
+    });
 }
 
 #[test]

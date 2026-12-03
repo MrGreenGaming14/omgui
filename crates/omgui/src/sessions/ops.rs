@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, JobKind, JobStatus, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, NodeId, PatchSink, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -418,10 +418,7 @@ pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     if session.rewind_block().is_some() { return Task::none() }
     let Some(harness) = session.harness.clone().filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent)) else { return Task::none() };
-    let ids = session.dom.iter()
-        .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
-        .filter_map(|n| n.str_attr(attr::ID).map(str::to_owned))
-        .collect::<Vec<_>>();
+    let ids = super::cancellable_subagents(&session.dom).map(str::to_owned).collect::<Vec<_>>();
     Task::batch(ids.into_iter().map(move |subagent| {
         let harness = harness.clone();
         fallible(async move {
@@ -693,7 +690,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
         }
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::batch(tasks) };
-    if was_busy && !session.turn_busy() {
+    if was_busy && !session.turn_busy() && !session.running() {
         session.sent = false;
         if app.sessions.is_active(id.as_str()) {
             tasks.push(panels::diff::refresh(app));

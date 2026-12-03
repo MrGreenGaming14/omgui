@@ -19,7 +19,7 @@ use omgui_bus::{Event, SessionId, SessionWriter};
 use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
 use omgui_util::error::{Errc, Error, fail};
 
@@ -188,8 +188,8 @@ impl Session {
     }
     pub fn running(&self) -> bool {
         match self.live_harness() {
-            // Claude can be draining an already submitted prompt after the previous DOM turn finished.
-            Some(harness) => self.turn_busy() || (harness.harness() == omgui_harness::claude::HARNESS && harness.state() == SessionState::Running),
+            // A submitted prompt can still be draining after the previous DOM turn finished.
+            Some(harness) => self.turn_busy() || harness.has_pending_input(),
             None => !self.is_local() && self.turn_busy(),
         }
     }
@@ -392,7 +392,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             follow_active(app)
         }
         Change::Patch(id, patch) => {
-            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && running_subagents(app, id) == 0 {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagent_count(app, id) == 0 {
                 app.shell.ask = None;
             }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
@@ -472,13 +472,11 @@ pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
     harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
-pub fn rewindable(app: &App, id: &SessionId) -> bool {
-    app.sessions.get(id.as_str()).is_some_and(|session| match session.source {
-        Source::Local => session.rewind_block().is_none()
-            && session.harness_id().is_some_and(|id| app.services.harnesses.has(id, Feature::RewindInPlace)),
-        Source::Remote(_) => true,
-        _ => false,
-    })
+pub fn rewindable(app: &App, session: &Session) -> impl Fn(NodeId) -> bool {
+    let remote = matches!(session.source, Source::Remote(_));
+    let adapter = session.harness_id().and_then(|id| app.services.harnesses.adapter(id))
+        .filter(|adapter| session.is_local() && session.rewind_block().is_none() && adapter.capabilities().has(Feature::RewindInPlace));
+    move |node| remote || adapter.as_ref().is_some_and(|adapter| adapter.can_rewind_message(&session.dom, node))
 }
 
 pub fn rewind(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
@@ -569,13 +567,28 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     settings::updates::before_send(app, session, prompt);
 }
 
-pub(crate) fn running_subagents(app: &App, id: &SessionId) -> usize {
-    app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
+fn running_job(job: &Node) -> bool { job.kind == ElementKind::Job && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) }
+
+pub(crate) fn running_jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> {
+    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()))
+}
+
+pub(crate) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
+
+pub(crate) fn can_stop_job(job: &Node) -> bool { running_job(job) && allows_cancel(job) }
+
+fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
+    running_jobs(dom, JobKind::Subagent).filter(|job| allows_cancel(job))
+        .filter_map(|job| job.str_attr(attr::ID).filter(|id| !id.is_empty()))
+}
+
+fn cancellable_subagent_count(app: &App, id: &SessionId) -> usize {
+    app.sessions.get(id.as_str()).map_or(0, |s| cancellable_subagents(&s.dom).count())
 }
 
 fn ask_stop_subagents(app: &mut App, id: &SessionId) {
     let supported = app.sessions.get(id.as_str()).and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, Feature::CancelSubagent));
-    let running = running_subagents(app, id);
+    let running = cancellable_subagent_count(app, id);
     if !supported || running == 0 || !app.sessions.is_active(id.as_str()) {
         return;
     }

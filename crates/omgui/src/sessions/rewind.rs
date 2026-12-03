@@ -81,7 +81,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
         open.writer.as_ref().is_some_and(|writer| Arc::ptr_eq(writer, &live.writer))
     }) else { return notify(app, "Rewind requires the local session journal") };
     let dom = live.writer.with_dom(Dom::clone);
-    let Some(target) = branch::target_user(&dom, node) else { return notify(app, "The selected message cannot be rewound") };
+    let Some(target) = branch::target_user(&dom, node).filter(|target| adapter.can_rewind_message(&dom, target.id)) else { return notify(app, "The selected message cannot be rewound") };
     let Some((index, text)) = branch::user_msg_pos(&dom, target.id) else { return Task::none() };
     let target = target.id;
     let resume = if running.is_none() {
