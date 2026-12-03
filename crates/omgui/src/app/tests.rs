@@ -1242,6 +1242,15 @@ fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen()
     let ui = |msg| Message::Chat(chat::Msg::Composer(Some(id.clone()), msg));
     test.send(ui(composer::Message::Undo));
     assert!(test.composer().is_empty());
+    {
+        let live = test.app.services.library.live(id.as_str()).unwrap();
+        let remaining = live.writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
+        let revision = live.writer.seq();
+        test.send(Message::Chat(chat::Msg::Transcript(Some(id.clone()), chat::transcript::Message::Rewind(remaining))));
+        assert_eq!(live.writer.seq(), revision, "a second rewind changed the live draft journal");
+        assert!(test.notice().contains("previous rewind draft"), "{}", test.notice());
+    }
+
     test.send(ui(composer::Message::Redo));
     assert_eq!(test.composer(), text);
     test.type_text(" edited");
@@ -1251,6 +1260,16 @@ fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen()
     let (restored, files) = chat::recovered_editor(&test.app, &id).unwrap();
     assert_eq!(restored, text);
     assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
+
+    install_claude_fixture(&mut test);
+    test.prompt("");
+    test.until("the redone image prompt settles", |app| app.sessions.active().is_some_and(|s| {
+        s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
+    }));
+    let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+    let frame = frames.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|frame| frame["message"]["content"][0]["text"].as_str() == Some(text.trim())).expect("redone multimodal prompt");
+    assert_eq!(frame["message"]["content"][1]["source"]["data"], "iVBORw0KGgpmaXh0dXJl");
 }
 
 #[test]

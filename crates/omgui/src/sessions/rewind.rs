@@ -62,6 +62,10 @@ fn notify(app: &mut App, message: impl Into<String>) -> Task<Message> {
 pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
     let Some(open) = app.sessions.get(id.as_str()) else { return Task::none() };
     if let Some(reason) = open.rewind_block() { return notify(app, reason.to_owned()) }
+    // Even an empty composer can still restore its recovered draft through Redo.
+    if open.rewind_draft.is_some() {
+        return notify(app, "The composer still owns the previous rewind draft");
+    }
     let running = open.live_harness().cloned();
     if open.busy() || open.dictation.is_some() || !open.queue.is_empty()
         || app.sessions.starting.as_ref() == Some(id)
