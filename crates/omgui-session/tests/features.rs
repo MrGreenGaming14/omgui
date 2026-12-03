@@ -200,6 +200,7 @@ async fn compaction_and_the_advisor_use_the_small_model() {
     let advisor = Advisor::new(model);
     let note = advisor.review(&dom, turns[0], Some("Use tabs.")).await.unwrap().unwrap();
     assert!(asked.lock().unwrap()[1].contains("Use tabs.") && asked.lock().unwrap()[1].contains("user: first"));
+    assert!(asked.lock().unwrap()[1].contains("runs on the echo harness"), "the advisor must know whose turn it judges");
     let message = hooks::record_note(live.writer.as_ref(), turns[0], &note).unwrap();
     assert_eq!(live.writer.with_dom(|d| d.get(message).unwrap().str_attr(attr::BY).map(str::to_owned)).as_deref(), Some(hooks::ADVISOR));
     assert_eq!(advisor.review(&dom, turns[0], None).await.unwrap(), None, "OK means no note");
