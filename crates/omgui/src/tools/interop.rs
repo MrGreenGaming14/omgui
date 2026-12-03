@@ -451,8 +451,10 @@ fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
             && dom.children_of_kind(node.id, ElementKind::Input).any(|input| {
                 serde_json::from_str::<Delegate>(&input.text).ok().and_then(|actual| serde_json::to_value(actual).ok()).as_ref() == Some(&expected)
             })
-    });
-    let call = calls.next()?.id;
+    }).map(|node| node.id);
+    // Equivalent retries share a child. Anchor it to the oldest matching call.
+    if args.request_id.is_some() { return calls.min(); }
+    let call = calls.next()?;
     calls.next().is_none().then_some(call)
 }
 
@@ -850,6 +852,32 @@ mod tests {
         assert_eq!(same, child);
         assert_eq!(status.borrow()["text"], "ok");
         assert_eq!(target.seen().configs.len(), 1);
+    }
+
+    #[test]
+    fn overlapping_retries_share_the_job_on_the_oldest_equivalent_call() {
+        let mut test = App::test("claude");
+        let target = target(&mut test.app);
+        test.prompt("Delegate a task");
+        let parent = test.app.sessions.active.clone().unwrap();
+        let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+        let input = json!({"harness":"omp","task":"Review","request_id":"retry","mode":"async"});
+        let first = call(&writer, &input);
+        let second = call(&writer, &input);
+        let args: Delegate = serde_json::from_value(input).unwrap();
+        let (original, mut original_reply) = request(parent.as_str(), Operation::Delegate(args.clone()));
+        let (retry, mut retry_reply) = request(parent.as_str(), Operation::Delegate(args));
+        test.send(original);
+        test.send(retry);
+        let Reply::Delegate(Ok((child, _, _))) = original_reply.try_recv().unwrap() else { panic!("expected a child") };
+        let Reply::Delegate(Ok((same, _, _))) = retry_reply.try_recv().unwrap() else { panic!("expected the existing child") };
+        assert_eq!(child, same);
+        assert_eq!(target.seen().configs.len(), 1);
+        writer.with_dom(|dom| {
+            assert_eq!(delegations(dom).count(), 1);
+            assert_eq!(dom.children_of_kind(first, ElementKind::Job).next().unwrap().str_attr(attr::SESSION), Some(child.as_str()));
+            assert!(dom.children_of_kind(second, ElementKind::Job).next().is_none());
+        });
     }
 
     #[tokio::test]
