@@ -31,6 +31,8 @@ semver = "1"
 sha2 = "0.11"
 rhai = { version = "1", features = ["no_module"] }
 omgui-sandbox = { path = "../omgui-sandbox" }
+serde.workspace = true
+schemars.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml = "1.2"
 notify-rust = "4.19"

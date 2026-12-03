@@ -39,6 +39,7 @@ pub struct State {
     pinned_order: Vec<String>,
     recent_order: Vec<String>,
     recents_pages: usize,
+    show_delegated: bool,
     machines_open: bool,
     move_menu: Option<String>,
 }
@@ -53,6 +54,7 @@ pub enum Msg {
     TogglePin(String),
     ToggleProjectPin(String),
     ShowMoreRecents,
+    ShowDelegated(bool),
     ToggleMoveMenu(String),
     MoveTo { id: String, project: Option<String> },
     Delete(String),
@@ -89,6 +91,7 @@ pub fn reorder(app: &mut App) {
     let query = s.query.to_lowercase();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
     for summary in shared.sessions.rows() {
+        if !s.show_delegated && shared.sessions.is_attached_delegation(&summary.id) { continue }
         let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&settings::peers::name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
         if s.filter.matches(&summary.node) && has_terms(&hay, &query) {
             if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
@@ -154,6 +157,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.recents_pages += 1;
             return Task::none();
         }
+        Msg::ShowDelegated(show) => (s.show_delegated, s.recents_pages) = (show, 0),
         Msg::ToggleMoveMenu(id) => {
             s.move_menu = (s.move_menu.as_deref() != Some(id.as_str())).then_some(id);
             return Task::none();
@@ -214,7 +218,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let row = |summary| session_row(app, summary, &projects, shown.is_some());
     if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
-    lists = lists.push(header_row("Recents"));
+    let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_attached_delegation(&session.id));
+    lists = lists.push(header_row("Recents")).push((delegated || s.show_delegated).then(|| {
+        container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions")
+            .on_toggle(|show| own(Msg::ShowDelegated(show)))).padding(Padding::from([sp(Sp::Xs), row_pad().left]))
+    }));
     if s.recent_order.is_empty() { lists = lists.push(hint(if s.query.is_empty() { "No sessions on this machine" } else { "No match" })) }
     let limit = s.recents_limit();
     lists = lists.extend(listed(app, &s.recent_order).take(limit).map(row));
@@ -273,7 +281,9 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
     let filters = std::iter::once(NodeFilter::All).chain(nodes.iter().map(|n| NodeFilter::Node(n.key.clone())));
     let rows = filters.map(|filter| {
         let (name, sub, online) = describe(app, nodes, &filter);
-        let (count, waiting) = app.sessions.rows().filter(|each| filter.matches(&each.node)).fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
+        let (count, waiting) = app.sessions.rows()
+            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions.is_attached_delegation(&each.id)))
+            .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
         let selected = filter == s.filter;

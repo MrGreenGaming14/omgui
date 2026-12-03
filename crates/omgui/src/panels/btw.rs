@@ -26,7 +26,7 @@ fn own(msg: Msg) -> Message { Message::Btw(msg) }
 
 pub fn available(app: &App) -> bool {
     app.sessions.active().is_some_and(|session| {
-        session.is_local() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
+        session.is_local() && session.events.is_some() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
     })
 }
 

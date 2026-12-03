@@ -684,7 +684,7 @@ async fn serve_mcp(tools: &[ToolSpec], session_id: &str, message: &Value) -> Val
             json!({ "tools": list })
         }
         "tools/call" => {
-            let (name, ctx) = (message["params"]["name"].as_str().unwrap_or_default(), CallCtx { session_id: session_id.to_owned() });
+            let (name, ctx) = (message["params"]["name"].as_str().unwrap_or_default(), CallCtx { session_id: session_id.to_owned(), ..Default::default() });
             let args = message["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (text, is_error) = match tools::call(tools, ctx, name, args).await {
                 Ok(out) => (out.joined_text(), out.is_error),
@@ -1198,7 +1198,6 @@ impl ClaudeSession {
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
@@ -1400,7 +1399,28 @@ impl HarnessSession for ClaudeSession {
             let _change = self.changes.lock().await;
             return self.rename(title.to_owned()).await;
         }
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+    }
+
+    fn reserve_notice(self: Arc<Self>) -> omgui_contracts::harness::NoticeAdmission {
+        use omgui_contracts::harness::NoticeAdmission;
+        let gate = self.shared.app_gate.clone();
+        match gate.clone().try_lock_owned() {
+            Ok(permit) => NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move {
+                let _permit = permit;
+                self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+            }))),
+            Err(_) => {
+                let mut state = self.shared.state.subscribe();
+                NoticeAdmission::Wait(Box::pin(async move {
+                    tokio::select! {
+                        _ = state.wait_for(|state| *state == SessionState::Closed) => {}
+                        _ = gate.lock() => {}
+                    }
+                }))
+            }
+        }
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
@@ -1413,7 +1433,10 @@ impl HarnessSession for ClaudeSession {
         }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
-        self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
+        {
+            let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+            self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
+        }
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
         self.shared.mapped(|mapper| {
             let mut pending = self.shared.delivery.locked();

@@ -42,6 +42,7 @@ struct UncertainDelivery {
 
 #[derive(Clone)]
 pub struct Delivery {
+    pub(super) delegated_send: Option<crate::tools::DelegatedSend>,
     live: Live,
     operation: NodeId,
     id: NodeId,
@@ -165,7 +166,7 @@ pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>,
             present(app, &id, &live, journal::recover(&live), reason, true)
         }
     };
-    Task::batch([recovery, super::maybe_restart(app, &id)])
+    Task::batch([recovery, super::maybe_restart(app, &id), crate::tools::release_delegation_results(app, &id)])
 }
 
 pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
@@ -266,7 +267,7 @@ pub(super) fn prepare_delivery(app: &App, id: &SessionId, text: &str) -> omgui_u
     let live = app.services.library.live(id.as_str())
         .ok_or_else(|| Error::new(Errc::Closed, "The local draft journal is closed"))?;
     let id = journal::submit_draft(&live, operation, text)?;
-    Ok(Delivery { live, operation, id })
+    Ok(Delivery { live, operation, id, delegated_send: None })
 }
 
 impl Delivery {
@@ -302,7 +303,7 @@ impl Delivery {
             Ok(outcome) => outcome,
             Err(error) => return notify(app, format!("Can't settle the recovered draft delivery: {error}")),
         };
-        if let Err(error) = result { app.notify(error); }
+        if let Err(error) = &result { app.notify(error.clone()); }
         match outcome {
             journal::DeliveryResult::Finished { draft, rejected } => {
                 if let Some(open) = app.sessions.get_mut(id.as_str()) {
@@ -313,13 +314,18 @@ impl Delivery {
                     restore_settled_editor(app, id, &self.live, self.operation, draft.as_deref());
                 }
                 crate::chat::finish_image_delivery(app, id);
-                if rejected {
-                    super::maybe_restart(app, id)
+                let settle = if (rejected || shell) && self.delegated_send.as_ref().is_some_and(|send| send.opens_current_turn(app, id.as_str())) {
+                    let status = if rejected { omgui_core::JobStatus::Error } else { omgui_core::JobStatus::Done };
+                    crate::tools::finish_delegation(app, id.as_str(), status, result.err().unwrap_or_default())
+                } else { Task::none() };
+                let next = if rejected {
+                    Task::batch([super::maybe_restart(app, id), crate::tools::release_delegation_results(app, id)])
                 } else if shell {
                     super::turn_ended(app, id)
                 } else {
                     Task::none()
-                }
+                };
+                Task::batch([settle, next])
             }
             journal::DeliveryResult::Uncertain { submitted } => {
                 if let Some(open) = app.sessions.get_mut(id.as_str()) { open.sent = false; }
@@ -353,7 +359,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
             }
             restore_settled_editor(app, id, &live, operation, text.as_deref());
             crate::chat::finish_image_delivery(app, id);
-            Task::none()
+            crate::tools::release_delegation_results(app, id)
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),
     }
@@ -361,6 +367,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
 
 pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> Task<Message> {
     let Some(open) = app.sessions.get(original.as_str()) else { return Task::none() };
+    if open.is_delegated() { return notify(app, "A delegated session cannot recover into a new session"); }
     let Some(recovery) = &open.rewind_recovery else { return Task::none() };
     let Some(draft) = recovery.draft.clone() else { return Task::none() };
     if !fork && !recovery.blocked { return Task::none() }
@@ -416,7 +423,7 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
             Ok(Arc::from(running))
         })
     });
-    let spawn = Spawn { id, harness, start, prompt: None };
+    let spawn = Spawn { id, harness, start, prompt: None, delegated: None };
     if fork { ops::spawn_recovery_fork(app, spawn) } else { super::spawn(app, spawn) }
 }
 

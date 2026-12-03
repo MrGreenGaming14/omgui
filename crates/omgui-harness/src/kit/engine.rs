@@ -2,7 +2,7 @@ use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
+    AccessLevel, Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
     SessionState, unsupported,
 };
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
@@ -83,6 +83,8 @@ pub struct Dialect<M: 'static> {
     pub import: Option<fn(&Path, &dyn PatchSink) -> Result<()>>,
     pub export: Option<fn(&Dom, &Path) -> Result<()>>,
     pub probe: Probe,
+    /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
+    pub delegation_access: &'static [AccessLevel],
 }
 
 struct Shared<M: 'static> {
@@ -325,6 +327,9 @@ impl<M: Send + 'static> EngineAdapter<M> {
 
     async fn open(&self, config: &SessionConfig, start: &Start<'_>, sink: Arc<dyn PatchSink>) -> Result<(Engine<M>, Option<String>)> {
         let dialect = self.dialect;
+        if config.delegated_access.is_some_and(|level| !dialect.delegation_access.contains(&level)) {
+            return fail(Errc::Unsupported, "target_access_unsupported");
+        }
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
         (dialect.launch)(&mut cmd, config, start)?;
@@ -407,6 +412,10 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     fn capabilities(&self) -> Capabilities {
         self.learned.locked().clone().unwrap_or_else(|| (self.dialect.caps)(None))
+    }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] {
+        self.dialect.delegation_access
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {

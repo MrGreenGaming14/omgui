@@ -12,6 +12,6 @@ pub use digest::RebuildOutcome;
 pub use service::{LINKS_DIR, ProjectService, ProjectSummary};
 pub use sessions::LiveSessions;
 pub use settings::FileSettingsStore;
-pub use tools::{PROJECT_READ, PROJECT_SEARCH};
+pub use tools::{PROJECT_READ, PROJECT_SEARCH, transcript_page};
 
 pub type Summarizers = std::sync::Arc<dyn Fn(Option<&str>) -> (omgui_contracts::Summarize, Option<String>) + Send + Sync>;

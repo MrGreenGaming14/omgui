@@ -2,6 +2,8 @@ mod account;
 mod availability;
 mod audio;
 mod capabilities;
+mod delegation;
+pub use delegation::{AccessLevel, check_delegation_limits};
 mod editor_files;
 
 pub use account::{
@@ -196,6 +198,7 @@ pub struct SessionConfig {
     pub effort: Option<String>,
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
+    pub delegated_access: Option<AccessLevel>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
@@ -288,6 +291,8 @@ pub trait Adapter: Send + Sync {
     }
 
     fn capabilities(&self) -> Capabilities;
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 
@@ -408,9 +413,20 @@ pub enum RecoveredInput {
     Shell { command: String, exclude: bool },
 }
 
+/// Reserve dispatch before the host removes a notice from its queue. While waiting,
+/// the host can withdraw a result or question that no longer needs delivery.
+pub type NoticeSender = Box<dyn FnOnce(Prompt) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
+pub enum NoticeAdmission {
+    Ready(NoticeSender),
+    Wait(Pin<Box<dyn Future<Output = ()> + Send>>),
+}
+
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
+    fn reserve_notice(self: Arc<Self>) -> NoticeAdmission where Self: 'static {
+        NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move { self.send(prompt).await })))
+    }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         let sent = match input {

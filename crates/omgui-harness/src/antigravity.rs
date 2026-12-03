@@ -14,6 +14,7 @@ pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 const AUTH_REQUIRED: &str = "-32000";
 
+/// agy uses the ACP defaults, including no enforceable delegation access level (#216).
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp"), config, start),

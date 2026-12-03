@@ -33,6 +33,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     import: None,
     export: None,
     probe: Probe::Handshake,
+    delegation_access: &[],
 };
 
 fn caps(m: Option<&AcpMapper>) -> Capabilities {
@@ -96,7 +97,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             }
             Ok(m.host.root().to_string_lossy().into_owned())
         })?;
-        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent) });
+        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
         let session_error: fn(RpcError) -> Error = if agy { antigravity::session_error } else { Error::from };
         let (offered, native) = match start.native() {
             Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
@@ -311,18 +312,30 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-fn mcp_servers(config: &SessionConfig, agent: &Json) -> Vec<Json> {
+fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
     let http = agent["mcpCapabilities"]["http"] == true;
-    let server = |server: &omgui_contracts::harness::McpServerSpec| match &server.transport {
-        McpTransport::Stdio { command, args, env } => Some(json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) })),
-        McpTransport::Http { url, headers } if http => Some(json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) })),
-        McpTransport::Http { .. } => {
-            tracing::warn!(server = %server.name, "the agent doesn't support HTTP MCP servers; starting without it");
-            None
-        }
-    };
-    config.mcp_servers.iter().filter_map(server).collect()
+    let mut servers = Vec::new();
+    for server in &config.mcp_servers {
+        let entry = match &server.transport {
+            McpTransport::Stdio { command, args, env } => json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) }),
+            McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),
+            McpTransport::Http { url, headers } if server.name == "loa" => {
+                let exe = std::env::current_exe()?;
+                let authorization = headers.get("Authorization").ok_or_else(|| Error::new(Errc::InvalidArgument, "loa needs a session token"))?;
+                json!({
+                    "name": server.name, "command": exe, "args": ["mcp-bridge"],
+                    "env": [{"name":"OMGUI_LOA_URL","value":url},{"name":"OMGUI_LOA_AUTH","value":authorization}]
+                })
+            }
+            McpTransport::Http { .. } => {
+                tracing::warn!(server = %server.name, "the agent doesn't support HTTP MCP servers; starting without it");
+                continue;
+            }
+        };
+        servers.push(entry);
+    }
+    Ok(servers)
 }
 
 fn file_uri(path: &Path) -> String {
@@ -347,4 +360,31 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
         blocks.push(block);
     }
     blocks
+}
+
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+    use omgui_contracts::harness::McpServerSpec;
+
+    #[test]
+    fn loa_transport_negotiates_http_or_stdio() {
+        let config = SessionConfig {
+            mcp_servers: vec![McpServerSpec {
+                name: "loa".into(),
+                transport: McpTransport::Http {
+                    url: "http://127.0.0.1:32123/loa".into(),
+                    headers: BTreeMap::from([("Authorization".into(), "Bearer fixture".into())]),
+                },
+            }],
+            ..Default::default()
+        };
+        let http = mcp_servers(&config, &json!({"mcpCapabilities":{"http":true}})).unwrap();
+        assert_eq!(http[0]["type"], "http");
+        assert_eq!(http[0]["headers"][0]["value"], "Bearer fixture");
+        let stdio = mcp_servers(&config, &json!({})).unwrap();
+        assert_eq!(stdio[0]["args"], json!(["mcp-bridge"]));
+        assert_eq!(stdio[0]["env"][1], json!({"name":"OMGUI_LOA_AUTH","value":"Bearer fixture"}));
+    }
 }

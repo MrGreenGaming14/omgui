@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{AvailabilityStatus, SessionConfig, SignInMethod, SignInState};
+use omgui_contracts::harness::{AccessLevel, AvailabilityStatus, SessionConfig, SignInMethod, SignInState};
 use omgui_harness::antigravity::HARNESS;
 use omgui_harness::registry;
 use omgui_harness::testing::{FakeProcess, WatchSink};
@@ -74,5 +74,20 @@ async fn account_status_comes_from_session_list() {
         assert_eq!(account.sign_in_state().await, expected);
         assert_eq!(fake.args(), ["acp"]);
         assert_eq!(fake.received()[1]["params"], serde_json::json!({}));
+    }
+}
+
+#[tokio::test]
+async fn delegated_children_are_refused_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    assert!(adapter.delegation_access().is_empty());
+    for access in [AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full] {
+        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("unsupported delegated access");
+        assert_eq!(error.code, Errc::Unsupported);
+        assert_eq!(error.msg, "target_access_unsupported");
+        assert!(fake.args().is_empty());
     }
 }

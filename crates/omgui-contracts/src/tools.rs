@@ -35,6 +35,9 @@ impl ToolOutput {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallCtx {
     pub session_id: String,
+    pub harness: Option<String>,
+    pub approval_mode: Option<String>,
+    pub parent: Option<String>,
 }
 
 pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;
@@ -121,7 +124,7 @@ mod tests {
             ("shout", Json::String(" ".into()), Err(Error::new(Errc::InvalidArgument, missing))),
             ("nope", Json::Null, Err(Error::new(Errc::NotFound, "unknown tool `nope`"))),
         ] {
-            assert_eq!(call(&tools, CallCtx { session_id: "s".into() }, tool, args).await, want);
+            assert_eq!(call(&tools, CallCtx { session_id: "s".into(), ..Default::default() }, tool, args).await, want);
         }
     }
 }

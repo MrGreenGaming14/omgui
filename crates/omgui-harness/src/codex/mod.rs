@@ -142,7 +142,7 @@ impl Shared {
             Reply::Result { id, result } => (id, Ok(result)),
             Reply::Error { id, code, message } => (id, Err(RpcError::Command { command: String::new(), message, code: Some(code.to_string()) })),
             Reply::HostTool { id, tool, arguments } => {
-                let (writer, tools, ctx) = (self.writer()?, self.host_tools.clone(), CallCtx { session_id: self.session_id.clone() });
+                let (writer, tools, ctx) = (self.writer()?, self.host_tools.clone(), CallCtx { session_id: self.session_id.clone(), ..Default::default() });
                 tokio::spawn(async move {
                     let (text, success) = match tools::call(&tools, ctx, &tool, arguments).await {
                         Ok(output) => (output.joined_text(), !output.is_error),
@@ -228,6 +228,7 @@ fn mcp_overrides(config: &SessionConfig) -> Vec<String> {
     for server in &config.mcp_servers {
         let name: String = server.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
         let key = format!("mcp_servers.{name}");
+        if server.name == "loa" { args.push(format!("{key}.tool_timeout_sec=90")); }
         match &server.transport {
             McpTransport::Stdio { command, args: command_args, env } => {
                 args.push(format!("{key}.command={}", Json::from(command.as_str())));

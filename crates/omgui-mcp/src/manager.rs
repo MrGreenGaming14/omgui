@@ -157,8 +157,12 @@ impl ClientHandler for Client {
 
 impl Manager {
     pub fn new(options: Options) -> Result<Self> {
+        Ok(Self::with_http(options, http_client()?))
+    }
+
+    pub(crate) fn with_http(options: Options, http: reqwest::Client) -> Self {
         let (events, _) = broadcast::channel(256);
-        Ok(Self { inner: Arc::new(Inner { servers: Mutex::default(), events, options, http: http_client()? }) })
+        Self { inner: Arc::new(Inner { servers: Mutex::default(), events, options, http }) }
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {

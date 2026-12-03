@@ -104,7 +104,7 @@ async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
     let (_dir, omp, mut opts) = fake(&script);
     let search = |ctx: CallCtx, args: Value| async move { Ok::<_, omgui_util::error::Error>(ToolOutput::text(format!("{}:{}", ctx.session_id, args["q"].as_str().unwrap_or_default()))) };
     opts.host_tools = vec![ToolSpec::typed("project_search", "Search the project", search)];
-    opts.ctx = CallCtx { session_id: "s1".into() };
+    opts.ctx = CallCtx { session_id: "s1".into(), ..Default::default() };
     let (client, mut events) = RpcClient::spawn(opts).await.unwrap();
     assert_eq!(next(&mut events).await, Incoming::Event(Event::AgentStart));
     let Incoming::Event(Event::MessageUpdate { role, event: AssistantEvent::TextDelta { delta, .. }, message_id }) = next(&mut events).await else { panic!() };

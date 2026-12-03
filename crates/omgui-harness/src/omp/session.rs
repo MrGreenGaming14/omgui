@@ -7,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -56,7 +56,7 @@ impl OmpAdapterConfig {
         opts.cwd = Some(session.cwd.clone());
         opts.env = session.env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         opts.host_tools = session.host_tools.clone();
-        opts.ctx = CallCtx { session_id: session.session_id.clone() };
+        opts.ctx = CallCtx { session_id: session.session_id.clone(), ..Default::default() };
         let mut arg = |flag: &str, value: OsString| opts.args.extend([flag.into(), value]);
         let digests = self.memory == MemoryMode::AppDigests;
         if digests {
@@ -73,7 +73,9 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
+        if session.delegated_access.is_some() {
+            arg("--approval-mode", "always-ask".into());
+        } else if let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
             .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
             arg("--approval-mode", mode.into());
         }
@@ -83,7 +85,14 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if !session.disabled_tools.is_empty() {
+        if let Some(access) = session.delegated_access {
+            if access != AccessLevel::ReadOnly || !session.mcp_servers.is_empty() {
+                return fail(Errc::Unsupported, "target_access_unsupported");
+            }
+            // Delegation can inherit a sandbox with narrower read scope than OMP.
+            opts.args.extend(["--no-tools", "--no-extensions", "--no-skills", "--no-lsp", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
+            if let Some(effort) = &session.effort { opts.args.push(format!("--thinking={effort}").into()); }
+        } else if !session.disabled_tools.is_empty() {
             let tools: Vec<&str> = DEFAULT_TOOLS.iter().copied().filter(|tool| !session.disabled_tools.iter().any(|off| off == tool)).collect();
             opts.args.push(tools_arg(&tools));
         }
@@ -142,6 +151,15 @@ impl OmpAdapter {
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
         let mut options = self.config.spawn_options(&config, resume)?;
+        if config.delegated_access.is_some() {
+            let mut probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            probe.arg("--help").kill_on_drop(true);
+            let supported = tokio::time::timeout(Duration::from_secs(5), probe.output()).await.ok().and_then(|output| output.ok())
+                .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                    line.contains("--no-tools") && line.contains("load no MCP") && line.contains("extensions") && line.contains("custom tools")
+                }));
+            if !supported { return fail(Errc::Unsupported, "target_access_unsupported"); }
+        }
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::spawn(options.clone()).await {
@@ -224,6 +242,8 @@ impl Adapter for OmpAdapter {
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
     }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;

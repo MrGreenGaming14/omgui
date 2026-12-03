@@ -265,7 +265,7 @@ fn busy_sessions(app: &App) -> usize {
         .count()
 }
 
-pub(super) fn active_work(app: &App) -> (usize, usize) {
+pub(crate) fn active_work(app: &App) -> (usize, usize) {
     let agents = app
         .sessions
         .open

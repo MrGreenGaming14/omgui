@@ -290,7 +290,7 @@ impl Rig {
     }
 
     pub async fn call(&self, session: &str, tool: &str, args: serde_json::Value) -> Result<String, String> {
-        match call(&self.tools, CallCtx { session_id: session.into() }, tool, args).await {
+        match call(&self.tools, CallCtx { session_id: session.into(), ..Default::default() }, tool, args).await {
             Ok(out) if !out.is_error => Ok(out.joined_text()),
             Ok(out) => Err(out.joined_text()),
             Err(e) => Err(e.msg),

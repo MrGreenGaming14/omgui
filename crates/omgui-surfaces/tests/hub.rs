@@ -239,7 +239,7 @@ async fn surface_ownership_filters_list_and_rejects_other_sessions() {
 
     let tools = hub.tools();
     for (caller, sees_a, can_read_a) in [("", false, false), ("s1", true, true), ("s2", false, false)] {
-        let ctx = || CallCtx { session_id: caller.into() };
+        let ctx = || CallCtx { session_id: caller.into(), ..Default::default() };
         let list = call(&tools, ctx(), "surface_list", json!({})).await.unwrap().joined_text();
         assert_eq!(list.contains(doc_a.info.uri.as_str()), sees_a, "caller={caller:?}");
         assert!(list.contains(doc_u.info.uri.as_str()), "unowned visible to {caller:?}");
@@ -254,7 +254,7 @@ async fn surface_ownership_filters_list_and_rejects_other_sessions() {
     update.send(()).unwrap();
     let vm = hub.open_vm(&address, None, None).await.unwrap();
     hub.close(&vm.info.uri).await.unwrap();
-    call(&tools, CallCtx { session_id: "s2".into() }, "surface_screenshot", json!({ "uri": vm.info.uri.as_str() })).await.unwrap();
+    call(&tools, CallCtx { session_id: "s2".into(), ..Default::default() }, "surface_screenshot", json!({ "uri": vm.info.uri.as_str() })).await.unwrap();
     assert_eq!(hub.opened(&vm.info.uri).unwrap().owner.as_deref(), Some("s2"));
 
     let endpoint = McpEndpoint::start(hub.clone()).await.unwrap();

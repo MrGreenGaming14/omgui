@@ -120,7 +120,7 @@ impl McpEndpoint {
                 .tokens
                 .locked()
                 .entry(owner.to_owned())
-                .or_insert_with(|| self.host.token(CallCtx { session_id: owner.to_owned() }))
+                .or_insert_with(|| self.host.token(CallCtx { session_id: owner.to_owned(), ..Default::default() }))
                 .clone(),
         };
         SERVERS.iter().map(|server| self.host.spec(&format!("{SERVER_PREFIX}{server}"), server, &token)).collect()

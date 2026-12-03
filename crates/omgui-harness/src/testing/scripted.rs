@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
+    AccessLevel, Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
 };
 use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
@@ -26,14 +26,18 @@ pub struct ScriptedAdapter {
     capabilities: Capabilities,
     effort: bool,
     models: Vec<HarnessModel>,
+    delegation_access: &'static [AccessLevel],
+    question: bool,
     prediction: Option<String>,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), prediction: None, seen: Arc::default() }
+        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], question: false, prediction: None, seen: Arc::default() }
     }
+
+    pub fn with_question(self) -> Self { Self { question: true, ..self } }
 
     pub fn capabilities(self, capabilities: Capabilities) -> Self {
         Self { capabilities, ..self }
@@ -48,6 +52,8 @@ impl ScriptedAdapter {
         };
         Self { models: models.iter().map(model).collect(), ..self }
     }
+
+    pub fn with_delegation_access(self, delegation_access: &'static [AccessLevel]) -> Self { Self { delegation_access, ..self } }
 
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
@@ -83,6 +89,8 @@ impl Adapter for ScriptedAdapter {
     fn capabilities(&self) -> Capabilities {
         self.capabilities.clone()
     }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] { self.delegation_access }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let w = DomWriter::new(&*sink);
@@ -126,12 +134,15 @@ impl HarnessSession for ScriptedSession {
         let turn = self.sink.commit(Draft::insert(self.root, ElementKind::Turn, started, ""))?.node;
         let by: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, prompt.by.as_str().into())];
         self.sink.commit(prompt.journal_message(turn, by)?)?;
-        if prompt.text != "ask" {
+        let (kind, title, body, options) = if self.adapter.question {
+            (DecisionKind::Question, "Color", "Which color should I use?", vec!["Red", "Blue"])
+        } else if prompt.text == "ask" {
+            (DecisionKind::Approval, "Run ls", "ls", vec![answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY])
+        } else {
             return self.end(turn);
-        }
-        let options = Value::List([answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY].map(Value::from).to_vec());
-        let attrs: [(&str, Value); 4] = [(attr::OPTIONS, options), (attr::KIND, DecisionKind::Approval.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::TITLE, "Run ls".into())];
-        self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, "ls"))?;
+        };
+        let attrs: [(&str, Value); 4] = [(attr::OPTIONS, Value::List(options.into_iter().map(Value::from).collect())), (attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::TITLE, title.into())];
+        self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, body))?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting))?;
         *self.waiting.locked() = Some(turn);
         Ok(())

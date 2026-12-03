@@ -58,6 +58,7 @@ pub static DIALECT: Dialect<Omp2Mapper> = Dialect {
     import: None,
     export: None,
     probe: Probe::Session,
+    delegation_access: &[],
 };
 
 fn caps(_: Option<&Omp2Mapper>) -> Capabilities {

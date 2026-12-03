@@ -2,6 +2,7 @@ mod card;
 mod form;
 
 pub use card::answer_label;
+pub(crate) use card::Decision;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,7 +13,7 @@ use iced::widget::{column, container, markdown, pick_list, row, scrollable, spac
 use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Answer;
-use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer};
+use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 
 use crate::app::{App, Message};
@@ -21,7 +22,7 @@ use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{card as panel, label, plain, section_header, text_button};
 use crate::sessions::{Change, Session};
-use card::{Card, Cx, Decision};
+use card::{Card, Cx};
 
 pub const TIMEOUT_BY: &str = "timeout";
 const TICK: Duration = Duration::from_millis(500);
@@ -91,7 +92,7 @@ fn policy_mut(p: &mut UnattendedSettings, kind: DecisionKind) -> &mut Option<Dec
 }
 
 fn deadline(card: &Card, policy: &UnattendedSettings) -> Option<i64> {
-    if !card.decision.is_waiting() || card.fired {
+    if !card.open() || card.fired {
         return None;
     }
     let after = |d: &DecisionDefault| card.since.saturating_add(i64::try_from(d.timeout_secs.saturating_mul(1000)).unwrap_or(i64::MAX));
@@ -103,6 +104,14 @@ fn policy_answer(policy: &UnattendedSettings, d: &Decision) -> Option<Answer> {
     let (value, refuses) = d.policy(&default.answer)?;
     let waited = refuses.then(|| format!("Nobody answered within {}", Secs(default.timeout_secs)));
     Some(Answer { values: vec![value], reason: default.reason.clone().or(waited), by: TIMEOUT_BY.to_owned() })
+}
+
+fn timeout_answer(card: &Card, policy: &UnattendedSettings, delegated: bool) -> Option<Answer> {
+    let answer = card.own.as_ref().map(|(_, answer)| answer.clone()).or_else(|| policy_answer(policy, &card.decision))?;
+    if delegated && card.decision.kind == DecisionKind::Approval && !matches!(answer.values.as_slice(), [value] if value == answer::DENY) {
+        return None;
+    }
+    Some(answer)
 }
 
 fn sync_cards(session: &mut Session) -> Vec<Decision> {
@@ -187,7 +196,8 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
     let key = session.as_str();
     let Some((session, card)) = app.sessions.get(key).and_then(|s| Some((s, s.cards.cards.get(&node)?))) else { return plain("Decision no longer available", T::Body).into() };
     let view_only = session.remote().is_some_and(|remote| remote.view_only());
-    let focused = app.sessions.is_active(key) && focused(app) && session.cards.focused(view_only) == Some(node);
+    let focused = app.shell.screen.is_none() && crate::panels::subagents::decision_session(app) == Some(key)
+        && session.cards.focused(view_only) == Some(node);
     let t = tokens();
     let by = card.decision.by.as_deref().map(|by| crate::settings::peers::name(app, by));
     let cx = Cx { focused, view_only, by, markdown: kit::markdown(&t) };
@@ -196,12 +206,13 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
 }
 
 pub fn focused(app: &App) -> bool {
-    app.shell.screen.is_none() && app.sessions.active().is_some_and(|s| s.cards.focused(s.remote().is_some_and(|remote| remote.view_only())).is_some())
+    app.shell.screen.is_none() && crate::panels::subagents::decision_session(app).and_then(|key| app.sessions.get(key))
+        .is_some_and(|s| s.cards.focused(s.remote().is_some_and(|remote| remote.view_only())).is_some())
 }
 
 pub fn dismiss(app: &mut App) -> Task<Message> { shortcut(app, Shortcut::Dismiss) }
 fn shortcut(app: &mut App, key: Shortcut) -> Task<Message> {
-    match app.sessions.active.as_ref().map(ToString::to_string) {
+    match crate::panels::subagents::decision_session(app).map(str::to_owned) {
         Some(session) => update(app, Msg::Card(session, CardMsg::Shortcut(key))),
         None => Task::none(),
     }
@@ -216,6 +227,10 @@ pub fn answer_failed(app: &mut App, session: &str, decision: NodeId, error: Opti
     }
 }
 
+pub(crate) fn is_open(session: &Session, decision: NodeId) -> bool {
+    session.cards.cards.get(&decision).is_some_and(Card::open)
+}
+
 pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
     let key = session.to_string();
     if app.sessions.get(&key).is_some_and(|s| s.remote().is_some()) {
@@ -223,6 +238,9 @@ pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answe
     }
     if let Some(card) = app.sessions.get_mut(&key).and_then(|s| s.cards.cards.get_mut(&decision)) {
         card.pending = true;
+    }
+    if let Some(result) = crate::tools::answer_delegated_question(app, &session, decision, &answer) {
+        return Task::done(own(Msg::Answered { session: key, decision, result }));
     }
     match crate::tools::answer_card(app, &session, decision, &answer) {
         Some(Err(_)) => answer_failed(app, &key, decision, None),
@@ -320,9 +338,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let mut due = Vec::new();
             let policy = &app.decisions.policy;
             for (key, session) in &mut app.sessions.open {
+                let delegated = session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
                 for card in session.cards.cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
                     card.fired = true;
-                    if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy_answer(policy, &card.decision)) {
+                    if let Some(answer) = timeout_answer(card, policy, delegated) {
                         card.pending |= card.open();
                         due.push((SessionId::from(key.as_str()), card.decision.id, answer));
                     }
@@ -503,5 +522,26 @@ mod tests {
             assert_eq!(form.submit().as_deref(), want, "typed {typed:?}");
         }
         assert!(form::Form::parse(r#"{"properties":{"x":{"type":"object"}}}"#).unwrap_err().contains("unsupported type"));
+    }
+
+    #[test]
+    fn unattended_timeouts_never_grant_a_delegated_childs_approval() {
+        let approval = Decision {
+            id: NodeId(1), kind: DecisionKind::Approval, status: omgui_core::DecisionStatus::Waiting, title: Some("Run?".into()), body: "write files".into(), options: vec!["yes".into(), "no".into()],
+            multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: Some(1000), created: None, tool: None, harness: Some("omp".into()),
+        };
+        let policy = |value: &str| UnattendedSettings { approval: Some(DecisionDefault { timeout_secs: 60, answer: value.to_owned(), reason: None }), ..Default::default() };
+        let card = Card::new(approval.clone(), 0);
+        let values = |configured: &str, delegated| timeout_answer(&card, &policy(configured), delegated).map(|answer| answer.values);
+        assert_eq!(values(answer::ALLOW_ONCE, false), Some(vec![answer::ALLOW_ONCE.to_owned()]));
+        assert_eq!(values(answer::ALLOW_ONCE, true), None, "a delegated child's approval waits for the user");
+        assert_eq!(values(answer::DENY, true), Some(vec![answer::DENY.to_owned()]), "refusals still apply");
+        for (default, permitted) in [(answer::ALLOW_ONCE, false), (answer::ALLOW_SESSION, false), (answer::DENY, true)] {
+            let card = Card::new(Decision {
+                options: vec![answer::ALLOW_SESSION.into()], timeout_ms: Some(1000), default: vec![default.into()], ..approval.clone()
+            }, 0);
+            assert_eq!(timeout_answer(&card, &policy(answer::DENY), false).unwrap().values, [default]);
+            assert_eq!(timeout_answer(&card, &policy(answer::ALLOW_ONCE), true).is_some(), permitted);
+        }
     }
 }

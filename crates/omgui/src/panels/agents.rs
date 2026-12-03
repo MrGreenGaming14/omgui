@@ -17,7 +17,7 @@ use crate::sessions::{self, Change};
 const TAIL_LINES: usize = 200;
 
 #[derive(Clone, Debug)]
-pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Detach(NodeId), Cancel(NodeId) }
+pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
 
 #[derive(Default)]
 pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
@@ -31,6 +31,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 
 fn job_kind(node: &Node) -> Option<JobKind> { (node.kind == ElementKind::Job).then(|| node.str_attr(attr::KIND).and_then(JobKind::parse)).flatten() }
 pub fn job_status(node: &Node) -> JobStatus { node.str_attr(attr::STATUS).and_then(JobStatus::parse).unwrap_or(JobStatus::Running) }
+fn detached(job: &Node) -> bool { job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) }
 fn attr_of<'a>(node: &'a Node, name: &str) -> Option<&'a str> { node.str_attr(name).filter(|s| !s.is_empty()) }
 pub fn job_label(node: &Node) -> &str {
     [attr::TITLE, attr::AGENT, attr::COMMAND].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_else(|| job_kind(node).map_or("job", JobKind::as_str))
@@ -55,12 +56,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Detach(n) => {
+            if let Some(parent) = app.sessions.active.clone()
+                && let Some(id) = node(app, n).and_then(|job| attr_of(job, attr::SESSION)).map(str::to_owned)
+            {
+                return crate::tools::detach_delegation(app, parent.as_str(), &id);
+            }
+        }
+        Msg::Transcript(n) => {
             if let Some(reference) = node(app, n).and_then(|n| attr_of(n, attr::SESSION)).map(str::to_owned) {
                 return super::subagents::detach(app, reference);
             }
         }
         Msg::Cancel(n) => {
-            let Some(job) = node(app, n).filter(|job| sessions::can_stop_job(job)) else { return Task::none() };
+            let Some(job) = node(app, n).filter(|job| !detached(job) && sessions::can_stop_job(job)) else { return Task::none() };
             if job_kind(job) == Some(JobKind::Subagent)
                 && let Some(id) = attr_of(job, attr::ID)
             {
@@ -94,7 +102,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let running = app.sessions.active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && job_status(n) == JobStatus::Running));
+    let running = app.sessions.active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && !detached(n) && job_status(n) == JobStatus::Running));
     if running { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Tick(omgui_util::time::now_ms()))) } else { Subscription::none() }
 }
 
@@ -111,13 +119,14 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
     let none = jobs(dom, kind).next().is_none().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, job, wait)));
+    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions.get(id).is_some_and(|s| s.is_local())))));
     Some(scrollable(list.spacing(sp(Sp::Xs)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 
-fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Message> {
+fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool, open_local: bool) -> Element<'a, Message> {
     let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
-    let running = status == JobStatus::Running;
+    let running = !detached(job) && status == JobStatus::Running;
+    let waiting = running && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true);
     let tone = [Tone::Muted, Tone::Ok, Tone::Danger, Tone::Muted][status as usize];
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
     let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
@@ -128,14 +137,16 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
     let expanded = state.expanded.contains(&n);
     let head = row![
         lead,
-        label(status.as_str(), T::Caption, tone),
+        if detached(job) { badge("Detached", Tone::Muted) } else if waiting { badge("Waiting for input", Tone::Warn) } else { label(status.as_str(), T::Caption, tone).into() },
         exit,
         (wait && running).then(|| badge("waiting on", Tone::Muted)),
         elapsed.map(|ms| label(format_duration(ms), T::Caption, Tone::Muted)),
         space().width(Fill),
         can_open.then(|| action("Open", Msg::Open(n))),
-        (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Detach(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
-        sessions::can_stop_job(job).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
+        (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Transcript(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
+        (open_local && subagent && job.attr(attr::DELEGATED_ACCESS).is_some() && !detached(job))
+            .then(|| tip(action("Detach", Msg::Detach(n)), "Keep this session open when its parent closes", tooltip::Position::Bottom)),
+        (!detached(job) && sessions::can_stop_job(job)).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
     let output = job.text.as_str();

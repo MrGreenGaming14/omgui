@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, rule, scrollable, space, text};
+use iced::widget::{column, container, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::{Layout, ThemeRef, WindowTab};
+use omgui_settings::app::{InteropSettings, Layout, ThemeRef, WindowTab};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
@@ -39,10 +39,43 @@ impl ConfigsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Updates }
+pub enum SettingsTab { General, Peers, Harnesses, Interop, Updates }
 
-const SETTINGS: [(SettingsTab, &str, Option<&str>); 4] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None)];
+const SETTINGS: [(SettingsTab, &str, Option<&str>); 5] =
+    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Updates, "Updates", None)];
+
+#[derive(Debug, Clone, Copy)]
+pub enum InteropLimit { Depth, Children, Live }
+
+impl InteropLimit {
+    const ALL: [Self; 3] = [Self::Depth, Self::Children, Self::Live];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Depth => "Maximum delegation depth",
+            Self::Children => "Maximum live children per parent",
+            Self::Live => "Maximum live delegated sessions",
+        }
+    }
+
+    fn value(self, settings: &InteropSettings) -> usize {
+        match self {
+            Self::Depth => settings.max_depth,
+            Self::Children => settings.max_children,
+            Self::Live => settings.max_live,
+        }
+    }
+
+    fn set(self, settings: &mut InteropSettings, value: usize) {
+        match self {
+            Self::Depth => settings.max_depth = value,
+            Self::Children => settings.max_children = value,
+            Self::Live => settings.max_live = value,
+        }
+    }
+}
+
+fn parse_limit(value: &str) -> Option<usize> { usize::try_from(value.trim().parse::<i64>().ok()?).ok() }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocFile {
@@ -106,6 +139,7 @@ pub enum Detached {
 pub struct Windows {
     pub overlay: Option<Overlay>,
     pub docs: Docs,
+    interop_limits: [Option<String>; 3],
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
@@ -296,6 +330,10 @@ pub enum Msg {
     PickDoc(usize),
     ToggleDocFull,
     OpenSettings(SettingsTab),
+    InteropEnabled(bool),
+    InteropHarness { harness: String, injection: bool, enabled: bool },
+    EditInteropLimit(InteropLimit, String),
+    SaveInteropLimits,
     CloseOverlay,
     Detach(String),
     Show(String),
@@ -471,10 +509,40 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 SettingsTab::Harnesses => settings::models::open_signin(app),
                 SettingsTab::Updates => settings::updates::open(app),
                 SettingsTab::Peers => settings::peers::refresh(app),
+                SettingsTab::Interop => {
+                    app.shell.windows.interop_limits = Default::default();
+                    Task::none()
+                }
                 SettingsTab::General => Task::none(),
             };
             app.shell.screen = None;
             load
+        }
+        Msg::InteropEnabled(enabled) => {
+            app.edit_config("interop settings", |config| config.interop.enabled = enabled);
+            Task::none()
+        }
+        Msg::InteropHarness { harness, injection, enabled } => {
+            app.edit_config("interop settings", |config| config.interop.allow(&harness, injection, enabled));
+            Task::none()
+        }
+        Msg::EditInteropLimit(limit, value) => {
+            app.shell.windows.interop_limits[limit as usize] = Some(value);
+            Task::none()
+        }
+        Msg::SaveInteropLimits => {
+            let drafts = &app.shell.windows.interop_limits;
+            let updates: Option<Vec<_>> = InteropLimit::ALL.into_iter().filter_map(|limit| {
+                drafts[limit as usize].as_deref().map(|value| parse_limit(value).map(|value| (limit, value)))
+            }).collect();
+            if let Some(updates) = updates.filter(|values| !values.is_empty())
+                && app.edit_config("interop limits", |config| {
+                    for (limit, value) in updates { limit.set(&mut config.interop, value); }
+                }).is_some()
+            {
+                app.shell.windows.interop_limits = Default::default();
+            }
+            Task::none()
         }
         Msg::CloseOverlay => {
             close_overlay(app);
@@ -634,7 +702,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
         app.shell.tiles.touch();
     }
     let closed = match &what {
-        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) => crate::sessions::close(app, key.as_str(), false),
+        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) && app.sessions.get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
     };
     (Some(what), closed)
@@ -836,6 +904,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
         SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
         SettingsTab::Harnesses => settings::models::view_signin(app),
         SettingsTab::Updates => settings::updates::view_screen(app),
+        SettingsTab::Interop => interop_settings(app),
     };
     let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
     let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
@@ -870,6 +939,55 @@ fn general_settings(app: &App) -> Element<'_, Message> {
 fn close_to_tray(app: &App) -> bool {
     app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
 }
+
+
+fn interop_settings(app: &App) -> Element<'_, Message> {
+    let Ok(config) = app.services.config.load() else {
+        return label("Interop settings could not be read.", TextRole::Body, Tone::Muted).into();
+    };
+    let enabled = config.interop.enabled;
+    let mut controls = column![
+        iced::widget::checkbox(enabled).label("Enable interop").on_toggle(|value| own(Msg::InteropEnabled(value))),
+        label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
+    ].spacing(sp(SpaceRole::M));
+    for harness in &app.services.harnesses.list {
+        let allows = |injection| config.interop.allows(&harness.id, injection);
+        let control = |title, checked, injection| {
+            let id = harness.id.clone();
+            iced::widget::checkbox(checked).label(title).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
+                own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
+            }))
+        };
+        controls = controls.push(row![
+            label(harness.label.clone(), TextRole::Body, Tone::Normal).width(Fill),
+            control("Inject session tools", allows(true), true),
+            control("Allow delegation target", allows(false), false),
+        ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
+        if harness.id == "antigravity" {
+            controls = controls.push(label("Delegation is unavailable pending verification that agy asks before every edit and other mutating action (#216).", TextRole::Caption, Tone::Muted));
+        }
+    }
+    let drafts = &app.shell.windows.interop_limits;
+    let invalid = drafts.iter().flatten().any(|value| parse_limit(value).is_none());
+    let save = (enabled && !invalid && drafts.iter().any(Option::is_some)).then(|| own(Msg::SaveInteropLimits));
+    let limits = InteropLimit::ALL.into_iter().map(|limit| {
+        let current = limit.value(&config.interop).to_string();
+        let value = drafts[limit as usize].as_deref().unwrap_or(&current);
+        let input = text_input("0", value)
+            .on_input_maybe(enabled.then_some(move |value| own(Msg::EditInteropLimit(limit, value))))
+            .on_submit_maybe(save.clone()).style(style::input)
+            .padding(sp(SpaceRole::S)).width(sp(SpaceRole::Xl) * 4.0);
+        row![label(limit.name(), TextRole::Body, Tone::Normal).width(Fill), input]
+            .spacing(sp(SpaceRole::M)).align_y(Alignment::Center).into()
+    });
+    controls = controls.push(rule::horizontal(1).style(style::rule))
+        .push(label("Delegation limits", TextRole::Heading, Tone::Normal))
+        .extend(limits)
+        .push(invalid.then(|| label("Enter a non-negative whole number for each limit.", TextRole::Caption, Tone::Danger)))
+        .push(text_button("Save limits", ButtonKind::Secondary, save.clone()));
+    scrollable(controls).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

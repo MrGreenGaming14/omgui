@@ -9,11 +9,16 @@ use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("omp-bridge") {
+    let subcommand = std::env::args().nth(1);
+    if matches!(subcommand.as_deref(), Some("omp-bridge" | "mcp-bridge")) {
         return match tokio::runtime::Runtime::new() {
+            Ok(runtime) if subcommand.as_deref() == Some("mcp-bridge") => match runtime.block_on(omgui_mcp::run_loa_bridge()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => { eprintln!("mcp-bridge: {error}"); ExitCode::FAILURE }
+            },
             Ok(runtime) => runtime.block_on(omgui_mcp::bridge::run_cli(std::env::args().skip(2))),
             Err(error) => {
-                eprintln!("omp-bridge: can't start the async runtime: {error}");
+                eprintln!("bridge: can't start the async runtime: {error}");
                 ExitCode::FAILURE
             }
         };

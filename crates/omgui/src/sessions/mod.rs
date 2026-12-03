@@ -28,9 +28,10 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
-pub(crate) use ops::{resume, send_recovered};
+pub(crate) use ops::{reserve_notice, resume, send_notice, send_recovered};
 pub(crate) use ops::start_from_center;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
+pub(crate) use ops::interrupt_and_close;
 
 #[derive(Clone, Debug)]
 pub enum Change {
@@ -46,7 +47,7 @@ pub enum Change {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum How { New, Spawned, RecoveryFork, Resumed }
+pub enum How { New, Spawned, RecoveryFork, Delegated, Resumed }
 
 type Started = Result<Arc<dyn HarnessSession>, Error>;
 
@@ -61,6 +62,9 @@ pub enum Msg {
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
+    NoticeReady(SessionId, Weak<dyn HarnessSession>),
+    NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<crate::tools::DelegatedSend>, String),
+    DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, crate::tools::DelegatedSend, Prompt, String),
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
@@ -102,7 +106,16 @@ pub struct Stored {
     pub summary: SessionSummary,
     pub parent: Option<String>,
     pub forked_at: Option<u64>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub delegated: bool,
+    attached_delegation: bool,
     pub turns: Option<Turns>,
+}
+
+fn attached_delegation(dom: &Dom) -> bool {
+    dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()
+        && root.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
 }
 
 impl Stored {
@@ -110,7 +123,10 @@ impl Stored {
         let root = dom.root();
         let parent = root.and_then(|r| r.str_attr(attr::PARENT_SESSION)).map(str::to_owned);
         let forked_at = root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|s| u64::try_from(s).ok());
-        Self { summary, parent, forked_at, turns: None }
+        let harness = root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
+        let model = root.and_then(|r| r.str_attr(attr::MODEL)).map(str::to_owned);
+        let delegated = root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some());
+        Self { summary, parent, forked_at, harness, model, delegated, attached_delegation: attached_delegation(dom), turns: None }
     }
 }
 
@@ -152,12 +168,14 @@ pub struct Session {
     pub restart_for_access: bool,
     pub sent: bool,
     pending_renames: usize,
+    waiting_to_notify: bool,
     pub stop: bool,
     rewinding: bool,
     rewind_recovery: Option<rewind::Recovery>,
     rewind_draft: Option<NodeId>,
     draft_delivery: Option<rewind::Delivery>,
     summary: Option<SessionSummary>,
+    attached_delegation: bool,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
     pub plan: Option<plan::Plan>,
@@ -177,9 +195,9 @@ impl Session {
         let feed_generation = NEXT_FEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
+            attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            pending_renames: 0, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -187,7 +205,7 @@ impl Session {
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
     pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| Arc::as_ptr(events) as usize) }
     pub fn turn_busy(&self) -> bool { dom_busy(&self.dom) }
-    fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
+    pub(crate) fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
         self.harness.as_ref().filter(|harness| harness.state() != SessionState::Closed)
     }
     pub fn running(&self) -> bool {
@@ -213,6 +231,7 @@ impl Session {
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
     pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }
     pub fn mode(&self) -> SessionMode { self.dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal) }
+    fn is_delegated(&self) -> bool { self.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
     pub fn is_local(&self) -> bool { matches!(self.source, Source::Local) }
     pub fn commit(&self, draft: Draft) -> omgui_util::error::Result<Patch> { self.writer.as_ref().map_or_else(|| fail(Errc::Unsupported, "this session is read only"), |w| w.commit(draft)) }
     pub fn with_journal<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { if let Some(writer) = &self.writer { writer.with_dom(read) } else { read(&self.dom) } }
@@ -251,7 +270,9 @@ impl Session {
     }
     fn resummarize(&mut self) -> bool {
         let summary = SessionSummary::from_dom(&self.dom);
-        summary != std::mem::replace(&mut self.summary, summary.clone())
+        let attached = attached_delegation(&self.dom);
+        let was_attached = std::mem::replace(&mut self.attached_delegation, attached);
+        summary != std::mem::replace(&mut self.summary, summary.clone()) || attached != was_attached
     }
 }
 
@@ -281,6 +302,24 @@ impl State {
     pub fn is_active(&self, id: &str) -> bool { self.active.as_ref().is_some_and(|active| active.as_str() == id) }
     pub fn starting(&self) -> Option<&Session> { self.open.get(self.starting.as_ref()?) }
     pub fn summary(&self, id: &str) -> Option<&SessionSummary> { self.open.get(id).filter(|s| s.is_local()).and_then(Session::summary).or_else(|| self.stored.get(id).map(|s| &s.summary)) }
+    pub fn is_delegated(&self, id: &str) -> bool {
+        self.get(id).filter(|s| s.is_local()).map_or_else(
+            || self.stored.get(id).is_some_and(|s| s.delegated),
+            |s| s.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()),
+        )
+    }
+    pub fn is_attached_delegation(&self, id: &str) -> bool {
+        self.get(id).filter(|s| s.is_local()).map_or_else(
+            || self.stored.get(id).is_some_and(|s| s.attached_delegation),
+            |s| s.attached_delegation,
+        )
+    }
+    pub fn harness_model(&self, id: &str) -> (Option<&str>, Option<&str>) {
+        if let Some(session) = self.get(id).filter(|s| s.is_local()) {
+            return (session.harness_id(), session.dom.root().and_then(|root| root.str_attr(attr::MODEL)));
+        }
+        self.stored.get(id).map_or((None, None), |s| (s.harness.as_deref(), s.model.as_deref()))
+    }
     pub fn rows(&self) -> impl Iterator<Item = &SessionSummary> {
         let open = self.open.values().filter(|s| s.is_local()).filter_map(Session::summary);
         let stored = self.stored.iter().filter(|(id, _)| !self.open.get(id.as_str()).is_some_and(Session::is_local)).map(|(_, s)| &s.summary);
@@ -290,7 +329,7 @@ impl State {
 
 pub fn turns(dom: &Dom) -> impl Iterator<Item = &omgui_core::Node> { dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Turn)) }
 
-fn dom_busy(dom: &Dom) -> bool {
+pub(crate) fn dom_busy(dom: &Dom) -> bool {
     turns(dom).any(omgui_core::Node::is_open_turn)
         || dom.root().into_iter().flat_map(|root| dom.children_of_kind(root.id, ElementKind::Job)).any(|job| {
             job.str_attr(attr::KIND) == Some(JobKind::Shell.as_str()) && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())
@@ -396,7 +435,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             follow_active(app)
         }
         Change::Patch(id, patch) => {
-            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagent_count(app, id) == 0 {
+            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagents(app, id).next().is_none() {
                 app.shell.ask = None;
             }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
@@ -522,6 +561,15 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
         ..SessionConfig::default()
     };
+    if let Some(access) = attr(attr::DELEGATED_ACCESS) {
+        let mut config = SessionConfig {
+            delegated_access: Some(omgui_contracts::harness::AccessLevel::parse(access).unwrap_or(omgui_contracts::harness::AccessLevel::ReadOnly)),
+            approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
+            named: true, ..base
+        };
+        tools::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
+        return config;
+    }
     let projected = attr(attr::MODE).and_then(SessionMode::parse);
     let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
     let mut c = SessionConfig { mode, ..base.clone() };
@@ -573,26 +621,35 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
 fn running_job(job: &Node) -> bool { job.kind == ElementKind::Job && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) }
 
 pub(crate) fn running_jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> {
-    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()))
+    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
 }
 
 pub(crate) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
 
 pub(crate) fn can_stop_job(job: &Node) -> bool { running_job(job) && allows_cancel(job) }
 
-fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
-    running_jobs(dom, JobKind::Subagent).filter(|job| allows_cancel(job))
-        .filter_map(|job| job.str_attr(attr::ID).filter(|id| !id.is_empty()))
+enum StopTarget<'a> {
+    Native(&'a Arc<dyn HarnessSession>, &'a str),
+    Delegated(&'a str),
 }
 
-fn cancellable_subagent_count(app: &App, id: &SessionId) -> usize {
-    app.sessions.get(id.as_str()).map_or(0, |s| cancellable_subagents(&s.dom).count())
+fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterator<Item = StopTarget<'a>> {
+    let session = app.sessions.get(parent.as_str());
+    let native = session.and_then(Session::live_harness).filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent));
+    session.into_iter().flat_map(|session| running_jobs(&session.dom, JobKind::Subagent)).filter(|job| allows_cancel(job)).filter_map(move |job| {
+        if job.attr(attr::DELEGATED_ACCESS).is_some() {
+            let id = job.str_attr(attr::SESSION)?;
+            tools::is_active_child(app, parent.as_str(), id).then_some(StopTarget::Delegated(id))
+        } else {
+            let id = job.str_attr(attr::ID).filter(|id| !id.is_empty())?;
+            Some(StopTarget::Native(native?, id))
+        }
+    })
 }
 
 fn ask_stop_subagents(app: &mut App, id: &SessionId) {
-    let supported = app.sessions.get(id.as_str()).and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, Feature::CancelSubagent));
-    let running = cancellable_subagent_count(app, id);
-    if !supported || running == 0 || !app.sessions.is_active(id.as_str()) {
+    let running = cancellable_subagents(app, id).count();
+    if running == 0 || !app.sessions.is_active(id.as_str()) {
         return;
     }
     let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
@@ -604,12 +661,13 @@ fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
         return maybe_restart(app, id);
     }
     if app.sessions.is_active(id.as_str()) && roles::hold(app) { return Task::none() }
-    chat::release(app, id)
+    let queued = chat::release(app, id);
+    Task::batch([queued, tools::release_delegation_results(app, id)])
 }
 
 fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(retire) = ops::retire_for_access(app, id) else { return Task::none() };
-    Task::batch([retire, chat::release(app, id)])
+    Task::batch([retire, chat::release(app, id), tools::release_delegation_results(app, id)])
 }
 
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {

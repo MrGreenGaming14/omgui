@@ -39,8 +39,8 @@ fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
 pub(crate) struct TestApp {
     pub app: App,
     pub harness: ScriptedAdapter,
-    dir: TempDir,
-    runtime: Arc<Runtime>,
+    pub(crate) dir: TempDir,
+    pub(crate) runtime: Arc<Runtime>,
     tracker: Tracker,
     feed: (mpsc::Sender<Message>, mpsc::Receiver<Message>),
 }
@@ -84,7 +84,7 @@ impl TestApp {
         test
     }
 
-    fn reopen(self) -> Self {
+    pub(crate) fn reopen(self) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
@@ -202,13 +202,14 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
     async fn check_models(&self, _: &str) -> Result<()> { Ok(()) }
 }
 
-struct TestBinding {
+pub(crate) struct TestBinding {
     state: SessionState,
     cancelled: std::sync::Mutex<Vec<String>>,
 }
 
 impl TestBinding {
-    fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+    pub(crate) fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+    pub(crate) fn cancelled(&self) -> Vec<String> { self.cancelled.lock().unwrap().clone() }
 }
 
 #[async_trait::async_trait]
@@ -599,7 +600,7 @@ fn claude_rewind_fixture(ack: &str) -> TestApp {
     test
 }
 
-fn install_claude_fixture(test: &mut TestApp) {
+pub(crate) fn install_claude_fixture(test: &mut TestApp) {
     use omgui_harness::claude::{ClaudeAdapter, HARNESS};
     let executable = omgui_util::exec::resolve(&test.dir.path().join("claude"));
     test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
@@ -787,6 +788,32 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
     let saved = config.load().unwrap();
     assert!(saved.pinned.contains("mine") && saved.pinned.contains("outside") && saved.pinned_projects.contains("outside"), "{saved:?}");
     assert!(test.app.shell.sidebar.pinned_projects.contains("outside"), "the app's save picks up the edit before it");
+}
+
+#[test]
+fn delegation_limits_save_together_and_reject_invalid_values() {
+    use windows::InteropLimit::{Children, Depth, Live};
+
+    let mut test = App::test("omp");
+    let config = test.app.services.config.clone();
+    let window = |msg| Message::Shell(shell::Msg::Window(msg));
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(windows::Msg::EditInteropLimit(Depth, "0".into())));
+    test.send(window(windows::Msg::EditInteropLimit(Children, "-1".into())));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    assert_eq!(config.load().unwrap().interop, Default::default());
+
+    config.edit(|config| config.interop.max_live = 16).unwrap();
+    test.send(window(windows::Msg::EditInteropLimit(Children, "5".into())));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    let saved = config.load().unwrap().interop;
+    assert_eq!((saved.max_depth, saved.max_children, saved.max_live), (0, 5, 16));
+
+    test.send(window(windows::Msg::EditInteropLimit(Live, "12".into())));
+    test.send(window(windows::Msg::CloseOverlay));
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(windows::Msg::SaveInteropLimits));
+    assert_eq!(config.load().unwrap().interop, saved);
 }
 
 fn stack(tabs: &[&str]) -> Tile {
@@ -1081,7 +1108,7 @@ fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui
     });
     let spawn = {
         let _entered = test.runtime.enter();
-        sessions::spawn(&mut test.app, sessions::Spawn { id: id.clone(), harness: "omp".into(), start, prompt: None })
+        sessions::spawn(&mut test.app, sessions::Spawn { id: id.clone(), harness: "omp".into(), start, prompt: None, delegated: None })
     };
     test.run(spawn);
     assert_eq!(test.active(), Some(id.as_str()), "{}", test.notice());
