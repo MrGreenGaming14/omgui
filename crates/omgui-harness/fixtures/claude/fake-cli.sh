@@ -238,6 +238,36 @@ while IFS= read -r line; do
         *'reject version'*)
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"terminal_reason":"api_error","result":"Claude Code version 2.1.320 is required. Run claude update.","session_id":"cc-fake"}'
           ;;
+        *'open queue boundary'*)
+          opening=$(uid "$line")
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model"}'
+          ;;
+        *'hold queued command'*)
+          held=$(uid "$line")
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$held"
+          printf '{"type":"result","subtype":"success","user_message_uuid":"%s"}\n' "$opening"
+          ;;
+        *'send during drain'*)
+          current=$(uid "$line")
+          if [ -z "$during" ]; then
+            during=$current
+          else
+            for command in "$held" "$during" "$current"; do
+              printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$command"
+              printf '{"type":"result","subtype":"error","user_message_uuid":"%s"}\n' "$opening"
+              printf '{"type":"result","subtype":"success","user_message_uuid":"%s"}\n' "$command"
+            done
+          fi
+          ;;
+        *'resume agent fixture'*)
+          for call in original resumed; do
+            printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"Agent","input":{"description":"%s","run_in_background":true}}]}}\n' "$call" "$call"
+            printf '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","tool_use_id":"%s","is_backgrounded":true}\n' "$call"
+            printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"agent-other","tool_use_id":"original","status":"completed"}'
+            printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"agent-other","tool_use_id":"original"}'
+          done
+          printf '%s\n' '{"type":"result","subtype":"success"}'
+          ;;
         *'start steer fixture'*)
           first=$(uid "$line")
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Agent","Bash"]}'

@@ -1,4 +1,4 @@
-use crate::claude::mapper::{Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, control_response};
+use crate::claude::mapper::{Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
 use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
@@ -269,7 +269,7 @@ fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
                 _ => None,
             }
         }
-        let at = dom.iter().filter_map(|n| Some((n.id, uuid(n)?))).max_by_key(|(id, _)| *id);
+        let at = dom.iter().filter(|n| confirmed_message(n)).filter_map(|n| Some((cursor_order(n), uuid(n)?))).max_by_key(|(id, _)| *id);
         args.push("--fork-session".to_owned());
         args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
     } else if let Some(cursor) = resume_cursor(dom) {
@@ -289,11 +289,11 @@ fn rewind_checkpoint(prefix: &Dom) -> Option<(Uuid, Uuid)> {
     if turn.is_open_turn() || prefix.children_of_kind(root.id, ElementKind::Compaction).any(|node| node.id > turn.id) {
         return None;
     }
-    let node = prefix.descendants(turn.id).filter(|node| match node.kind {
+    let node = prefix.descendants(turn.id).filter(|node| confirmed_message(node)).filter(|node| match node.kind {
         ElementKind::Message => matches!(node.str_attr(attr::ROLE), Some("user" | "assistant")),
         ElementKind::Call | ElementKind::Result => true,
         _ => false,
-    }).last()?;
+    }).max_by_key(|node| cursor_order(node))?;
     let cursor = match node.kind {
         ElementKind::Message => node.str_attr(attr::ID)?,
         _ => node.str_attr(UUID_ATTR)?,
@@ -832,7 +832,10 @@ impl ClaudeSession {
             }
             let session_id = mapper.input_session_id();
             let mut line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
-            if mapper.turn_open() {
+            if mapper.turn_open() || mapper.has_pending_steers() {
+                if completion.is_some() {
+                    return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
+                }
                 line["priority"] = "next".into();
                 mapper.steer(prompt, uuid)?;
                 if let Err(error) = self.shared.write(&line) {
@@ -1118,7 +1121,7 @@ impl HarnessSession for ClaudeSession {
             *self.shared.pdf_bytes.locked() = 0;
             return RewindOutcome::Confirmed(receipt);
         }
-        let Some((earlier_user, earlier_turn)) = self.shared.mapper.locked().before_rewind(entry) else {
+        let Some(earlier_user) = self.shared.mapper.locked().before_rewind(entry) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"));
         };
         let request = self.control("rewind_conversation", json!({"target_message_uuid": entry}));
@@ -1133,7 +1136,7 @@ impl HarnessSession for ClaudeSession {
         if response["rewound"] == false {
             return RewindOutcome::Unchanged(Error::new(Errc::Rejected, "Claude declined the requested rewind"));
         }
-        let cursor = self.shared.mapper.locked().rewind_cursor(turn, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str());
+        let cursor = self.shared.mapper.locked().rewind_cursor(turn, &earlier_user, response["precedingAssistantUuid"].as_str());
         let receipt = RewindReceipt {
             binding: binding.clone(), editor_text: text.to_owned(),
             root_attrs: vec![(RESUME_AT_ATTR.to_owned(), Some(cursor.clone()))],
@@ -1180,14 +1183,17 @@ impl HarnessSession for ClaudeSession {
 
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
         let mut changes = self.shared.state.subscribe();
-        if self.shared.mapper.locked().subagent_status(id) != Some(JobStatus::Running) {
-            return Ok(false);
-        }
+        let execution = {
+            let mapper = self.shared.mapper.locked();
+            if mapper.subagent_status(id) != Some(JobStatus::Running) { return Ok(false) }
+            mapper.subagent_tool(id).map(str::to_owned)
+        };
         let stop = async {
             self.control("stop_task", json!({"task_id": id})).await?;
             loop {
                 let (state, status) = {
                     let mapper = self.shared.mapper.locked();
+                    if mapper.subagent_tool(id) != execution.as_deref() { return Ok(false) }
                     (mapper.state(), mapper.subagent_status(id))
                 };
                 if state == SessionState::Closed {
@@ -1243,6 +1249,48 @@ mod tests {
         let sink = Arc::new(MemorySink::new());
         let mapper = Mapper::create(sink.clone(), &config).unwrap();
         (Shared::new(config, mapper), sink)
+    }
+
+    #[test]
+    fn only_consumed_steers_are_ordered_native_checkpoints_live_and_after_attach() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "ordered".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        let [session, opening, first, second, assistant, discarded, unconsumed, failed, target] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.steer(prompt.clone(), &first).unwrap();
+        mapper.steer(prompt.clone(), &second).unwrap();
+        mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Before steering"}]}})).unwrap();
+        // Acknowledgements arrive in a different order from the original submissions.
+        for id in [&second, &first] {
+            mapper.handle(json!({"type":"command_lifecycle","state":"started","command_uuid":id})).unwrap();
+        }
+        for id in [&discarded, &unconsumed, &failed] { mapper.steer(prompt.clone(), id).unwrap(); }
+        mapper.handle(json!({"type":"command_lifecycle","state":"discarded","command_uuid":discarded})).unwrap();
+        mapper.finish_steer(&failed, MessageStatus::Error).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuids":[first]})).unwrap();
+        assert_eq!(mapper.state(), SessionState::Idle);
+
+        let prefix = sink.dom();
+        let (_, checkpoint) = rewind_checkpoint(&prefix).unwrap();
+        assert_eq!(checkpoint.to_string(), first);
+        assert!(resume_args(&prefix, true).unwrap().contains(&format!("--resume-session-at={first}")));
+        let turn = mapper.open_turn(&prompt, &target).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":second})).unwrap();
+        assert_eq!(mapper.state(), SessionState::Running);
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":target})).unwrap();
+        let dom = sink.dom();
+        let reattached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        for state in [&mapper, &reattached] {
+            assert_eq!(state.before_rewind(&target).as_deref(), Some(first.as_str()));
+            assert_eq!(state.rewind_cursor(turn, &first, Some(&assistant)), first);
+            for id in [&discarded, &unconsumed, &failed] {
+                let node = dom.iter().find(|node| node.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+                assert!(state.rewind_target(id, node.id, 1).is_none());
+            }
+        }
     }
 
     async fn retry(shared: &Shared) {

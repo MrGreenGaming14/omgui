@@ -844,6 +844,56 @@ async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previo
     assert_eq!(steer["priority"], "next");
 }
 
+#[tokio::test]
+async fn concurrent_sends_during_a_queue_drain_keep_their_native_turns() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("open queue boundary")).await.unwrap();
+    session.send(prompt("hold queued command")).await.unwrap();
+    sink.until("old result arrived before the queue started", |dom| status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
+    let recovered = session.deliver_recovered(RecoveredInput::Prompt(prompt("recovered"))).await;
+    assert!(matches!(recovered, Err(DeliveryError::Rejected(error)) if error.code == Errc::Busy));
+    let (first, second) = tokio::join!(session.send(prompt("send during drain one")), session.send(prompt("send during drain two")));
+    first.unwrap();
+    second.unwrap();
+    sink.until("all four native commands finished", |dom| {
+        let turns = find(dom, ElementKind::Turn);
+        turns.len() == 4 && turns.iter().all(|turn| turn.str_attr(attr::STATUS) == Some("done"))
+    }).await;
+
+    let dom = sink.inner.dom();
+    let frames = files.stdin();
+    let inputs: Vec<_> = frames.iter().filter(|frame| frame["type"] == "user").collect();
+    assert_eq!(inputs.len(), 4);
+    for (index, (turn, frame)) in find(&dom, ElementKind::Turn).into_iter().zip(inputs).enumerate() {
+        let users: Vec<_> = dom.children(turn.id).filter(|node| node.is_user_message()).collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].text, frame["message"]["content"].as_str().unwrap());
+        assert_eq!(users[0].str_attr(attr::ID), frame["uuid"].as_str());
+        assert_eq!(turn.str_attr(attr::ID), frame["uuid"].as_str());
+        assert_eq!(frame["priority"].as_str(), (index > 0).then_some("next"));
+    }
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_resumed_agent_under_a_new_call_can_be_stopped() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("resume agent fixture")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let statuses = || sink.inner.with_dom(|dom| find(dom, ElementKind::Job).into_iter()
+        .filter(|job| job.str_attr(attr::ID) == Some("agent-other"))
+        .map(|job| job.str_attr(attr::STATUS).unwrap().to_owned()).collect::<Vec<_>>());
+    assert_eq!(statuses(), ["done", "running"]);
+    assert!(session.cancel_subagent("agent-other").await.unwrap());
+    assert_eq!(statuses(), ["done", "cancelled"]);
+    assert!(!session.cancel_subagent("agent-other").await.unwrap());
+    session.shutdown().await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn shell_tail_streams_live_text_and_drains_the_last_line() {
@@ -890,7 +940,7 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
 
     assert!(claude().capabilities().has(Feature::SubagentTranscripts));
     assert!(!claude().capabilities().has(Feature::SubagentMessages));
-    let session = claude().start(config, sink.clone()).await.unwrap();
+    let session = claude().start(config.clone(), sink.clone()).await.unwrap();
     session.send(prompt("test workflow")).await.unwrap();
     session.wait_idle().await.unwrap();
     let job_status = |id: &str| sink.inner.with_dom(|dom| {
@@ -919,4 +969,14 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
     let frames = files.stdin();
     let stops: Vec<_> = frames.iter().filter(|frame| frame["request"]["subtype"] == "stop_task").map(|frame| frame["request"]["task_id"].as_str().unwrap()).collect();
     assert_eq!(stops, ["wf-demo", "agent-other"]);
+
+    let dom = sink.inner.dom();
+    let reopened = claude().resume(config, &dom, sink_from(&dom)).await.unwrap();
+    let member = reopened.subagent_transcript("wf-demo#1").await.unwrap();
+    assert_eq!(find(&member.dom, ElementKind::Message).iter().map(|n| &n.text).collect::<Vec<_>>(),
+        find(&read.dom, ElementKind::Message).iter().map(|n| &n.text).collect::<Vec<_>>());
+    let preview = reopened.subagent_transcript("wf-demo#2").await.unwrap();
+    assert_eq!(find(&preview.dom, ElementKind::Message).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Summarize findings", "Summary ready"]);
+    assert!(!member.addressable && !preview.addressable);
+    reopened.shutdown().await.unwrap();
 }

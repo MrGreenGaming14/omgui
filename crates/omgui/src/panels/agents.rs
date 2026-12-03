@@ -40,7 +40,7 @@ fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
 
-pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions.active()?.dom, JobKind::Subagent).find(|n| f(n)) }
+pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions.active()?.dom, JobKind::Subagent).filter(|n| f(n)).max_by_key(|n| n.id) }
 
 fn node(app: &App, n: NodeId) -> Option<&Node> { app.sessions.active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
 

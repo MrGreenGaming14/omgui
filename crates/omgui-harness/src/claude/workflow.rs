@@ -1,10 +1,14 @@
 use crate::kit::insert_root;
 use omgui_contracts::harness::{SessionConfig, SubagentTranscript};
-use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, NodeId, Role, TurnStatus, Value as V, attr};
+use omgui_core::{DomWriter, ElementKind, JobKind, JobStatus, MemorySink, MessageStatus, Node, NodeId, Role, TurnStatus, Value as V, attr};
 use omgui_util::error::Result;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+const RUN: &str = "x-omgui-host-claude-workflow-run";
+const AGENT: &str = "x-omgui-host-claude-workflow-agent";
+const PROMPT: &str = "x-omgui-host-claude-workflow-prompt";
 
 pub(super) const TASK_TYPE: &str = "local_workflow";
 
@@ -16,7 +20,7 @@ pub(super) struct Workflow {
     scope: NodeId,
     title: String,
     pub tool: Option<String>,
-    pub run: Option<String>,
+    run: Option<String>,
     status: JobStatus,
     members: BTreeMap<u64, Member>,
 }
@@ -38,13 +42,22 @@ impl Workflow {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     let id = format!("{task}#{index}");
                     let ui_status = visible_status(status, self.status);
-                    let attrs = [(attr::KIND, V::from(JobKind::Subagent)), (attr::ID, id.into()), (attr::TITLE, title.as_str().into()),
+                    let mut attrs = vec![(attr::KIND, V::from(JobKind::Subagent)), (attr::ID, id.into()), (attr::TITLE, title.as_str().into()),
                         (attr::CANCELLABLE, false.into()), (attr::STATUS, ui_status.into())];
+                    attrs.extend(self.run.as_deref().map(|run| (RUN, run.into())));
                     let node = writer.insert(self.scope, ElementKind::Job, attrs, "")?;
                     entry.insert(Member { node, title: title.clone(), attempt, state: status, shown: ui_status, ..Member::default() })
                 }
             };
             member.update(writer, row, title, attempt, status, self.status)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_run(&mut self, writer: &DomWriter<'_>, run: &str) -> Result<()> {
+        if self.run.as_deref() != Some(run) {
+            for member in self.members.values() { writer.set(member.node, RUN, run)?; }
+            self.run = Some(run.to_owned());
         }
         Ok(())
     }
@@ -88,8 +101,11 @@ impl Member {
         if attempt < self.attempt || (attempt == self.attempt && self.state != JobStatus::Running && status != self.state) { return Ok(()) }
         if attempt > self.attempt {
             self.attempt = attempt;
-            self.agent = None;
-            self.prompt.clear();
+            if self.agent.take().is_some() { writer.clear(self.node, AGENT)?; }
+            if !self.prompt.is_empty() {
+                writer.clear(self.node, PROMPT)?;
+                self.prompt.clear();
+            }
             if self.started.take().is_some() { writer.clear(self.node, attr::STARTED)?; }
             if !self.result.is_empty() {
                 self.result.clear();
@@ -106,8 +122,14 @@ impl Member {
             writer.set(self.node, attr::TITLE, title.as_str())?;
             self.title = title;
         }
-        if let Some(agent) = row["agentId"].as_str().filter(|id| safe_id(id)) { self.agent = Some(agent.to_owned()) }
-        if let Some(prompt) = row["promptPreview"].as_str().filter(|text| !text.is_empty()) { self.prompt = prompt.to_owned() }
+        if let Some(agent) = row["agentId"].as_str().filter(|id| safe_id(id) && self.agent.as_deref() != Some(*id)) {
+            writer.set(self.node, AGENT, agent)?;
+            self.agent = Some(agent.to_owned());
+        }
+        if let Some(prompt) = row["promptPreview"].as_str().filter(|text| !text.is_empty() && self.prompt != *text) {
+            writer.set(self.node, PROMPT, prompt)?;
+            self.prompt = prompt.to_owned();
+        }
         if let Some(result) = row["resultPreview"].as_str().filter(|text| self.result != *text) {
             writer.set_text(self.node, result)?;
             self.result = result.to_owned();
@@ -141,6 +163,7 @@ fn visible_status(member: JobStatus, coordinator: JobStatus) -> JobStatus {
     if member == JobStatus::Running { coordinator } else { member }
 }
 
+#[derive(Clone)]
 pub(super) struct Snapshot {
     title: String,
     prompt: String,
@@ -150,6 +173,21 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn from_job(node: &Node) -> Option<(&str, Self)> {
+        if node.kind != ElementKind::Job || node.str_attr(attr::KIND) != Some(JobKind::Subagent.as_str())
+            || node.bool_attr(attr::CANCELLABLE) != Some(false) { return None }
+        let id = node.str_attr(attr::ID)?;
+        let (task, index) = id.split_once('#')?;
+        if !safe_id(task) || index.parse::<u64>().is_err() { return None }
+        let status = node.str_attr(attr::STATUS).and_then(JobStatus::parse)?;
+        // The reattached ledger cancels jobs left running by the previous process.
+        let status = if status == JobStatus::Running { JobStatus::Cancelled } else { status };
+        let location = node.str_attr(RUN).zip(node.str_attr(AGENT))
+            .filter(|(run, agent)| safe_id(run) && safe_id(agent)).map(|(run, agent)| (run.into(), agent.into()));
+        Some((id, Self { title: node.str_attr(attr::TITLE).unwrap_or(id).to_owned(),
+            prompt: node.str_attr(PROMPT).unwrap_or_default().to_owned(), result: node.text.clone(), status, location }))
+    }
+
     pub fn transcript_path(&self, subagents: &Path) -> Option<PathBuf> {
         let (run, agent) = self.location.as_ref()?;
         let base = subagents.canonicalize().ok()?;

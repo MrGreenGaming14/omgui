@@ -1,4 +1,4 @@
-use super::mapper::UUID_ATTR;
+use super::mapper::{UUID_ATTR, confirmed_message};
 use omgui_contracts::harness::SessionConfig;
 use omgui_core::{Dom, ElementKind, attr};
 use serde_json::Value;
@@ -45,6 +45,7 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     };
     let known = dom
         .iter()
+        .filter(|node| confirmed_message(node))
         .flat_map(|node| match node.kind {
             ElementKind::Turn | ElementKind::Message => [node.str_attr(attr::ID), node.str_attr(UUID_ATTR)],
             ElementKind::Call | ElementKind::Result => [node.str_attr(UUID_ATTR), None],
