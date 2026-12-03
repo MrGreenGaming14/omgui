@@ -608,17 +608,8 @@ impl Inbound for Shared {
         }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
+            if !mapper.accepts_frame(kind, &msg) { return (Ok(None), false); }
             let mut delivery = self.delivery.locked();
-            if !mapper.accepts_frame(kind, &msg) {
-                // A matching UUID consumed by a different conversation makes delivery to
-                // the intended destination uncertain. It cannot settle the foreground turn.
-                if delivery.as_ref().is_some_and(|receipt| acknowledged_prompt(kind, &msg, &receipt.uuid))
-                    && let Some(receipt) = delivery.take()
-                {
-                    mapper.abandon_receipt(&receipt.uuid);
-                }
-                return (Ok(None), false);
-            }
             if kind == "system" && msg["subtype"] == "init"
                 && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
             {
@@ -1369,6 +1360,40 @@ mod tests {
             assert_eq!(attached.prompt_confirmed(&uuid), scoped);
             assert_eq!(rewind_checkpoint(&dom).map(|(_, cursor)| cursor.to_string()), scoped.then_some(uuid));
         }
+        session.rpc.kill();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn foreign_only_recovered_frames_wait_for_receipt_deadline_and_cannot_confirm_late() {
+        let (shared, sink) = fixture();
+        let native = Uuid::new_v4().to_string();
+        shared.on_notification("system", json!({"type":"system","subtype":"init","session_id":native})).await;
+        let mut child = tokio::process::Command::new("sh");
+        child.args(["-c", "exec cat >/dev/null"]);
+        let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
+        assert!(shared.writer.set(rpc.writer()).is_ok());
+        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: "recover".into(), ..Default::default() }));
+        tokio::pin!(dispatch);
+        assert!(futures::poll!(&mut dispatch).is_pending());
+        let uuid = shared.delivery.locked().as_ref().unwrap().uuid.clone();
+        let mut replay = json!({"type":"user","session_id":"foreign","uuid":uuid,"isReplay":true,"message":{"role":"user"}});
+        shared.on_notification("user", replay.clone()).await;
+        shared.on_notification("result", json!({"type":"result","session_id":"foreign","user_message_uuid":uuid})).await;
+        tokio::time::advance(EXIT_GRACE - Duration::from_millis(1)).await;
+        assert!(futures::poll!(&mut dispatch).is_pending());
+        assert!(!shared.mapper.locked().prompt_confirmed(&uuid));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(matches!(dispatch.await, Err(DeliveryError::Uncertain(_))));
+        replay["session_id"] = native.clone().into();
+        shared.on_notification("user", replay).await;
+        shared.on_notification("result", json!({"type":"result","session_id":native,"subtype":"success","user_message_uuid":uuid})).await;
+        assert!(!shared.mapper.locked().prompt_confirmed(&uuid));
+        let dom = sink.dom();
+        assert!(rewind_checkpoint(&dom).is_none());
+        let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        assert!(!attached.prompt_confirmed(&uuid));
         session.rpc.kill();
     }
 
