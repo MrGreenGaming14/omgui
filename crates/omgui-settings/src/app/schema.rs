@@ -45,6 +45,8 @@ pub struct Config {
     pub active_project: Option<ActiveProject>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_tabs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

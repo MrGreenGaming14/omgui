@@ -7,9 +7,9 @@ use omgui_settings::app::ThemeRef;
 
 use crate::app::{App, Message};
 use crate::kit::fonts;
-use crate::kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, sp, tokens};
+use crate::kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
 use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::widgets::{collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
+use crate::kit::widgets::{check, collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
 use crate::shell;
 
 #[derive(Default)]
@@ -20,6 +20,15 @@ pub struct State {
     color_drafts: BTreeMap<String, String>,
     save_name: String,
     confirm_delete: Option<String>,
+    /// Leave fonts and sizing out of a saved theme; off by default so they're included.
+    skip_sizing: bool,
+}
+
+impl State {
+    pub(crate) fn clear_drafts(&mut self) {
+        self.color_drafts.clear();
+        self.advanced_drafts.clear();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -32,7 +41,9 @@ pub enum Msg {
     Color(ColorRole, String),
     Reset(String),
     SaveName(String),
+    IncludeSizing(bool),
     Save,
+    Export,
     AskDelete(String),
     DeleteTheme(String),
     CancelDelete,
@@ -47,12 +58,15 @@ fn float_value(v: f32) -> toml::Value {
 }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::SetTheme(theme) => return Task::done(Message::Shell(crate::shell::Msg::SetTheme(theme))),
+        Msg::SetTheme(theme) => return shell::update(app, shell::Msg::SetTheme(theme)),
         Msg::Font(key, family) => {
-            let value = if family == "Default" { None } else { Some(toml::Value::String(family)) };
-            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, value));
+            let family = if family == "Default" { "default".to_owned() } else { family };
+            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(family))));
         }
-        Msg::RescanFonts => fonts::rescan(),
+        Msg::RescanFonts => {
+            fonts::rescan();
+            return shell::check_profile(app, true);
+        }
         Msg::Scale(key, v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
         Msg::Num(key, draft) => {
             if let Ok(v) = draft.trim().parse::<f32>() {
@@ -74,10 +88,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
         }
         Msg::SaveName(name) => app.appearance.save_name = name,
+        Msg::IncludeSizing(on) => app.appearance.skip_sizing = !on,
         Msg::Save => {
             let name = app.appearance.save_name.trim().to_owned();
             return save(app, name);
         }
+        Msg::Export => return export(app),
         Msg::AskDelete(id) => app.appearance.confirm_delete = Some(id),
         Msg::DeleteTheme(id) => return delete_theme(app, id),
         Msg::CancelDelete => app.appearance.confirm_delete = None,
@@ -92,7 +108,8 @@ fn save(app: &mut App, name: String) -> Task<Message> {
     let dir = shell::themes_dir(app);
     let current = app.shell.appearance.clone();
     let variant = tokens().variant;
-    match theme::save_as_theme(&dir, &name, &current, variant) {
+    let include_sizing = !app.appearance.skip_sizing;
+    match theme::save_as_theme(&dir, &name, &current, variant, include_sizing) {
         Ok((_, new)) => {
             shell::edit_appearance(app, |a| *a = new);
             app.notify(format!("Theme saved as {name}"));
@@ -100,6 +117,34 @@ fn save(app: &mut App, name: String) -> Task<Message> {
         Err(error) => app.notify(format!("Could not save theme: {error}")),
     }
     Task::none()
+}
+
+/// The name an exported theme gets: the typed save name, else the active theme's name, plus "(full)".
+fn export_name(app: &App) -> String {
+    let typed = app.appearance.save_name.trim();
+    let base = if typed.is_empty() {
+        let active = app.shell.appearance.theme.as_str();
+        theme::theme_choices().into_iter().find(|(id, _)| id == active).map_or_else(|| active.to_owned(), |(_, name)| name)
+    } else {
+        typed.to_owned()
+    };
+    format!("{base} (full)")
+}
+
+fn export(app: &mut App) -> Task<Message> {
+    let dir = shell::themes_dir(app);
+    let name = export_name(app);
+    match theme::export_theme(&dir, &name, &tokens()) {
+        Ok(id) => {
+            let fonts = shell::rescan_themes(app);
+            app.notify(format!("Exported theme as {id}"));
+            fonts
+        }
+        Err(error) => {
+            app.notify(format!("Could not export theme: {error}"));
+            Task::none()
+        }
+    }
 }
 
 fn delete_theme(app: &mut App, id: String) -> Task<Message> {
@@ -110,9 +155,9 @@ fn delete_theme(app: &mut App, id: String) -> Task<Message> {
         Ok(()) => {}
         Err(error) => app.notify(format!("Could not delete theme: {error}")),
     }
-    shell::rescan_themes(app);
+    let fonts = shell::rescan_themes(app);
     app.appearance.confirm_delete = None;
-    Task::none()
+    fonts
 }
 
 pub fn open(app: &mut App) -> Task<Message> {
@@ -121,7 +166,7 @@ pub fn open(app: &mut App) -> Task<Message> {
 }
 
 pub fn step_text(app: &mut App, delta: f32) -> Task<Message> {
-    let current = override_f32(app, "scale.text", 1.0);
+    let current = tokens().text_scale;
     let next = ((current + delta).clamp(0.5, 3.0) * 100.0).round() / 100.0;
     shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(next))));
     Task::none()
@@ -132,10 +177,33 @@ pub fn reset_text(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-fn override_f32(app: &App, key: &str, default: f32) -> f32 {
-    theme::override_value(&app.shell.appearance.overrides, key)
-        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-        .map_or(default, |f| f as f32)
+/// The effective family used by text in this picker, including profile overrides.
+fn font_choice(set: &TokenSet, key: &str) -> String {
+    let role = if key == "font.mono" { TextRole::Mono } else { TextRole::Body };
+    theme::font_name(set.font(role)).unwrap_or("Default").to_owned()
+}
+
+/// Whether `key` comes from the active user theme: no override, and the theme sets it.
+fn from_theme(overrides: &toml::Table, theme_id: &str, key: &str) -> bool {
+    theme::override_value(overrides, key).is_none() && theme::theme_value(theme_id, key).is_some()
+}
+
+/// The resolved value a sizing slider shows; the token set already includes overrides.
+fn slider_value(set: &TokenSet, key: &str) -> f32 {
+    match key {
+        "scale.text" => set.text_scale,
+        "scale.space" => set.space_scale,
+        "line.height" => set.line_height,
+        _ => 1.0,
+    }
+}
+
+/// The label of a colour row: the role's name as themes spell it.
+fn color_label(role: ColorRole) -> &'static str { role.as_str() }
+
+fn from_theme_caption<'a>(app: &App, key: &str) -> Option<Element<'a, Message>> {
+    from_theme(&app.shell.appearance.overrides, app.shell.appearance.theme.as_str(), key)
+        .then(|| label("From theme", TextRole::Caption, Tone::Muted).into())
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -144,9 +212,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         section(None, "Theme", theme_row(app)),
         font_section(app, "UI font", "font.ui"),
         font_section(app, "Mono font", "font.mono"),
-        slider_section(app, "Text size", "scale.text", 0.75..=2.0, 1.0, true),
-        slider_section(app, "Spacing", "scale.space", 0.5..=2.0, 1.0, false),
-        slider_section(app, "Line height", "line.height", 1.0..=2.0, tokens().line_height, false),
+        slider_section(app, "Text size", "scale.text", 0.5..=3.0, true),
+        slider_section(app, "Spacing", "scale.space", 0.5..=3.0, false),
+        slider_section(app, "Line height", "line.height", 0.8..=3.0, false),
         collapsible("Advanced", s.advanced_open, own(Msg::ToggleAdvanced), || advanced_body(app)),
         collapsible("Colors", s.colors_open, own(Msg::ToggleColors), || colors_body(app)),
         section(None, "Save as theme…", save_body(app)),
@@ -159,7 +227,7 @@ fn theme_row(app: &App) -> Element<'_, Message> {
     let mut row = row![].spacing(sp(SpaceRole::S));
     for (id, name) in theme::theme_choices() {
         let kind = if id == active { ButtonKind::Primary } else { ButtonKind::Ghost };
-        row = row.push(text_button(name, kind, Some(Message::Shell(crate::shell::Msg::SetTheme(ThemeRef(id))))));
+        row = row.push(text_button(name, kind, Some(own(Msg::SetTheme(ThemeRef(id))))));
     }
     row.into()
 }
@@ -167,21 +235,26 @@ fn theme_row(app: &App) -> Element<'_, Message> {
 fn font_section<'a>(app: &'a App, title: &'static str, key: &'static str) -> Element<'a, Message> {
     let mut options = vec!["Default".to_owned()];
     options.extend(fonts::families());
-    let current = theme::override_value(&app.shell.appearance.overrides, key).and_then(|v| v.as_str()).map(str::to_owned);
-    let selected = Some(current.unwrap_or_else(|| "Default".to_owned()));
+    let selected = Some(font_choice(&tokens(), key));
     let picker = pick(options, selected, "Family", move |choice| own(Msg::Font(key.to_owned(), choice)));
     let mut body = row![picker].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    body = body.push(from_theme_caption(app, key))
+        .push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned())))));
     if key == "font.ui" {
         body = body.push(text_button("Rescan", ButtonKind::Ghost, Some(own(Msg::RescanFonts))));
     }
     section(None, title, body)
 }
 
-fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, default: f32, percent: bool) -> Element<'a, Message> {
-    let value = override_f32(app, key, default).clamp(*range.start(), *range.end());
+fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, percent: bool) -> Element<'a, Message> {
+    let value = slider_value(&tokens(), key);
     let shown = if percent { format!("{:.0}%", value * 100.0) } else { format!("{value:.2}") };
-    let slider = slider(range.clone(), value, move |v| own(Msg::Scale(key.to_owned(), v))).step(0.05_f32).width(Fill);
-    section(None, title, row![slider, label(shown, TextRole::Label, Tone::Muted), text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned()))))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
+    let slider = slider(range, value, move |v| own(Msg::Scale(key.to_owned(), v)))
+        .step(0.05_f32).width(Fill).style(crate::kit::style::appearance_slider);
+    let body = row![slider, label(shown, TextRole::Label, Tone::Muted)]
+        .push(from_theme_caption(app, key))
+        .push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned())))));
+    section(None, title, body.spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
 }
 
 fn advanced_body(app: &App) -> Element<'_, Message> {
@@ -220,7 +293,7 @@ fn swatch(role: ColorRole) -> Element<'static, Message> {
         .height(sp(SpaceRole::M))
         .style(move |_| iced::widget::container::Style {
             background: Some(tokens().color(role).into()),
-            border: Border { radius: tokens().radius(RadiusRole::Dot).into(), ..Border::default() },
+            border: Border { color: tokens().color(ColorRole::LineStrong), width: 1.0, radius: tokens().radius(RadiusRole::Dot).into() },
             ..iced::widget::container::Style::default()
         })
         .into()
@@ -235,7 +308,8 @@ fn colors_body(app: &App) -> Element<'_, Message> {
             theme::override_value(&app.shell.appearance.overrides, &format!("color.{}", role.as_str())).and_then(|v| v.as_str()).unwrap_or(placeholder.as_str())
         } else { draft };
         let invalid = (!draft.is_empty() && !matches!(theme::TokenValue::parse(draft.trim()), theme::TokenValue::Color(_))).then(|| "Not a valid hex colour".to_owned());
-        let row = row![swatch(*role), field(&placeholder, value, move |v| own(Msg::Color(*role, v)))];
+        let input = row![swatch(*role), field(&placeholder, value, move |v| own(Msg::Color(*role, v)))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+        let row = row![labeled(color_label(*role), input)];
         edit_row(row, format!("color.{}", role.as_str()), invalid)
     })).spacing(sp(SpaceRole::S)).into()
 }
@@ -243,7 +317,12 @@ fn colors_body(app: &App) -> Element<'_, Message> {
 fn save_body(app: &App) -> Element<'_, Message> {
     let s = &app.appearance;
     let can_save = !s.save_name.trim().is_empty();
-    row![field("Theme name", &s.save_name, |v| own(Msg::SaveName(v))), text_button("Save", ButtonKind::Primary, can_save.then_some(own(Msg::Save)))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
+    let name = row![
+        field("Theme name", &s.save_name, |v| own(Msg::SaveName(v))),
+        text_button("Save", ButtonKind::Primary, can_save.then_some(own(Msg::Save))),
+        text_button("Export resolved theme", ButtonKind::Ghost, Some(own(Msg::Export))),
+    ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    column![name, check(!s.skip_sizing, "Include fonts and sizing", |on| own(Msg::IncludeSizing(on)))].spacing(sp(SpaceRole::S)).into()
 }
 
 fn themes_body(app: &App) -> Element<'_, Message> {
@@ -300,6 +379,7 @@ mod tests {
     fn save_as_theme_writes_file_moves_keys_and_keeps_resolved_set() {
         let mut test = App::test("fake");
         send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
+        send(&mut test, Msg::Font("font.ui".to_owned(), "Appearance Test Sans".to_owned()));
         send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
         let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
         send(&mut test, Msg::SaveName("My Theme".to_owned()));
@@ -308,9 +388,102 @@ mod tests {
         assert!(file.exists(), "theme file created");
         assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
         assert!(theme::override_value(&test.app.shell.appearance.overrides, "color.accent").is_none());
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_some());
+        // Fonts and sizing are included by default: scale.text moves into the file too.
+        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_none());
+        assert_eq!(theme::theme_value("my-theme", "scale.text").and_then(|v| v.as_float()), Some(1.5));
         let after = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn save_without_sizing_keeps_scale_as_an_override() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
+        let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
+        send(&mut test, Msg::IncludeSizing(false));
+        send(&mut test, Msg::SaveName("Lean".to_owned()));
+        send(&mut test, Msg::Save);
+        assert_eq!(test.app.shell.appearance.theme.as_str(), "lean");
+        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_some());
+        assert!(theme::theme_value("lean", "scale.text").is_none());
+        assert_eq!(theme::resolve(&test.app.shell.appearance, Variant::Dark).0, before);
+    }
+
+    #[test]
+    fn theme_fonts_and_sizing_show_as_from_theme() {
+        let mut test = App::test("fake");
+        let dir = crate::shell::themes_dir(&test.app);
+        std::fs::create_dir_all(&dir).expect("themes dir");
+        std::fs::write(dir.join("serif.toml"), "name = \"Serif\"\nbase = \"dark\"\nfont.ui = \"Georgia\"\nscale.space = 1.5\nscale.text = 3.0\nline.height = 0.8\n").expect("theme written");
+        let fonts = crate::shell::rescan_themes(&mut test.app);
+        test.run(fonts);
+        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("serif".to_owned())));
+        assert_eq!(test.app.shell.appearance.theme.as_str(), "serif");
+        let overrides = &test.app.shell.appearance.overrides;
+        assert!(overrides.is_empty());
+        let set = theme::tokens();
+        assert_eq!(super::font_choice(&set, "font.ui"), "Georgia");
+        assert!(super::from_theme(overrides, "serif", "font.ui"));
+        assert!(super::from_theme(overrides, "serif", "scale.space"));
+        {
+            let mut ui = iced_test::Simulator::new(super::view(&test.app));
+            for value in ["1.50", "300%", "0.80", "From theme"] {
+                assert!(ui.find(value).is_ok(), "{value} must be shown");
+            }
+        }
+        // An override wins and is no longer "from theme".
+        send(&mut test, Msg::Font("font.ui".to_owned(), "Default".to_owned()));
+        let overrides = &test.app.shell.appearance.overrides;
+        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Default");
+        assert!(!super::from_theme(overrides, "serif", "font.ui"));
+        send(&mut test, Msg::Reset("font.ui".to_owned()));
+        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Georgia");
+    }
+
+    #[test]
+    fn a_missing_font_override_gives_one_notice() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::Font("font.ui".to_owned(), "No Such Font 590".to_owned()));
+        let notice = test.app.shell.font_notice.as_deref().unwrap_or_default();
+        assert_eq!(notice.matches("No Such Font 590").count(), 1, "notice: {notice}");
+    }
+
+    #[test]
+    fn color_rows_are_labeled_with_role_names() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::ToggleColors);
+        let mut ui = iced_test::Simulator::new(super::view(&test.app));
+        for role in ColorRole::ALL.iter() {
+            assert!(ui.find(role.as_str()).is_ok(), "{role} not labeled");
+        }
+    }
+
+    #[test]
+    fn theme_switch_replaces_invalid_color_draft_in_the_view() {
+        let mut test = App::test("fake");
+        let dir = crate::shell::themes_dir(&test.app);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("switch.toml"), "base = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
+        let task = crate::shell::rescan_themes(&mut test.app);
+        test.run(task);
+        send(&mut test, Msg::ToggleColors);
+        send(&mut test, Msg::Color(ColorRole::Accent, "#unfinished".to_owned()));
+        test.command("theme.switch");
+        let mut ui = iced_test::Simulator::new(super::view(&test.app));
+        assert!(ui.find("#1276ab").is_ok(), "the new theme's colour is shown");
+        assert!(ui.find("#unfinished").is_err(), "the old draft is discarded");
+    }
+
+    #[test]
+    fn export_writes_a_full_theme() {
+        let mut test = App::test("fake");
+        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.25));
+        send(&mut test, Msg::SaveName("Snap".to_owned()));
+        test.command("appearance.export");
+        let notice = test.app.shell.notice.clone().unwrap_or_default();
+        let id = notice.strip_prefix("Exported theme as ").expect("an export notice").to_owned();
+        assert!(theme::theme_choices().iter().any(|(choice, name)| *choice == id && name == "Snap (full)"));
+        assert_eq!(theme::theme_value(&id, "scale.text").and_then(|v| v.as_float()), Some(1.25));
     }
 
     #[test]

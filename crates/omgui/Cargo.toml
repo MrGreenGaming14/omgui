@@ -67,6 +67,7 @@ iced_runtime = "0.14"
 iced_test = "0.14"
 iced_futures = "0.14"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ratex-katex-fonts = "0.1.16"
 
 [lib]
 path = "src/lib.rs"

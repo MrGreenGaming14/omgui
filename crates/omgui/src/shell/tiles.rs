@@ -21,7 +21,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
-use crate::kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, text_button, width_responsive};
+use crate::kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, tab_strip, text_button, width_responsive};
 use crate::shell::{button_bars, sidebar, windows};
 use crate::{chat, panels, sandbox, settings, surfaces, terminal, tools, usage};
 
@@ -80,12 +80,24 @@ pub enum Msg {
     ToggleDock,
     Resize(pane_grid::Split, f32),
     StripWheel(Pane, mouse::ScrollDelta),
+    ToggleLock,
+}
+
+/// Whether a message edits the tile layout; while the layout is locked these
+/// are dropped so stale or cached gestures cannot rearrange panes.
+fn edits_layout(msg: &Msg) -> bool {
+    matches!(msg,
+        Msg::Drag(_) | Msg::Close(..) | Msg::Menu(..) | Msg::AddKind(..)
+        | Msg::Maximize(..) | Msg::Reset | Msg::ToggleDock | Msg::Resize(..))
 }
 
 fn msg(m: Msg) -> Message { Message::Shell(crate::shell::Msg::Tiles(m)) }
 fn windows_msg(m: windows::Msg) -> Message { Message::Shell(crate::shell::Msg::Window(m)) }
 
 pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    if app.shell.layout_locked && edits_layout(&msg) {
+        return Task::none();
+    }
     match msg {
         Msg::Drag(msg) => return drag::update(app, msg),
         other => {
@@ -135,6 +147,12 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     return if x == 0.0 { Task::none() } else { operation::scroll_by(strip_id(pane), AbsoluteOffset { x, y: 0.0 }) };
                 }
                 Msg::Drag(_) => unreachable!(),
+                Msg::ToggleLock => {
+                    let locked = !app.shell.layout_locked;
+                    if app.edit_config("tile layout lock", |config| config.layout_locked = locked).is_some() {
+                        app.shell.set_layout_locked(locked);
+                    }
+                }
             }
         }
     }
@@ -163,47 +181,61 @@ fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
 pub(crate) fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
-        || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index)))),
+        || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index))), app.shell.layout_locked),
         |(_, _, _, view)| view(app),
     )
 }
 
-pub(crate) fn unknown_kind<'a>(id: &str, on_remove: Option<Message>) -> Element<'a, Message> {
-    let remove = text_button("Remove", ButtonKind::Secondary, on_remove);
+pub(crate) fn unknown_kind<'a>(id: &str, on_remove: Option<Message>, locked: bool) -> Element<'a, Message> {
+    let remove = (!locked).then(|| text_button("Remove", ButtonKind::Secondary, on_remove));
     container(column![label(format!("Unknown tile `{id}`"), T::Body, Tone::Muted), remove].spacing(sp(Sp::S)).align_x(Alignment::Center)).center(Fill).into()
 }
 
 pub(crate) fn view<'a>(app: &'a App) -> Element<'a, Message> {
     let tiles = &app.shell.tiles;
+    let locked = app.shell.layout_locked;
     let grid = pane_grid::PaneGrid::new(&tiles.grid, |pane: Pane, stack: &Stack, _maximized: bool| {
-        pane_grid::Content::new(stack_body(app, pane, stack))
-            .title_bar(title_bar(app, pane, stack))
-            .style(style::container(Surface::Ground))
+        let content = pane_grid::Content::new(stack_body(app, pane, stack)).style(style::container(Surface::Ground));
+        if locked && stack.tabs.len() == 1 {
+            content
+        } else {
+            content.title_bar(title_bar(app, pane, stack))
+        }
     })
     .on_click(|pane| msg(Msg::Focus(pane)))
-    .on_drag(|event| msg(Msg::Drag(drag::Msg::Grid(event))))
-    .on_resize(sp(Sp::S), |event| msg(Msg::Resize(event.split, event.ratio)))
     .spacing(sp(Sp::Xs));
-    drag::root(app, grid)
+    let grid = if locked {
+        grid
+    } else {
+        grid.on_drag(|event| msg(Msg::Drag(drag::Msg::Grid(event))))
+            .on_resize(sp(Sp::S), |event| msg(Msg::Resize(event.split, event.ratio)))
+    };
+    if locked { grid.into() } else { drag::root(app, grid) }
 }
 
 fn stack_body<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> Element<'a, Message> {
     let body = match stack.tabs.get(stack.active) {
         Some(id) if app.shell.windows.is_detached(id) => {
-            let actions = row![
-                text_button("Show window", ButtonKind::Secondary, Some(windows_msg(windows::Msg::Show(id.clone())))),
-                text_button("Reattach here", ButtonKind::Primary, Some(windows_msg(windows::Msg::ReattachTab(id.clone())))),
-            ].spacing(sp(Sp::S));
+            let show = text_button("Show window", ButtonKind::Secondary, Some(windows_msg(windows::Msg::Show(id.clone()))));
+            let actions = if app.shell.layout_locked {
+                row![show].spacing(sp(Sp::S))
+            } else {
+                row![show, text_button("Reattach here", ButtonKind::Primary, Some(windows_msg(windows::Msg::ReattachTab(id.clone()))))].spacing(sp(Sp::S))
+            };
             let note = column![tinted(Icon::ExternalLink, T::Title, Tone::Muted), label(format!("{} is in its own window", title(app, id).unwrap_or(id)), T::Body, Tone::Normal), actions];
             container(note.spacing(sp(Sp::M)).align_x(Alignment::Center)).center(Fill).into()
         }
         Some(id) => view_kind(app, id),
         None => space().into(),
     };
-    drag::body(app, pane, container(body).width(Fill).height(Fill).clip(true).into())
+    let body = container(body).width(Fill).height(Fill).clip(true).into();
+    if app.shell.layout_locked { body } else { drag::body(app, pane, body) }
 }
 
 fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::TitleBar<'a, Message> {
+    if app.shell.layout_locked {
+        return locked_title_bar(app, pane, stack);
+    }
     let tiles = &app.shell.tiles;
     let maximized = tiles.grid.maximized() == Some(pane);
     let can_close = tiles.can_close(pane);
@@ -238,6 +270,29 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::Title
         .style(style::container(Surface::Side))
 }
 
+/// The compact, horizontally scrollable tab switcher shown instead of the full
+/// pane chrome while the layout is locked: selection only, no grip, add, close,
+/// detach, or maximize controls.
+fn locked_title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::TitleBar<'a, Message> {
+    let tabs = stack.tabs.iter().enumerate().map(|(index, id)| {
+        let (label, icon) = kind_label(app, id).unwrap_or((id, None));
+        Tab {
+            label,
+            icon,
+            active: index == stack.active,
+            on: msg(Msg::Select(pane, index)),
+            id: None,
+            trailing: None,
+        }
+    });
+    let strip = mouse_area(tab_scroll(tab_strip(tabs)).id(strip_id(pane)))
+        .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+    let controls: Element<'a, Message> = container(strip).width(Fill).padding([sp(Sp::Xs), sp(Sp::S)]).into();
+    pane_grid::TitleBar::new(space())
+        .controls(controls)
+        .always_show_controls()
+        .style(style::container(Surface::Side))
+}
 // Paint the grip in the gap left by the right-aligned controls.
 struct Grip(f32);
 
@@ -339,4 +394,85 @@ pub fn focus_tab(app: &mut App, id: &str) -> Task<Message> {
 /// window hosting it is dismissed. Tabs in neither place are ignored.
 pub fn close_tab(app: &mut App, id: &str) -> Task<Message> {
     windows::update(app, windows::Msg::Remove(id.to_owned()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::TestApp;
+    use omgui_settings::app::{Axis as LayoutAxis, Layout, Tile};
+
+    fn stack(tabs: &[&str], active: usize) -> Tile {
+        Tile::Stack { tabs: tabs.iter().map(|&tab| tab.into()).collect(), active }
+    }
+
+    fn split(axis: LayoutAxis, ratio: f32, a: Tile, b: Tile) -> Tile {
+        Tile::Split { split: axis, ratio, a: Box::new(a), b: Box::new(b) }
+    }
+
+    fn fixture(main: Tile) -> TestApp {
+        let mut test = App::test("lock");
+        test.app.shell.tiles = Tiles::from_layout(&Layout { main, hidden: vec![], windows: vec![] });
+        test
+    }
+
+    fn tile_message(msg: Msg) -> Message {
+        Message::Shell(crate::shell::Msg::Tiles(msg))
+    }
+
+    #[test]
+    fn lock_blocks_layout_editing_messages_and_stale_gestures() {
+        let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
+
+        let (files, _) = test.app.shell.tiles.find("files").unwrap();
+        let (chat, _) = test.app.shell.tiles.find("chat").unwrap();
+        let (_, split) = test.app.shell.tiles.grid.split(pane_grid::Axis::Vertical, chat, Stack { tabs: vec!["agents".into()], active: 0 }).expect("a split");
+        let before = test.app.shell.tiles.to_layout();
+        test.app.shell.layout_locked = true;
+        test.send(tile_message(Msg::Close(files, 1)));
+        test.send(tile_message(Msg::Menu(files, Some(pane_grid::Axis::Vertical))));
+        test.send(tile_message(Msg::AddKind(files, "terminal".into())));
+        test.send(tile_message(Msg::Maximize(files)));
+        test.send(tile_message(Msg::Reset));
+        test.send(tile_message(Msg::ToggleDock));
+        test.send(tile_message(Msg::Resize(split, 0.3)));
+        test.send(tile_message(Msg::Drag(drag::Msg::Grid(pane_grid::DragEvent::Dropped {
+            pane: files,
+            target: pane_grid::Target::Edge(iced::widget::pane_grid::Edge::Top),
+        }))));
+        assert_eq!(test.app.shell.tiles.to_layout(), before, "locked layout ignores every edit message");
+        assert!(test.app.shell.tiles.menu.is_none(), "locked layout doesn't open the edit menu");
+        assert!(test.app.shell.tiles.grid.maximized().is_none(), "locked layout doesn't maximize a pane");
+    }
+
+    #[test]
+    fn locked_selection_and_focus_still_work() {
+        let mut test = fixture(stack(&["chat", "files"], 0));
+        test.app.shell.layout_locked = true;
+        let (pane, _) = test.app.shell.tiles.find("files").unwrap();
+        test.send(tile_message(Msg::Select(pane, 1)));
+        assert!(test.app.shell.tiles.rendered("files"), "selecting a tab still works while locked");
+        test.send(tile_message(Msg::Focus(pane)));
+        assert_eq!(test.app.shell.tiles.focus, Some(pane));
+    }
+
+    #[test]
+    fn locking_hides_single_tile_headers_but_keeps_multi_tab_navigation() {
+        let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
+        fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+            iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), view(app))
+        }
+        {
+            let mut ui = render(&test.app);
+            assert!(ui.find("Chat").is_ok(), "unlocked single-tile header");
+        }
+        test.app.shell.set_layout_locked(true);
+        let messages = {
+            let mut ui = render(&test.app);
+            assert!(ui.find("Chat").is_err(), "locked single-tile header is gone");
+            ui.click("Diff").expect("the multi-tab switcher still accepts clicks");
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        for message in messages { test.send(message); }
+        assert!(test.app.shell.tiles.rendered("diff"));
+    }
 }

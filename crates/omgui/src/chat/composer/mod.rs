@@ -11,7 +11,7 @@ use std::time::Duration;
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
 use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
-use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
+use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
 use omgui_session::rewind::DraftAttachments;
@@ -22,7 +22,7 @@ use super::Key;
 use crate::app::{App, Message as AppMessage};
 use crate::kit::icons::{Icon, colored, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
+use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{label, plain, popover, tip, width_responsive};
 use crate::sessions;
 use crate::settings::{self, harness};
@@ -1049,15 +1049,15 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
-    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(sp(Sp::S)).size(ts(T::Body)).style(editor_style);
+    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).style(kit::editor_flat);
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
-    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
-    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
+    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
+    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
     let dictation = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
     let mic = dictation_ready.then(|| {
@@ -1065,7 +1065,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
             Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
             None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
         };
-        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
+        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
     });
     let dictation_line = dictation.map(|dictation| {
         let mut line = row![muted(Icon::Mic, ts(T::Caption)), label(dictation_phase(&dictation.state), T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)).align_y(Center);
@@ -1096,7 +1096,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
-    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
+    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
     let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
@@ -1127,7 +1127,7 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
         let thumbnail = iced::widget::image(iced::widget::image::Handle::from_path(&image.path)).width(Length::Fill).height(sp(Sp::Xl) * 2.5).content_fit(ContentFit::Contain);
         let size = image.size.map_or_else(String::new, |(w, h)| format!("{w}x{h}"));
         let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
-        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |_: &Theme| container::Style { border: Border { color, width: 1.0, radius: 8.0.into() }, ..container::Style::default() }).into()
+        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: crate::kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
     });
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
@@ -1141,8 +1141,8 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
+        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
     let omp_rows = omp.into_iter().flat_map(move |session| {
@@ -1151,7 +1151,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
             .chain(queued_rows(QueueKind::FollowUp, &session.queue.follow_up, binding, own.clone()))
     });
     let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
-    container(list).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    container(list).padding(kit::surface_padding(Surface::Popup, sp(Sp::S))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
 fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], binding: Option<Weak<dyn HarnessSession>>, own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
@@ -1167,9 +1167,9 @@ fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, binding: Option<&
     let mut line = row![label(caption, T::Caption, Tone::Muted), plain(text, T::Label).width(Length::Fill)].spacing(sp(Sp::S)).align_y(Center);
     if first {
         if let Some(binding) = binding {
-            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(binding.clone(), text.to_owned()))));
+            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(binding.clone(), text.to_owned()))));
         }
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
         line = line.push(tip(remove, REMOVE_QUEUED_LABEL, Top));
     }
     line.into()
@@ -1182,12 +1182,12 @@ fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Ele
             PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
             PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Body)].spacing(sp(Sp::S)),
         };
-        let style = kit::button(ButtonKind::Row { selected: n == popup.selected });
-        button(content.align_y(Center)).padding(sp(Sp::S)).style(style).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
+        let kind = ButtonKind::Row { selected: n == popup.selected };
+        button(content.align_y(Center)).padding(kit::button_padding(kind, sp(Sp::S))).style(kit::button(kind)).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
     });
     let title = if popup.trigger.kind == PopupKind::Command { "Commands" } else { "Files" };
     let header = container(label(title, T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::S)]);
-    container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(kit::surface_padding(Surface::Popup, sp(Sp::Xs))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
 fn edit_kind(edit: &Edit) -> EditKind {
@@ -1203,10 +1203,6 @@ fn edit_kind(edit: &Edit) -> EditKind {
         Edit::Backspace | Edit::Delete => EditKind::Delete,
         _ => EditKind::Other,
     }
-}
-
-fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
-    text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), ..kit::editor(theme, status) }
 }
 
 #[cfg(test)]

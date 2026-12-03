@@ -13,7 +13,7 @@ use omgui_contracts::harness::{Adapter, Answer, HarnessSession, Prompt, SessionE
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
-use omgui_settings::app::{Axis, Layout, ProfileStore, Tile};
+use omgui_settings::app::{Axis, Layout, Profile, ProfileStore, Tile};
 use omgui_settings::models::files::OmpFiles;
 use omgui_settings::models::login::UrlOpener;
 use omgui_trust::NodeIdentity;
@@ -113,6 +113,11 @@ impl TestApp {
                 let outputs = stream.filter_map(|action| async move {
                     match action {
                         RuntimeAction::Output(message) => Some(message),
+                        RuntimeAction::LoadFont { bytes, channel } => {
+                            iced_graphics::text::font_system().write().unwrap().load_font(bytes);
+                            let _ = channel.send(Ok(()));
+                            None
+                        }
                         _ => None,
                     }
                 });
@@ -353,11 +358,20 @@ fn keymap_chords_run_app_commands() {
         (named(Named::ArrowRight, Modifiers::CTRL | Modifiers::ALT), "tile.focus.right"),
         (named(Named::ArrowUp, Modifiers::CTRL | Modifiers::ALT), "tile.focus.up"),
         (named(Named::ArrowDown, Modifiers::CTRL | Modifiers::ALT), "tile.focus.down"),
+        (char("l", Modifiers::CTRL | Modifiers::SHIFT), "layout.lock.toggle"),
     ];
     for (event, id) in table {
         assert_eq!(keymap.resolve(&event).map(CommandId::as_str), Some(id));
         assert!(crate::commands::find(id).is_some(), "{id} has no command");
     }
+}
+
+#[test]
+fn layout_lock_shortcut_uses_cmd_on_macos() {
+    let (keymap, _) = crate::commands::keymap(Platform::MacOs, &[]);
+    let char = |c: &str, m| key_event(Key::Character(c.into()), m);
+    assert_eq!(keymap.resolve(&char("l", Modifiers::LOGO | Modifiers::SHIFT)).map(CommandId::as_str), Some("layout.lock.toggle"));
+    assert!(keymap.resolve(&char("l", Modifiers::CTRL | Modifiers::SHIFT)).is_none(), "Ctrl+Shift+L is not bound on macOS");
 }
 
 #[test]
@@ -964,15 +978,26 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     std::fs::create_dir_all(&themes).expect("themes dir");
     let file = themes.join("moon.toml");
     std::fs::write(&file, "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
-    crate::shell::rescan_themes(&mut test.app);
+    let fonts = crate::shell::rescan_themes(&mut test.app);
+    test.run(fonts);
     test.command("theme.moon");
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0xff0000));
-    std::fs::write(&file, "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#00ff00\"\n").expect("theme rewritten");
+    std::fs::write(&file, concat!(
+        "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#00ff00\"\n",
+        "line.height.prose = 2.0\ncolor.mention = \"#af55cf\"\nstyle.input.base.bg = \"#124578\"\n",
+    )).expect("theme rewritten");
     std::fs::File::options().write(true).open(&file).expect("theme opened")
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)))
         .expect("theme mtime bumped");
     test.send(Message::Shell(shell::Msg::CheckProfile));
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0x00ff00));
+    use crate::kit::{style, theme::{self, ColorRole, LineRole}};
+    assert_eq!(theme::line(LineRole::Prose), 2.0);
+    assert_eq!(theme::hex_string(theme::tokens().color(ColorRole::Mention)), "#af55cf");
+    let input = style::input(&test.app.shell.theme, iced::widget::text_input::Status::Active);
+    let editor = style::editor(&test.app.shell.theme, iced::widget::text_editor::Status::Active);
+    assert_eq!(input.background, iced::Color::from_rgb8(0x12, 0x45, 0x78).into());
+    assert_eq!(editor.background, input.background);
 
     // Boot reloads the saved theme with no notice.
     test.flush_profile();
@@ -1745,4 +1770,87 @@ fn a_native_title_durably_supersedes_an_offline_edit_even_when_the_reply_is_lost
     let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
     assert_eq!(frames.lines().filter(|line| line.contains("Offline title with lost reply")).count(), 1);
     assert!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")));
+}
+
+fn layout_lock_mods() -> Modifiers { Platform::current().primary() | Modifiers::SHIFT }
+
+fn toggle_layout_lock(test: &mut TestApp) {
+    test.key(Key::Character("l".into()), layout_lock_mods());
+}
+
+fn layout_lock_title(app: &App) -> String {
+    crate::commands::palette(app).into_iter()
+        .find(|row| row.id.as_str() == "layout.lock.toggle")
+        .map(|row| row.title)
+        .expect("the layout lock command is listed")
+}
+
+#[test]
+fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
+    let mut test = App::test("layout_lock");
+    let before = test.app.shell.tiles.to_layout();
+    assert!(!test.app.shell.layout_locked, "layouts start unlocked");
+    assert_eq!(layout_lock_title(&test.app), "Lock tile layout");
+
+    toggle_layout_lock(&mut test);
+    assert!(test.app.shell.layout_locked, "Ctrl/Cmd+Shift+L locks the layout");
+    assert_eq!(test.app.shell.tiles.to_layout(), before, "locking leaves the tiles alone");
+    assert_eq!(layout_lock_title(&test.app), "Unlock tile layout");
+    let saved = test.app.services.config.load().expect("config loads");
+    assert!(saved.layout_locked, "the lock is saved in the config");
+
+    let mut reopened = test.reopen();
+    assert!(reopened.app.shell.layout_locked, "the lock survives a restart");
+    assert_eq!(layout_lock_title(&reopened.app), "Unlock tile layout");
+
+    toggle_layout_lock(&mut reopened);
+    assert!(!reopened.app.shell.layout_locked, "the shortcut unlocks again");
+    let saved = reopened.app.services.config.load().expect("config loads");
+    assert!(!saved.layout_locked, "unlocked layouts are not persisted as locked");
+    let text = std::fs::read_to_string(reopened.app.services.config.path()).expect("config file reads");
+    assert!(!text.contains("layout_locked"), "the false lock is omitted from the config file:\n{text}");
+}
+
+#[test]
+fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
+    let mut test = App::test("layout_lock_profiles");
+    let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
+    let work = Profile {
+        name: "Work".to_owned(),
+        layout: Layout { main: stack(&["chat", "files"]), ..Layout::default() },
+        ..Profile::default()
+    };
+    store.save("work", &work).expect("work profile saved");
+
+    toggle_layout_lock(&mut test);
+    assert!(test.app.shell.layout_locked, "the lock is on");
+
+    // The default profile holds an uncommitted custom layout when we switch.
+    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: split_row(0.5, stack(&["chat"]), stack(&["files"])), ..Layout::default() });
+    test.app.services.config.edit(|c| c.profile = "work".into()).expect("config switched");
+    test.send(Message::Shell(shell::Msg::CheckProfile));
+
+    assert_eq!(test.app.profiles.slug, "work", "the configured profile switch is applied");
+    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"]), "the work profile's own layout is restored");
+    assert!(test.app.shell.layout_locked, "the global lock preference survives the profile switch");
+}
+
+#[test]
+fn locked_layout_keeps_navigation_but_refuses_mutations() {
+    let mut test = App::test("layout_lock_nav");
+    toggle_layout_lock(&mut test);
+    let locked = test.app.shell.tiles.to_layout();
+
+    let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
+    let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
+    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.key(Key::Named(Named::ArrowRight), Modifiers::CTRL | Modifiers::ALT);
+    assert_eq!(test.app.shell.tiles.focus, Some(dock), "navigating between existing panes still works while locked");
+
+    let (chat, index) = test.app.shell.tiles.find("chat").expect("chat pane");
+    test.send(tile_message(tiles::Msg::Close(chat, index)));
+    assert_eq!(test.app.shell.tiles.to_layout(), locked, "closing a tile is ignored while locked");
+
+    test.send(tile_message(tiles::Msg::Reset));
+    assert_eq!(test.app.shell.tiles.to_layout(), locked, "resetting is ignored while locked");
 }

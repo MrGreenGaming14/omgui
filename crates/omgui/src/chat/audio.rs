@@ -343,7 +343,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Option<Element<
 }
 
 fn control<'a>(text: &'static str, msg: Option<Msg>) -> iced::widget::Button<'a, Message> {
-    button(label(text, TextRole::Caption, Tone::Normal)).style(style::button(ButtonKind::Ghost)).on_press_maybe(msg.map(own))
+    button(label(text, TextRole::Caption, Tone::Normal)).padding(style::button_padding(ButtonKind::Ghost, iced::widget::button::DEFAULT_PADDING)).style(style::button(ButtonKind::Ghost)).on_press_maybe(msg.map(own))
 }
 
 impl Capture {
@@ -379,7 +379,7 @@ impl Capture {
         ].spacing(sp(SpaceRole::S)).align_y(iced::Alignment::Center);
         let meter = |name, level| row![
             label(name, TextRole::Caption, Tone::Muted),
-            progress_bar(0.0..=1.0, level).length(2.0 * sp(SpaceRole::Xl)).girth(sp(SpaceRole::Xs)),
+            progress_bar(0.0..=1.0, level).length(2.0 * sp(SpaceRole::Xl)).girth(sp(SpaceRole::Xs)).style(style::progress),
         ].spacing(sp(SpaceRole::Xs)).align_y(iced::Alignment::Center);
         let meters = row![meter("Mic", self.levels.0), meter("Speaker", self.levels.1)].spacing(sp(SpaceRole::S));
         let mut content = column![controls, meters].spacing(sp(SpaceRole::Xs));

@@ -210,6 +210,11 @@ fn replace_overlay(app: &mut App, overlay: Overlay) {
     app.shell.windows.overlay = Some(overlay);
 }
 
+fn can_reattach(app: &App, what: &Detached) -> bool {
+    !app.shell.layout_locked || matches!(what, Detached::Transcript(_))
+        && (app.shell.tiles.find("agents").is_some() || app.shell.windows.is_detached("agents"))
+}
+
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         #[cfg(windows)]
@@ -296,16 +301,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             close_overlay(app);
             Task::none()
         }
-        Msg::Detach(tab) => detach(app, Detached::Tab(tab)),
-        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, window::gain_focus),
-        Msg::Dismiss(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
-            Some(id) => {
-                let (_, closed) = forget(app, id);
-                Task::batch([closed, window::close(id)])
+        Msg::Detach(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            detach(app, Detached::Tab(tab))
+        }
+        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, |id| {
+            // Restore a locked detached tile that was minimized by a native close request.
+            window::minimize(id, false).chain(window::gain_focus(id))
+        }),
+        Msg::Dismiss(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            match app.shell.windows.find(&Detached::Tab(tab)) {
+                Some(id) => {
+                    let (_, closed) = forget(app, id);
+                    Task::batch([closed, window::close(id)])
+                }
+                None => Task::none(),
             }
-            None => Task::none(),
-        },
+        }
         Msg::Remove(tab) => {
+            if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
             if let Some((pane, index)) = app.shell.tiles.find(&tab) {
                 if !app.shell.tiles.can_close(pane) {
@@ -316,11 +331,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.tiles.remove_hidden_tab(&tab);
             update(app, Msg::Dismiss(tab))
         }
-        Msg::ReattachTab(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
-            Some(id) => update(app, Msg::Reattach(id)),
-            None => Task::none(),
-        },
+        Msg::ReattachTab(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            match app.shell.windows.find(&Detached::Tab(tab)) {
+                Some(id) => update(app, Msg::Reattach(id)),
+                None => Task::none(),
+            }
+        }
         Msg::Reattach(id) => {
+            if app.shell.windows.detached.iter().any(|(window, what)| *window == id && !can_reattach(app, what)) {
+                return Task::none();
+            }
             let (what, closed) = forget(app, id);
             let Some(what) = what else { return Task::none() };
             let task = match what {
@@ -340,6 +361,12 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         #[cfg(windows)]
         window::Event::CloseRequested if app.shell.windows.main == Some(id) => {
             if close_to_tray(app) { super::tray::prepare(app, id) } else { iced::exit() }
+        }
+        window::Event::CloseRequested => {
+            if !app.shell.windows.detached.iter().any(|(window, what)| *window == id && matches!(what, Detached::Tab(_))) {
+                return Task::none();
+            }
+            if app.shell.layout_locked { window::minimize(id, true) } else { window::close(id) }
         }
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
         window::Event::Closed => {
@@ -383,10 +410,21 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
     }
-    let (id, open) = window::open(settings_for(size));
+    let (id, open) = window::open(detached_settings(&what, size));
     app.shell.windows.detached.push((id, what));
     let open: Task<Message> = open.discard();
     if app.shell.windows.tray { open.chain(window::set_mode(id, window::Mode::Hidden)) } else { open }
+}
+
+// Detached tile windows intercept close requests so the layout lock can keep a
+// minimized window instead of letting the native close change tile placement.
+// Transcript windows keep the runtime default (close exits the window directly).
+fn detached_settings(what: &Detached, size: Size) -> window::Settings {
+    let settings = settings_for(size);
+    match what {
+        Detached::Tab(_) => window::Settings { exit_on_close_request: false, ..settings },
+        Detached::Transcript(_) => settings,
+    }
 }
 
 pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
@@ -493,16 +531,17 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
                 Some((pane, _)) if !app.shell.tiles.can_close(pane) => None,
                 _ => Some(own(Msg::Remove(tab.clone()))),
             };
-            crate::shell::tiles::unknown_kind(tab, on_remove)
+            crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
         Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
-    let header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)]
-        .push(text_button("Reattach", ButtonKind::Ghost, Some(own(Msg::Reattach(id)))))
-        .spacing(sp(SpaceRole::S))
-        .align_y(Alignment::Center);
+    let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];
+    if can_reattach(app, what) {
+        header = header.push(text_button("Reattach", ButtonKind::Ghost, Some(own(Msg::Reattach(id)))));
+    }
+    let header = header.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
     container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill).into()
 }
@@ -646,4 +685,88 @@ fn general_settings(app: &App) -> Element<'_, Message> {
 #[cfg(windows)]
 fn close_to_tray(app: &App) -> bool {
     app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_settings::app::{Layout, Tile};
+
+    fn stack(tabs: &[&str], active: usize) -> Tile {
+        Tile::Stack { tabs: tabs.iter().map(|&tab| tab.into()).collect(), active }
+    }
+
+    fn detached_window_id(app: &App, tab: &str) -> window::Id {
+        app.shell.windows.detached.iter().find_map(|(id, what)| {
+            matches!(what, Detached::Tab(t) if t == tab).then_some(*id)
+        }).expect("the detached window")
+    }
+
+    #[test]
+    fn lock_blocks_detach_remove_and_reattach_for_tiles() {
+        let mut test = App::test("lockwin");
+        test.app.shell.layout_locked = true;
+        test.send(own(Msg::Detach("files".into())));
+        assert!(!test.app.shell.windows.is_detached("files"), "locked detach is ignored");
+
+        test.app.shell.layout_locked = false;
+        test.send(own(Msg::Detach("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"));
+        let id = detached_window_id(&test.app, "files");
+
+        test.app.shell.layout_locked = true;
+        test.send(own(Msg::Remove("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Remove keeps the detached window");
+        test.send(own(Msg::ReattachTab("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked ReattachTab is ignored");
+        test.send(own(Msg::Dismiss("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Dismiss is ignored");
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Reattach(id) is ignored");
+    }
+
+    #[test]
+    fn close_request_minimizes_locked_detached_tiles_and_closes_otherwise() {
+        let mut test = App::test("closewin");
+        test.app.shell.tiles = Tiles::from_layout(&Layout {
+            main: stack(&["chat", "files"], 0),
+            hidden: vec![],
+            windows: vec![],
+        });
+        test.send(own(Msg::Detach("files".into())));
+        let id = detached_window_id(&test.app, "files");
+
+        test.app.shell.layout_locked = true;
+        test.send(Message::Window(id, window::Event::CloseRequested));
+        assert!(test.app.shell.windows.is_detached("files"), "locked close request keeps the window");
+        assert!(test.app.shell.tiles.contains("files"), "the inline placeholder stays");
+
+        test.app.shell.layout_locked = false;
+        test.send(Message::Window(id, window::Event::CloseRequested));
+        test.send(Message::Window(id, window::Event::Closed));
+        assert!(!test.app.shell.windows.is_detached("files"), "unlocked close request closes the window");
+        assert!(test.app.shell.tiles.contains("files"), "the tab remains inline after closing its window");
+    }
+
+    #[test]
+    fn locked_transcript_can_reattach_only_to_an_existing_agents_tile() {
+        let mut test = App::test("transwin");
+        test.app.shell.tiles = Tiles::from_layout(&Layout { main: stack(&["chat"], 0), hidden: vec![], windows: vec![] });
+        let session = omgui_bus::SessionId::from("s1");
+        test.app.shell.set_layout_locked(true);
+        let task = super::detach_transcript(&mut test.app, session.clone());
+        test.run(task);
+        let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| {
+            matches!(what, Detached::Transcript(key) if *key == session).then_some(*id)
+        }).expect("the detached transcript window");
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.detached.iter().any(|(window, _)| *window == id), "reattach must not close the transcript if it cannot open Agents");
+        assert!(!test.app.shell.tiles.contains("agents"));
+
+        test.app.shell.set_layout_locked(false);
+        test.command("panel.agents");
+        test.app.shell.set_layout_locked(true);
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.detached.iter().all(|(window, _)| *window != id));
+        assert!(test.app.shell.tiles.rendered("agents"));
+    }
 }

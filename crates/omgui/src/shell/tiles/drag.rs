@@ -218,7 +218,7 @@ fn release(app: &mut App) -> Task<Message> {
 }
 
 /// Cancels an in-flight tab drag; returns whether one was cancelled.
-pub(super) fn cancel(drag: &mut Drag) -> bool {
+pub(crate) fn cancel(drag: &mut Drag) -> bool {
     if drag.tab.take().is_some() {
         drag.hover = None;
         true
