@@ -76,15 +76,22 @@ impl Root {
             Err(error) => return Err(error),
         }
         // Claude can choose a different project slug for canonical or long paths.
-        for project in std::fs::read_dir(&root)?.flatten() {
-            if project.file_name() == self.project.as_str() || !project.file_type().is_ok_and(|typ| typ.is_dir()) { continue }
-            match read_contained(&project.path().join(&suffix), final_read, previous) {
-                Ok(text) => return Ok(text),
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Err(error),
-                Err(_) => {},
+        let mut found = None;
+        for project in std::fs::read_dir(&root)? {
+            let project = project?;
+            if project.file_name() == self.project.as_str() || !project.file_type()?.is_dir() { continue }
+            let path = project.path().join(&suffix);
+            match path.canonicalize() {
+                Ok(actual) if actual == path && std::fs::symlink_metadata(&path)?.is_file() => {
+                    if found.is_some() { return Err(io::ErrorKind::InvalidData.into()) }
+                    found = Some(path);
+                }
+                Ok(_) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+                Err(error) => return Err(error),
             }
         }
-        Err(io::ErrorKind::NotFound.into())
+        read_contained(&found.ok_or(io::ErrorKind::NotFound)?, final_read, previous)
     }
 }
 
@@ -200,6 +207,10 @@ mod tests {
         std::fs::create_dir_all(&tasks).unwrap();
         std::fs::write(tasks.join("job.output"), "hello\n").unwrap();
         assert_eq!(root.read("s-1", "job", false, None).unwrap().text, "hello\n");
+        let duplicate = root.directory.join("another-project/s-1/tasks");
+        std::fs::create_dir_all(&duplicate).unwrap();
+        std::fs::write(duplicate.join("job.output"), "another job").unwrap();
+        assert_eq!(root.read("s-1", "job", false, None).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(root.read("..", "job", false, None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 }

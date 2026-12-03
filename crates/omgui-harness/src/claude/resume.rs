@@ -117,8 +117,7 @@ pub(super) async fn native_path(config: &SessionConfig, id: Uuid, artifact: Arti
     };
     tokio::task::spawn_blocking(move || {
         // Configured roots may themselves be aliases. All descendants must resolve in place.
-        let projects = config_root.canonicalize().ok()?.join("projects");
-        if projects.canonicalize().ok()? != projects { return None }
+        let projects = config_root.join("projects").canonicalize().ok()?;
         let direct = projects.join(project).join(&relative);
         if let Some(path) = artifact.resolve(direct) { return Some(path) }
         let mut found = None;
@@ -279,8 +278,10 @@ mod tests {
         let cwd = temp.path().canonicalize().unwrap();
         let mut config = SessionConfig { cwd: cwd.clone(), ..Default::default() };
         config.env.insert("CLAUDE_CONFIG_DIR".into(), "alias".into());
-        let projects = cwd.join("config/projects");
-        std::fs::create_dir_all(&projects).unwrap();
+        let projects = cwd.join("relocated-projects");
+        std::fs::create_dir(&projects).unwrap();
+        std::fs::create_dir(cwd.join("config")).unwrap();
+        symlink(&projects, cwd.join("config/projects")).unwrap();
         symlink(cwd.join("config"), cwd.join("alias")).unwrap();
         let id = Uuid::new_v4();
         let file = format!("{id}.jsonl");
