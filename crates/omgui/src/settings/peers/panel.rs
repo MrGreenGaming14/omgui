@@ -2,10 +2,12 @@ use super::Msg as M;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind as B, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole as S, TextRole as T, sp, width};
-use crate::kit::widgets::{action, check, confirm, dot, field, label, menu_row, pick, scroll, section};
+use crate::kit::widgets::{action, badge, check, confirm, dot, field, label, menu_row, pick, scroll, section};
 use iced::widget::{Column, button, column, row, rule};
 use iced::{Alignment, Element, Fill};
-use omgui_p2p::{Availability, DiscoverySource, Endpoint, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
+use omgui_p2p::{Availability, DiscoverySource, Endpoint, BuiltinTailscaleState, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
+use omgui_settings::app::{TailscaleMode, TailscaleSettings};
+use zeroize::{Zeroize, Zeroizing};
 use omgui_trust::{Action, GrantId, Resource, Scope};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::time::ago;
@@ -48,6 +50,8 @@ pub enum Edit {
     Filter(String), Sort(PeerSort), Key(String), Address(String), Ask(Option<Confirm>),
     Rename(Option<(NodeId, String)>), SelectPeer(NodeId), ResourceFilter(String), Resource(Resource),
     Permission(Permission), Ttl(String), Reshare(bool), FutureSessions(bool), FolderPath(String), UseFolder,
+    TailscaleControlUrl(String), TailscaleHostname(String), TailscaleSshRouting(bool),
+    TailscaleShowAuthKey(bool), TailscaleAuthKey(AuthKey), TailscaleConfirmLogout(bool),
 }
 
 #[derive(Default)]
@@ -59,7 +63,6 @@ pub(crate) struct Snapshot {
     grants: Vec<GrantInfo>,
     resources: Vec<(Resource, String)>,
     folders: Vec<SharedFolder>,
-    tailnet: bool,
     now: i64,
     node: Option<Node>,
 }
@@ -105,6 +108,7 @@ impl Snapshot {
 #[derive(Default)]
 pub struct Panel {
     pub(crate) data: Snapshot,
+    pub(crate) tailscale: TailscaleForm,
     filter: String,
     sort: PeerSort,
     pub(crate) add_key: String,
@@ -115,6 +119,72 @@ pub struct Panel {
     pub(crate) rename: Option<(NodeId, String)>,
     form: GrantForm,
     pub(crate) extra: Vec<(Resource, String)>,
+}
+
+#[derive(Clone, Default)]
+pub struct AuthKey(Zeroizing<String>);
+
+impl From<String> for AuthKey {
+    fn from(value: String) -> Self { Self(Zeroizing::new(value)) }
+}
+
+impl std::fmt::Debug for AuthKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("[redacted]") }
+}
+
+#[derive(Default)]
+pub(crate) struct TailscaleForm {
+    pub settings: TailscaleSettings,
+    pub draft: TailscaleSettings,
+    pub notice: Option<String>,
+    pub applying: bool,
+    pub confirm_logout: bool,
+    show_auth_key: bool,
+    auth_key: AuthKey,
+    system_detected: bool,
+}
+
+impl TailscaleForm {
+    pub fn new(settings: TailscaleSettings) -> Self {
+        Self { draft: settings.clone(), settings, system_detected: omgui_util::exec::which("tailscale").is_some(), ..Self::default() }
+    }
+
+    pub fn saved(&mut self, settings: TailscaleSettings) {
+        self.draft = settings.clone();
+        self.settings = settings;
+        if self.settings.mode != TailscaleMode::Builtin {
+            self.show_auth_key = false;
+            self.clear_auth_key();
+            self.confirm_logout = false;
+        }
+        self.notice = None;
+    }
+
+    pub fn clear_auth_key(&mut self) { self.auth_key.0.zeroize(); }
+
+    pub fn take_auth_key(&mut self) -> Option<String> {
+        let key = self.auth_key.0.trim();
+        let key = (!key.is_empty()).then(|| key.to_owned());
+        self.clear_auth_key();
+        key
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ModeChoice(TailscaleMode);
+
+impl ModeChoice {
+    const ALL: [Self; 3] = [Self(TailscaleMode::Off), Self(TailscaleMode::System), Self(TailscaleMode::Builtin)];
+}
+
+impl std::fmt::Display for ModeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            TailscaleMode::Off => "Off",
+            TailscaleMode::System => "System Tailscale",
+            TailscaleMode::Builtin => "Built-in Tailscale",
+        })
+    }
 }
 
 struct GrantForm {
@@ -168,8 +238,7 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
 impl Panel {
     pub(crate) fn refresh(&mut self, node: &Node, now: i64) {
         let status = node.status();
-        let tailnet = node.config().tailscale.is_some() && matches!(status.endpoint, Endpoint::Listening { .. });
-        self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), tailnet, now, node: Some(node.clone()) };
+        self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), now, node: Some(node.clone()) };
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
         if self.selected.is_some_and(|k| !self.is_peer(k)) { self.selected = None; self.form = GrantForm::default(); }
         if self.form.resource.as_ref().is_some_and(|r| !matches!(r, Resource::Folder { .. }) && !self.data.resources.iter().any(|(k, _)| k == r)) { self.form = GrantForm::default(); }
@@ -223,6 +292,15 @@ impl Panel {
 
     pub(crate) fn edit(&mut self, edit: Edit) {
         match edit {
+            Edit::TailscaleControlUrl(url) => self.tailscale.draft.control_url = url,
+            Edit::TailscaleHostname(hostname) => self.tailscale.draft.hostname = hostname,
+            Edit::TailscaleSshRouting(route) => self.tailscale.draft.ssh_routing = route,
+            Edit::TailscaleAuthKey(key) => self.tailscale.auth_key = key,
+            Edit::TailscaleShowAuthKey(show) => {
+                self.tailscale.show_auth_key = show;
+                if !show { self.tailscale.clear_auth_key(); }
+            }
+            Edit::TailscaleConfirmLogout(confirm) => self.tailscale.confirm_logout = confirm,
             Edit::Filter(s) => self.filter = s,
             Edit::Sort(s) => self.sort = s,
             Edit::Key(s) => self.add_key = s,
@@ -267,18 +345,14 @@ impl Panel {
     }
 
     fn node(&self) -> Element<'_, M> {
-        let Some(s) = &self.data.status else { return section(None, "This node", caption("The peer node isn't running")) };
-        let line = |name: &'static str, value: String, tone| row![dot(tone), caption(name).width(width(LayoutRole::LabelColumn) / 2.0), label(value, T::Caption, Tone::Normal)].spacing(sp(S::S)).align_y(Alignment::Center);
-        let availability = |name, a: &Availability| match a {
-            Availability::Off(s) => line(name, format!("off: {s}"), Tone::Faint),
-            Availability::Active(s) => line(name, s.clone(), Tone::Ok),
-            Availability::Failed(s) => line(name, format!("failed: {s}"), Tone::Faint),
+        let Some(s) = &self.data.status else {
+            return section(None, "This node", column![caption("The peer node isn't running"), self.tailscale()].spacing(sp(S::Xs)));
         };
         let endpoint = match &s.endpoint {
-            Endpoint::Stopped => line("Endpoint", "not started".into(), Tone::Faint),
-            Endpoint::Starting => line("Endpoint", "starting".into(), Tone::Danger),
-            Endpoint::Listening { udp, tcp } => line("Endpoint", format!("UDP {} · TCP {tcp}", udp.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")), Tone::Ok),
-            Endpoint::Failed(e) => line("Endpoint", format!("failed: {e}"), Tone::Danger),
+            Endpoint::Stopped => status_line("Endpoint", "not started".into(), Tone::Faint),
+            Endpoint::Starting => status_line("Endpoint", "starting".into(), Tone::Danger),
+            Endpoint::Listening { udp, tcp } => status_line("Endpoint", format!("UDP {} · TCP {tcp}", udp.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")), Tone::Ok),
+            Endpoint::Failed(e) => status_line("Endpoint", format!("failed: {e}"), Tone::Danger),
         };
         let source = match &s.key_source {
             KeySource::Keychain => "OS keychain".into(),
@@ -287,8 +361,84 @@ impl Panel {
         };
         let key = s.key.to_string();
         let name = row![label(s.name.as_str(), T::Body, Tone::Normal), caption(key.chars().take(12).collect::<String>())].spacing(sp(S::S));
-        let buttons = row![action("Copy key", B::Ghost, Some(M::Copy(key))), action("Refresh", B::Ghost, Some(M::Check)), self.data.tailnet.then(|| action("Scan tailnet", B::Ghost, Some(M::ScanTailnet)))];
-        section(None, "This node", column![name, line("Key", source, Tone::Ok), endpoint, availability("LAN", &s.mdns), availability("Tailscale", &s.tailscale), buttons.spacing(sp(S::Xs))].spacing(sp(S::Xs)))
+        let buttons = row![action("Copy key", B::Ghost, Some(M::Copy(key))), action("Refresh", B::Ghost, Some(M::Check))];
+        section(None, "This node", column![
+            name, status_line("Key", source, Tone::Ok), endpoint, availability("LAN", &s.mdns),
+            buttons.spacing(sp(S::Xs)), self.tailscale(),
+        ].spacing(sp(S::Xs)))
+    }
+
+    fn tailscale(&self) -> Element<'_, M> {
+        let form = &self.tailscale;
+        let selected = ModeChoice(form.settings.mode);
+        let mode = if form.applying {
+            caption(selected.to_string()).into()
+        } else {
+            pick(ModeChoice::ALL, Some(selected), "", |m| M::TailscaleMode(m.0))
+        };
+        let picker = row![label("Tailscale mode", T::Label, Tone::Normal), mode].spacing(sp(S::S)).align_y(Alignment::Center);
+        let status = self.data.status.as_ref();
+        let ready = status.is_some_and(|s| matches!(s.endpoint, Endpoint::Listening { .. })) && !form.applying;
+        let controls = match form.settings.mode {
+            TailscaleMode::Off => column![caption("off · account-free local networking")],
+            TailscaleMode::System => {
+                let system = status.map(|s| availability("Tailscale", &s.tailscale));
+                let scan = ready && !status.is_some_and(|s| matches!(s.tailscale, Availability::Off(_)));
+                column![system, action("Scan tailnet", B::Ghost, scan.then_some(M::ScanTailnet))]
+            }
+            TailscaleMode::Builtin => self.builtin_tailscale(ready, status.map(|s| &s.builtin_tailscale)),
+        };
+        let notice = form.notice.as_deref().map(|notice| label(notice, T::Caption, Tone::Danger));
+        column![picker, controls.spacing(sp(S::Xs)), notice].spacing(sp(S::Xs)).into()
+    }
+
+    fn builtin_tailscale(&self, ready: bool, state: Option<&BuiltinTailscaleState>) -> Column<'_, M> {
+        use BuiltinTailscaleState as State;
+        let form = &self.tailscale;
+        let (status, tone) = match state {
+            Some(State::Starting) => ("Starting…".into(), Tone::Warn),
+            Some(State::NeedsLogin { .. }) => ("Sign in required".into(), Tone::Warn),
+            Some(State::Running { ip4, ip6, dns_name, .. }) => {
+                let status = ["Connected"].into_iter().chain(ip4.as_deref().or(ip6.as_deref())).chain(dns_name.as_deref());
+                (status.collect::<Vec<_>>().join(" · "), Tone::Ok)
+            }
+            Some(State::Error { error }) => (format!("Error: {error}"), Tone::Danger),
+            _ if form.applying => ("Applying…".into(), Tone::Warn),
+            _ => ("Stopped".into(), Tone::Faint),
+        };
+        let browser = match state {
+            Some(State::NeedsLogin { auth_url: Some(url) }) if ready => Some(row![
+                action("Sign in in browser", B::Primary, Some(M::TailscaleOpenAuthUrl(url.clone()))),
+                action("Copy login URL", B::Ghost, Some(M::TailscaleCopyAuthUrl(url.clone()))),
+            ].spacing(sp(S::Xs))),
+            _ => None,
+        };
+        let start = matches!(state, None | Some(State::Stopped | State::Error { .. })).then(|| {
+            action("Start Tailscale", B::Secondary, ready.then_some(M::TailscaleMode(TailscaleMode::Builtin)))
+        });
+        let toggle_key = action(if form.show_auth_key { "Hide auth key" } else { "Use auth key" }, B::Ghost,
+            Some(M::Edit(Edit::TailscaleShowAuthKey(!form.show_auth_key))));
+        let auth_key = form.show_auth_key.then(|| {
+            let submit = (ready && !form.auth_key.0.trim().is_empty()).then_some(M::TailscaleSubmitAuthKey);
+            let input = field("Tailscale auth key", &form.auth_key.0, |key| M::Edit(Edit::TailscaleAuthKey(key.into())))
+                .secure(true).on_submit_maybe(submit.clone());
+            row![input, action("Submit auth key", B::Secondary, submit)].spacing(sp(S::S)).align_y(Alignment::Center)
+        });
+        let signed_in = matches!(state, Some(State::Running { .. } | State::Error { .. }));
+        let sign_out = action("Sign out", B::Danger, (ready && signed_in).then_some(M::Edit(Edit::TailscaleConfirmLogout(true))));
+        let logout = form.confirm_logout.then(|| confirm("Sign out of built-in Tailscale?", "Confirm sign out", "Cancel",
+            ready.then_some(M::TailscaleLogout), M::Edit(Edit::TailscaleConfirmLogout(false))));
+        let scan = action("Scan tailnet", B::Ghost, (ready && matches!(state, Some(State::Running { .. }))).then_some(M::ScanTailnet));
+        let control = field("Leave blank for Tailscale", &form.draft.control_url, |url| M::Edit(Edit::TailscaleControlUrl(url)));
+        let hostname = field("omgui-<machine>", &form.draft.hostname, |name| M::Edit(Edit::TailscaleHostname(name)));
+        column![
+            status_line("Tailscale", status, tone),
+            form.system_detected.then(|| caption("System Tailscale avoids registering a duplicate device on this tailnet.")),
+            browser, row![start, toggle_key, sign_out, scan].spacing(sp(S::Xs)), auth_key, logout,
+            caption("Control server URL (Headscale)"), control, caption("Hostname"), hostname,
+            check(form.draft.ssh_routing, "Route tailnet SSH hosts via built-in Tailscale", |route| M::Edit(Edit::TailscaleSshRouting(route))),
+            action("Save Tailscale settings", B::Secondary, (!form.applying).then_some(M::TailscaleSaveSettings)),
+        ]
     }
 
     fn contacts(&self, nearby: bool) -> Vec<Contact<'_>> {
@@ -329,17 +479,16 @@ impl Panel {
         };
         let age = if online { "now".into() } else { seen.map_or_else(|| "never".into(), |at| ago(self.data.now, at)) };
         let (transport, protocol) = match peer { Contact::Saved(p) => (p.transport, p.shared_protocol), Contact::Nearby(_) => (None, None) };
-        let transport = match transport { Some(TransportKind::Quic) => "direct", Some(TransportKind::Tcp) => "TCP fallback", None => "disconnected" };
         let protocol = match protocol { Some(true) => "Shared protocol available", Some(false) => "No shared protocol", None => "Not contacted yet" };
         let presence = if online { "online" } else { "offline" };
-        let details = format!("{} · {presence} · {transport} · last seen {age} · {v} ({relation})", peer.source());
+        let details = format!("{} · {presence} · last seen {age} · {v} ({relation})", peer.source());
         let title = format!("{}  {}", peer.name(&self.data), key.to_string().chars().take(12).collect::<String>());
         let removing = (self.confirm == Some(Confirm::RemovePeer(key))).then(|| confirm("Remove this peer?", "Confirm remove", "Cancel", Some(M::Confirm), M::Edit(Edit::Ask(None))));
         let rename = self.rename.as_ref().filter(|(k, _)| *k == key).map(|(_, n)| {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
         });
-        item(online, title, column![caption(details), caption(protocol), actions, removing, rename])
+        item(online, title, column![row![caption(details), transport_badge(transport)].spacing(sp(S::S)).align_y(Alignment::Center), caption(protocol), actions, removing, rename])
     }
 
     fn sessions(&self) -> Element<'_, M> {
@@ -437,6 +586,30 @@ fn remaining(ms: i64) -> String {
     let n = u64::try_from(ms / 1000).unwrap_or(0);
     let (unit, name) = match n { 0..60 => (1, "s"), 60..3600 => (60, "m"), 3600..86400 => (3600, "h"), _ => (86400, "d") };
     format!("{}{name}", n.div_ceil(unit))
+}
+
+pub(super) fn transport_badge<'a>(transport: Option<TransportKind>) -> Element<'a, M> {
+    let text = match transport {
+        Some(TransportKind::Quic) => "direct (QUIC)",
+        Some(TransportKind::Tcp) => "TCP fallback",
+        Some(TransportKind::TailscaleDirect) => "Tailscale direct",
+        Some(TransportKind::TailscaleRelay) => "Tailscale relay (DERP)",
+        None => "disconnected",
+    };
+    badge(text, Tone::Muted)
+}
+
+fn status_line<'a>(name: &'static str, value: String, tone: Tone) -> iced::widget::Row<'a, M> {
+    row![dot(tone), caption(name).width(width(LayoutRole::LabelColumn)), label(value, T::Caption, Tone::Normal)]
+        .spacing(sp(S::S)).align_y(Alignment::Center)
+}
+
+fn availability<'a>(name: &'static str, availability: &Availability) -> iced::widget::Row<'a, M> {
+    match availability {
+        Availability::Off(message) => status_line(name, format!("off: {message}"), Tone::Faint),
+        Availability::Active(message) => status_line(name, message.clone(), Tone::Ok),
+        Availability::Failed(message) => status_line(name, format!("failed: {message}"), Tone::Faint),
+    }
 }
 
 fn caption<'a>(s: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> { label(s, T::Caption, Tone::Muted) }

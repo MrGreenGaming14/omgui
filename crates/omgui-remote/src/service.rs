@@ -4,28 +4,25 @@ use omgui_util::exec::shell_quote;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
-use omgui_mcp::detached;
+use omgui_mcp::{CancellationToken, detached};
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
+use omgui_net::NetdSlot;
+use omgui_trust::NodeIdentity;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
-use crate::known_hosts::KnownHosts;
+use crate::netd::{self, Connector, ExecEnd, ExecOutput, Session, Shell, WriteMode, too_large};
 use crate::prompts::{Approval, ApprovalRequest, PromptQueue};
-use crate::sftp::{Sftp, WriteMode, too_large};
-use crate::ssh::{self, Connector, ExecEnd, ExecOutput, Session, Shell};
 
 pub const SERVER_NAME: &str = "remote";
 pub const REMOTE_BASH: &str = "remote_bash";
 pub const REMOTE_FILE: &str = "remote_file";
 pub const TERMINAL_SESSION: &str = "terminal";
 
-const MAX_OUTPUT: usize = 256 * 1024;
 pub(crate) const MAX_FILE: u64 = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 3600;
@@ -91,9 +88,9 @@ impl FileArgs {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EntryKind {
+pub(crate) enum EntryKind {
     File,
     Dir,
     Symlink,
@@ -148,7 +145,7 @@ impl RemoteServiceConfig {
         } else {
             PathBuf::from("/etc/ssh/ssh_known_hosts")
         };
-        Self { known_hosts: vec![user.clone(), home.join(".ssh/known_hosts2"), system], known_hosts_write: user, agent: ssh::default_agent_from_env() }
+        Self { known_hosts: vec![user.clone(), home.join(".ssh/known_hosts2"), system], known_hosts_write: user, agent: netd::default_agent_from_env() }
     }
 }
 
@@ -162,8 +159,11 @@ pub struct RemoteService {
 
 impl RemoteService {
     pub fn new(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig) -> Self {
-        let known = KnownHosts::new(config.known_hosts, config.known_hosts_write);
-        let connector = Connector::new(known, prompts.clone(), config.agent);
+        Self::with_netd(audit, prompts, config, NetdSlot::default(), None)
+    }
+
+    pub fn with_netd(audit: Audit, prompts: Arc<PromptQueue>, config: RemoteServiceConfig, slot: NetdSlot, identity: Option<NodeIdentity>) -> Self {
+        let connector = Connector::new(config, &prompts, slot, identity);
         Self { hosts: HostRegistry::default(), connector, audit: Arc::new(audit), prompts, grants: Mutex::default() }
     }
 
@@ -262,13 +262,13 @@ impl RemoteService {
         if let Some(cwd) = &args.cwd
             && !host.entry.allows_every_path()
         {
-            real_target(&host, &*session.sftp().await?, cwd, false, &mut String::new()).await?;
+            real_target(&host, &session, cwd, false, &mut String::new()).await?;
         }
-        ssh::exec(&session, command, MAX_OUTPUT, Duration::from_secs(secs), cancel).await
+        session.exec(command, secs, cancel).await
     }
 
     pub async fn open_shell(&self, host: &str, cols: u16, rows: u16) -> Result<Shell> {
-        let result = async { ssh::open_shell(self.connector.session(&self.host(host)?).await?, cols, rows).await };
+        let result = async { self.connector.session(&self.host(host)?).await?.open_shell(cols, rows).await };
         self.audited(TERMINAL_SESSION, host, Action::Terminal, "login shell", result.await, |_| (Outcome::Ok, format!("{cols}x{rows}")))
     }
 
@@ -306,16 +306,11 @@ impl RemoteService {
             _ => {}
         }
         let session = self.connector.session(&host).await?;
-        let result = self.file_on(session_id, &host, &session, op, &path, target).await;
-        if result.as_ref().is_err_and(|e| matches!(e.code, Errc::Closed | Errc::Protocol)) {
-            session.reset_sftp().await;
-        }
-        result
+        self.file_on(session_id, &host, &session, op, &path, target).await
     }
 
-    async fn file_on(&self, session_id: &str, host: &Host, session: &Session, op: &FileOp, path: &str, target: &mut String) -> Result<FileOutput> {
-        let sftp = session.sftp().await?;
-        let path = real_target(host, &sftp, path, matches!(op, FileOp::Write(_)), target).await?;
+    async fn file_on(&self, session_id: &str, host: &Host, sftp: &Session, op: &FileOp, path: &str, target: &mut String) -> Result<FileOutput> {
+        let path = real_target(host, sftp, path, matches!(op, FileOp::Write(_)), target).await?;
         match op {
             FileOp::Read => {
                 let bytes = sftp.read(&path).await?;
@@ -327,14 +322,8 @@ impl RemoteService {
                 Ok(FileOutput::Read { path, encoding, content, size })
             }
             FileOp::List => {
-                let entries = sftp.list(&path).await?.into_iter().map(|(name, a)| {
-                    let kind = match (a.is_symlink(), a.is_dir(), a.is_regular()) {
-                        (true, _, _) => EntryKind::Symlink,
-                        (_, true, _) => EntryKind::Dir,
-                        (_, _, true) => EntryKind::File,
-                        _ => EntryKind::Other,
-                    };
-                    DirEntry { name, kind, size: a.size, mtime: a.mtime, permissions: a.permissions.map(|p| p & 0o7777) }
+                let entries = sftp.list(&path).await?.into_iter().map(|a| {
+                    DirEntry { name: a.name, kind: a.kind, size: a.size, mtime: a.mtime, permissions: a.permissions }
                 });
                 Ok(FileOutput::List { path, entries: entries.collect() })
             }
@@ -362,8 +351,11 @@ impl RemoteService {
     }
 }
 
-async fn real_target(host: &Host, sftp: &Sftp, path: &str, creating: bool, target: &mut String) -> Result<String> {
+async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, target: &mut String) -> Result<String> {
     let real = if creating && sftp.stat(path, true).await?.is_none() {
+        if sftp.stat(path, false).await?.is_some() {
+            return Err(refused(format!("{path} references an unresolved target")));
+        }
         let (dir, name) = split(path);
         let dir = sftp.realpath(dir).await?;
         format!("{}/{name}", dir.trim_end_matches('/'))

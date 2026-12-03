@@ -48,7 +48,8 @@ var (
 	ErrClosed = errors.New("p2p: transport closed")
 	// ErrNoALPN is returned when TLS negotiation fails because the peer
 	// does not offer a compatible application protocol.
-	ErrNoALPN = errors.New("p2p: no shared ALPN")
+	ErrNoALPN        = errors.New("p2p: no shared ALPN")
+	ErrWrongIdentity = errors.New("p2p: peer identity does not match")
 	// ErrProtocol is returned when a peer violates the netd framing rules.
 	ErrProtocol = errors.New("p2p: protocol violation")
 	// ErrNotSupported is returned for operations a connection kind does not
@@ -141,7 +142,7 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 	}
 	t.wg.Add(2)
 	go t.acceptQUIC()
-	go t.acceptTCP()
+	go t.acceptTCP(tcpListener{Listener: tl})
 	return t, nil
 }
 
@@ -217,7 +218,7 @@ func (t *Transport) dialQUIC(ctx context.Context, expected ed25519.PublicKey, hi
 		}
 		if expected != nil && !equalKey(peer, expected) {
 			_ = c.CloseWithError(quic.ApplicationErrorCode(CloseWrongIdentity), "wrong node identity")
-			last = fmt.Errorf("p2p: expected peer key %x, got %x", expected, peer)
+			last = fmt.Errorf("%w: expected %x, got %x", ErrWrongIdentity, expected, peer)
 			continue
 		}
 		if st.NegotiatedProtocol != alpn {
@@ -257,6 +258,10 @@ func (t *Transport) dialTCPOne(ctx context.Context, expected ed25519.PublicKey, 
 	if err != nil {
 		return nil, fmt.Errorf("p2p: dial tcp %s: %w", hint, err)
 	}
+	return t.handshakeTCP(ctx, raw, expected, hint, alpn, KindTCP)
+}
+
+func (t *Transport) handshakeTCP(ctx context.Context, raw net.Conn, expected ed25519.PublicKey, hint, alpn, kind string) (*Conn, error) {
 	tlsConn := tls.Client(raw, t.clientTLS(alpn, hint))
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -270,7 +275,7 @@ func (t *Transport) dialTCPOne(ctx context.Context, expected ed25519.PublicKey, 
 	}
 	if expected != nil && !equalKey(peer, expected) {
 		_ = raw.Close()
-		return nil, fmt.Errorf("p2p: expected peer key %x, got %x", expected, peer)
+		return nil, fmt.Errorf("%w: expected %x, got %x", ErrWrongIdentity, expected, peer)
 	}
 	if st.NegotiatedProtocol != alpn {
 		_ = raw.Close()
@@ -281,7 +286,7 @@ func (t *Transport) dialTCPOne(ctx context.Context, expected ed25519.PublicKey, 
 		_ = raw.Close()
 		return nil, fmt.Errorf("p2p: yamux client: %w", err)
 	}
-	return &Conn{Peer: peer, ALPN: alpn, Kind: KindTCP, impl: &tcpConn{session: sess}}, nil
+	return &Conn{Peer: peer, ALPN: alpn, Kind: kind, impl: &tcpConn{session: sess}}, nil
 }
 
 func (t *Transport) clientTLS(alpn, addr string) *tls.Config {
@@ -316,10 +321,15 @@ func (t *Transport) acceptQUIC() {
 	}
 }
 
-func (t *Transport) acceptTCP() {
+type tcpListener struct {
+	net.Listener
+	classify func(net.Addr) string
+}
+
+func (t *Transport) acceptTCP(listener tcpListener) {
 	defer t.wg.Done()
 	for {
-		raw, err := t.tcpLn.Accept()
+		raw, err := listener.Accept()
 		if err != nil {
 			return
 		}
@@ -355,7 +365,11 @@ func (t *Transport) acceptTCP() {
 			// The yamux session owns the socket from here on: clear the
 			// handshake deadline so the connection can outlive it.
 			_ = raw.SetDeadline(time.Time{})
-			t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: KindTCP, impl: &tcpConn{session: sess}})
+			kind := KindTCP
+			if listener.classify != nil {
+				kind = listener.classify(raw.RemoteAddr())
+			}
+			t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: kind, impl: &tcpConn{session: sess}})
 		}()
 	}
 }

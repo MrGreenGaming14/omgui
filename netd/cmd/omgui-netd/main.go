@@ -34,6 +34,7 @@ import (
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/p2p"
+	netssh "github.com/MrGreenGaming14/omp-gui/netd/internal/ssh"
 )
 
 const (
@@ -51,15 +52,25 @@ type bootstrap struct {
 // extraControl holds test-only control routes (see testroutes.go under the
 // omgui_netd_test build tag). Production builds leave it empty.
 var extraControl []func(*ipc.Peer, *ipc.Tokens)
+var extraCommand func([]string) (bool, error)
 
 func main() {
 	// The parent owns our stderr pipe; once it dies, writes there must fail with
 	// EPIPE instead of killing the daemon before it removes its socket directory.
 	signal.Ignore(syscall.SIGPIPE)
-	if err := run(); err != nil {
+	if err := dispatch(); err != nil {
 		fmt.Fprintln(os.Stderr, "omgui-netd:", err)
 		os.Exit(1)
 	}
+}
+
+func dispatch() error {
+	if extraCommand != nil {
+		if handled, err := extraCommand(os.Args[1:]); handled {
+			return err
+		}
+	}
+	return run()
 }
 
 // run performs the full daemon lifecycle. It returns the first fatal error;
@@ -105,11 +116,14 @@ func run() error {
 	onControl := func(peer *ipc.Peer) {
 		svc := p2p.NewService(peer, tokens)
 		svc.Register()
+		sshService := netssh.NewService(peer, tokens, svc.Tailnet())
+		sshService.Register()
 		for _, hook := range extraControl {
 			hook(peer, tokens)
 		}
 		go func() {
 			<-peer.Done()
+			sshService.Close()
 			svc.Close()
 		}()
 	}

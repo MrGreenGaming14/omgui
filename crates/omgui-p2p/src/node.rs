@@ -11,6 +11,7 @@ use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, Protocol
 use crate::{DEFAULT_PORT, NetdSlot, NodeId, projection};
 use futures::FutureExt;
 use omgui_session::library::Library;
+use omgui_settings::app::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
@@ -50,7 +51,8 @@ pub struct NodeConfig {
     pub bind: SocketAddr,
     pub netd: NetdSlot,
     pub mdns: bool,
-    pub tailscale: Option<PathBuf>,
+    pub tailscale: TailscaleSettings,
+    pub tsnet_dir: PathBuf,
     pub name: String,
     pub app_version: String,
     pub presence_interval: Duration,
@@ -59,12 +61,14 @@ pub struct NodeConfig {
 
 impl NodeConfig {
     pub fn new(data_dir: impl Into<PathBuf>, name: impl Into<String>, app_version: impl Into<String>) -> Self {
+        let data_dir = data_dir.into();
         Self {
-            data_dir: data_dir.into(),
+            tsnet_dir: data_dir.join("tsnet"),
+            data_dir,
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
             netd: NetdSlot::default(),
             mdns: true,
-            tailscale: which("tailscale"),
+            tailscale: TailscaleSettings::default(),
             name: name.into(),
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
@@ -81,6 +85,17 @@ pub enum Endpoint {
     Failed(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state")]
+pub enum BuiltinTailscaleState {
+    #[default]
+    Stopped,
+    Starting,
+    NeedsLogin { auth_url: Option<String> },
+    Running { ip4: Option<String>, ip6: Option<String>, dns_name: Option<String>, tailnet: Option<String> },
+    Error { error: String },
+}
+
 #[derive(Clone, Debug)]
 pub struct NodeStatus {
     pub key: NodeId,
@@ -90,11 +105,13 @@ pub struct NodeStatus {
     pub endpoint: Endpoint,
     pub mdns: Availability,
     pub tailscale: Availability,
+    pub builtin_tailscale: BuiltinTailscaleState,
 }
 
 #[derive(Clone, Debug)]
 pub enum NodeEvent {
     Changed,
+    TailscaleChanged,
     PromptRequested { peer: NodeId, session: String, text: String },
     AnswerRequested { peer: NodeId, session: String, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
@@ -111,6 +128,7 @@ pub(crate) struct Inner {
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
     state: Mutex<State>,
+    tailscale: tokio::sync::Mutex<TailscaleSettings>,
     events: broadcast::Sender<NodeEvent>,
 }
 
@@ -124,22 +142,27 @@ fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} ti
 
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
 
+fn system_tailscale(mode: TailscaleMode) -> Availability {
+    match (mode, which("tailscale")) {
+        (TailscaleMode::System, Some(path)) => Availability::Active(format!("{} found; scan to look for nodes", path.display())),
+        (TailscaleMode::System, None) => Availability::Off("tailscale is not installed".into()),
+        _ => Availability::Off("turned off".into()),
+    }
+}
+
 impl Node {
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
         let key = identity.public_key();
-        let tailscale = match &config.tailscale {
-            Some(path) => Availability::Active(format!("{} found; scan to look for nodes", path.display())),
-            None if which("tailscale").is_some() => Availability::Off("turned off".into()),
-            None => Availability::Off("tailscale is not installed".into()),
-        };
+        let tailscale = system_tailscale(config.tailscale.mode);
         let mdns = Availability::Off(if config.mdns { "starts with the endpoint" } else { "turned off" }.into());
-        let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale };
+        let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
             grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
+            tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
             config,
             key,
             net: Mutex::new(None),
@@ -199,6 +222,11 @@ impl Node {
                         node.0.peers.found(found);
                         node.changed();
                     }
+                    Discovery::Tailscale(status) => {
+                        node.0.state.locked().status.builtin_tailscale = status;
+                        node.emit(NodeEvent::TailscaleChanged);
+                    }
+                    Discovery::TailscalePeers => node.emit(NodeEvent::TailscaleChanged),
                     Discovery::Mdns(status) => {
                         node.0.state.locked().status.mdns = status;
                     }
@@ -215,6 +243,10 @@ impl Node {
         *self.0.net.locked() = Some(Arc::new(net));
         self.0.state.locked().tasks = vec![tokio::spawn(background(weak, config.presence_interval))];
         self.status_with(|s| (s.endpoint, s.mdns) = (Endpoint::Listening { udp: bound.udp, tcp: bound.tcp }, bound.mdns));
+        let settings = self.0.tailscale.lock().await;
+        if let Err(error) = self.apply_tailscale(&settings, None).await {
+            self.status_with(|s| s.builtin_tailscale = BuiltinTailscaleState::Error { error: error.to_string() });
+        }
         Ok(())
     }
 
@@ -332,14 +364,49 @@ impl Node {
         answer.map_err(|_| timed_out("the control request"))?
     }
 
+    fn tailscale_port(&self) -> Result<u16> {
+        match self.status().endpoint {
+            Endpoint::Listening { tcp, .. } => Ok(tcp.port()),
+            _ => Err(not_running()),
+        }
+    }
+
+    async fn apply_tailscale(&self, settings: &TailscaleSettings, auth_key: Option<String>) -> Result<()> {
+        let port = self.tailscale_port()?;
+        let net = self.network()?;
+        if settings.mode == TailscaleMode::Builtin {
+            net.tsnet_start(&self.0.config.tsnet_dir, settings, auth_key, port).await?;
+        } else {
+            net.tsnet_stop().await?;
+        }
+        self.status_with(|s| s.tailscale = system_tailscale(settings.mode));
+        Ok(())
+    }
+
+    pub async fn set_tailscale(&self, settings: TailscaleSettings, auth_key: Option<String>) -> Result<()> {
+        let mut current = self.0.tailscale.lock().await;
+        // Startup applies the latest settings once its listener is ready.
+        if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
+            self.apply_tailscale(&settings, auth_key).await?;
+        }
+        *current = settings;
+        Ok(())
+    }
+
+    pub async fn tsnet_logout(&self) -> Result<()> {
+        let _settings = self.0.tailscale.lock().await;
+        self.network()?.tsnet_logout().await
+    }
+
     pub async fn scan_tailscale(&self) -> Result<usize> {
-        let executable = self.0.config.tailscale.clone().ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?;
-        let port = match (self.0.config.bind.port(), self.status().endpoint) {
-            (0, Endpoint::Listening { tcp, .. }) => tcp.port(),
-            (0, _) => return Err(not_running()),
-            (port, _) => port,
+        let mode = self.0.tailscale.lock().await.mode;
+        let executable = match mode {
+            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?),
+            TailscaleMode::Builtin => None,
+            TailscaleMode::Off => return fail(Errc::Unsupported, "Tailscale discovery is off"),
         };
-        let found = self.network()?.scan_tailscale(&executable, port).await.map(|found| {
+        let port = self.tailscale_port()?;
+        let found = self.network()?.scan_tailscale(executable.as_deref(), port).await.map(|found| {
             let others: Vec<NearbyPeer> = found.into_iter().filter(|peer| peer.key != self.0.key).collect();
             let count = others.len();
             others.into_iter().for_each(|peer| self.0.peers.found(peer));

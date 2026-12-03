@@ -16,9 +16,20 @@ import (
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/signer"
+	"github.com/MrGreenGaming14/omp-gui/netd/internal/sshtest"
 )
 
 func init() {
+	extraCommand = func(args []string) (bool, error) {
+		if len(args) == 0 || args[0] != "test-ssh" {
+			return false, nil
+		}
+		if len(args) != 4 {
+			return true, errors.New("test-ssh requires root, authorized key and write mode")
+		}
+		return true, sshtest.Run(args[1], args[2], args[3] == "in_place")
+	}
+
 	extraControl = append(extraControl, func(p *ipc.Peer, tokens *ipc.Tokens) {
 		// test.sign {payload_b64} signs the base64-encoded transcript through
 		// the Rust node identity and returns {sig_b64}; the Rust-side rejection
