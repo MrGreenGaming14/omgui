@@ -540,7 +540,7 @@ impl Mapper {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
-        if self.turn_open() || self.has_pending_steers() {
+        if self.turn_open() || self.has_pending_steers() || self.stopping() {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
