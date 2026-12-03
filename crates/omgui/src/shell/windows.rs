@@ -133,6 +133,8 @@ pub enum Msg {
     #[cfg(windows)]
     TrayReady(window::Id, Result<(), String>),
     #[cfg(windows)]
+    TrayShown(Result<(), String>),
+    #[cfg(windows)]
     TrayHint(bool),
     #[cfg(windows)]
     SetCloseToTray(bool),
@@ -179,6 +181,8 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = window::Settings { exit_on_close_request: false, ..settings };
     let (id, open) = window::open(settings);
     (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
+    #[cfg(windows)]
+    if close_to_tray(app) { return open.then(super::tray::show_at_start) }
     open.discard()
 }
 
@@ -210,6 +214,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         #[cfg(windows)]
         Msg::TrayPoll => super::tray::poll(app),
+        #[cfg(windows)]
+        Msg::TrayShown(result) => {
+            if let Err(error) = result { app.notify(format!("Can't show the system tray icon: {error}")) }
+            Task::none()
+        }
         #[cfg(windows)]
         Msg::TrayReady(id, result) => {
             if app.shell.windows.main != Some(id) { return Task::none() }

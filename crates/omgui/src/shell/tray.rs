@@ -282,6 +282,11 @@ pub(super) fn prepare(app: &App, id: window::Id) -> Task<Message> {
     window::run(id, move |_| create_icon(count)).map(move |result| own(Msg::TrayReady(id, result)))
 }
 
+/// Shows the tray icon as soon as the main window exists, so it's there before the first close.
+pub(super) fn show_at_start(id: window::Id) -> Task<Message> {
+    window::run(id, |_| create_icon(0)).map(|result| own(Msg::TrayShown(result)))
+}
+
 pub(super) fn first_close() -> Task<Message> {
     Task::perform(
         async {
