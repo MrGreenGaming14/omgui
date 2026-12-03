@@ -8,12 +8,10 @@ use iced::widget::text::LineHeight;
 use iced::widget::{checkbox, column, container, row, scrollable, space, span};
 use iced::{Color, Element, Fill, Padding};
 use crate::kit::style::{self as kit, Surface, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, TokenSet, generation, pad_x, sp, syntax_color, tokens};
+use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
 use crate::kit::widgets::label;
 use std::cell::Cell;
 use std::fmt::Write as _;
-
-pub(crate) const LINE_HEIGHT: f32 = 1.6;
 
 #[derive(Debug, Default)]
 pub struct Streamed {
@@ -162,7 +160,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
     fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
 
     fn paragraph(&self, settings: Settings, text: &Text) -> Element<'a, Message> {
-        self.inline_text(settings, text, settings.text_size, LINE_HEIGHT.into())
+        self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into())
     }
 
     fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> Element<'a, Message> {
@@ -178,7 +176,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         container(heading).padding(Padding::ZERO.top(if index == 0 { 0.0 } else { settings.text_size.0 / 2.0 })).into()
     }
     fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> Element<'a, Message> {
-        let line = settings.text_size.0 * LINE_HEIGHT;
+        let line = settings.text_size.0 * crate::kit::theme::line(LineRole::Prose);
         let inner = Settings { spacing: settings.spacing * 0.5, ..settings };
         column(bullets.iter().map(|bullet| {
             let (mark, items): (Element<'a, Message>, _) = match bullet {
@@ -222,7 +220,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         let content = self.selection.text(spans, settings.code_size, LineHeight::default(), settings.style.code_block_font);
         let rail = sp(Sp::Xs);
         let bar = scrollable::Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
-        let body = row![numbers, scrollable(content).direction(scrollable::Direction::Horizontal(bar))].spacing(sp(Sp::M)).padding(sp(Sp::M));
+        let body = row![numbers, scrollable(content).direction(scrollable::Direction::Horizontal(bar)).style(kit::scrollbar_iced)].spacing(sp(Sp::M)).padding(kit::surface_padding(Surface::Well, sp(Sp::M)));
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;

@@ -49,7 +49,7 @@ pub static HARNESSES: &[Harness] = &[
         icon: "harness.claude",
         program: "claude (from PATH)",
         executable: crate::claude::EXECUTABLE,
-        traits: PLAIN,
+        traits: HarnessTraits { approval_modes: crate::claude::PERMISSION_MODES, ..PLAIN },
         build: |_, exe| Arc::new(crate::claude::ClaudeAdapter::with_executable(exe.unwrap_or_else(|| crate::claude::EXECUTABLE.into()))),
         account: |exe| {
             let settings = crate::claude::home(&omgui_util::fs::home().unwrap_or_default()).join("settings.json");
@@ -91,6 +91,17 @@ pub static HARNESSES: &[Harness] = &[
         traits: PLAIN,
         build: acp,
         account: |_| None,
+    },
+    #[cfg(feature = "acp")]
+    Harness {
+        id: crate::antigravity::HARNESS,
+        label: "Antigravity",
+        icon: "harness.antigravity",
+        program: "agy (from PATH)",
+        executable: crate::antigravity::EXECUTABLE,
+        traits: PLAIN,
+        build: |_, exe| Arc::new(crate::kit::EngineAdapter::new(&crate::antigravity::DIALECT, exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into()))),
+        account: |exe| Some(Arc::new(crate::antigravity::Antigravity::new(exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into())))),
     },
     #[cfg(feature = "omp2")]
     Harness {

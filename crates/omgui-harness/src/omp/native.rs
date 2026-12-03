@@ -8,10 +8,19 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const X_ENTRY: &str = "x-omp-entry";
+use omgui_core::schema::native_attr::OMP_ENTRY as X_ENTRY;
 const X_LINE: &str = "x-omp-line";
-pub const X_SESSION_FILE: &str = "x-omp-session-file";
+pub use omgui_core::schema::native_attr::OMP_SESSION_FILE as X_SESSION_FILE;
 const VERSION: u64 = 3;
+
+/// Imported transcripts keep the original JSON entry. Older journals may store just its ID.
+pub(super) fn message_entry_id(node: &omgui_core::Node) -> Result<Option<String>> {
+    let Some(raw) = node.str_attr(X_ENTRY).filter(|value| !value.is_empty()) else { return Ok(None) };
+    if !raw.trim_start().starts_with('{') { return Ok(Some(raw.to_owned())) }
+    let entry: serde_json::Value = serde_json::from_str(raw)?;
+    entry["id"].as_str().filter(|id| !id.is_empty()).map(|id| Some(id.to_owned()))
+        .ok_or_else(|| Error::new(Errc::Parse, "native OMP message has no entry ID"))
+}
 
 pub fn import(path: &Path, sink: &dyn PatchSink, node: &str) -> Result<()> {
     import_str(&std::fs::read_to_string(path)?, sink, node)

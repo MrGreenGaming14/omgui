@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::{RwLock, RwLockReadGuard};
 
 #[derive(Clone)]
 pub struct UpdaterConfig {
@@ -47,17 +48,15 @@ impl UpdaterConfig {
     }
 }
 
-type CatalogRow = (&'static str, &'static str, &'static str, Option<&'static str>, Option<&'static str>);
-
-const CATALOG: &[CatalogRow] = &[
-    ("app", "Oh My GUI", "gh:MrGreenGaming14/omp-gui", Some("omgui-{platform}.tar.gz"), Some("omgui")),
-    ("omp", "omp", "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
-    ("claude", "Claude Code", "npm:@anthropic-ai/claude-code", None, None),
-    ("codex", "Codex", "npm:@openai/codex", None, None),
-    ("opencode", "OpenCode", "npm:opencode-ai", None, None),
-];
-
 pub fn default_products(app_version: Version) -> Vec<Product> {
+    use ProductKind::{App, Harness, Omp};
+    let catalog = [
+        ("app", "Oh My GUI", App, "gh:MrGreenGaming14/omp-gui", Some("omgui-{platform}.tar.gz"), Some("omgui")),
+        ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
+        ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
+        ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
+        ("opencode", "OpenCode", Harness("opencode".into()), "npm:opencode-ai", None, None),
+    ];
     let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
@@ -65,7 +64,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         other => other,
     };
     let platform = format!("{os}-{arch}");
-    let product = |&(id, label, feed, asset, executable): &CatalogRow| {
+    catalog.into_iter().map(|(id, label, kind, feed, asset, executable)| {
         let feed = match feed.split_once(':') {
             Some(("gh", repo)) => {
                 let (owner, repo) = repo.split_once('/').unwrap_or_default();
@@ -73,15 +72,14 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
             }
             _ => Feed::Npm { package: feed.trim_start_matches("npm:").into() },
         };
-        let (kind, installed, gates) = match id {
-            "app" => (ProductKind::App, Installed::Running(app_version.clone()), Gates::None),
-            "omp" => (ProductKind::Omp, Installed::Executable(id.into()), Gates::Omp),
-            _ => (ProductKind::Harness(id.into()), Installed::Executable(id.into()), Gates::Changelog),
+        let (installed, gates) = match kind {
+            App => (Installed::Running(app_version.clone()), Gates::None),
+            Omp => (Installed::Executable(id.into()), Gates::Omp),
+            Harness(_) => (Installed::Executable(id.into()), Gates::Changelog),
         };
         let asset = asset.map(|a| a.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX));
         Product { id: id.into(), label: label.into(), kind, feed, prereleases: false, asset, installed, executable: executable.map(Into::into), gates }
-    };
-    CATALOG.iter().map(product).collect()
+    }).collect()
 }
 
 #[derive(Debug, Default)]
@@ -113,6 +111,20 @@ struct Inner {
     signatures: Mutex<BTreeMap<(String, Version), SignatureStatus>>,
     errors: Mutex<BTreeMap<String, String>>,
     rate_limit: Mutex<Option<RateLimit>>,
+    installations: BTreeMap<String, RwLock<()>>,
+}
+
+/// Keeps an installation stable through startup, including adapter retries.
+#[must_use = "keep the lease alive until the launch completes"]
+pub struct LaunchLease<'a> {
+    _guard: RwLockReadGuard<'a, ()>,
+    executable: Option<PathBuf>,
+}
+
+impl LaunchLease<'_> {
+    pub fn executable(&self) -> Option<&Path> {
+        self.executable.as_deref()
+    }
 }
 
 #[derive(Clone)]
@@ -146,6 +158,7 @@ impl Updater {
             signatures: Mutex::default(),
             errors: Mutex::default(),
             rate_limit: Mutex::default(),
+            installations: config.products.iter().map(|p| (p.id.clone(), RwLock::new(()))).collect(),
             config,
         })))
     }
@@ -214,6 +227,20 @@ impl Updater {
         self.current(self.product(id).ok()?).ok().flatten()?.executable
     }
 
+    /// Keep this lease until startup has finished so activation cannot race with the launch.
+    pub async fn launch(&self, id: &str) -> Result<LaunchLease<'_>> {
+        let lease = self.installation(id)?.read().await;
+        let executable = match self.active(id)? {
+            Some(active) => Some(staged_executable(self.product(id)?, &self.staged(id, &active.current)?)?),
+            None => None,
+        };
+        Ok(LaunchLease { _guard: lease, executable })
+    }
+
+    fn installation(&self, id: &str) -> Result<&RwLock<()>> {
+        self.0.installations.get(id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
+    }
+
     fn staged(&self, id: &str, version: &Version) -> Result<Staged> {
         stage::staged(&self.0.config.root, id, version)?.ok_or_else(|| Error::new(Errc::NotFound, format!("{id} {version} is not staged")))
     }
@@ -270,6 +297,7 @@ impl Updater {
     }
 
     pub async fn stage(&self, id: &str) -> Result<Version> {
+        let _installation = self.installation(id)?.write().await;
         let result = async {
             let p = self.product(id)?;
             let release = self.offered(p).await?.ok_or_else(|| nothing_offered(id))?;
@@ -379,12 +407,28 @@ impl Updater {
         })
     }
 
-    pub fn apply_pending(&self, turns: &TurnGate) -> Vec<(String, Result<SwapOutcome>)> {
+    pub async fn apply_pending(&self, turns: &TurnGate) -> Vec<(String, Result<SwapOutcome>)> {
         let pending: Vec<String> = self.0.state.locked().pending_swap.keys().cloned().collect();
-        pending.into_iter().map(|id| (id.clone(), self.swap(&id, turns))).collect()
+        futures::future::join_all(pending.into_iter().map(|id| async move {
+            let lock = match self.installation(&id) {
+                Ok(lock) => lock,
+                Err(error) => return Some((id, Err(error))),
+            };
+            let _installation = lock.write().await;
+            if !self.0.state.locked().pending_swap.contains_key(&id) {
+                return None;
+            }
+            let outcome = self.swap_locked(&id, turns);
+            Some((id, outcome))
+        })).await.into_iter().flatten().collect()
     }
 
-    pub fn swap(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
+    pub async fn swap(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
+        let _installation = self.installation(id)?.write().await;
+        self.swap_locked(id, turns)
+    }
+
+    fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
         let result = (|| {
             let p = self.product(id)?;
             let to = self.0.state.locked().pending_swap.get(id).cloned().ok_or_else(|| nothing_offered(id))?;
@@ -413,7 +457,8 @@ impl Updater {
         Ok(SwapOutcome::Swapped { from, to: to.clone() })
     }
 
-    pub fn rollback(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
+    pub async fn rollback(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
+        let _installation = self.installation(id)?.write().await;
         let result = (|| {
             let p = self.product(id)?;
             if turns.busy() {

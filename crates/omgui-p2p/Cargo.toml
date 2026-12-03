@@ -29,4 +29,5 @@ tokio-util = { version = "0.7", features = ["compat"] }
 ed25519-dalek = { version = "2.2", features = ["pkcs8"] }
 
 [dev-dependencies]
+omgui-harness = { path = "../omgui-harness", default-features = false, features = ["opencode"] }
 tempfile.workspace = true

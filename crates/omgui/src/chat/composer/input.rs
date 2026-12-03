@@ -1,7 +1,7 @@
 use super::Message;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Status};
+use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Position, Status};
 use omgui_contracts::harness::Attachment;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,27 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Snapshot {
     pub text: String,
     pub cursor: Cursor,
+    pub mentions: Vec<String>,
+}
+
+impl Snapshot {
+    pub fn rename_image(&mut self, old: &str, new: &str) {
+        if !self.text.contains(old) { return }
+        let adjust = |position: &mut Position| {
+            let line = self.text.split('\n').nth(position.line).unwrap_or_default();
+            // Work backwards so earlier matches still use their original byte offsets.
+            for (start, _) in line.rmatch_indices(old) {
+                if position.column >= start + old.len() {
+                    position.column = position.column - old.len() + new.len();
+                } else if position.column > start {
+                    position.column = position.column.min(start + new.len() - 1);
+                }
+            }
+        };
+        adjust(&mut self.cursor.position);
+        if let Some(selection) = &mut self.cursor.selection { adjust(selection); }
+        self.text = self.text.replace(old, new);
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -29,6 +50,14 @@ pub(crate) struct History {
 const UNDO_DEPTH: usize = 200;
 
 impl History {
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().chain(&self.redo).map(|snapshot| snapshot.text.as_str())
+    }
+
+    pub fn rename_image(&mut self, old: &str, new: &str) {
+        for snapshot in self.undo.iter_mut().chain(&mut self.redo) { snapshot.rename_image(old, new); }
+    }
+
     pub fn continues(&self, kind: EditKind) -> bool {
         match (self.open, kind) {
             (Some(EditKind::Insert { whitespace: before }), EditKind::Insert { whitespace }) => !before || whitespace,
@@ -161,6 +190,11 @@ impl Queue {
         self.next_id += 1;
     }
 
+    pub fn push_front(&mut self, text: String) {
+        self.items.push_front(QueuedMessage { id: self.next_id, text });
+        self.next_id += 1;
+    }
+
     pub fn edit(&mut self, id: u64, text: Option<String>) {
         let Some(at) = self.items.iter().position(|m| m.id == id) else { return };
         match text {
@@ -178,6 +212,7 @@ pub(crate) struct KeyContext {
     pub composing: bool,
     pub busy: bool,
     pub selection: bool,
+    pub ghost: bool,
 }
 
 pub(crate) fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> crate::app::Message) -> Option<Binding<crate::app::Message>> {
@@ -208,9 +243,11 @@ pub(crate) fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> cr
         Some(Named::Enter) if ctx.popup_open => Message::PopupAccept(None),
         Some(Named::Enter) => Message::Submit,
         Some(Named::Tab) if ctx.popup_open && !m.shift() => Message::PopupAccept(None),
+        Some(Named::Tab) if ctx.ghost && m.is_empty() => Message::GhostAccept,
         Some(Named::ArrowUp) if ctx.popup_open => Message::PopupStep(-1),
         Some(Named::ArrowDown) if ctx.popup_open => Message::PopupStep(1),
         Some(Named::Escape) if ctx.popup_open => Message::PopupClose,
+        Some(Named::Escape) if ctx.ghost => Message::GhostDismiss,
         Some(Named::Escape) if ctx.busy => Message::Interrupt,
         Some(Named::Backspace | Named::Delete) if ctx.selection && (m.jump() || m.macos_command()) => {
             return Some(if named == Some(Named::Backspace) { Binding::Backspace } else { Binding::Delete });

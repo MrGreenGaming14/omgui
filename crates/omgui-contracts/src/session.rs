@@ -1,6 +1,35 @@
 use omgui_core::schema::{ElementKind, attr};
 use omgui_core::{Dom, Node, NodeId};
 
+pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
+
+/// OpenCode extension text stores opaque native records for lossless export.
+pub fn is_opencode_record(kind: ElementKind, attrs: &omgui_core::Attrs) -> bool {
+    kind == ElementKind::Ext && attrs.get(attr::HARNESS).and_then(|v| v.as_str()) == Some("opencode")
+        && matches!(attrs.get(attr::TYPE).and_then(|v| v.as_str()), Some("part" | "message"))
+}
+
+/// Visible conversation text and tool output have dedicated DOM nodes. Expose
+/// only known part labels from native records, including those in older journals.
+pub fn shared_text<'a>(kind: ElementKind, attrs: &omgui_core::Attrs, text: &'a str) -> &'a str {
+    if !is_opencode_record(kind, attrs) { return text }
+    if attrs.get(attr::TYPE).and_then(|v| v.as_str()) == Some("message") { return "{}" }
+    #[derive(serde::Deserialize)]
+    struct Part<'a> { #[serde(rename = "type")] kind: &'a str }
+    match serde_json::from_str::<Part>(text) {
+        Ok(part) => match part.kind {
+            "file" => FILE_PART_PLACEHOLDER,
+            "step-start" => r#"{"type":"step-start"}"#,
+            "step-finish" => r#"{"type":"step-finish"}"#,
+            "patch" => r#"{"type":"patch"}"#,
+            "snapshot" => r#"{"type":"snapshot"}"#,
+            _ => "{}",
+        },
+        Err(_) if text == "{}" => "{}",
+        Err(_) => FILE_PART_PLACEHOLDER,
+    }
+}
+
 const DERIVED_TITLE_CHARS: usize = 60;
 
 const UNTITLED: &str = "New session";

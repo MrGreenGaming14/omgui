@@ -117,9 +117,9 @@ async fn check_stage_gate_swap_rollback() {
     assert_eq!(status(0).held.map(|h| h.version), Some(v("1.1.0")));
     assert_eq!(updater.choose("tool", HoldChoice::UpdateAnyway).unwrap(), Some(v("1.1.0")));
     turns.set(1);
-    assert!(matches!(updater.apply_pending(&turns).as_slice(), [(_, Ok(SwapOutcome::Deferred))]));
+    assert!(matches!(updater.apply_pending(&turns).await.as_slice(), [(_, Ok(SwapOutcome::Deferred))]));
     turns.set(0);
-    assert!(matches!(updater.apply_pending(&turns).as_slice(), [(_, Ok(SwapOutcome::Swapped { from: None, .. }))]));
+    assert!(matches!(updater.apply_pending(&turns).await.as_slice(), [(_, Ok(SwapOutcome::Swapped { from: None, .. }))]));
     let managed = updater.executable("tool").unwrap();
     assert!(managed.starts_with(&config.root));
     assert_eq!((status(0).current, status(0).installed), (Some(v("1.1.0")), InstalledStatus::Managed(managed)));
@@ -129,17 +129,164 @@ async fn check_stage_gate_swap_rollback() {
     updater.check("tool").await.unwrap();
     updater.stage("tool").await.unwrap();
     assert_eq!(updater.gate("tool").await.unwrap().checks.iter().map(|c| c.verdict).collect::<Vec<_>>(), [Verdict::Pass]);
-    assert_eq!(updater.swap("tool", &turns).unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
-    assert_eq!(updater.rollback("tool", &turns).unwrap(), SwapOutcome::Swapped { from: Some(v("1.2.0")), to: v("1.1.0") });
+    assert_eq!(updater.swap("tool", &turns).await.unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
+    assert_eq!(updater.rollback("tool", &turns).await.unwrap(), SwapOutcome::Swapped { from: Some(v("1.2.0")), to: v("1.1.0") });
 
     site.release("app", "0.2.0", "- faster", tool("0.2.0"), &stranger);
     updater.check("app").await.unwrap();
     updater.stage("app").await.unwrap();
     assert!(matches!(status(1).signature, Some(SignatureStatus::Rejected(_))));
     assert!(updater.gate("app").await.unwrap().checks.is_empty(), "app updates rely on signatures");
-    assert_eq!(updater.swap("app", &turns).unwrap_err().code, Errc::PermissionDenied);
+    assert_eq!(updater.swap("app", &turns).await.unwrap_err().code, Errc::PermissionDenied);
 
     let status = Updater::open(config).unwrap().overview().products.swap_remove(0);
     assert_eq!((status.current, status.offer.map(|r| r.version)), (Some(v("1.1.0")), Some(v("1.2.0"))));
     assert!(status.report.is_some_and(|r| r.is_clean()) && status.last_check_unix.is_some());
+}
+
+#[test]
+fn catalog_maps_installations_to_harness_ids() {
+    let products = omgui_updater::default_products(v("1.0.0"));
+    let id = |product| products.iter().find(|p| p.id == product).unwrap().harness_id();
+    assert_eq!(id("claude"), Some(omgui_harness::claude::HARNESS));
+    assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
+    assert_eq!(id("app"), None);
+}
+
+#[tokio::test]
+async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let installed = dir.path().join("managed");
+    omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
+    let products = vec![
+        product("other", ProductKind::Harness("other".into()), Installed::Executable(installed.clone()), Gates::None),
+        product("managed", ProductKind::Harness("managed".into()), Installed::Executable(installed), Gates::None),
+    ];
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), products);
+    config.github_api = site.base.clone();
+    let updater = Updater::open(config).unwrap();
+    site.release("managed", "1.1.0", "", tool("1.1.0"), &key);
+    updater.detect().await;
+    updater.check("managed").await.unwrap();
+    updater.stage("managed").await.unwrap();
+    updater.gate("managed").await.unwrap();
+
+    let first_launch = updater.launch("managed").await.unwrap();
+    assert!(first_launch.executable().is_none());
+    let turns = TurnGate::default();
+    let mut update = std::pin::pin!(updater.swap("managed", &turns));
+    assert!(futures::poll!(&mut update).is_pending());
+    let mut next_launch = std::pin::pin!(updater.launch("managed"));
+    assert!(futures::poll!(&mut next_launch).is_pending());
+
+    // A pending writer on the managed product cannot block a different installation.
+    assert!(matches!(futures::poll!(std::pin::pin!(updater.launch("other"))), std::task::Poll::Ready(Ok(_))));
+    drop(first_launch);
+    assert!(matches!(update.await.unwrap(), SwapOutcome::Swapped { .. }));
+    let lease = next_launch.await.unwrap();
+    assert_eq!(lease.executable().unwrap(), updater.executable("managed").unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_activation_waits_for_startup_recovery_and_process_cleanup() {
+    use omgui_contracts::harness::{Adapter, McpServerSpec, McpTransport, SessionConfig, SessionState};
+    use omgui_core::MemorySink;
+    use omgui_harness::claude::ClaudeAdapter;
+    use tokio::time::{Duration, sleep, timeout};
+
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let installed = dir.path().join("claude");
+    omgui_util::exec::write_executable(&installed, "#!/bin/sh\necho 'claude 1.0.0'\n").unwrap();
+    let products = vec![product("claude", ProductKind::Harness("claude".into()), Installed::Executable(installed.clone()), Gates::None)];
+    let mut config = UpdaterConfig::new(dir.path().join("updates"), products);
+    config.github_api = site.base.clone();
+    let updater = Updater::open(config).unwrap();
+    let turns = TurnGate::default();
+    let script = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "claude TEST_VERSION"; exit; fi
+printf '%s\n' "$0" >> launches
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *'"subtype":"mcp_set_servers"'*)
+      sleep 20 &
+      printf '%s\n' "$!" > worker
+      while [ ! -f release ]; do sleep 0.01; done
+      printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Unsupported control request subtype: mcp_set_servers"}}\n' "$id"
+      ;;
+    *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
+  esac
+done
+"#;
+    for version in ["1.1.0", "1.2.0"] {
+        site.release("claude", version, "", script.replace("TEST_VERSION", version).into_bytes(), &key);
+        updater.check("claude").await.unwrap();
+        updater.stage("claude").await.unwrap();
+        updater.gate("claude").await.unwrap();
+        if version == "1.1.0" {
+            updater.swap("claude", &turns).await.unwrap();
+        }
+    }
+
+    let old_path = updater.executable("claude").unwrap();
+    let cwd = dir.path().to_owned();
+    let startup = tokio::spawn({
+        let updater = updater.clone();
+        async move {
+            let lease = updater.launch("claude").await.unwrap();
+            let config = SessionConfig {
+                executable: lease.executable().map(Path::to_owned),
+                cwd,
+                session_id: "lifecycle".into(),
+                mcp_servers: vec![McpServerSpec {
+                    name: "fixture-mcp".into(),
+                    transport: McpTransport::Http { url: "http://127.0.0.1:9/mcp".into(), headers: Default::default() },
+                }],
+                ..Default::default()
+            };
+            ClaudeAdapter::with_executable(installed).start(config, Arc::new(MemorySink::new())).await
+        }
+    });
+    let worker_file = dir.path().join("worker");
+    let worker = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(&worker_file).ok().and_then(|value| value.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the original CLI reached MCP registration");
+
+    let mut update = std::pin::pin!(updater.swap("claude", &turns));
+    assert!(futures::poll!(&mut update).is_pending());
+    let mut next_launch = std::pin::pin!(updater.launch("claude"));
+    assert!(futures::poll!(&mut next_launch).is_pending());
+    std::fs::write(dir.path().join("release"), "").unwrap();
+    let session = timeout(Duration::from_secs(5), startup).await.unwrap().unwrap().expect("legacy MCP startup recovers");
+    assert_eq!(session.state(), SessionState::Idle);
+    let launches = std::fs::read_to_string(dir.path().join("launches")).unwrap();
+    assert_eq!(launches.lines().map(Path::new).collect::<Vec<_>>(), [&*old_path, &*old_path]);
+
+    let stat_path = format!("/proc/{worker}/stat");
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match std::fs::read_to_string(&stat_path) {
+                Ok(stat) if stat.rsplit_once(") ").is_some_and(|(_, fields)| fields.starts_with(['Z', 'X'])) => break,
+                Ok(_) => sleep(Duration::from_millis(10)).await,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => panic!("reading the worker's status failed: {error}"),
+            }
+        }
+    }).await.expect("the first CLI's child exited after restart");
+    session.shutdown().await.unwrap();
+
+    assert_eq!(update.await.unwrap(), SwapOutcome::Swapped { from: Some(v("1.1.0")), to: v("1.2.0") });
+    let lease = next_launch.await.unwrap();
+    assert_ne!(lease.executable(), Some(old_path.as_path()));
+    assert_eq!(lease.executable(), updater.executable("claude").as_deref());
 }

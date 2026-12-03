@@ -7,7 +7,7 @@ pub use popover::popover;
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::kit::icons::tinted;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
+use crate::kit::style::{self, ButtonKind, MeterPart, Surface, Tone};
 use crate::kit::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, TextRole, for_theme, sp, text_size as size, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
@@ -32,22 +32,22 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> tex
 }
 
 pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
-    container(content).padding(sp(SpaceRole::M)).style(style::container(Surface::Card))
+    container(content).padding(style::surface_padding(Surface::Card, sp(SpaceRole::M))).style(style::container(Surface::Card))
 }
 
 pub fn badge<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
-    container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs))).style(style::container(Surface::Badge)).into()
+    container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(style::surface_padding(Surface::Badge, Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs)))).style(style::container(Surface::Badge)).into()
 }
 
 pub fn text_button<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> Element<'a, M> { action(s, kind, on).into() }
 
 pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, hint: &'a str, on: Option<M>) -> Element<'a, M> {
-    let b = button(tinted(icon, TextRole::Body, Tone::Muted)).padding(sp(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press_maybe(on);
+    let b = button(tinted(icon, TextRole::Body, Tone::Muted)).padding(style::button_padding(ButtonKind::Ghost, sp(SpaceRole::Xs))).style(style::button(ButtonKind::Ghost)).on_press_maybe(on);
     tip(b, hint, tooltip::Position::Bottom)
 }
 
 pub fn tip<'a, M: 'a>(content: impl Into<Element<'a, M>>, tip: impl text::IntoFragment<'a>, position: tooltip::Position) -> Element<'a, M> {
-    let bubble = container(label(tip, TextRole::Caption, Tone::Normal)).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::container(Surface::Tooltip));
+    let bubble = container(label(tip, TextRole::Caption, Tone::Normal)).padding(style::surface_padding(Surface::Tooltip, [sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::container(Surface::Tooltip));
     tooltip(content, bubble, position).into()
 }
 
@@ -62,21 +62,20 @@ pub fn two_line_row<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, detai
 }
 
 pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, selected: bool, on: M) -> Element<'a, M> {
-    button(content).width(Fill).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Row { selected })).on_press(on).into()
+    button(content).width(Fill).padding(style::button_padding(ButtonKind::Row { selected }, [sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::button(ButtonKind::Row { selected })).on_press(on).into()
 }
 
 pub fn mono_block<'a, M: 'a>(s: impl text::IntoFragment<'a>) -> Element<'a, M> {
-    container(label(s, TextRole::Mono, Tone::Normal)).width(Fill).padding(sp(SpaceRole::S)).style(style::container(Surface::Well)).into()
+    container(label(s, TextRole::Mono, Tone::Normal)).width(Fill).padding(style::surface_padding(Surface::Well, sp(SpaceRole::S))).style(style::container(Surface::Well)).into()
 }
 
 pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
     let f = fraction.clamp(0.0, 1.0);
-    let role = if f >= 0.8 { ColorRole::Danger } else if f >= 0.5 { ColorRole::Warn } else { ColorRole::Accent };
-    let dot = tokens().radius(RadiusRole::Dot);
+    let part = if f >= 0.8 { MeterPart::Danger } else if f >= 0.5 { MeterPart::Warn } else { MeterPart::Fill };
     let filled = (f * 1000.0) as u16;
-    let bar = container(Space::new()).width(FillPortion(filled.max(1))).height(Fill).style(style::fill(role, dot));
+    let bar = container(Space::new()).width(FillPortion(filled.max(1))).height(Fill).padding(style::meter_padding(part)).style(style::meter(part));
     let bar = row![bar, Space::new().width(FillPortion(1000 - filled.min(999)))];
-    container(bar).width(Fill).height(sp(SpaceRole::Xs) + 2.0).style(style::fill(ColorRole::LineStrong, dot)).into()
+    container(bar).width(Fill).height(sp(SpaceRole::Xs) + 2.0).padding(style::meter_padding(MeterPart::Track)).style(style::meter(MeterPart::Track)).into()
 }
 
 pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
@@ -87,7 +86,7 @@ pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: im
 pub fn collapsible<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, open: bool, toggle: M, body: impl FnOnce() -> Element<'a, M>) -> Element<'a, M> {
     let chevron = tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted);
     let head = button(row![chevron, label(title, TextRole::Label, Tone::Muted)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
-    let head = head.padding(Padding::ZERO).style(style::button(ButtonKind::Flat)).on_press(toggle);
+    let head = head.padding(style::button_padding(ButtonKind::Flat, Padding::ZERO)).style(style::button(ButtonKind::Flat)).on_press(toggle);
     if open { column![head, body()].spacing(sp(SpaceRole::Xs)).into() } else { head.into() }
 }
 
@@ -104,11 +103,13 @@ fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tracked: bool) -> Element<'a, M> {
     let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
     if let Some(i) = t.icon { r = r.push(tinted(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted })) }
     let r = r.push(plain(t.label, TextRole::Label));
+    let kind = ButtonKind::Tab { active: t.active };
+    let pill = button(r).padding(style::button_padding(kind, [sp(SpaceRole::Xs), sp(SpaceRole::S)]));
     let pill = if tracked {
-        let style = style::button(ButtonKind::Tab { active: t.active });
-        button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(move |theme, _| style(theme, iced::widget::button::Status::Active))
+        let paint = style::button(kind);
+        pill.style(move |theme, _| paint(theme, iced::widget::button::Status::Active))
     } else {
-        button(r).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Tab { active: t.active })).on_press(t.on)
+        pill.style(style::button(kind)).on_press(t.on)
     };
     let pill = match t.id { Some(id) => container(pill).id(id), None => container(pill) };
     row![pill].push(t.trailing).align_y(Alignment::Center).into()

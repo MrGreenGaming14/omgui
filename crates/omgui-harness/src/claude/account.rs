@@ -10,7 +10,7 @@ use std::path::PathBuf;
 const MODEL_KEY: &str = "model";
 const EFFORT_KEY: &str = "effortLevel";
 const DEFAULT_MODEL: &str = "default";
-const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+pub(super) const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 #[derive(Clone, Debug)]
 pub struct ClaudeCode {

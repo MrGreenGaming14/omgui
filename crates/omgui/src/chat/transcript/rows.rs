@@ -1,4 +1,4 @@
-use super::prose::{self, LINE_HEIGHT, Look, Streamed};
+use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
 use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
 use iced::alignment::Vertical;
@@ -8,7 +8,7 @@ use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, 
 use crate::kit::icons::{self, Icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
 use crate::kit::widgets::{code, label, plain};
 
 const MAX_LINES: usize = 40;
@@ -181,7 +181,7 @@ fn trailing(text: &str) -> (&str, usize) {
 }
 
 pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
-    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
+    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)])).on_press_with(move || Message::Copy(value())).into()
 }
 
 fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { label(content, T::Body, Tone::Muted) }
@@ -192,7 +192,8 @@ fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<
 fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let chevron = icons::muted(if body.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, ts(T::Caption));
     let line = row(parts).push(chevron).spacing(sp(Sp::S)).align_y(Vertical::Center);
-    let head = button(line).style(kit::button(ButtonKind::Row { selected: false })).padding([sp(Sp::Xs), sp(Sp::M)]).on_press(Message::Toggle(key));
+    let kind = ButtonKind::Row { selected: false };
+    let head = button(line).style(kit::button(kind)).padding(kit::button_padding(kind, [sp(Sp::Xs), sp(Sp::M)])).on_press(Message::Toggle(key));
     let Some(body) = body else { return head.into() };
     let body = row![rule::vertical(1).style(kit::rule), body].spacing(sp(Sp::L)).height(iced::Shrink);
     column![head, container(body).padding(Padding::ZERO.left(sp(Sp::L) + 1.0).bottom(sp(Sp::Xs)))].spacing(sp(Sp::Xs)).into()
@@ -204,13 +205,13 @@ fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
     if left_out > 0 {
         col = col.push(muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
     }
-    container(col).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::container(Surface::Well)).into()
+    container(col).padding(kit::surface_padding(Surface::Well, [sp(Sp::S), sp(Sp::M)])).width(Fill).style(kit::container(Surface::Well)).into()
 }
 
 fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
-    let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body));
-    let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
+    let body = selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body));
+    let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
     let actions = row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
@@ -224,7 +225,7 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
         Some(streamed) => prose::view(streamed, value, cx.look),
-        None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body)),
+        None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
     let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
@@ -233,7 +234,7 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
 
 fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
     let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..tokens().font(T::Label) };
-    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
+    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into());
     foldable(vec![muted(label).font(font).into()], cx.node.id, body)
 }
 
@@ -288,6 +289,9 @@ fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     };
     let failed = status == Status::Error;
     let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
+    if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
+        parts.push(muted(tool).into());
+    }
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }
