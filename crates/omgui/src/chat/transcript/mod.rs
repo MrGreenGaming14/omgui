@@ -370,7 +370,12 @@ impl State {
         self.emit(dom, top, id, &mut items);
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
-            self.reestimate(dom, self.items[start - 1].key);
+            let item = &self.items[start - 1];
+            let previous = &item.entries[..last_entries];
+            if self.expanded.contains(&item.key) && !rows::mixed_activity(dom, previous) && rows::mixed_activity(dom, &item.entries) {
+                self.expanded_entries.extend(previous.iter().copied());
+            }
+            self.reestimate(dom, item.key);
         }
         for index in start..self.items.len() {
             self.prepare_row(index);
@@ -404,6 +409,11 @@ impl State {
         self.emit(dom, top, top, &mut fresh);
         let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
         for old in &self.items[range.clone()] {
+            if old.kind == ItemKind::Activity && self.expanded.contains(&old.key) && !rows::mixed_activity(dom, &old.entries)
+                && fresh.iter().any(|item| item.key == old.key && rows::mixed_activity(dom, &item.entries))
+            {
+                self.expanded_entries.extend(old.entries.iter().copied());
+            }
             for id in &old.entries {
                 if !dom.contains(*id) {
                     self.expanded_entries.remove(id);

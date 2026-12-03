@@ -83,3 +83,49 @@ fn activity_groups_stream_and_split_at_visible_boundaries() {
     let mut ui = iced_test::simulator(render(&reloaded, &dom));
     assert!(ui.find("command output").is_ok());
 }
+
+#[test]
+fn streaming_a_different_tool_keeps_visible_call_details_open() {
+    fn apply(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
+        let patch = dom.commit(draft, 0).unwrap();
+        state.apply(&patch, dom);
+        patch.node
+    }
+    fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
+        let item = &state.items[0];
+        rows::view(item, &state.cx(dom, item, false, false).unwrap())
+    }
+
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("test")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let call = |tool: &'static str| Draft::insert(turn, ElementKind::Call, [(attr::TOOL, tool)], "");
+    let read = apply(&mut dom, &mut state, call("read"));
+    apply(&mut dom, &mut state, Draft::insert(read, ElementKind::Input, Attrs::new(), "first input"));
+    apply(&mut dom, &mut state, Draft::insert(read, ElementKind::Result, Attrs::new(), "first result"));
+
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    ui.click("Read 1 file").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    let second = apply(&mut dom, &mut state, call("read"));
+    apply(&mut dom, &mut state, Draft::insert(second, ElementKind::Result, Attrs::new(), "second result"));
+    {
+        let mut ui = iced_test::simulator(render(&state, &dom));
+        assert!(ui.find("first input").is_ok());
+        assert!(ui.find("first result").is_ok());
+        assert!(ui.find("second result").is_ok());
+    }
+
+    let bash = apply(&mut dom, &mut state, call("bash"));
+    apply(&mut dom, &mut state, Draft::insert(bash, ElementKind::Input, Attrs::new(), "unopened command"));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("Read 2 files · Ran 1 command").is_ok());
+    assert!(ui.find("first input").is_ok());
+    assert!(ui.find("first result").is_ok());
+    assert!(ui.find("second result").is_ok());
+    assert!(ui.find("unopened command").is_err());
+}

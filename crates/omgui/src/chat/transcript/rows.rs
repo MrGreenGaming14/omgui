@@ -101,7 +101,7 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
         ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
         ItemKind::Todo | ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
-        ItemKind::Activity if cx.expanded && mixed_activity(cx, &item.entries) => {
+        ItemKind::Activity if cx.expanded && mixed_activity(cx.dom, &item.entries) => {
             let expanded = item.entries.iter().filter(|id| cx.expanded_entries.contains(id)).count();
             ROW * (1 + item.entries.len()) as f32 + expanded as f32 * 12.0 * LINE
         }
@@ -148,10 +148,11 @@ fn call_label(dom: &Dom, calls: &[NodeId]) -> String {
     }
 }
 
-fn mixed_activity(cx: &RowCtx<'_>, entries: &[NodeId]) -> bool {
-    entries.iter().skip(1).filter_map(|id| cx.dom.get(*id)).any(|node| {
-        cx.node.kind != ElementKind::Call || node.kind != ElementKind::Call
-            || cx.node.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
+pub(super) fn mixed_activity(dom: &Dom, entries: &[NodeId]) -> bool {
+    let Some(first) = entries.first().and_then(|id| dom.get(*id)) else { return false };
+    entries.iter().skip(1).filter_map(|id| dom.get(*id)).any(|node| {
+        first.kind != ElementKind::Call || node.kind != ElementKind::Call
+            || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
     })
 }
 
@@ -305,7 +306,7 @@ fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message
 
 fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
     let toggle = Message::Toggle(item.key);
-    if !mixed_activity(cx, &item.entries) {
+    if !mixed_activity(cx.dom, &item.entries) {
         return if cx.node.kind == ElementKind::Job {
             job(cx.node, toggle, cx.expanded)
         } else {
