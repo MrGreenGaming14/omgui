@@ -5,7 +5,7 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionEvent, SessionState,
+    McpTransport, ModelSelection, ModelSwitch, Prompt, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
@@ -36,6 +36,11 @@ pub struct ClaudeAdapter {
     mcp_limit: Duration,
 }
 
+enum LaunchRecovery {
+    AllowFreshSession,
+    PreserveLineage,
+}
+
 impl StartupRetry {
     fn prepare(self, mapper: &Mapper) -> (Self, Mapper) {
         (self, mapper.for_retry(self))
@@ -48,6 +53,10 @@ impl ClaudeAdapter {
     }
 
     async fn launch(&self, config: SessionConfig, mapper: Mapper, resume: &[String]) -> Result<Box<dyn HarnessSession>> {
+        self.launch_with_retry(config, mapper, resume, LaunchRecovery::AllowFreshSession).await
+    }
+
+    async fn launch_with_retry(&self, config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
         let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
         let (error, retry) = match self.launch_once(config, mapper, resume, false).await {
             Ok(session) => return Ok(session),
@@ -55,7 +64,8 @@ impl ClaudeAdapter {
         };
         let Some(config) = retry_config else { return Err(error) };
         let (mapper, resume, legacy) = match retry {
-            Some((StartupRetry::FreshSession, mapper)) => (mapper, &[][..], false),
+            Some((StartupRetry::FreshSession, mapper)) if matches!(recovery, LaunchRecovery::AllowFreshSession) => (mapper, &[][..], false),
+            Some((StartupRetry::FreshSession, _)) => return Err(error),
             Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
             None => return Err(error),
         };
@@ -254,9 +264,45 @@ impl Adapter for ClaudeAdapter {
         self.launch(config, mapper, &resume).await
     }
 
+    async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        let arguments = resume_args(dom, false)?;
+        let mapper = Mapper::attach(sink, dom)?.preserve_native_id();
+        self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
+    }
+
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let resume = resume_args(dom, true)?;
         self.launch(config, Mapper::attach(sink, dom)?, &resume).await
+    }
+
+    fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
+        let root = prefix.root()?;
+        let id = root.str_attr(attr::NATIVE_ID)?;
+        uuid::Uuid::parse_str(id).ok()?;
+        let turn = prefix.children_of_kind(root.id, ElementKind::Turn).last()?;
+        if turn.is_open_turn() || prefix.children_of_kind(root.id, ElementKind::Compaction).any(|node| node.id > turn.id) {
+            return None;
+        }
+        let node = prefix.descendants(turn.id).filter(|node| match node.kind {
+            ElementKind::Message => matches!(node.str_attr(attr::ROLE), Some("user" | "assistant")),
+            ElementKind::Call | ElementKind::Result => true,
+            _ => false,
+        }).last()?;
+        let cursor = match node.kind {
+            ElementKind::Message => node.str_attr(attr::ID)?,
+            _ => node.str_attr(UUID_ATTR)?,
+        };
+        uuid::Uuid::parse_str(cursor).ok()?;
+        let arguments = vec![format!("--resume={id}"), "--fork-session".to_owned(), format!("--resume-session-at={cursor}")];
+        let adapter = self.clone();
+        let prefix = prefix.clone();
+        Some(VerifiedRewindCheckpoint::new(move |config, sink| {
+            let (adapter, prefix, arguments) = (adapter.clone(), prefix.clone(), arguments.clone());
+            Box::pin(async move {
+                let mapper = Mapper::attach(sink, &prefix)?;
+                adapter.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
+            })
+        }))
     }
 
     fn import(&self, path: &Path, sink: &dyn PatchSink) -> Result<()> {
@@ -384,7 +430,7 @@ struct Shared {
 struct Reset {
     command: String,
     previous: String,
-    completion: oneshot::Sender<Result<()>>,
+    completion: Option<oneshot::Sender<Result<String>>>,
 }
 
 impl Shared {
@@ -450,14 +496,16 @@ impl Inbound for Shared {
 
     async fn on_notification(&self, kind: &str, mut msg: Value) {
         if msg["type"] == "result"
-            && let Some(reset) = self.reset.locked().take_if(|reset| msg["user_message_uuid"] == reset.command.as_str())
+            && let Some(reset) = self.reset.locked().as_mut().filter(|reset| msg["user_message_uuid"] == reset.command.as_str())
         {
-            let result = msg["session_id"].as_str()
-                .filter(|id| *id != reset.previous.as_str() && uuid::Uuid::parse_str(id).is_ok()
-                    && msg["local_command"] == "clear" && msg["subtype"] == "success" && msg["is_error"] == false)
-                .ok_or_else(|| Error::new(Errc::Protocol, "Claude did not confirm the conversation reset"))
-                .and_then(|id| self.mapped(|mapper| mapper.after_reset(id)));
-            let _ = reset.completion.send(result);
+            if let Some(completion) = reset.completion.take() {
+                let result = msg["session_id"].as_str()
+                    .filter(|id| *id != reset.previous.as_str() && uuid::Uuid::parse_str(id).is_ok()
+                        && msg["local_command"] == "clear" && msg["subtype"] == "success" && msg["is_error"] == false)
+                    .ok_or_else(|| Error::new(Errc::Protocol, "Claude did not confirm the conversation reset"))
+                    .map(str::to_owned);
+                let _ = completion.send(result);
+            }
             return;
         }
         if kind == "system" && msg["subtype"] == "init" && self.reset.locked().is_some() {
@@ -568,29 +616,26 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
-    async fn reset_conversation(&self) -> Result<()> {
+    async fn reset_conversation(&self) -> Result<String> {
         let command = uuid::Uuid::new_v4().to_string();
         let native_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
         let (completion, response) = oneshot::channel();
         let line = json!({"type": "user", "session_id": native_id, "uuid": command, "parent_tool_use_id": null,
             "message": {"role": "user", "content": "/clear"}});
-        *self.shared.reset.locked() = Some(Reset { command, previous: native_id, completion });
-        let result = async {
-            self.shared.write(&line)?;
-            tokio::select! {
-                ack = response => ack.map_err(|_| Error::new(Errc::Closed, "The Claude session closed during reset"))?,
-                error = self.rpc.closed() => Err(error.into()),
-                _ = tokio::time::sleep(EXIT_GRACE) => fail(Errc::Protocol, "Claude did not acknowledge the conversation reset"),
-            }
-        }.await;
-        if result.is_err() {
-            self.rpc.kill();
-            let _ = self.rpc.closed().await;
-        } else {
-            *self.shared.pdf_bytes.locked() = 0;
+        *self.shared.reset.locked() = Some(Reset { command, previous: native_id, completion: Some(completion) });
+        self.shared.write(&line)?;
+        tokio::select! {
+            ack = response => ack.map_err(|_| Error::new(Errc::Closed, "The Claude session closed during reset"))?,
+            error = self.rpc.closed() => Err(error.into()),
+            _ = tokio::time::sleep(EXIT_GRACE) => fail(Errc::Timeout, "Claude did not acknowledge the conversation reset"),
         }
+    }
+
+    async fn unknown_rewind(&self, error: Error) -> RewindOutcome {
+        self.rpc.kill();
+        let _ = self.rpc.closed().await;
         self.shared.reset.locked().take();
-        result
+        RewindOutcome::Unknown(error)
     }
 
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
@@ -770,35 +815,64 @@ impl HarnessSession for ClaudeSession {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
     }
 
-    async fn rewind_in_place(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<String> {
+    async fn rewind_in_place(&self, binding: &RewindBinding, entry: Option<&str>, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
         let _change = self.changes.lock().await;
+        if binding.session_id != self.shared.config.session_id || binding.operation_id.is_empty() {
+            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
+        }
         match self.state() {
             SessionState::Idle => {}
-            SessionState::Closed => return fail(Errc::Closed, "The Claude session is closed"),
-            _ => return fail(Errc::Busy, "Wait for the Claude turn to finish before rewinding"),
+            SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
+            _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
         }
-        let entry = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok())
-            .ok_or_else(|| Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"))?;
+        let Some(entry) = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok()) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"));
+        };
+        let Some(turn) = self.shared.mapper.locked().rewind_target(entry, binding.target, user_index) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The native Claude rewind point is unavailable"));
+        };
         if user_index == 0 {
-            self.reset_conversation().await?;
-            return Ok(text.to_owned());
+            let id = match self.reset_conversation().await {
+                Ok(id) => id,
+                Err(error) => return self.unknown_rewind(error).await,
+            };
+            let receipt = RewindReceipt {
+                binding: binding.clone(), editor_text: text.to_owned(),
+                root_attrs: vec![(attr::NATIVE_ID.to_owned(), Some(id.clone())), (RESUME_AT_ATTR.to_owned(), None)],
+            };
+            if let Err(error) = record(&receipt) {
+                return self.unknown_rewind(error).await;
+            }
+            self.shared.mapped(|mapper| mapper.after_reset(id));
+            self.shared.reset.locked().take();
+            *self.shared.pdf_bytes.locked() = 0;
+            return RewindOutcome::Confirmed(receipt);
         }
-        let (earlier_user, earlier_turn) = self.shared.mapper.locked().before_rewind(entry)
-            .ok_or_else(|| Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"))?;
+        let Some((earlier_user, earlier_turn)) = self.shared.mapper.locked().before_rewind(entry) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"));
+        };
         let request = self.control("rewind_conversation", json!({"target_message_uuid": entry}));
         let response = match tokio::time::timeout(EXIT_GRACE, request).await {
-            Ok(response) => response?,
-            Err(_) => {
-                self.rpc.kill();
-                let _ = self.rpc.closed().await;
-                return fail(Errc::Timeout, "Claude did not acknowledge the requested rewind");
-            }
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => return self.unknown_rewind(error).await,
+            Err(_) => return self.unknown_rewind(Error::new(Errc::Timeout, "Claude did not acknowledge the requested rewind")).await,
         };
-        if response["rewound"] != true || response["targetMessageUuid"] != entry {
-            return fail(Errc::Protocol, "Claude did not confirm the requested rewind");
+        if response["targetMessageUuid"] != entry || !response["rewound"].is_boolean() {
+            return self.unknown_rewind(Error::new(Errc::Protocol, "Claude did not confirm the requested rewind")).await;
         }
-        self.shared.mapped(|mapper| mapper.after_rewind(entry, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str()))?;
-        Ok(text.to_owned())
+        if response["rewound"] == false {
+            return RewindOutcome::Unchanged(Error::new(Errc::Rejected, "Claude declined the requested rewind"));
+        }
+        let cursor = self.shared.mapper.locked().rewind_cursor(turn, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str());
+        let receipt = RewindReceipt {
+            binding: binding.clone(), editor_text: text.to_owned(),
+            root_attrs: vec![(RESUME_AT_ATTR.to_owned(), Some(cursor.clone()))],
+        };
+        if let Err(error) = record(&receipt) {
+            return self.unknown_rewind(error).await;
+        }
+        self.shared.mapped(|mapper| mapper.after_rewind(turn, cursor));
+        RewindOutcome::Confirmed(receipt)
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

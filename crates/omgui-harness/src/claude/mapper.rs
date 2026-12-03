@@ -82,6 +82,7 @@ struct SessionProjection {
     mode: Option<SessionMode>,
     // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
+    preserve_native_id: bool,
 }
 
 #[derive(Clone, Default)]
@@ -89,6 +90,7 @@ struct NativeHistory {
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
     cursors: HashMap<String, NodeId>,
+    user_nodes: HashMap<String, NodeId>,
     assistant_cursors: HashMap<String, NodeId>,
 }
 
@@ -179,7 +181,10 @@ impl Mapper {
                     for node in dom.children(child.id) {
                         match node.kind {
                             E::Message if node.str_attr(attr::ROLE) == Some(Role::User.as_str()) => {
-                                if let Some(id) = node.str_attr(attr::ID) { mapper.native.cursors.insert(id.to_owned(), child.id); }
+                                if let Some(id) = node.str_attr(attr::ID) {
+                                    mapper.native.cursors.insert(id.to_owned(), child.id);
+                                    mapper.native.user_nodes.insert(id.to_owned(), node.id);
+                                }
                             }
                             E::Message if node.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) => {
                                 if let Some(id) = node.str_attr(attr::ID) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
@@ -209,11 +214,16 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, resume_at: None }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
         self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn preserve_native_id(mut self) -> Self {
+        self.session.preserve_native_id = true;
         self
     }
 
@@ -267,8 +277,9 @@ impl Mapper {
         }
         let turn = self.begin_turn(uuid)?;
         let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
-        self.w().insert(turn, E::Message, attrs, text)?;
+        let user = self.w().insert(turn, E::Message, attrs, text)?;
         self.native.cursors.insert(uuid.to_owned(), turn);
+        self.native.user_nodes.insert(uuid.to_owned(), user);
         self.announce_mcp_auth()?;
         Ok(turn)
     }
@@ -353,35 +364,41 @@ impl Mapper {
         Ok(())
     }
 
-    pub fn after_rewind(&mut self, entry: &str, earlier_user: (&str, NodeId), preceding_assistant: Option<&str>) -> Result<()> {
-        // Claude reports the preceding assistant even when a later, interrupted user turn was retained.
-        let turn = self.native.cursors.get(entry).copied()
-            .ok_or_else(|| Error::new(Errc::NotFound, "The Claude rewind point no longer exists"))?;
-        let cursor = preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
+    pub(super) fn rewind_cursor(&self, turn: NodeId, earlier_user: (&str, NodeId), preceding_assistant: Option<&str>) -> String {
+        // Claude can report an earlier assistant even when it retained a later interrupted prompt.
+        preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
             && self.native.assistant_cursors.get(*uuid).is_some_and(|owner| *owner >= earlier_user.1 && *owner < turn))
-            .unwrap_or(earlier_user.0);
-        self.record_resume_at(Some(cursor))?;
+            .unwrap_or(earlier_user.0)
+            .to_owned()
+    }
+
+    pub(super) fn rewind_target(&self, entry: &str, target: NodeId, user_index: usize) -> Option<NodeId> {
+        let turn = *self.native.cursors.get(entry)?;
+        let matches_target = target == turn || self.native.user_nodes.get(entry) == Some(&target);
+        let user = *self.native.user_nodes.get(entry)?;
+        let index = self.native.user_nodes.values().filter(|&&node| node < user).count();
+        (matches_target && index == user_index).then_some(turn)
+    }
+
+    pub(super) fn after_rewind(&mut self, turn: NodeId, cursor: String) {
+        self.session.resume_at = Some(cursor);
         self.native.cursors.retain(|_, node| *node < turn);
+        self.native.user_nodes.retain(|entry, _| self.native.cursors.contains_key(entry));
         self.native.assistant_cursors.retain(|_, node| *node < turn);
         self.native.uncompacted.retain(|node| *node < turn);
         self.jobs.retain(|_, node| *node < turn);
         self.calls.clear();
         self.open_compaction = None;
-        Ok(())
     }
 
-    pub fn after_reset(&mut self, id: &str) -> Result<()> {
-        self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
-        self.native.native_id = Some(id.to_owned());
-        self.native.cursors.clear();
-        self.native.assistant_cursors.clear();
-        self.native.uncompacted.clear();
+    pub(super) fn after_reset(&mut self, id: String) {
+        self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
         self.calls.clear();
         self.pending.clear();
         self.stream = None;
         self.open_compaction = None;
-        self.record_resume_at(None)
+        self.session.resume_at = None;
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
@@ -513,6 +530,9 @@ impl Mapper {
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
                 if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
+                    if self.session.preserve_native_id {
+                        return self.exited();
+                    }
                     self.native.native_id = Some(id.to_owned());
                     self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
                     self.record_resume_at(None)?;

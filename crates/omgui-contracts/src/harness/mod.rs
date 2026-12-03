@@ -17,12 +17,56 @@ use omgui_core::{Dom, NodeId, PatchSink, SessionMode};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 pub fn unsupported(harness: &str, what: &str) -> Error {
     Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindBinding {
+    pub session_id: String,
+    pub operation_id: String,
+    pub target: NodeId,
+}
+
+/// Native changes to apply with the confirmed journal truncation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindReceipt {
+    pub binding: RewindBinding,
+    pub editor_text: String,
+    pub root_attrs: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RewindOutcome {
+    Confirmed(RewindReceipt),
+    Unchanged(Error),
+    Unknown(Error),
+}
+
+/// Persist the confirmation before the adapter updates its local projection.
+pub type RewindRecorder = dyn Fn(&RewindReceipt) -> Result<()> + Send + Sync;
+
+pub type CheckpointFork = Pin<Box<dyn Future<Output = Result<Box<dyn HarnessSession>>> + Send>>;
+
+/// Adapter-owned proof of a native fork at one exact retained prefix.
+#[derive(Clone)]
+pub struct VerifiedRewindCheckpoint(Arc<dyn Fn(SessionConfig, Arc<dyn PatchSink>) -> CheckpointFork + Send + Sync>);
+
+impl VerifiedRewindCheckpoint {
+    pub fn new(fork: impl Fn(SessionConfig, Arc<dyn PatchSink>) -> CheckpointFork + Send + Sync + 'static) -> Self {
+        Self(Arc::new(fork))
+    }
+
+    pub async fn fork(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        (self.0)(config, sink).await
+    }
+}
+
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpTransport {
@@ -189,9 +233,15 @@ pub trait Adapter: Send + Sync {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 
+    async fn resume_for_rewind(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        Err(unsupported(self.harness(), "reconnecting to rewind"))
+    }
+
     async fn fork(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "fork"))
     }
+
+    fn verify_rewind_checkpoint(&self, _prefix: &Dom) -> Option<VerifiedRewindCheckpoint> { None }
 
     fn import(&self, _native: &Path, _sink: &dyn PatchSink) -> Result<()> { Err(unsupported(self.harness(), "import")) }
 
@@ -321,8 +371,8 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "word prediction"))
     }
 
-    async fn rewind_in_place(&self, _entry: Option<&str>, _user_index: usize, _text: &str) -> Result<String> {
-        Err(unsupported(self.harness(), "rewind in place"))
+    async fn rewind_in_place(&self, _binding: &RewindBinding, _entry: Option<&str>, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
+        RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
 
     async fn stats(&self) -> Result<SessionStats> {

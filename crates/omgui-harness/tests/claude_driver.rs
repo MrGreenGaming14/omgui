@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use omgui_contracts::harness::{Adapter, Answer, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts::harness::{Adapter, Answer, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
@@ -320,6 +320,30 @@ async fn stop_without_a_terminal_closes_the_cli_and_allows_resume() {
     resumed.shutdown().await.unwrap();
 }
 
+fn rewind_binding(target: omgui_core::NodeId) -> RewindBinding {
+    RewindBinding { session_id: "app-1".into(), operation_id: "rewind-fixture".into(), target }
+}
+
+fn confirmed_rewind(outcome: RewindOutcome) -> RewindReceipt {
+    match outcome {
+        RewindOutcome::Confirmed(receipt) => receipt,
+        other => panic!("expected a confirmed rewind, got {other:?}"),
+    }
+}
+
+fn apply_rewind_receipt(sink: &WatchSink, receipt: &RewindReceipt) -> omgui_util::error::Result<()> {
+    let writer = DomWriter::new(&sink.inner);
+    let root = sink.inner.with_dom(|dom| dom.root().unwrap().id);
+    for (name, value) in &receipt.root_attrs {
+        if let Some(value) = value {
+            writer.set(root, name, value.as_str())?;
+        } else {
+            writer.clear(root, name)?;
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
     let files = Files::new();
@@ -329,15 +353,21 @@ async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
         session.send(prompt(text)).await.unwrap();
         session.wait_idle().await.unwrap();
     }
-    let turn_ids: Vec<_> = find(&sink.inner.dom(), ElementKind::Turn).iter().map(|turn| turn.str_attr(attr::ID).unwrap().to_owned()).collect();
+    let turns: Vec<_> = find(&sink.inner.dom(), ElementKind::Turn).iter().map(|turn| (turn.id, turn.str_attr(attr::ID).unwrap().to_owned())).collect();
+    let second = rewind_binding(turns[1].0);
+    let record_sink = sink.clone();
+    let record = move |receipt: &RewindReceipt| apply_rewind_receipt(&record_sink, receipt);
     let old = root_attr(&sink, attr::NATIVE_ID).unwrap();
     session.send(prompt("rollback fixture hang")).await.unwrap();
-    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap_err().code, Errc::Busy);
+    assert!(matches!(session.rewind_in_place(&second, Some(&turns[1].1), 1, "second", &record).await,
+        RewindOutcome::Unchanged(error) if error.code == Errc::Busy));
     session.interrupt().await.unwrap();
 
-    assert_eq!(session.rewind_in_place(Some(&turn_ids[1]), 1, "second").await.unwrap(), "second");
+    let receipt = confirmed_rewind(session.rewind_in_place(&second, Some(&turns[1].1), 1, "second", &record).await);
+    assert_eq!(receipt.binding, second);
+    assert_eq!(receipt.editor_text, "second");
     assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()), "rollback keeps the current native session");
-    assert!(files.stdin().iter().any(|line| line["request"] == json!({"subtype":"rewind_conversation","target_message_uuid":turn_ids[1]})));
+    assert!(files.stdin().iter().any(|line| line["request"] == json!({"subtype":"rewind_conversation","target_message_uuid":turns[1].1})));
     let dom = sink.inner.dom();
     session.shutdown().await.unwrap();
     let resumed = claude().resume(files.config(None), &dom, sink.clone()).await.unwrap();
@@ -346,7 +376,10 @@ async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
     assert!(args.iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
     assert!(!args.iter().any(|arg| arg == "--fork-session"));
 
-    assert_eq!(resumed.rewind_in_place(Some(&turn_ids[0]), 0, "first").await.unwrap(), "first");
+    let first = rewind_binding(turns[0].0);
+    let receipt = confirmed_rewind(resumed.rewind_in_place(&first, Some(&turns[0].1), 0, "first", &record).await);
+    assert_eq!(receipt.binding, first);
+    assert_eq!(receipt.editor_text, "first");
     assert_ne!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some(old.as_str()));
     assert_eq!(root_attr(&sink, attr::NATIVE_ID).as_deref(), Some("99999999-2222-4333-8444-555555555555"));
     let dom = sink.inner.dom();
@@ -355,6 +388,63 @@ async fn claude_rewind_pins_native_resume_and_resets_root_to_a_fresh_session() {
     assert!(files.args().iter().any(|arg| arg == "--resume=99999999-2222-4333-8444-555555555555"));
     assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
     reset.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn claude_records_only_a_correlated_ack_and_keeps_projection_writes_after_the_receipt() {
+    for outcome in ["declined", "wrong-target", "lost", "journal-failed"] {
+        let files = Files::new();
+        let sink = Arc::<WatchSink>::default();
+        let mut config = files.config(None);
+        config.env.insert("REWIND_ACK".into(), outcome.into());
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        for text in ["rollback fixture first", "rollback fixture second"] {
+            session.send(prompt(text)).await.unwrap();
+            session.wait_idle().await.unwrap();
+        }
+        let dom = sink.inner.dom();
+        let turns = find(&dom, ElementKind::Turn);
+        let binding = rewind_binding(turns[1].id);
+        let native = turns[1].str_attr(attr::ID).unwrap();
+        let record_sink = sink.clone();
+        let record = move |_: &RewindReceipt| {
+            assert_eq!(outcome, "journal-failed", "wrote a receipt for an unconfirmed mutation");
+            assert_eq!(root_attr(&record_sink, "x-claude-resume-at"), None);
+            Err(omgui_util::error::Error::new(Errc::Io, "journal unavailable"))
+        };
+        let result = session.rewind_in_place(&binding, Some(native), 1, "rollback fixture second", &record).await;
+        match outcome {
+            "declined" => assert!(matches!(result, RewindOutcome::Unchanged(error) if error.code == Errc::Rejected)),
+            "wrong-target" => assert!(matches!(result, RewindOutcome::Unknown(error) if error.code == Errc::Protocol)),
+            "lost" => assert!(matches!(result, RewindOutcome::Unknown(_))),
+            _ => assert!(matches!(result, RewindOutcome::Unknown(error) if error.code == Errc::Io)),
+        }
+        assert_eq!(root_attr(&sink, "x-claude-resume-at"), None);
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn verified_claude_checkpoint_forks_the_bound_prefix_after_source_advances() {
+    let files = Files::new();
+    let adapter = claude();
+    let sink = Arc::<WatchSink>::default();
+    let session = adapter.start(files.config(None), sink.clone()).await.unwrap();
+    assert!(adapter.verify_rewind_checkpoint(&sink.inner.dom()).is_none());
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let prefix = sink.inner.dom();
+    let checkpoint = adapter.verify_rewind_checkpoint(&prefix).expect("the completed turn has a native cutoff");
+    session.send(prompt("rollback fixture second")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.shutdown().await.unwrap();
+
+    let forked_sink = sink_from(&prefix);
+    let forked = checkpoint.fork(files.config(None), forked_sink.clone()).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == "--fork-session"));
+    assert!(files.args().iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
+    assert_eq!(forked_sink.inner.with_dom(|dom| find(dom, ElementKind::Turn).len()), 1);
+    forked.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -377,9 +467,11 @@ async fn claude_rewind_audits_only_retained_history_and_does_not_replay_an_inter
 
     let mut legacy = files.config(None);
     legacy.env.insert("STARTUP_KIND".into(), "mcp-legacy".into());
-    let resumed = claude().resume(legacy, &dom, sink.clone()).await.unwrap();
-    resumed.rewind_in_place(Some(target), 2, "rollback fixture target").await.unwrap();
+    let resumed = claude().resume_for_rewind(legacy, &dom, sink.clone()).await.unwrap();
     let target_turn = turns[2].id;
+    let record_sink = sink.clone();
+    let record = move |receipt: &RewindReceipt| apply_rewind_receipt(&record_sink, receipt);
+    confirmed_rewind(resumed.rewind_in_place(&rewind_binding(target_turn), Some(target), 2, "rollback fixture target", &record).await);
     resumed.shutdown().await.unwrap();
     DomWriter::new(&sink.inner).remove(target_turn).unwrap();
     let rewound = sink.inner.dom();

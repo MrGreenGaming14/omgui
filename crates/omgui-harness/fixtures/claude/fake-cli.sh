@@ -114,7 +114,13 @@ while IFS= read -r line; do
           ;;
         *'"subtype":"rewind_conversation"'*)
           target=$(printf '%s' "$line" | sed 's/.*"target_message_uuid":"\([^"]*\)".*/\1/')
-          if [ "$target" = "$line" ]; then
+          if [ "$REWIND_ACK" = lost ]; then
+            exit 0
+          elif [ "$REWIND_ACK" = declined ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":false,"targetMessageUuid":"%s"}}}\n' "$(rid "$line")" "$target"
+          elif [ "$REWIND_ACK" = wrong-target ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":true,"targetMessageUuid":"another-message"}}}\n' "$(rid "$line")"
+          elif [ "$target" = "$line" ]; then
             printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"target_message_uuid is required"}}\n' "$(rid "$line")"
           else
             printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":true,"targetMessageUuid":"%s","precedingAssistantUuid":"11111111-2222-4333-8444-555555555555"}}}\n' "$(rid "$line")" "$target"
