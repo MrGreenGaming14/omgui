@@ -52,7 +52,7 @@ impl BrowserApp {
         let offline = EmulateNetworkConditionsParams::new(true, 0.0, -1.0, -1.0);
         self.tab.page.execute(offline).await.map_err(cdp)?;
         let theme = if dark { "dark" } else { "light" };
-        let payload = json!({"html": format!("{POLICY}{}", app.html), "input": app.input, "output": app.output, "tool": app.tool, "theme": theme});
+        let payload = json!({"html": format!("{POLICY}{}", app.html), "input": app.input, "output": app.output, "tool": app.tool, "serverTools": app.server_tools, "theme": theme});
         self.send("mount", &payload).await?;
         *self.tab.label.lock().map_err(|_| Error::new(Errc::Closed, "MCP app view closed"))? = format!("{} · {}", app.server, app.tool);
         Ok(())

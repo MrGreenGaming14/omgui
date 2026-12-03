@@ -36,6 +36,7 @@ impl Capabilities {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Candidate {
+    pub server_tools: bool,
     pub result: NodeId,
     pub tool: String,
     pub input: Value,
@@ -157,7 +158,7 @@ pub(super) async fn capture(writer: &Writer<ClaudeControl>, candidate: Candidate
         let resource = request(writer, "mcp_read_resource", json!({"serverName": server, "uri": uri}), "Claude could not read the MCP app").await.ok()?;
         let html = html(&resource["contents"], uri)?;
         let within_limit = |v: Value| if serde_json::to_vec(&v).is_ok_and(|bytes| bytes.len() <= MAX_DATA) { v } else { Value::Null };
-        Some(McpApp { result: candidate.result, server: server.to_owned(), tool: tool["name"].as_str()?.to_owned(), uri: uri.to_owned(), html,
+        Some(McpApp { server_tools: candidate.server_tools, result: candidate.result, server: server.to_owned(), tool: tool["name"].as_str()?.to_owned(), uri: uri.to_owned(), html,
             input: within_limit(candidate.input), output: within_limit(candidate.output) })
     }).await.ok().flatten()
 }

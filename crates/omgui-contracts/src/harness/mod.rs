@@ -119,6 +119,8 @@ pub struct McpAuthStatus {
 
 /// A UI snapshot from a successful MCP tool result in this live local session.
 pub struct McpApp {
+    /// The live provider supports app-initiated calls scoped to this server.
+    pub server_tools: bool,
     pub result: NodeId,
     pub server: String,
     pub tool: String,

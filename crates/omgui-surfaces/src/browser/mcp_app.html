@@ -37,7 +37,7 @@
         send({ id, result: {
           protocolVersion,
           hostInfo: { name: 'OMP GUI', version: '0.1.0' },
-          hostCapabilities: { serverTools: {} },
+          hostCapabilities: options.serverTools === true ? { serverTools: {} } : {},
           hostContext: {
             theme: options.theme, platform: 'desktop', displayMode: 'inline', availableDisplayModes: ['inline'],
             toolInfo: { tool: { name: options.tool, inputSchema: { type: 'object' } } },
@@ -45,7 +45,7 @@
         } });
         return;
       }
-      if (method !== 'tools/call' || !ready) {
+      if (method !== 'tools/call' || !ready || options.serverTools !== true) {
         error(id, -32601, 'This MCP app host method is unavailable');
         return;
       }

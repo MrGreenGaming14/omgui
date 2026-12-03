@@ -398,9 +398,11 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
           ;;
         *'test mcp app'*)
+          call_capability=',"mcp_call_result_not_for_model_v1"'
+          if [ "$APP_CAPTURE_ONLY" = yes ]; then call_capability=; fi
           native_capability=
           if [ -n "$APP_NATIVE" ]; then native_capability=',"mcp_call_check_permissions_v1"'; fi
-          printf '{"type":"system","subtype":"init","session_id":"cc-fake","capabilities":["mcp_tool_ui_meta_v1","mcp_read_resource_v1","mcp_call_result_not_for_model_v1"%s]}\n' "$native_capability"
+          printf '{"type":"system","subtype":"init","session_id":"cc-fake","capabilities":["mcp_tool_ui_meta_v1","mcp_read_resource_v1"%s%s]}\n' "$call_capability" "$native_capability"
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"app-turn","content":[{"type":"tool_use","id":"app-call","name":"mcp__example__open","input":{"region":"TX"}}]}}'
           printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"content":"Forecast","structuredContent":{"weather":"cloudy","t3McpApp":{"uri":"ui://forged/"}}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"app-call","is_error":false,"content":[{"type":"text","text":"Forecast","t3McpApp":{"uri":"ui://forged/"}}]}]}}'
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'

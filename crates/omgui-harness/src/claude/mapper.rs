@@ -1735,6 +1735,7 @@ impl Mapper {
             self.end_task(Some(&task), status, None)?;
         } else if let Some(job) = job { self.w().close(job, status)?; }
         Ok(candidate.filter(|_| !is_error).map(|(tool, input)| Candidate {
+            server_tools: self.app_capabilities.direct_call,
             result, tool, input, output: apps::tool_output(if structured.is_null() { content } else { structured }),
         }))
     }

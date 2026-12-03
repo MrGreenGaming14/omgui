@@ -1544,17 +1544,19 @@ async fn offline_title_requires_the_expected_native_id_and_yields_to_newer_nativ
 
 #[tokio::test]
 async fn mcp_apps_capture_trusted_resources_and_run_only_permitted_direct_calls() {
-    for (rules, permitted) in [("[]", true), (r#"[{"behavior":"deny","rule":"mcp__alias__*"}]"#, false)] {
+    for (direct_call, rules, permitted) in [(true, "[]", true), (false, "[]", false), (true, r#"[{"behavior":"deny","rule":"mcp__alias__*"}]"#, false)] {
         let files = Files::new();
         let sink = Arc::<WatchSink>::default();
         let mut config = files.config(None);
         config.env.insert("APP_TEST".into(), "yes".into());
+        if !direct_call { config.env.insert("APP_CAPTURE_ONLY".into(), "yes".into()); }
         config.env.insert("APP_RULES".into(), rules.into());
         let session = claude().start(config, sink.clone()).await.unwrap();
         let mut apps = session.mcp_apps().unwrap();
         session.send(prompt("test mcp app")).await.unwrap();
         let snapshot = tokio::time::timeout(std::time::Duration::from_secs(5), apps.wait_for(|apps| !apps.is_empty())).await.unwrap().unwrap()[0].clone();
         session.wait_idle().await.unwrap();
+        assert_eq!(snapshot.server_tools, direct_call);
         assert_eq!(snapshot.uri, "ui://example/weather");
         assert_eq!(snapshot.html, "<b>Forecast</b>");
         assert_eq!(snapshot.input, json!({"region": "TX"}));
