@@ -311,6 +311,9 @@ impl Delivery {
                 }
                 if rejected {
                     restore_settled_editor(app, id, &self.live, self.operation, draft.as_deref());
+                }
+                crate::chat::finish_image_delivery(app, id);
+                if rejected {
                     super::maybe_restart(app, id)
                 } else if shell {
                     super::turn_ended(app, id)
@@ -349,6 +352,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
                 open.rewind_draft = text.as_ref().map(|_| operation);
             }
             restore_settled_editor(app, id, &live, operation, text.as_deref());
+            crate::chat::finish_image_delivery(app, id);
             Task::none()
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),

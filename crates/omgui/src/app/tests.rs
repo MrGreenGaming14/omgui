@@ -1195,8 +1195,17 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
         test.until("the recovered images reach the harness", |app| app.sessions.active().is_some_and(|s| {
             s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
         }));
+        test.until("the recovered image delivery settles", |app| !sessions::rewind::has_draft(app, &id));
+        let ordinary = "literal [Image #1] and [Image #2]";
+        test.prompt(ordinary);
+        test.until("the ordinary prompt settles", |app| app.sessions.active().is_some_and(|s| {
+            s.dom.iter().any(|n| n.is_user_message() && n.text == ordinary) && !s.busy()
+        }));
         let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
         let frames: Vec<serde_json::Value> = frames.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let ordinary_content = frames.iter().filter_map(|frame| frame.get("message")?.get("content"))
+            .find(|content| content.as_str() == Some(ordinary) || content[0]["text"].as_str() == Some(ordinary)).expect("ordinary prompt");
+        if let Some(blocks) = ordinary_content.as_array() { assert_eq!(blocks.len(), 1, "{ordinary_content}"); }
         let sent = frames.iter().filter_map(|f| f["message"]["content"].as_array())
             .find(|blocks| blocks[0]["text"].as_str() == Some(original.as_str())).expect("original multimodal prompt");
         assert_eq!(sent[1]["source"]["data"], "iVBORw0KGgpmaXJzdA==");
@@ -1204,6 +1213,34 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
             .find(|blocks| blocks[0]["text"].as_str() == Some(text.trim())).expect("resubmitted multimodal prompt");
         let data: Vec<_> = content.iter().filter(|block| block["type"] == "image").map(|block| block["source"]["data"].as_str().unwrap()).collect();
         assert_eq!(data, ["iVBORw0KGgpmaXJzdA==", "iVBORw0KGgpzZWNvbmQ="], "ack={ack}");
+    }
+}
+
+#[test]
+fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() {
+    use omgui_session::rewind as journal;
+    for restore in [false, true] {
+        let (mut test, id) = live_claude_draft();
+        let file = test.dir.path().join("pending.png");
+        let drop_image = chat::file_dropped(&mut test.app, file.clone());
+        test.run(drop_image);
+        let text = test.composer();
+        let live = test.app.services.library.live(id.as_str()).unwrap();
+        let Some(journal::Recovery::Completed { operation, .. }) = journal::recover(&live).unwrap() else { panic!("missing editor") };
+        let attempt = journal::submit_draft(&live, operation, text.trim()).unwrap();
+        journal::dispatch_draft(&live, operation, attempt).unwrap();
+        drop(live);
+
+        let mut test = test.reopen();
+        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        assert!(test.composer().is_empty());
+        test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
+        if restore {
+            assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.images, [(1, file)].into());
+        } else {
+            test.type_text("literal [Image #1]");
+            assert!(chat::recovered_editor(&test.app, &id).unwrap().1.images.is_empty());
+        }
     }
 }
 

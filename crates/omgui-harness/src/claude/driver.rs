@@ -1381,6 +1381,8 @@ mod tests {
         let mut replay = json!({"type":"user","session_id":"foreign","uuid":uuid,"isReplay":true,"message":{"role":"user"}});
         shared.on_notification("user", replay.clone()).await;
         shared.on_notification("result", json!({"type":"result","session_id":"foreign","user_message_uuid":uuid})).await;
+        shared.on_notification("result", json!({"type":"result","session_id":native,"parent_tool_use_id":"child","user_message_uuid":uuid})).await;
+        shared.on_notification("result", json!({"type":"result","session_id":native,"parent_tool_use_id":"child"})).await;
         tokio::time::advance(EXIT_GRACE - Duration::from_millis(1)).await;
         assert!(futures::poll!(&mut dispatch).is_pending());
         assert!(!shared.mapper.locked().prompt_confirmed(&uuid));

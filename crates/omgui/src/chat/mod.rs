@@ -287,9 +287,13 @@ pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omg
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 
+pub(crate) fn finish_image_delivery(app: &mut App, id: &SessionId) {
+    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
+}
+
 pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
     if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) {
-        conv.composer.set_text(text);
+        if conv.composer.draft() != text { conv.composer.set_text(text); }
         conv.composer.restore_attachments(files);
     }
 }

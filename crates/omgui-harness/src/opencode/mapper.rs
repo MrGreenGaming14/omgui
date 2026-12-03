@@ -10,10 +10,8 @@ use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 
 pub const HARNESS: &str = "opencode";
-pub(super) const X_OC: &str = "x-oc";
-pub(super) const X_MESSAGE: &str = "x-message";
-pub(super) const X_PART: &str = "x-part";
-const X_NATIVE_SESSION: &str = "x-native-session";
+pub(super) use omgui_core::schema::native_attr::{OPENCODE_MESSAGE as X_MESSAGE, OPENCODE_PART as X_PART, OPENCODE_RESIDUAL as X_OC};
+use omgui_core::schema::native_attr::OPENCODE_CHILD_SESSION as X_NATIVE_SESSION;
 const X_PRIORITY: &str = "x-priority";
 const X_STATUS: &str = "x-status";
 const X_INDEX: &str = "x-index";

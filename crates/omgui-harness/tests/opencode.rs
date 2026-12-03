@@ -78,6 +78,9 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_u","sessionID":"ses_1","messageID":user,"type":"text","text":"hello"}}}),
         json!({"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":"msg_a","sessionID":"ses_1","role":"assistant","parentID":user,"providerID":"p","modelID":"m","time":{"created":101}}}}),
         json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_a","sessionID":"ses_1","messageID":"msg_a","type":"text","text":"answer"}}}),
+        json!({"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{
+            "id":"prt_tool","messageID":"msg_a","type":"tool","callID":"call_1","tool":"read",
+            "state":{"status":"completed","input":{},"output":"public result","attachments":[{"type":"file","url":"file:///private-tool-image"}]}}}}),
         json!({"type":"permission.asked","properties":{"id":"perm_1","sessionID":"ses_1","permission":"bash","patterns":["*"]}}),
     ];
     for event in events {
@@ -111,6 +114,16 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let native: Value = serde_json::from_str(file.str_attr("x-omgui-host-opencode-file").unwrap()).unwrap();
     assert_eq!(native["url"], echoed["url"]);
     assert!(file.attrs.iter().all(|(key, v)| !format!("{v:?}").contains("private-image") || omgui_core::schema::is_host_only_attr(key)));
+    let record = dom.iter().find(|n| n.kind == K::Ext && n.str_attr(attr::TYPE) == Some("message")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&record.text).unwrap()["parentID"], user.as_str());
+    assert_eq!(omgui_contracts::session::shared_text(record.kind, &record.attrs, &record.text), "{}");
+    let call = dom.iter().find(|n| n.kind == K::Call).unwrap();
+    assert!(call.str_attr("x-oc").unwrap().contains("private-tool-image"));
+    for (node, field) in [(call, "x-oc"), (file, "x-part"), (record, "x-message")] {
+        assert!(node.attr(field).is_some());
+        assert!(!omgui_core::schema::is_shared_field(node.kind, field, true));
+    }
+    assert!(dom.iter().any(|n| omgui_contracts::session::shared_text(n.kind, &n.attrs, &n.text) == "public result"));
     let turn = dom.iter().find(|n| n.kind == K::Turn).unwrap();
     assert_eq!((turn.str_attr(attr::ID), turn.str_attr(attr::STATUS)), (Some(user.as_str()), Some("done")));
     let texts: Vec<_> = dom.children_of_kind(turn.id, K::Message).map(|n| (n.str_attr(attr::ID).unwrap(), n.text.as_str())).collect();

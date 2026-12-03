@@ -274,7 +274,7 @@ impl State {
             self.history.rename_image(&old, &new);
             for item in &mut self.queue.items { item.text = item.text.replace(&old, &new); }
         }
-        self.reserved_images.extend(incoming);
+        self.reserved_images.extend(highlight::image_tokens(submitted).map(|(_, n)| n));
         existing.mentions = input::resolve(&existing.text, |path| self.selected_mentions.iter().chain(workspace_files).any(|m| m == path))
             .into_iter().map(|a| a.path.to_string_lossy().into_owned()).collect();
         self.selected_mentions.clone_from(&existing.mentions);
@@ -290,6 +290,19 @@ impl State {
         self.history.begin(EditKind::Other, existing);
         self.replace(&text);
         self.focus()
+    }
+
+    pub(super) fn finish_image_delivery(&mut self) {
+        self.reserved_images.clear();
+        self.prune_images();
+    }
+
+    fn prune_images(&mut self) {
+        let text = self.draft();
+        let drafts = std::iter::once(text.as_str()).chain(self.history.texts()).chain(self.queue.items.iter().map(|item| item.text.as_str()));
+        let retained: HashSet<_> = drafts.flat_map(highlight::image_tokens).map(|(_, n)| n).collect();
+        self.images.retain(|image| retained.contains(&image.n) || self.reserved_images.contains(&image.n));
+        self.next_image = self.images.iter().map(|image| image.n).max().unwrap_or_default();
     }
 
     fn occupied_images(&self, text: &str) -> HashSet<u32> {
@@ -434,12 +447,10 @@ impl State {
         }
         if recovered {
             self.reserved_images.extend(highlight::image_tokens(message).map(|(_, n)| n));
-        } else if self.queue.items.is_empty() && self.content.is_empty() {
-            self.reserved_images.clear();
-            let retained: HashSet<_> = self.history.texts().flat_map(highlight::image_tokens).map(|(_, n)| n).collect();
-            self.images.retain(|image| retained.contains(&image.n));
-            self.next_image = self.images.iter().map(|image| image.n).max().unwrap_or_default();
-            if self.history.texts().next().is_none() { self.mentions.clear(); }
+        }
+        self.prune_images();
+        if !recovered && self.queue.items.is_empty() && self.content.is_empty() && self.history.texts().next().is_none() {
+            self.mentions.clear();
         }
         Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images }, by: String::new() }
     }
@@ -838,6 +849,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
         }
         Message::Queue(id, text) => {
             state.queue.edit(id, text);
+            state.prune_images();
             Task::none()
         }
         Message::MentionPressed => {
@@ -1265,6 +1277,26 @@ mod tests {
         assert_eq!(restored.cursor.selection.unwrap().column, 17);
         assert_eq!(state.draft_attachments(&restored.text).images, [(10, "local.png".into())].into());
         assert_eq!(state.draft_attachments(&pending).images, [(1, "submitted.png".into())].into());
+    }
+
+    #[test]
+    fn settling_a_delivery_keeps_images_in_the_editor_history_and_queue() {
+        let mut state = State::default();
+        let bindings = (1..=4).map(|n| (n, PathBuf::from(format!("{n}.png")))).collect();
+        let _ = state.restore_rewind("", DraftAttachments { images: bindings, ..Default::default() }, "[Image #1]", &[]);
+        state.set_text("[Image #2]");
+        state.set_text("[Image #3]");
+        state.queue.push("[Image #4]".into());
+        state.finish_image_delivery();
+        assert!(state.prompt("literal [Image #1]", &[], false).attachments.is_empty());
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
+        state.step(History::undo);
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(2, "2.png".into())].into());
+        let queued = state.queue.pop_sendable().unwrap();
+        assert_eq!(state.prompt(&queued.text, &[], false).editor_files.images, [(4, "4.png".into())].into());
+        assert!(state.prompt("literal [Image #4]", &[], false).attachments.is_empty());
+        state.step(History::redo);
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
     }
 
     #[test]
