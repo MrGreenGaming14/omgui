@@ -123,12 +123,23 @@ pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
 }
 
+enum LaunchSource<'a> {
+    New,
+    Reopen(&'a str),
+    PrepareRewind { file: &'a str, native_id: &'a str },
+}
+
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
         Self { config }
     }
 
-    async fn launch(&self, config: SessionConfig, resume: Option<&str>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+    async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
+        let (resume, expected_id) = match source {
+            LaunchSource::New => (None, None),
+            LaunchSource::Reopen(file) => (Some(file), None),
+            LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
+        };
         let mut options = self.config.spawn_options(&config, resume)?;
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
@@ -159,6 +170,10 @@ impl OmpAdapter {
                 return Err(error.into());
             }
         };
+        if expected_id.is_some_and(|id| state.session_id != id) {
+            client.shutdown(self.config.shutdown_grace).await;
+            return fail(Errc::Conflict, "omp opened a different native session; the rewind was not sent");
+        }
         let w = DomWriter::new(&*sink);
         if !state.session_id.is_empty() {
             w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
@@ -211,13 +226,13 @@ impl Adapter for OmpAdapter {
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;
-        Ok(Box::new(self.launch(config, None, sink, root, false).await?))
+        Ok(Box::new(self.launch(config, LaunchSource::New, sink, root, false).await?))
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
         crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
-        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
         if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
             if let Err(error) = session.verify_navigation(entry, None).await {
                 session.client.kill();
@@ -228,9 +243,17 @@ impl Adapter for OmpAdapter {
         Ok(Box::new(session))
     }
 
+    async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        let (root, file, titled) = session_file(dom)?;
+        let native_id = dom.get(root).and_then(|node| node.str_attr(attr::NATIVE_ID)).filter(|id| !id.is_empty())
+            .ok_or_else(|| Error::new(Errc::NotFound, "The session has no recorded native omp ID"))?;
+        let source = LaunchSource::PrepareRewind { file: &file, native_id };
+        Ok(Box::new(self.launch(config, source, sink, root, titled).await?))
+    }
+
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        let session = self.launch(config, Some(&file), sink, root, titled).await?;
+        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
@@ -490,6 +513,7 @@ impl OmpSession {
     // has no entry identity, so verify the active leaf with GetTree before confirming.
     async fn verify_navigation(&self, entry: &str, before: Option<Json>) -> Result<(), NavigationError> {
         use NavigationError::{Unchanged, Unknown};
+        let restoring = before.is_none();
         let before = match before {
             Some(before) => before,
             None => self.read_rewind_tree().await.map_err(Unchanged)?,
@@ -500,6 +524,9 @@ impl OmpSession {
             .ok_or_else(|| Unchanged(Error::new(Errc::NotFound, "omp did not report the selected user entry")))?;
         let parent = nullable_id(target.get("parentId"))
             .ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report the selected entry's parent")))?;
+        if restoring && old_leaf == parent {
+            return Ok(());
+        }
         let request = self.client.request::<Json>(Command::NavigateTree { entry_id: entry.to_owned() });
         let response = match tokio::time::timeout(Duration::from_secs(10), request).await {
             Ok(Ok(response)) => response,

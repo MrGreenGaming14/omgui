@@ -261,11 +261,18 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
 
 #[tokio::test]
 async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
-    for (leaf, verified) in [(Value::Null, true), (json!("different-leaf"), false)] {
+    for (initial_leaf, restored_leaf, verified) in [
+        (json!("e1"), Some(Value::Null), true),
+        (json!("e1"), Some(json!("different-leaf")), false),
+        (Value::Null, None, true),
+    ] {
         let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
-        script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
-        script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
-        script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        script.push_str(&reply("get_tree", &rewind_tree(initial_leaf)));
+        let should_navigate = restored_leaf.is_some();
+        if let Some(leaf) = restored_leaf {
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        }
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeProcess::install(dir.path(), &script).unwrap();
         let sink = Arc::new(WatchSink::default());
@@ -283,7 +290,53 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             Err(error) if !verified => assert_eq!(error.code, Errc::Protocol),
             _ => panic!("unexpected reopen result for verified={verified}"),
         }
-        assert!(fake.received().iter().any(|frame| frame["type"] == "navigate_tree" && frame["entryId"] == "e1"));
+        assert_eq!(fake.received().iter().any(|frame| frame["type"] == "navigate_tree" && frame["entryId"] == "e1"), should_navigate);
+    }
+}
+
+#[tokio::test]
+async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_requested_target() {
+    for actual_id in ["native-1", "wrong-session"] {
+        let matches = actual_id == "native-1";
+        let state = json!({"sessionId":actual_id, "sessionFile":"native.jsonl", "isStreaming":false});
+        let mut script = session_script(&state.to_string(), false);
+        if matches {
+            script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(Value::Null)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let writer = DomWriter::new(&sink.inner);
+        let config = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
+            ("x-rewind-entry", "prior-rewind-entry".into()), ("x-omp-session-file", "native.jsonl".into()),
+        ];
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", "e1")], "target").unwrap();
+        let source = sink.inner.dom();
+        let reopened = adapter(dir.path(), &fake).resume_for_rewind(config, &source, sink.clone()).await;
+        if matches {
+            let reopened = reopened.expect("the native session matches the journal");
+            assert!(!fake.received().iter().any(|frame| frame["type"] == "navigate_tree"));
+            let binding = RewindBinding { session_id: "app-1".into(), operation_id: "dormant".into(), target };
+            let record = |_: &RewindReceipt| Ok(());
+            let outcome = reopened.rewind_in_place(&binding, &source, 0, "target", &record).await;
+            assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.binding == binding));
+            reopened.shutdown().await.unwrap();
+        } else {
+            let error = reopened.err().expect("a different native session must fail before rewinding");
+            assert_eq!(error.code, Errc::Conflict);
+            assert_eq!(sink.inner.dom().seq(), source.seq());
+        }
+        let received = fake.received();
+        let navigated: Vec<_> = received.iter().filter(|frame| frame["type"] == "navigate_tree")
+            .map(|frame| frame["entryId"].as_str().unwrap()).collect();
+        assert_eq!(navigated, if matches { vec!["e1"] } else { Vec::new() });
     }
 }
 
