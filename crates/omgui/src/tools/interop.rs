@@ -108,12 +108,14 @@ pub(super) struct Interop {
     live: HashMap<String, Child>,
     pending: HashMap<String, VecDeque<PendingResult>>,
     session_tools: session_tools::State,
+    /// Model ids each harness reported when a delegated child of it loaded, listed by `interop_capabilities`.
+    models: HashMap<String, Vec<String>>,
 }
 
 impl Default for Interop {
     fn default() -> Self {
         let (send, recv) = mpsc::channel(32);
-        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), pending: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), pending: HashMap::new(), session_tools: Default::default(), models: HashMap::new() }
     }
 }
 
@@ -330,7 +332,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
                     let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
                     (!levels.is_empty()).then(|| json!({
                         "harness": target.id, "access": levels,
-                        "models": crate::settings::models::delegation_models(app, &target.id),
+                        "models": known_models(app, &target.id),
                     }))
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()))
@@ -674,6 +676,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         _ => return decisions,
     };
     if !app.tools.interop.live.contains_key(id) { return decisions; }
+    let learn = learn_models(app, change, id);
     let terminal = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
         let turn = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).next())?;
         let status = match turn.str_attr(attr::STATUS).and_then(TurnStatus::parse)? {
@@ -689,7 +692,29 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
             .take(MAX_RESULT_CHARS + 1).collect::<String>();
         Some((status, text))
     }));
-    Task::batch([decisions, terminal.map_or_else(Task::none, |(status, text)| finish(app, id, status, text))])
+    Task::batch([decisions, learn, terminal.map_or_else(Task::none, |(status, text)| finish(app, id, status, text))])
+}
+
+/// Asks a freshly loaded delegated child which models its harness offers, once per harness, so later
+/// `interop_capabilities` calls can list models for harnesses (such as ACP agents) that only report them per session.
+fn learn_models(app: &App, change: &Change, id: &str) -> Task<Message> {
+    let Change::Loaded(_) = change else { return Task::none() };
+    let Some(harness) = app.sessions.get(id).and_then(|session| session.harness.clone()) else { return Task::none() };
+    let name = harness.harness();
+    if app.tools.interop.models.contains_key(name) { return Task::none() }
+    Task::perform(async move { harness.models().await.unwrap_or_default() }, move |models| {
+        Message::Tools(super::Msg::DelegationModels(name.to_owned(), models.into_iter().map(|model| model.id).collect()))
+    })
+}
+
+pub(super) fn learned_models(app: &mut App, harness: String, models: Vec<String>) {
+    if !models.is_empty() { app.tools.interop.models.insert(harness, models); }
+}
+
+fn known_models(app: &App, harness: &str) -> Vec<String> {
+    let listed = crate::settings::models::delegation_models(app, harness);
+    if !listed.is_empty() { return listed }
+    app.tools.interop.models.get(harness).cloned().unwrap_or_default()
 }
 
 pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
@@ -1227,5 +1252,33 @@ mod tests {
         drop(worktree);
         assert!(!path.exists());
         assert_eq!(std::fs::read_to_string(repo.join("subdir/example")).unwrap(), "working");
+    }
+
+    fn targets(test: &mut crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
+        let (message, mut recv) = request(parent, Operation::Capabilities);
+        test.send(message);
+        let Reply::Capabilities(capabilities) = recv.try_recv().unwrap() else { panic!("expected capabilities") };
+        capabilities["targets"].as_array().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn antigravity_becomes_an_ask_target_only_after_the_user_opts_in() {
+        let mut test = App::test("omp");
+        let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build())
+            .with_delegation_access(&[AccessLevel::Ask]);
+        test.app.services.harnesses.add_adapter(Arc::new(agy.clone()), "antigravity", true, None, None);
+        test.prompt("Parent prompt");
+        let parent = test.app.sessions.active.clone().unwrap();
+        let agy_target = |targets: Vec<Json>| targets.into_iter().find(|target| target["harness"] == "antigravity");
+        assert_eq!(agy_target(targets(&mut test, parent.as_str())), None, "Antigravity is opt-in");
+        let args: Delegate = serde_json::from_value(json!({"harness":"antigravity","task":"Summarize the README"})).unwrap();
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_disabled"))));
+
+        test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+        let listed = agy_target(targets(&mut test, parent.as_str())).expect("listed once the user allows it");
+        assert_eq!(listed["access"], json!(["ask"]));
+        assert!(agy.seen().configs.is_empty(), "listing never starts agy");
     }
 }

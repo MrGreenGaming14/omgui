@@ -104,28 +104,39 @@ impl Default for InteropSettings {
     } }
 }
 
+/// Harnesses that stay out of interop until the user turns them on: delegating to
+/// Antigravity runs the official `agy` on the user's own Antigravity plan.
+const OPT_IN: &[&str] = &["antigravity"];
+
 impl InteropSettings {
     fn is_default(&self) -> bool { self == &Self::default() }
 
-    pub fn inject(&self, harness: &str) -> bool {
-        self.enabled && harness != "antigravity" && self.harness.get(harness).is_none_or(|policy| policy.inject)
+    pub fn inject(&self, harness: &str) -> bool { self.enabled && self.allows(harness, true) }
+
+    pub fn target(&self, harness: &str) -> bool { self.enabled && self.allows(harness, false) }
+
+    /// The per-harness setting for injection or targeting, ignoring the global switch.
+    pub fn allows(&self, harness: &str, injection: bool) -> bool {
+        let set = self.harness.get(harness).and_then(|policy| if injection { policy.inject } else { policy.target });
+        set.unwrap_or(!OPT_IN.contains(&harness))
     }
 
-    pub fn target(&self, harness: &str) -> bool {
-        self.enabled && harness != "antigravity" && self.harness.get(harness).is_none_or(|policy| policy.target)
+    /// Stores a per-harness choice, keeping only values that differ from the harness default.
+    pub fn allow(&mut self, harness: &str, injection: bool, enabled: bool) {
+        let policy = self.harness.entry(harness.to_owned()).or_default();
+        let slot = if injection { &mut policy.inject } else { &mut policy.target };
+        *slot = (enabled == OPT_IN.contains(&harness)).then_some(enabled);
+        if *policy == InteropHarness::default() { self.harness.remove(harness); }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Per-harness overrides; an unset field uses the harness default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteropHarness {
-    #[serde(default = "yes")]
-    pub inject: bool,
-    #[serde(default = "yes")]
-    pub target: bool,
-}
-
-impl Default for InteropHarness {
-    fn default() -> Self { Self { inject: true, target: true } }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inject: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,11 +380,25 @@ mod interop_tests {
     fn interop_controls_injection_and_targeting_independently() {
         let defaults = Config::default().interop;
         assert!(defaults.inject("omp") && defaults.target("omp"));
-        assert!(!defaults.inject("antigravity") && !defaults.target("antigravity"));
-        let config: Config = toml::from_str("[interop.harness.omp]\ninject = false\n[interop.harness.antigravity]\ninject = true\ntarget = true").unwrap();
+        assert!(!defaults.inject("antigravity") && !defaults.target("antigravity"), "Antigravity is opt-in");
+        let config: Config = toml::from_str("[interop.harness.omp]\ninject = false\n[interop.harness.antigravity]\ntarget = true").unwrap();
         assert!(!config.interop.inject("omp") && config.interop.target("omp"));
-        assert!(!config.interop.inject("antigravity") && !config.interop.target("antigravity"));
-        let disabled = InteropSettings { enabled: false, ..defaults };
-        assert!(!disabled.inject("codex") && !disabled.target("codex"));
+        assert!(!config.interop.inject("antigravity") && config.interop.target("antigravity"), "an opt-in field stays off unless set");
+        let disabled = InteropSettings { enabled: false, ..config.interop.clone() };
+        assert!(!disabled.inject("codex") && !disabled.target("antigravity") && disabled.allows("antigravity", false));
+    }
+
+    #[test]
+    fn interop_choices_store_only_departures_from_each_harness_default() {
+        let mut interop = InteropSettings::default();
+        interop.allow("antigravity", false, true);
+        interop.allow("omp", true, false);
+        assert!(interop.target("antigravity") && !interop.inject("omp"));
+        let saved = toml::to_string(&Config { interop: interop.clone(), ..Config::default() }).unwrap();
+        let reloaded: Config = toml::from_str(&saved).unwrap();
+        assert_eq!(reloaded.interop, interop, "{saved}");
+        interop.allow("antigravity", false, false);
+        interop.allow("omp", true, true);
+        assert!(interop.is_default(), "returning to the defaults leaves no overrides: {interop:?}");
     }
 }

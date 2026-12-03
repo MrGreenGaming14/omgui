@@ -35,6 +35,8 @@ The hardest features to provide on top are the ones inside the harness's own loo
 
 Antigravity uses Google's official `agy acp` server, requires `agy` 1.5.1 or newer, and identifies the client as `omgui`. Models → Sign in runs `agy acp --login`. The app doesn't read Antigravity tokens or call Google's internal APIs.
 
+Other agents can delegate a task to Antigravity once the user turns on **Allow delegation target** for it in Settings → Interop; it is off by default because each task runs on the user's own Antigravity plan. A delegated Antigravity child is a normal `agy acp` session: agy runs its own agent loop and tools, the app picks the model and thinking level from agy's session config options, and the app doesn't inject its tools. The child runs at the Ask ceiling. The app switches agy to its ask-first `default` mode and refuses the task when agy doesn't offer that mode. Every permission request waits for the user, and unattended timeouts may only refuse those requests. The [Antigravity terms](https://antigravity.google/terms) (§6) and [FAQ](https://antigravity.google/docs/faq) permit calling the unmodified harness as a subagent through its supported interfaces. They don't permit using its credentials outside agy or using agy as a raw model backend for another agent's loop.
+
 ### How the omp adapter talks to omp
 
 omp runs as `omp --mode rpc`. The app writes one JSON command per line to omp's stdin (prompt, abort, fork, set_model, login) and reads one JSON event per line from its stdout (message_update, tool events, agent_start, agent_end, prompt_result). omp can also call the app back for host tools, host URI schemes and UI requests such as approvals. Only omp makes model calls. See omp's `docs/rpc.md`.

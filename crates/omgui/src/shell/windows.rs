@@ -330,13 +330,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::InteropHarness { harness, injection, enabled } => {
-            if harness != "antigravity" {
-                app.edit_config("interop settings", |config| {
-                    let policy = config.interop.harness.entry(harness.clone()).or_default();
-                    if injection { policy.inject = enabled } else { policy.target = enabled }
-                    if *policy == Default::default() { config.interop.harness.remove(&harness); }
-                });
-            }
+            app.edit_config("interop settings", |config| config.interop.allow(&harness, injection, enabled));
             Task::none()
         }
         Msg::EditInteropLimit(limit, value) => {
@@ -724,8 +718,8 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         iced::widget::checkbox(enabled).label("Enable interop").on_toggle(|value| own(Msg::InteropEnabled(value))),
         label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
     ].spacing(sp(SpaceRole::M));
-    for harness in app.services.harnesses.list.iter().filter(|harness| harness.id != "antigravity") {
-        let policy = config.interop.harness.get(&harness.id).cloned().unwrap_or_default();
+    for harness in &app.services.harnesses.list {
+        let allows = |injection| config.interop.allows(&harness.id, injection);
         let control = |title, checked, injection| {
             let id = harness.id.clone();
             iced::widget::checkbox(checked).label(title).on_toggle_maybe(enabled.then_some(move |enabled| {
@@ -734,9 +728,12 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         };
         controls = controls.push(row![
             label(harness.label.clone(), TextRole::Body, Tone::Normal).width(Fill),
-            control("Inject session tools", policy.inject, true),
-            control("Allow delegation target", policy.target, false),
+            control("Inject session tools", allows(true), true),
+            control("Allow delegation target", allows(false), false),
         ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
+        if harness.id == "antigravity" {
+            controls = controls.push(label("Off by default. Delegated tasks run the official agy on your Antigravity plan, and agy's tool approvals wait for you.", TextRole::Caption, Tone::Muted));
+        }
     }
     let drafts = &app.shell.windows.interop_limits;
     let invalid = drafts.iter().flatten().any(|value| parse_limit(value).is_none());

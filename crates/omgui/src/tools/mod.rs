@@ -91,6 +91,7 @@ pub enum Msg {
     ServersOpened(Shared<Registry>),
     InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
     Interop(interop::Request),
+    DelegationModels(String, Vec<String>),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     ServersChanged,
@@ -388,6 +389,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = &mut app.tools;
     match msg {
         Msg::Interop(request) => return interop::handle(app, request),
+        Msg::DelegationModels(harness, models) => {
+            interop::learned_models(app, harness, models);
+            return Task::none();
+        }
         Msg::Section(section) => {
             tools.section = section;
             return load_omp_tools(app);

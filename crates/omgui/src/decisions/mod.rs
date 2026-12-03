@@ -13,7 +13,7 @@ use iced::widget::{column, container, markdown, pick_list, row, scrollable, spac
 use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Answer;
-use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer};
+use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 
 use crate::app::{App, Message};
@@ -99,9 +99,12 @@ fn deadline(card: &Card, policy: &UnattendedSettings) -> Option<i64> {
     card.own.as_ref().map(|(d, _)| *d).or_else(|| policy.for_kind(card.decision.kind).map(after))
 }
 
-fn policy_answer(policy: &UnattendedSettings, d: &Decision) -> Option<Answer> {
+/// The configured unattended answer. A delegated child's approvals are the user's to grant,
+/// so a timeout may only refuse them.
+fn policy_answer(policy: &UnattendedSettings, d: &Decision, delegated: bool) -> Option<Answer> {
     let default = policy.for_kind(d.kind)?;
     let (value, refuses) = d.policy(&default.answer)?;
+    if delegated && d.kind == DecisionKind::Approval && !refuses { return None }
     let waited = refuses.then(|| format!("Nobody answered within {}", Secs(default.timeout_secs)));
     Some(Answer { values: vec![value], reason: default.reason.clone().or(waited), by: TIMEOUT_BY.to_owned() })
 }
@@ -330,9 +333,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let mut due = Vec::new();
             let policy = &app.decisions.policy;
             for (key, session) in &mut app.sessions.open {
+                let delegated = session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
                 for card in session.cards.cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
                     card.fired = true;
-                    if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy_answer(policy, &card.decision)) {
+                    if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy_answer(policy, &card.decision, delegated)) {
                         card.pending |= card.open();
                         due.push((SessionId::from(key.as_str()), card.decision.id, answer));
                     }
@@ -513,5 +517,18 @@ mod tests {
             assert_eq!(form.submit().as_deref(), want, "typed {typed:?}");
         }
         assert!(form::Form::parse(r#"{"properties":{"x":{"type":"object"}}}"#).unwrap_err().contains("unsupported type"));
+    }
+
+    #[test]
+    fn unattended_timeouts_never_grant_a_delegated_childs_approval() {
+        let approval = Decision {
+            id: NodeId(1), kind: DecisionKind::Approval, status: omgui_core::DecisionStatus::Waiting, title: None, body: String::new(), options: Vec::new(),
+            multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: None, created: None, tool: None, harness: None,
+        };
+        let policy = |value: &str| UnattendedSettings { approval: Some(DecisionDefault { timeout_secs: 60, answer: value.to_owned(), reason: None }), ..Default::default() };
+        let values = |configured: &str, delegated| policy_answer(&policy(configured), &approval, delegated).map(|answer| answer.values);
+        assert_eq!(values(answer::ALLOW_ONCE, false), Some(vec![answer::ALLOW_ONCE.to_owned()]));
+        assert_eq!(values(answer::ALLOW_ONCE, true), None, "a delegated child's approval waits for the user");
+        assert_eq!(values(answer::DENY, true), Some(vec![answer::DENY.to_owned()]), "refusals still apply");
     }
 }

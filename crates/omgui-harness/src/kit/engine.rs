@@ -2,7 +2,7 @@ use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
+    AccessLevel, Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig,
     SessionState, unsupported,
 };
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
@@ -83,6 +83,8 @@ pub struct Dialect<M: 'static> {
     pub import: Option<fn(&Path, &dyn PatchSink) -> Result<()>>,
     pub export: Option<fn(&Dom, &Path) -> Result<()>>,
     pub probe: Probe,
+    /// Access ceilings the harness can enforce for a delegated child; empty means it can't be a delegation target.
+    pub delegation_access: &'static [AccessLevel],
 }
 
 struct Shared<M: 'static> {
@@ -406,6 +408,10 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     fn capabilities(&self) -> Capabilities {
         self.learned.locked().clone().unwrap_or_else(|| (self.dialect.caps)(None))
+    }
+
+    fn delegation_access(&self) -> &'static [AccessLevel] {
+        self.dialect.delegation_access
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {

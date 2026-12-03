@@ -4,7 +4,7 @@ mod mapper;
 use crate::antigravity;
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
 use host::Host;
-use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts::harness::{AccessLevel, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 pub(crate) use mapper::AcpMapper;
@@ -16,6 +16,8 @@ use tokio::process::Command;
 
 pub const HARNESS: &str = "acp";
 const PROTOCOL_VERSION: u64 = 1;
+/// The ACP mode that asks before acting; a delegated child runs in it so its permission requests reach the user.
+const ASK_MODE: &str = "default";
 
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
@@ -33,6 +35,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     import: None,
     export: None,
     probe: Probe::Handshake,
+    delegation_access: &[],
 };
 
 fn caps(m: Option<&AcpMapper>) -> Capabilities {
@@ -50,6 +53,7 @@ fn caps(m: Option<&AcpMapper>) -> Capabilities {
 fn launch(_: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<()> {
     match start {
         _ if !config.host_tools.is_empty() => Err(unsupported(HARNESS, "host tools")),
+        _ if config.delegated_access.is_some_and(|access| access != AccessLevel::Ask) => fail(Errc::Unsupported, "target_access_unsupported"),
         Start::Fork(_) => Err(unsupported(HARNESS, "fork")),
         _ => Ok(()),
     }
@@ -133,15 +137,20 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
             None => {}
         }
     }
-    let Some(current) = modes["currentModeId"].as_str() else { return Ok(()) };
+    let delegated = config.delegated_access.is_some();
+    let Some(current) = modes["currentModeId"].as_str() else { return if delegated { ask_unsupported(&[]) } else { Ok(()) } };
     let available = modes["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned));
     let target = e.with(|m, w| {
         m.modes = available.collect();
         m.initial_mode = Some(current.to_owned());
         m.mode_changed(w, current)?;
+        if delegated {
+            return Ok(Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())));
+        }
         Ok(config.mode.map(|mode| m.native_mode(mode)))
     })?;
     match target {
+        Some(None) if delegated => e.with(|m, _| ask_unsupported(&m.modes)),
         Some(None) => Err(unsupported(HARNESS, "the configured mode")),
         Some(Some(target)) if target != current => {
             switch(e, "mode", &target).await?;
@@ -149,6 +158,11 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         }
         _ => Ok(()),
     }
+}
+
+fn ask_unsupported(modes: &[String]) -> Result<()> {
+    let offered = if modes.is_empty() { "none".to_owned() } else { modes.join(", ") };
+    fail(Errc::Unsupported, format!("target_access_unsupported: the agent offers no ask-first `{ASK_MODE}` mode (it offers {offered})"))
 }
 
 async fn switch(e: &Engine<AcpMapper>, what: &str, id: &str) -> Result<Json> {
