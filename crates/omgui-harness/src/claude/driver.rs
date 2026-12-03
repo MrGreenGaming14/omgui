@@ -141,7 +141,7 @@ impl ClaudeAdapter {
         let rpc = Arc::new(StdioRpc::spawn_grouped(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);
         let _ = shared.writer.set(rpc.writer());
-        let mut session = ClaudeSession { shared, rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() };
+        let mut session = ClaudeSession::new(shared, rpc);
         let (init, revision) = match tokio::time::timeout(self.boot_limit, session.request_permission("initialize", json!({"hooks": null}))).await {
             Ok((Ok(init), revision)) => (init, revision),
             Ok((Err(error), _)) => {
@@ -842,6 +842,10 @@ async fn watch_activity(
 }
 
 impl ClaudeSession {
+    fn new(shared: Arc<Shared>, rpc: Arc<StdioRpc<ClaudeControl>>) -> Self {
+        Self { shared, rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() }
+    }
+
     async fn apply_flags(&self, settings: Value) -> Result<()> {
         let result = tokio::time::timeout(Duration::from_secs(10), self.control("apply_flag_settings", json!({"settings": settings})))
             .await.map_err(|_| Error::new(Errc::Timeout, "Claude Code did not apply the session settings within 10 seconds"))?;
@@ -1544,7 +1548,7 @@ mod tests {
         let mut state = shared.state.subscribe();
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         tokio::time::timeout(Duration::from_secs(5), async {
             while shared.mapper.locked().native_id() != Some(native.as_str()) { state.changed().await.unwrap(); }
         }).await.unwrap();
@@ -1586,7 +1590,7 @@ mod tests {
         child.args(["-c", "exec cat >/dev/null"]);
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         for (kind, scoped) in [("result", false), ("command_lifecycle", false), ("command_lifecycle", true)] {
             let mut changes = shared.state.subscribe();
             let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: kind.to_owned(), ..Default::default() }));
@@ -1625,7 +1629,7 @@ mod tests {
         child.args(["-c", "exec cat >/dev/null"]);
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession::new(shared.clone(), rpc);
         let dispatch = session.deliver_recovered(RecoveredInput::Prompt(Prompt { text: "recover".into(), ..Default::default() }));
         tokio::pin!(dispatch);
         assert!(futures::poll!(&mut dispatch).is_pending());
