@@ -62,7 +62,7 @@ pub fn list(app: &mut App, shared: &[RemoteSession]) {
         let id = key(&session.peer.to_string(), &session.id);
         let title = title(session);
         let summary = SessionSummary { id: id.to_string(), title, project: None, node: session.peer.to_string(), waiting: false, updated: session.created_ms };
-        app.sessions.stored.insert(id, Stored { summary, parent: None, forked_at: None, harness: None, model: None, delegated: false, turns: None });
+        app.sessions.stored.insert(id, Stored { summary, parent: None, forked_at: None, harness: None, model: None, delegated: false, attached_delegation: false, turns: None });
     }
     shell::sidebar::reorder(app);
 }

@@ -513,7 +513,11 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     }).unwrap();
     test.send(Message::Window(window, iced::window::Event::Closed));
     assert!(is_active_child(&test.app, &parent, &child));
+    let listed = |app: &App, id: &str| crate::shell::sidebar::recents(app).iter().any(|row| row.id == id);
+    assert!(!listed(&test.app, &child));
     test.send(Message::Jobs(agents::Msg::Detach(job)));
+    test.until("detached child appears in ordinary Recents", |app| listed(app, &child));
+    assert!(!listed(&test.app, &sibling));
     assert_eq!(status.borrow()["status"], "detached");
     assert_eq!(*delivery.locked(), Delivery::Acknowledged);
     assert!(test.app.sessions.is_active(&child));
@@ -533,6 +537,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let close = sessions::delete(&mut test.app, &parent);
     test.run(close);
     assert!(test.app.services.library.load(&parent).is_err());
+    assert!(listed(&test.app, &child));
     assert_eq!(ancestors(&test.app, &child).unwrap(), vec![child.clone()]);
     let send = sessions::send(&mut test.app, SessionId::from(child.as_str()), Prompt { text: "independent follow-up".into(), ..Default::default() });
     test.run(send);
@@ -543,6 +548,14 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     survivor.with_journal(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some("read-only")));
     assert!(is_active_child(&test.app, &child, &grandchild));
     assert!(!test.app.tools.interop.pending.contains_key(&parent));
+    drop(writer);
+    let mut reopened = test.reopen();
+    assert!(listed(&reopened.app, &child), "the stored journal remains in ordinary Recents");
+    assert!(!listed(&reopened.app, &grandchild));
+    let open = sessions::open(&mut reopened.app, SessionId::from(child.as_str()));
+    reopened.run(open);
+    assert!(listed(&reopened.app, &child));
+    assert!(reopened.app.sessions.is_delegated(&child), "lineage remains available to the session tree");
 }
 
 #[test]

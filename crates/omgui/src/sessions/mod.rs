@@ -107,7 +107,13 @@ pub struct Stored {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub delegated: bool,
+    attached_delegation: bool,
     pub turns: Option<Turns>,
+}
+
+fn attached_delegation(dom: &Dom) -> bool {
+    dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()
+        && root.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
 }
 
 impl Stored {
@@ -118,7 +124,7 @@ impl Stored {
         let harness = root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned);
         let model = root.and_then(|r| r.str_attr(attr::MODEL)).map(str::to_owned);
         let delegated = root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some());
-        Self { summary, parent, forked_at, harness, model, delegated, turns: None }
+        Self { summary, parent, forked_at, harness, model, delegated, attached_delegation: attached_delegation(dom), turns: None }
     }
 }
 
@@ -166,6 +172,7 @@ pub struct Session {
     rewind_draft: Option<NodeId>,
     draft_delivery: Option<rewind::Delivery>,
     summary: Option<SessionSummary>,
+    attached_delegation: bool,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
     pub plan: Option<plan::Plan>,
@@ -185,7 +192,7 @@ impl Session {
         let feed_generation = NEXT_FEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
+            attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
             pending_renames: 0, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
@@ -260,7 +267,9 @@ impl Session {
     }
     fn resummarize(&mut self) -> bool {
         let summary = SessionSummary::from_dom(&self.dom);
-        summary != std::mem::replace(&mut self.summary, summary.clone())
+        let attached = attached_delegation(&self.dom);
+        let was_attached = std::mem::replace(&mut self.attached_delegation, attached);
+        summary != std::mem::replace(&mut self.summary, summary.clone()) || attached != was_attached
     }
 }
 
@@ -294,6 +303,12 @@ impl State {
         self.get(id).filter(|s| s.is_local()).map_or_else(
             || self.stored.get(id).is_some_and(|s| s.delegated),
             |s| s.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()),
+        )
+    }
+    pub fn is_attached_delegation(&self, id: &str) -> bool {
+        self.get(id).filter(|s| s.is_local()).map_or_else(
+            || self.stored.get(id).is_some_and(|s| s.attached_delegation),
+            |s| s.attached_delegation,
         )
     }
     pub fn harness_model(&self, id: &str) -> (Option<&str>, Option<&str>) {

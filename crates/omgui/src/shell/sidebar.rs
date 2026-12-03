@@ -91,7 +91,7 @@ pub fn reorder(app: &mut App) {
     let query = s.query.to_lowercase();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
     for summary in shared.sessions.rows() {
-        if !s.show_delegated && shared.sessions.is_delegated(&summary.id) { continue }
+        if !s.show_delegated && shared.sessions.is_attached_delegation(&summary.id) { continue }
         let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&settings::peers::name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
         if s.filter.matches(&summary.node) && has_terms(&hay, &query) {
             if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
@@ -218,7 +218,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let row = |summary| session_row(app, summary, &projects, shown.is_some());
     if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
-    let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_delegated(&session.id));
+    let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_attached_delegation(&session.id));
     lists = lists.push(header_row("Recents")).push((delegated || s.show_delegated).then(|| {
         container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions")
             .on_toggle(|show| own(Msg::ShowDelegated(show)))).padding(Padding::from([sp(Sp::Xs), row_pad().left]))
@@ -282,7 +282,7 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
     let rows = filters.map(|filter| {
         let (name, sub, online) = describe(app, nodes, &filter);
         let (count, waiting) = app.sessions.rows()
-            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions.is_delegated(&each.id)))
+            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions.is_attached_delegation(&each.id)))
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);

@@ -525,7 +525,7 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
         return Task::batch(tasks);
     };
     if let Some(summary) = session.summary.take().filter(|_| local && !delete) {
-        app.sessions.stored.insert(id.clone(), Stored::of(&session.dom, summary));
+        app.sessions.stored.insert(id.clone(), session.with_journal(|dom| Stored::of(dom, summary)));
     }
     let children: Vec<SessionId> = app.sessions.open.iter().filter(|(_, s)| matches!(&s.source, Source::Child { parent } if *parent == id)).map(|(key, _)| key.clone()).collect();
     for child in children {

@@ -84,7 +84,7 @@ impl TestApp {
         test
     }
 
-    fn reopen(self) -> Self {
+    pub(crate) fn reopen(self) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
