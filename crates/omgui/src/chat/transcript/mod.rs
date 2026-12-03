@@ -44,6 +44,8 @@ pub enum Message {
     Link(markdown::Uri),
     Copy(String),
     JumpToLatest,
+    /// The scrollable was (re)built, so it sits at the top and needs its position back.
+    Mounted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,7 +137,8 @@ impl State {
                 self.scroll_to(offset)
             }
             None => {
-                self.follow = true;
+                // Forget the old offset so a rebuilt scrollable's first report at the top doesn't read as scrolling up.
+                (self.follow, self.known) = (true, false);
                 widget::operation::snap_to_end(self.scroll_id.clone())
             }
         }
@@ -200,6 +203,7 @@ impl State {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Scrolled(metrics) => self.scrolled(metrics),
+            Message::Mounted => self.restore(self.saved_scroll()),
             Message::Measured { key, height } => self.measure(key, height),
             Message::Toggle(key) => {
                 if !self.expanded.remove(&key) {
@@ -258,6 +262,9 @@ impl State {
         let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
+        // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
+        let on_mount = map.clone();
+        let transcript = sensor(transcript).key(0u64).on_show(move |_| on_mount(Message::Mounted));
         let root = stack![transcript];
         if self.follow {
             return root.into();
@@ -652,5 +659,26 @@ mod tests {
         assert!(state.follow);
         assert_eq!(state.saved_scroll(), None);
         assert!(iced_runtime::task::into_stream(task).is_some(), "following sessions snap to end");
+    }
+
+    #[test]
+    fn a_remount_from_any_cause_puts_the_position_back() {
+        let metrics = |offset| Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content: 1000.0 });
+        let mut state = State::default();
+        let _ = state.update(metrics(400.0));
+        let _ = state.update(metrics(120.0));
+        let _ = state.update(Message::Mounted);
+        let task = state.update(metrics(0.0));
+        assert!(iced_runtime::task::into_stream(task).is_some(), "the rebuilt scrollable is scrolled back");
+        assert_eq!(state.saved_scroll(), Some(120.0));
+        let _ = state.update(metrics(120.0));
+        let _ = state.update(metrics(0.0));
+        assert_eq!(state.saved_scroll(), Some(0.0), "a genuine scroll to the top after the restore sticks");
+
+        let mut following = State::default();
+        let _ = following.update(metrics(400.0));
+        let _ = following.update(Message::Mounted);
+        let _ = following.update(metrics(0.0));
+        assert_eq!(following.saved_scroll(), None, "a following transcript keeps following through a remount");
     }
 }

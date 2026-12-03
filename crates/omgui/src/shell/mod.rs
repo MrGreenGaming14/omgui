@@ -486,7 +486,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ].align_y(Alignment::Center);
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
-    let frame = column![settings::profiles::import_notice(app), font_notice, tiles::view(app)].height(Fill);
+    // Optional rows share one fixed slot so the tiles keep their tree position (and widget state) when a notice appears.
+    let frame = column![column![settings::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
@@ -511,21 +512,17 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         }
         (None, None) => start_view(app, split),
     };
-    let ground = match s.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)) {
-        Some(ask) => column![ground, ask_view(ask)].into(),
-        None => ground,
-    };
-    let ground = match &s.notice {
-        Some(notice) => {
-            let body = row![
-                label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
-                icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
-            ].align_y(Alignment::Center);
-            column![ground, container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])].into()
-        }
-        None => ground,
-    };
-    column![strip, topbar(app), container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
+    let ask = s.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)).map(ask_view);
+    let notice = s.notice.as_ref().map(|notice| {
+        let body = row![
+            label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
+            icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
+        ].align_y(Alignment::Center);
+        container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
+    });
+    // `ground` stays the first child whatever appears around it, so the conversation keeps its scroll position.
+    let ground = column![ground, ask, notice].height(Fill);
+    column![column![strip, topbar(app)], container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
 }
 
 fn ask_view(ask: &Ask) -> Element<'_, Message> {
