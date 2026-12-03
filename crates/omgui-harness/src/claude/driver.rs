@@ -1466,6 +1466,48 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_preserves_result_receipts_in_both_orders_even_when_rejected() {
+        for accepted in [true, false] {
+            for result_first in [true, false] {
+                let (shared, sink) = fixture();
+                let mut mapper = shared.mapper.locked();
+                let [native, prior, opening, consumed, omitted] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+                let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+                mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+                mapper.open_turn(&prompt, &prior).unwrap();
+                mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":prior})).unwrap();
+                let turn = mapper.open_turn(&prompt, &opening).unwrap();
+                mapper.steer(prompt.clone(), &consumed).unwrap();
+                mapper.steer(prompt.clone(), &omitted).unwrap();
+                assert_eq!(mapper.begin_stop(), Some(turn));
+                let result = json!({"type":"result","subtype":"success","user_message_uuids":[opening, consumed]});
+                let mut stale = result.clone();
+                stale["user_message_uuids"] = json!([prior, opening, omitted]);
+                mapper.handle(stale).unwrap();
+                assert!(!mapper.prompt_confirmed(&opening));
+                assert!(!mapper.prompt_confirmed(&omitted));
+                if result_first { mapper.handle(result.clone()).unwrap(); }
+                if accepted {
+                    mapper.acknowledge_stop(turn).unwrap();
+                } else {
+                    assert_eq!(mapper.reject_stop(turn).unwrap(), !result_first);
+                }
+                if !result_first { mapper.handle(result).unwrap(); }
+                assert!(!mapper.turn_open());
+                assert_eq!(mapper.has_pending_steers(), !accepted);
+                let dom = sink.dom();
+                let status = |uuid: &str| dom.children(turn).find(|node| node.str_attr(attr::ID) == Some(uuid)).unwrap().str_attr(attr::STATUS);
+                assert_eq!(status(&consumed), Some("done"));
+                assert_eq!(status(&omitted), Some(if accepted { "cancelled" } else { "streaming" }));
+                assert_eq!(rewind_checkpoint(&dom).unwrap().1.to_string(), consumed);
+                let restored = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+                assert!(restored.prompt_confirmed(&consumed));
+                assert!(!restored.prompt_confirmed(&omitted));
+            }
+        }
+    }
+
+    #[test]
     fn only_consumed_steers_are_ordered_native_checkpoints_live_and_after_attach() {
         let sink = Arc::new(MemorySink::new());
         let config = SessionConfig { session_id: "ordered".into(), ..Default::default() };

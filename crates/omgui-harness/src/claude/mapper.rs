@@ -27,12 +27,17 @@ const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 // Older journals have no marker and retain their original checkpoint semantics.
 const OPENING_UNCONFIRMED: &str = "x-omgui-host-claude-opening-unconfirmed";
 
+fn result_prompts(raw: &Value) -> impl Iterator<Item = &str> + Clone {
+    raw["user_message_uuid"].as_str().into_iter()
+        .chain(raw["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str))
+}
+
 pub(super) fn acknowledged_prompt(kind: &str, msg: &Value, uuid: &str) -> bool {
     if !msg["parent_tool_use_id"].is_null() { return false; }
     match kind {
         "user" => msg["isReplay"] == true && msg["uuid"] == uuid && msg["message"]["role"] == "user",
         "command_lifecycle" => msg["command_uuid"] == uuid && matches!(msg["state"].as_str(), Some("started" | "completed")),
-        "result" => msg["user_message_uuid"] == uuid || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == uuid)),
+        "result" => result_prompts(msg).any(|id| id == uuid),
         _ => false,
     }
 }
@@ -888,6 +893,7 @@ impl Mapper {
 
     pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
         match kind {
+            "result" if result_prompts(raw).any(|id| self.native.cursors.get(id).is_some_and(|cursor| Some(cursor.turn) != self.turn())) => false,
             "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
             "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
                 raw["session_id"].is_null() || self.native_id().is_none_or(|id| raw["session_id"] == id),
@@ -1597,8 +1603,7 @@ impl Mapper {
         if matches!(self.stopping.as_ref().map(|stop| stop.phase), Some(StopPhase::Result(_))) {
             return Ok(());
         }
-        let echoed = raw["user_message_uuid"].as_str().into_iter()
-            .chain(raw["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str));
+        let echoed = result_prompts(raw);
         let matches_turn = |id: &str| self.active_prompts.contains(id) || self.steers.contains_key(id);
         if echoed.clone().next().is_some() && !echoed.clone().any(matches_turn) {
             // A new native-initiated turn may have no local opening prompt. Even
@@ -1607,10 +1612,10 @@ impl Mapper {
                 return Ok(());
             }
         }
-        if !self.stopping() {
-            for uuid in echoed {
-                self.finish_steer(uuid, MessageStatus::Done)?;
-            }
+        // A result is a consumption receipt even while the interrupt is in flight.
+        // Its acknowledgement only determines what happens to the unlisted queue.
+        for uuid in echoed {
+            self.finish_steer(uuid, MessageStatus::Done)?;
         }
         let Some(turn) = self.turn() else { return Ok(()) };
         let info = &raw["rate_limit_info"];
