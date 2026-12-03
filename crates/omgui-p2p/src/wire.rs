@@ -122,8 +122,8 @@ messages! {
         #[prost(string, repeated, tag = "3")] values: Vec<String>,
         #[prost(string, optional, tag = "4")] reason: Option<String>,
     }
-    Subscribe { #[prost(string, tag = "1")] session: String, #[prost(uint64, tag = "2")] after_source_seq: u64 }
-    WireUpdate { #[prost(uint64, tag = "1")] source_seq: u64, #[prost(message, optional, tag = "2")] patch: Option<omgui_bus::proto::Patch> }
+    Subscribe { #[prost(string, tag = "1")] session: String, #[prost(uint64, tag = "2")] after_source_seq: u64, #[prost(bool, tag = "3")] supports_continuations: bool }
+    WireUpdate { #[prost(uint64, tag = "1")] source_seq: u64, #[prost(message, optional, tag = "2")] patch: Option<omgui_bus::proto::Patch>, #[prost(bool, tag = "3")] more: bool }
     Drive {
         #[prost(string, tag = "1")] session: String,
         #[prost(uint64, tag = "2")] base_seq: u64,
