@@ -678,7 +678,7 @@ async fn read_shell_tasks(shared: &Shared, final_read: bool) {
     let reads = tokio::task::spawn_blocking(move || {
         tasks.into_iter().map(|poll| {
             let text = root.as_ref().zip(session.as_deref()).and_then(|(root, session)| {
-                let read = || root.read(session, &poll.task, poll.final_read);
+                let read = || root.read(session, &poll.task, poll.final_read, poll.cursor.as_ref());
                 match read() {
                     Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && poll.final_read => read().ok(),
                     result => result.ok(),
@@ -689,8 +689,15 @@ async fn read_shell_tasks(shared: &Shared, final_read: bool) {
     }).await;
     if let Ok(reads) = reads {
         let mut mapper = shared.mapper.locked();
-        for (poll, text) in reads {
-            if let Err(err) = mapper.shell_output(poll, text) {
+        for (poll, chunk) in reads {
+            let result = if poll.final_read {
+                mapper.shell_output(poll, chunk.map(|chunk| chunk.text))
+            } else if let Some(chunk) = chunk {
+                mapper.shell_live_output(poll, chunk)
+            } else {
+                continue;
+            };
+            if let Err(err) = result {
                 tracing::warn!(%err, "could not record Claude background output");
             }
         }

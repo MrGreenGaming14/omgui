@@ -1,7 +1,7 @@
 mod tasks;
 use tasks::{TaskOutcome, TaskProjection};
 
-use crate::claude::{HARNESS, USAGE, call_title, workflow::{self, Workflow}};
+use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
@@ -275,6 +275,7 @@ impl TerminalTask {
 }
 
 struct ShellTask {
+    cursor: Option<task_output::Cursor>,
     node: NodeId,
     text: String,
     ended: bool,
@@ -282,6 +283,7 @@ struct ShellTask {
 }
 
 pub(super) struct ShellPoll {
+    pub cursor: Option<task_output::Cursor>,
     pub task: String,
     pub final_read: bool,
     node: NodeId,
@@ -1108,7 +1110,7 @@ impl Mapper {
         }
         self.jobs.insert(task.to_owned(), job);
         if kind == JobKind::Shell {
-            self.shell_tasks.insert(task.to_owned(), ShellTask { node: job, text: String::new(), ended: false, summary: None });
+            self.shell_tasks.insert(task.to_owned(), ShellTask { cursor: None, node: job, text: String::new(), ended: false, summary: None });
         }
         if let Some(id) = tool_use_id {
             self.jobs.insert(id.to_owned(), job);
@@ -1117,7 +1119,7 @@ impl Mapper {
     }
 
     pub(super) fn shell_tasks(&self, force_final: bool) -> Vec<ShellPoll> {
-        self.shell_tasks.iter().map(|(task, shell)| ShellPoll { task: task.clone(), node: shell.node, final_read: force_final || shell.ended }).collect()
+        self.shell_tasks.iter().map(|(task, shell)| ShellPoll { cursor: shell.cursor.clone(), task: task.clone(), node: shell.node, final_read: force_final || shell.ended }).collect()
     }
 
     pub(super) fn shell_output(&mut self, poll: ShellPoll, text: Option<String>) -> Result<()> {
@@ -1134,10 +1136,33 @@ impl Mapper {
             if !shell.ended { writer.close(shell.node, JobStatus::Cancelled)?; }
             self.terminal_tasks.entry(poll.task.clone()).or_insert_with(|| TerminalTask::new(JobStatus::Cancelled)).needs_newline = needs_newline;
             self.shell_tasks.remove(&poll.task);
-        } else if !shell.ended && let Some(text) = text.filter(|text| text != &shell.text) {
-            writer.set_text(shell.node, text.clone())?;
-            shell.text = text;
         }
+        Ok(())
+    }
+
+    pub(super) fn shell_live_output(&mut self, poll: ShellPoll, chunk: task_output::Chunk) -> Result<()> {
+        let Some(shell) = self.shell_tasks.get_mut(&poll.task) else { return Ok(()) };
+        if shell.ended || shell.node != poll.node || shell.cursor != poll.cursor { return Ok(()) }
+        let writer = DomWriter::new(&*self.sink);
+        if chunk.append && shell.text.len() + chunk.text.len() <= task_output::LIMIT {
+            if !chunk.text.is_empty() {
+                writer.append(shell.node, &chunk.text)?;
+                shell.text.push_str(&chunk.text);
+            }
+        } else {
+            // Leave headroom after compaction so each small append stays a small journal record.
+            let text = if chunk.append {
+                let joined = format!("{}{}", shell.text, chunk.text);
+                task_output::suffix(&joined, task_output::LIMIT / 2).to_owned()
+            } else {
+                chunk.text
+            };
+            if text != shell.text {
+                writer.set_text(shell.node, &text)?;
+                shell.text = text;
+            }
+        }
+        shell.cursor = Some(chunk.cursor);
         Ok(())
     }
 
@@ -1819,6 +1844,67 @@ fn permission_response(pending: &Pending) -> Value {
 mod tests {
     fn owner_prompt(text: &str) -> Prompt {
         Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_shell_journals_deltas_between_bounded_compactions() {
+        use std::io::Write;
+        use omgui_core::Op;
+
+        let temp = tempfile::tempdir().unwrap();
+        let config = SessionConfig {
+            session_id: "shell-journal".into(),
+            cwd: temp.path().to_owned(),
+            env: [("CLAUDE_CODE_TMPDIR".into(), "logs".into())].into(),
+            ..Default::default()
+        };
+        let directory = temp.path().join("logs").join(format!("claude-{}", unsafe { libc::getuid() })).join("project/s/tasks");
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut file = std::fs::File::create(directory.join("job.output")).unwrap();
+        let limit = task_output::LIMIT;
+        file.write_all(&vec![b'x'; limit]).unwrap();
+        let root = task_output::Root::discover(&config).unwrap();
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&owner_prompt("shell"), "turn").unwrap();
+        mapper.on_task_started("job", &json!({"task_type":"local_bash"})).unwrap();
+        let poll_once = |mapper: &mut Mapper| {
+            let poll = mapper.shell_tasks(false).pop().unwrap();
+            let chunk = root.read("s", "job", false, poll.cursor.as_ref()).unwrap();
+            mapper.shell_live_output(poll, chunk).unwrap();
+            assert!(mapper.shell_tasks["job"].text.len() <= limit);
+        };
+        poll_once(&mut mapper);
+        let before = sink.patches().len();
+        let line = "y".repeat(128);
+        for _ in 0..2049 {
+            file.write_all(line.as_bytes()).unwrap();
+            poll_once(&mut mapper);
+        }
+        poll_once(&mut mapper);
+        let patches = sink.patches();
+        let updates = &patches[before..];
+        let mut appends = 0;
+        let mut replacements = 0;
+        let mut bytes = 0;
+        for patch in updates {
+            match &patch.op {
+                Op::Append { text } => {
+                    assert_eq!(text, &line);
+                    appends += 1;
+                    bytes += text.len();
+                }
+                Op::Set { name, value: Some(V::Str(text)) } if name == omgui_core::schema::TEXT => {
+                    assert_eq!(text.len(), limit / 2);
+                    replacements += 1;
+                    bytes += text.len();
+                }
+                other => panic!("unexpected shell patch {other:?}"),
+            }
+        }
+        assert_eq!((appends, replacements), (2047, 2));
+        assert!(bytes <= 2 * 2049 * line.len());
     }
 
     #[test]
