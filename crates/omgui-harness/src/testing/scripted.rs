@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, unsupported,
+    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
 };
 use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
@@ -14,7 +14,10 @@ use omgui_util::error::{Errc, Error, Result, fail};
 pub struct Seen {
     pub configs: Vec<SessionConfig>,
     pub prompts: Vec<String>,
+    pub child_messages: Vec<(String, String)>,
     pub interrupts: usize,
+    pub promoted: Vec<String>,
+    pub removed: Vec<(QueueKind, String)>,
 }
 
 #[derive(Clone)]
@@ -122,7 +125,7 @@ impl HarnessSession for ScriptedSession {
         let started: [(&str, Value); 2] = [(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, now_ms().into())];
         let turn = self.sink.commit(Draft::insert(self.root, ElementKind::Turn, started, ""))?.node;
         let by: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, prompt.by.as_str().into())];
-        self.sink.commit(Draft::insert(turn, ElementKind::Message, by, prompt.text.as_str()))?;
+        self.sink.commit(prompt.journal_message(turn, by)?)?;
         if prompt.text != "ask" {
             return self.end(turn);
         }
@@ -132,6 +135,25 @@ impl HarnessSession for ScriptedSession {
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting))?;
         *self.waiting.locked() = Some(turn);
         Ok(())
+    }
+
+    async fn subagent_transcript(&self, _: &str) -> Result<SubagentTranscript> {
+        Ok(SubagentTranscript { dom: Dom::new(), addressable: true })
+    }
+
+    async fn message_subagent(&self, id: &str, text: String) -> Result<()> {
+        self.adapter.seen.locked().child_messages.push((id.to_owned(), text));
+        Ok(())
+    }
+
+    async fn promote_queued(&self, message: String) -> Result<bool> {
+        self.adapter.seen.locked().promoted.push(message);
+        Ok(true)
+    }
+
+    async fn remove_queued(&self, message: String, queue: QueueKind) -> Result<bool> {
+        self.adapter.seen.locked().removed.push((queue, message));
+        Ok(true)
     }
 
     async fn interrupt(&self) -> Result<()> {

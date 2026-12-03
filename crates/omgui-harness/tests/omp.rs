@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -204,6 +204,140 @@ fn session_script(state: &str, audio: bool) -> String {
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
+}
+
+const REWIND_TREE: &str = r#"[{"entry":{"id":"e1","parentId":null,"type":"message","message":{"role":"user","content":"target"}},"children":[]}]"#;
+
+fn rewind_tree(leaf: Value) -> String {
+    json!({"leafId":leaf, "tree":serde_json::from_str::<Value>(REWIND_TREE).unwrap()}).to_string()
+}
+
+#[tokio::test]
+async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
+    for (response, leaf, error) in [
+        (r#"{"cancelled":false,"editorText":"wrong draft"}"#, Some(Value::Null), None),
+        (r#"{"cancelled":true}"#, Some(json!("e1")), Some(Errc::Cancelled)),
+        (r#"{"cancelled":false}"#, Some(json!("wrong-leaf")), Some(Errc::Protocol)),
+        (r#"{}"#, None, Some(Errc::Protocol)),
+    ] {
+        let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+        script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+        script.push_str(&reply("navigate_tree", response));
+        if let Some(leaf) = leaf {
+            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+        let writer = DomWriter::new(&sink.inner);
+        let root = sink.inner.dom().root().unwrap().id;
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", r#"{"id":"e1"}"#)], "target").unwrap();
+        let source = sink.inner.dom();
+        let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };
+        let bound = binding.clone();
+        let record_sink = sink.clone();
+        let record = move |receipt: &RewindReceipt| {
+            assert!(error.is_none());
+            assert_eq!(receipt.binding, bound);
+            assert_eq!(receipt.root_attrs, vec![("x-rewind-entry".to_owned(), Some("e1".to_owned()))]);
+            assert!(record_sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
+            Ok(())
+        };
+        let wrong = session.rewind_in_place(&binding, &source, 0, "wrong prompt", &record).await;
+        assert!(matches!(wrong, RewindOutcome::Unchanged(error) if error.code == Errc::InvalidArgument));
+        let outcome = session.rewind_in_place(&binding, &source, 0, "target", &record).await;
+        match error {
+            None => assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.editor_text == "target")),
+            Some(Errc::Cancelled) => assert!(matches!(outcome, RewindOutcome::Unchanged(error) if error.code == Errc::Cancelled)),
+            Some(code) => assert!(matches!(outcome, RewindOutcome::Unknown(error) if error.code == code)),
+        }
+        assert!(sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
+    for (initial_leaf, restored_leaf, verified) in [
+        (json!("e1"), Some(Value::Null), true),
+        (json!("e1"), Some(json!("different-leaf")), false),
+        (Value::Null, None, true),
+    ] {
+        let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+        script.push_str(&reply("get_tree", &rewind_tree(initial_leaf)));
+        let should_navigate = restored_leaf.is_some();
+        if let Some(leaf) = restored_leaf {
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let writer = DomWriter::new(&sink.inner);
+        let cfg = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()),
+            ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
+        ];
+        writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let dom = sink.inner.dom();
+        match adapter(dir.path(), &fake).resume(cfg, &dom, sink.clone()).await {
+            Ok(session) if verified => session.shutdown().await.unwrap(),
+            Err(error) if !verified => assert_eq!(error.code, Errc::Protocol),
+            _ => panic!("unexpected reopen result for verified={verified}"),
+        }
+        assert_eq!(fake.received().iter().any(|frame| frame["type"] == "navigate_tree" && frame["entryId"] == "e1"), should_navigate);
+    }
+}
+
+#[tokio::test]
+async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_requested_target() {
+    for actual_id in ["native-1", "wrong-session"] {
+        let matches = actual_id == "native-1";
+        let state = json!({"sessionId":actual_id, "sessionFile":"native.jsonl", "isStreaming":false});
+        let mut script = session_script(&state.to_string(), false);
+        if matches {
+            script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+            script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+            script.push_str(&reply("get_tree", &rewind_tree(Value::Null)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let writer = DomWriter::new(&sink.inner);
+        let config = SessionConfig { session_id: "app-1".into(), node: "owner".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let attrs: Vec<(&str, omgui_core::Value)> = vec![
+            (attr::ID, "app-1".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into()), (attr::NATIVE_ID, "native-1".into()),
+            ("x-rewind-entry", "prior-rewind-entry".into()), ("x-omp-session-file", "native.jsonl".into()),
+        ];
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "").unwrap();
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", "e1")], "target").unwrap();
+        let source = sink.inner.dom();
+        let reopened = adapter(dir.path(), &fake).resume_for_rewind(config, &source, sink.clone()).await;
+        if matches {
+            let reopened = reopened.expect("the native session matches the journal");
+            assert!(!fake.received().iter().any(|frame| frame["type"] == "navigate_tree"));
+            let binding = RewindBinding { session_id: "app-1".into(), operation_id: "dormant".into(), target };
+            let record = |_: &RewindReceipt| Ok(());
+            let outcome = reopened.rewind_in_place(&binding, &source, 0, "target", &record).await;
+            assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.binding == binding));
+            reopened.shutdown().await.unwrap();
+        } else {
+            let error = reopened.err().expect("a different native session must fail before rewinding");
+            assert_eq!(error.code, Errc::Conflict);
+            assert_eq!(sink.inner.dom().seq(), source.seq());
+        }
+        let received = fake.received();
+        let navigated: Vec<_> = received.iter().filter(|frame| frame["type"] == "navigate_tree")
+            .map(|frame| frame["entryId"].as_str().unwrap()).collect();
+        assert_eq!(navigated, if matches { vec!["e1"] } else { Vec::new() });
+    }
 }
 
 #[tokio::test]

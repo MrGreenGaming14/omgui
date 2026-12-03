@@ -1,5 +1,8 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+if [ -n "$ENV_FILE" ]; then
+  printf '%s\n' "${CLAUDE_CODE_RESUME_REASON:-}" "${CLAUDE_CODE_RESUME_INTERRUPTED_TURN:-}" > "$ENV_FILE"
+fi
 if [ -n "$STARTUP_ATTEMPTS" ]; then
   if [ -f "$STARTUP_ATTEMPTS" ]; then first=no; else first=yes; fi
   printf '%s\n' "$*" >> "$STARTUP_ATTEMPTS"
@@ -16,6 +19,19 @@ case "$STARTUP_KIND" in
     exit 23 ;;
   signal) kill -TERM "$$" ;;
 esac
+if [ -n "$RECOVERY_TRANSCRIPTS" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --resume=*) resume_id=${arg#--resume=} ;;
+      --session-id=*) destination_id=${arg#--session-id=} ;;
+      --fork-session) fork_session=yes ;;
+    esac
+  done
+  if [ "$fork_session" = yes ] && [ -f "$RECOVERY_TRANSCRIPTS/$destination_id" ]; then
+    echo "Error: Session ID $destination_id is already in use." >&2
+    exit 1
+  fi
+fi
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
@@ -59,6 +75,10 @@ while IFS= read -r line; do
             mcp-legacy:*)
               printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Unsupported control request subtype: mcp_set_servers"}}\n' "$(rid "$line")"
               ;;
+            mcp-timeout:no)
+              printf '%s\n' '{"type":"system","subtype":"init","session_id":"fresh-after-timeout","model":"fake-model"}'
+              ok "$(rid "$line")"
+              ;;
             *) ok "$(rid "$line")" ;;
           esac
           ;;
@@ -100,9 +120,25 @@ while IFS= read -r line; do
             stopped_result
           else
             ok "$(rid "$line")"
-            if [ -z "$stopped_uuid" ]; then
+            if [ "$stop_mode" = rollback ]; then
+              printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"%s","user_message_uuid":"%s"}\n' "$native_id" "$stopped_uuid"
+            elif [ -z "$stopped_uuid" ]; then
               printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
             fi
+          fi
+          ;;
+        *'"subtype":"rewind_conversation"'*)
+          target=$(printf '%s' "$line" | sed 's/.*"target_message_uuid":"\([^"]*\)".*/\1/')
+          if [ "$REWIND_ACK" = lost ]; then
+            exit 0
+          elif [ "$REWIND_ACK" = declined ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":false,"targetMessageUuid":"%s"}}}\n' "$(rid "$line")" "$target"
+          elif [ "$REWIND_ACK" = wrong-target ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":true,"targetMessageUuid":"another-message"}}}\n' "$(rid "$line")"
+          elif [ "$target" = "$line" ]; then
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"target_message_uuid is required"}}\n' "$(rid "$line")"
+          else
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"rewound":true,"targetMessageUuid":"%s","precedingAssistantUuid":"11111111-2222-4333-8444-555555555555"}}}\n' "$(rid "$line")" "$target"
           fi
           ;;
         *) ok "$(rid "$line")" ;;
@@ -110,6 +146,51 @@ while IFS= read -r line; do
       ;;
     *'"type":"user"'*)
       case "$line" in
+        *'"content":"/clear"'*)
+          prompt_id=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-4333-8444-555555555555","model":"reset-init-model","permissionMode":"plan"}'
+          printf '{"type":"result","subtype":"success","is_error":false,"local_command":"clear","session_id":"99999999-2222-4333-8444-555555555555","user_message_uuid":"%s"}\n' "$prompt_id"
+          ;;
+        *'rollback fixture hang'*)
+          stop_mode=rollback
+          stopped_uuid=$(uid "$line")
+          printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
+          ;;
+        *'delivery fixture'*)
+          prompt_id=$(uid "$line")
+          case "$line" in
+            *'lost'*) exit 0 ;;
+            *'wrong session'*) dest=another-session ;;
+            *) dest=$native_id ;;
+          esac
+          case "$line" in
+            *'wrong prompt'*) prompt_id=another-prompt ;;
+          esac
+          printf '{"type":"user","isReplay":true,"session_id":"%s","uuid":"%s","parent_tool_use_id":null,"message":{"role":"user","content":"delivery fixture"}}\n' "$dest" "$prompt_id"
+          if [ "$dest" != "$native_id" ]; then
+            printf '{"type":"result","subtype":"success","session_id":"%s","user_message_uuid":"%s"}\n' "$dest" "$prompt_id"
+            case "$line" in
+              *'then correct'*) printf '{"type":"user","isReplay":true,"session_id":"%s","uuid":"%s","message":{"role":"user"}}\n' "$native_id" "$prompt_id" ;;
+            esac
+          fi
+          printf '{"type":"result","subtype":"success","session_id":"%s"}\n' "$native_id"
+          ;;
+        *'rollback fixture'*)
+          case "$line" in
+            *'rollback fixture first'*) assistant=11111111-2222-4333-8444-555555555555 ;;
+            *) assistant=22222222-2222-4333-8444-555555555555 ;;
+          esac
+          native_id=${resume_id:-11111111-aaaa-4333-8444-555555555555}
+          if [ "$fork_session" = yes ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
+            native_id=$destination_id
+          fi
+          if [ -n "$RECOVERY_TRANSCRIPTS" ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
+            printf '%s\n' "$line" >> "$RECOVERY_TRANSCRIPTS/$native_id"
+          fi
+          printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
+          printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"
+          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","user_message_uuid":"%s"}\n' "$native_id" "$(uid "$line")"
+          ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'
           printf '%s\n' 'warning: not json'

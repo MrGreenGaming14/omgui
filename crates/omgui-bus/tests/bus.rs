@@ -185,3 +185,35 @@ fn writers_order_persist_and_publish_patches() {
     journal.close().unwrap();
     assert_eq!(store.open("s").unwrap().load().unwrap(), writer.with_dom(Dom::clone));
 }
+
+#[test]
+fn committed_batch_keeps_sequences_available_for_replay_and_fork() {
+    let patches = history(12);
+    let (dir, store, _) = store(4, &patches[..4]);
+    let mut journal = Arc::new(store.open("s").unwrap());
+    let path = dir.path().join("s/journal.loaj");
+    let legacy = fs::read(&path).unwrap();
+    assert_eq!(journal.append_batch(&patches[5..]).unwrap_err().code, Errc::Conflict);
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    journal.append_batch(&patches[4..]).unwrap();
+    journal.write_snapshot(&replay(&patches, 12)).unwrap();
+    journal.close().unwrap();
+    let journal = store.open("s").unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    for seq in 4..=12 {
+        assert_eq!(journal.load_at(seq).unwrap(), replay(&patches, seq));
+        assert_eq!(journal.patches(seq).unwrap().map(Result::unwrap).collect::<Vec<_>>(), patches[(seq - 1) as usize..]);
+    }
+    for seq in [4, 5, 8, 12] {
+        let id = format!("fork-{seq}");
+        let fork = journal.fork(seq, &id).unwrap();
+        assert_eq!(fork.load_at(seq).unwrap(), replay(&patches, seq));
+        assert_eq!(fork.load().unwrap().root().unwrap().str_attr(attr::ID), Some(id.as_str()));
+    }
+    journal.close().unwrap();
+    flip(&path, bytes.len() as u64 - 1);
+    let repaired = store.open("s").unwrap();
+    assert_eq!(repaired.load().unwrap(), replay(&patches, 4));
+    assert_eq!(path.metadata().unwrap().len(), legacy.len() as u64);
+}

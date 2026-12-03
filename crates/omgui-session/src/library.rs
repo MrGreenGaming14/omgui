@@ -1,6 +1,6 @@
 use super::no_session;
 use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
-use omgui_contracts::harness::Adapter;
+use omgui_contracts::harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 pub struct Live {
     pub writer: Arc<SessionWriter>,
     pub journal: Arc<Journal>,
+    pub(crate) rewind: Arc<Mutex<()>>,
 }
 
 pub struct Library {
@@ -51,9 +52,23 @@ impl Library {
     }
 
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
-        let fork = self.journal(source_id)?.fork(seq, new_id)?;
-        let dom = fork.load()?;
-        self.attach(new_id, fork, dom)
+        let (journal, dom, ()) = self.journal(source_id)?.fork_initialized_owned(seq, new_id, |dom| {
+            Ok((crate::rewind::detach_for_fork(dom).into_iter().collect(), ()))
+        })?;
+        self.attach(new_id, journal, dom)
+    }
+
+    pub fn fork_rewind(&self, source_id: &str, seq: u64, config: &SessionConfig,
+        checkpoint: &VerifiedRewindCheckpoint, draft: impl Into<crate::rewind::RewindDraft>) -> Result<(Live, Dom, LaunchRewindFork)>
+    {
+        let id = &config.session_id;
+        let (journal, dom, launch) = self.journal(source_id)?.fork_initialized_owned(seq, id, |dom| {
+            let (mut drafts, launch) = checkpoint.prepare(config, dom)?.into_parts();
+            drafts.insert(0, crate::rewind::fork_draft(dom, draft.into())?);
+            Ok((drafts, launch))
+        })?;
+        let live = self.attach(id, journal, dom.clone())?;
+        Ok((live, dom, launch))
     }
 
     fn attach(&self, id: &str, journal: Journal, dom: Dom) -> Result<Live> {
@@ -70,7 +85,7 @@ impl Library {
             persist: Box::new(Arc::clone(&journal)),
             authorize: Arc::clone(&self.authorize),
         }));
-        let session = Live { writer, journal };
+        let session = Live { writer, journal, rewind: Arc::default() };
         live.insert(id.to_owned(), session.clone());
         Ok(session)
     }

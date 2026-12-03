@@ -99,7 +99,8 @@ schema! {
         WIDTH = "width", HEIGHT = "height", SERVER = "server", COVERS = "covers",
         TOKENS_BEFORE = "tokens_before", SOURCE_SEQ = "source_seq", STALE = "stale",
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
-        TYPE = "type", RAW = "raw",
+        TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
+        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -133,7 +134,7 @@ schema! {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
     }
-    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str }
+    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
     Surface = "surface" under [Turn, Call, Session] {
         req URI: Str, req MODE: Str(SurfaceMode), opt NAME: Str, opt WIDTH: Int, opt HEIGHT: Int,
         opt SERVER: Str, opt STATUS: Str(SurfaceStatus),
@@ -147,6 +148,49 @@ schema! {
         opt POINTERS: List, opt MODEL: Str, opt CREATED: Int,
     }
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
+}
+
+/// Adapters can use the x-omgui-host- namespace for new private journal attributes.
+/// Keep existing wire names here so older journals receive the same protection.
+pub mod native_attr {
+    macro_rules! existing {
+        ($($id:ident = $key:literal),+ $(,)?) => {
+            $(pub const $id: &str = $key;)+
+            pub(super) fn contains(name: &str) -> bool { matches!(name, $($id)|+) }
+        };
+    }
+    existing! {
+        CLAUDE_FORK = "x-claude-recovery-fork",
+        CLAUDE_RESET = "x-claude-rewind-reset",
+        CLAUDE_RESUME_AT = "x-claude-resume-at",
+        CLAUDE_UUID = "x-claude-uuid",
+        OMP_ENTRY = "x-omp-entry",
+        OMP_SESSION_FILE = "x-omp-session-file",
+        OMP_REWIND_ENTRY = "x-rewind-entry",
+        OPENCODE_MESSAGE = "x-message",
+        OPENCODE_PART = "x-part",
+        OPENCODE_RESIDUAL = "x-oc",
+        OPENCODE_CHILD_SESSION = "x-native-session",
+        OPENCODE_REVERT = "x-revert",
+    }
+}
+
+pub fn is_host_only_attr(name: &str) -> bool {
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+}
+
+/// Turn and message IDs identify native transcript checkpoints. Session IDs are public.
+pub fn is_host_only_field(kind: ElementKind, name: &str) -> bool {
+    is_host_only_attr(name) || (name == attr::ID && matches!(kind, ElementKind::Turn | ElementKind::Message))
+}
+
+/// Fields a reader outside the owning session may see.
+pub fn is_shared_field(kind: ElementKind, name: &str, whole_session: bool) -> bool {
+    match kind {
+        ElementKind::Session => matches!(name, attr::ID | attr::SCHEMA | attr::HARNESS | attr::NODE | attr::CREATED)
+            || (whole_session && name == attr::TITLE),
+        _ => !is_host_only_field(kind, name),
+    }
 }
 
 impl From<ElementKind> for Value {

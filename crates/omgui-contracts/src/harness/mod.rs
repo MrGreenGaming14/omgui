@@ -2,6 +2,7 @@ mod account;
 mod availability;
 mod audio;
 mod capabilities;
+mod editor_files;
 
 pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
@@ -9,19 +10,87 @@ pub use account::{
 };
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
+pub use editor_files::DraftAttachments;
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
 use crate::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, NodeId, PatchSink, SessionMode};
+use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 pub fn unsupported(harness: &str, what: &str) -> Error {
     Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindBinding {
+    pub session_id: String,
+    pub operation_id: String,
+    pub target: NodeId,
+}
+
+impl RewindBinding {
+    pub fn matches_session(&self, source: &Dom, running_session: &str) -> bool {
+        !self.operation_id.is_empty() && self.session_id == running_session
+            && source.root().and_then(|node| node.str_attr(omgui_core::attr::ID)) == Some(running_session)
+    }
+}
+
+/// Native changes to apply with the confirmed journal truncation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindReceipt {
+    pub binding: RewindBinding,
+    pub editor_text: String,
+    pub root_attrs: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RewindOutcome {
+    Confirmed(RewindReceipt),
+    Unchanged(Error),
+    Unknown(Error),
+}
+
+/// Persist the confirmation before the adapter updates its local projection.
+pub type RewindRecorder = dyn Fn(&RewindReceipt) -> Result<()> + Send + Sync;
+
+pub type CheckpointFork = Pin<Box<dyn Future<Output = Result<Box<dyn HarnessSession>>> + Send>>;
+pub type LaunchRewindFork = Box<dyn FnOnce(SessionConfig, Dom, Arc<dyn PatchSink>) -> CheckpointFork + Send>;
+type PrepareRewindFork = dyn Fn(&SessionConfig, &Dom) -> Result<PreparedRewindFork> + Send + Sync;
+
+/// The initial journal changes and their corresponding native fork launch.
+pub struct PreparedRewindFork {
+    drafts: Vec<Draft>,
+    launch: LaunchRewindFork,
+}
+
+impl PreparedRewindFork {
+    pub fn new(drafts: Vec<Draft>, launch: impl FnOnce(SessionConfig, Dom, Arc<dyn PatchSink>) -> CheckpointFork + Send + 'static) -> Self {
+        Self { drafts, launch: Box::new(launch) }
+    }
+
+    pub fn into_parts(self) -> (Vec<Draft>, LaunchRewindFork) { (self.drafts, self.launch) }
+}
+
+/// Adapter-owned proof of a native fork at one exact retained prefix.
+#[derive(Clone)]
+pub struct VerifiedRewindCheckpoint(Arc<PrepareRewindFork>);
+
+impl VerifiedRewindCheckpoint {
+    pub fn new(prepare: impl Fn(&SessionConfig, &Dom) -> Result<PreparedRewindFork> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(prepare))
+    }
+
+    /// Prepare the fork's journal changes without launching the native process.
+    pub fn prepare(&self, config: &SessionConfig, dom: &Dom) -> Result<PreparedRewindFork> {
+        (self.0)(config, dom)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +212,8 @@ pub fn is_inline_image(mime: &str) -> bool { mime.starts_with("image/") && mime 
 pub struct Prompt {
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// Local editor references used to compose this prompt, preserved on its journal message.
+    pub editor_files: DraftAttachments,
     pub by: String,
 }
 
@@ -189,9 +260,15 @@ pub trait Adapter: Send + Sync {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 
+    async fn resume_for_rewind(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        Err(unsupported(self.harness(), "reconnecting to rewind"))
+    }
+
     async fn fork(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "fork"))
     }
+
+    fn verify_rewind_checkpoint(&self, _prefix: &Dom) -> Option<VerifiedRewindCheckpoint> { None }
 
     fn import(&self, _native: &Path, _sink: &dyn PatchSink) -> Result<()> { Err(unsupported(self.harness(), "import")) }
 
@@ -269,9 +346,32 @@ pub enum SessionOption {
     Interrupt(InterruptMode),
 }
 
+/// A recovered draft can be discarded only after the adapter observes native acceptance.
+#[derive(Debug)]
+pub enum DeliveryError { Rejected(Error), Uncertain(Error) }
+
+impl DeliveryError {
+    pub fn into_error(self) -> Error {
+        match self { Self::Rejected(error) | Self::Uncertain(error) => error }
+    }
+}
+
+pub enum RecoveredInput {
+    Prompt(Prompt),
+    Shell { command: String, exclude: bool },
+}
+
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
+
+    async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
+        let sent = match input {
+            RecoveredInput::Prompt(prompt) => self.send(prompt).await,
+            RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await,
+        };
+        Err(DeliveryError::Uncertain(sent.err().unwrap_or_else(|| unsupported(self.harness(), "confirming prompt delivery"))))
+    }
 
     async fn interrupt(&self) -> Result<()>;
 
@@ -321,8 +421,8 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "word prediction"))
     }
 
-    async fn rewind_in_place(&self, _entry: Option<&str>, _user_index: usize, _text: &str) -> Result<String> {
-        Err(unsupported(self.harness(), "rewind in place"))
+    async fn rewind_in_place(&self, _binding: &RewindBinding, _source: &Dom, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
+        RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
 
     async fn stats(&self) -> Result<SessionStats> {

@@ -1,9 +1,12 @@
+mod tasks;
+use tasks::{TaskOutcome, TaskProjection};
+
 use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
-    PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr,
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
+    PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
 };
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -17,8 +20,83 @@ pub enum Output {
     Mcp { request_id: String, server: String, message: Value },
 }
 
-pub const UUID_ATTR: &str = "x-claude-uuid";
+pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
+pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+// Older journals have no marker and retain their original checkpoint semantics.
+const OPENING_UNCONFIRMED: &str = "x-omgui-host-claude-opening-unconfirmed";
+
+pub(super) fn acknowledged_prompt(kind: &str, msg: &Value, uuid: &str) -> bool {
+    if !msg["parent_tool_use_id"].is_null() { return false; }
+    match kind {
+        "user" => msg["isReplay"] == true && msg["uuid"] == uuid && msg["message"]["role"] == "user",
+        "command_lifecycle" => msg["command_uuid"] == uuid && matches!(msg["state"].as_str(), Some("started" | "completed")),
+        "result" => msg["user_message_uuid"] == uuid || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == uuid)),
+        _ => false,
+    }
+}
+
+pub(super) fn confirmed_message(node: &Node) -> bool {
+    !node.is_user_message() || (node.bool_attr(OPENING_UNCONFIRMED) != Some(true)
+        && matches!(node.str_attr(attr::STATUS), None | Some("done")))
+}
+
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
+
+fn proxy_cooldown(message: &str) -> Option<i64> {
+    let (_, suffix) = message.split_once("reset after ")?;
+    let mut text = suffix.trim_start();
+    let mut seconds = None;
+    let mut previous = i64::MAX;
+    loop {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 { return None; }
+        let amount = text[..digits].parse::<i64>().ok()?;
+        let tail = &text[digits..];
+        let unit = match tail.as_bytes().first() {
+            Some(b'h') => 3600,
+            Some(b'm') => 60,
+            Some(b's') => 1,
+            _ => return None,
+        };
+        if unit >= previous { return None; }
+        seconds = Some(seconds.unwrap_or(0_i64).checked_add(amount.checked_mul(unit)?)?);
+        previous = unit;
+        let rest = &tail[1..];
+        text = rest.trim_start();
+        if text.is_empty() || matches!(text.as_bytes(), [b'.' | b',' | b';' | b')' | b'!'] | [b'.' | b',' | b';' | b')' | b'!', b' ' | b'\n', ..]) {
+            return seconds;
+        }
+    }
+}
+
+fn rate_failure(message: &str) -> Option<(&'static str, Option<i64>)> {
+    static STATUS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^\s*|\b(?:http(?:/\d+(?:\.\d+)?)?|status(?: code)?|error(?: code)?)\s*[:=]?\s*)([45]\d{2})\b")
+            .expect("Claude HTTP failure status")
+    });
+    let lower = message.to_ascii_lowercase();
+    let cooldown = proxy_cooldown(&lower);
+    let status = STATUS.captures(&lower);
+    let failure = match status.as_ref().map(|matched| &matched[1]) {
+        Some("429") => "rate_limited",
+        Some("529") => "overloaded",
+        Some(_) => return None,
+        None if lower.contains("overloaded") => "overloaded",
+        None if lower.contains("rate limit") || cooldown.is_some() => "rate_limited",
+        None => return None,
+    };
+    Some((failure, cooldown))
+}
+
+fn token_window(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (number, scale) = match value.as_bytes().last() {
+        Some(b'k' | b'K') => (&value[..value.len() - 1], 1_000),
+        Some(b'm' | b'M') => (&value[..value.len() - 1], 1_000_000),
+        _ => (value, 1),
+    };
+    number.parse::<i64>().ok()?.checked_mul(scale).filter(|window| *window >= 100_000)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
@@ -41,10 +119,10 @@ struct Streaming {
     finalized: usize,
 }
 
-#[derive(Clone, Copy)]
 struct Call {
     node: NodeId,
     job: Option<NodeId>,
+    task: Option<TaskProjection>,
 }
 
 struct Pending {
@@ -79,15 +157,37 @@ pub(super) enum StartupRetry {
 struct SessionProjection {
     model: Option<String>,
     mode: Option<SessionMode>,
+    // The journal still holds this cursor until the fresh process confirms its native ID.
+    resume_at: Option<String>,
+    preserve_native_id: bool,
+    pending_fork: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Default)]
 struct NativeHistory {
+    tasks: HashMap<String, Vec<tasks::TaskRow>>,
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
+    cursors: HashMap<String, NodeId>,
+    user_nodes: HashMap<String, NodeId>,
+    assistant_cursors: HashMap<String, NodeId>,
+}
+
+pub(super) enum OpeningEvidence {
+    Ordinary,
+    Recovered,
+    Uncertain,
+}
+
+struct Opening {
+    uuid: String,
+    turn: NodeId,
+    node: NodeId,
+    evidence: OpeningEvidence,
 }
 
 pub struct Mapper {
+    pending_opening: Option<Opening>,
     session: SessionProjection,
     native: NativeHistory,
     sink: Arc<dyn PatchSink>,
@@ -97,6 +197,12 @@ pub struct Mapper {
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
     open_compaction: Option<NodeId>,
+    context: Option<NodeId>,
+    context_usage: Value,
+    context_window: Option<(String, i64)>,
+    compact_window: Option<i64>,
+    compact_percent: Option<i64>,
+    todos: Vec<NodeId>,
     prompt_uuid: Option<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
@@ -166,9 +272,37 @@ impl Mapper {
         let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
+        mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         for child in dom.children(root.id) {
             match child.kind {
-                E::Turn => mapper.native.uncompacted.push(child.id),
+                E::Turn => {
+                    mapper.native.uncompacted.push(child.id);
+                    for node in dom.children(child.id) {
+                        match node.kind {
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::User.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) {
+                                    if confirmed_message(node) { mapper.native.cursors.insert(id.to_owned(), child.id); }
+                                    mapper.native.user_nodes.insert(id.to_owned(), node.id);
+                                }
+                            }
+                            E::Message if node.str_attr(attr::ROLE) == Some(Role::Assistant.as_str()) => {
+                                if let Some(id) = node.str_attr(attr::ID) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            E::Todo => {
+                                if let (Some(id), Some(state)) = (node.str_attr(attr::ID), node.str_attr(attr::STATE).and_then(TodoState::parse)) {
+                                    mapper.native.tasks.entry(id.to_owned()).or_default().push(tasks::TaskRow {
+                                        turn: child.id, node: node.id, subject: node.text.clone(), state,
+                                        series: node.str_attr(attr::TODO_SERIES).map(str::to_owned),
+                                    });
+                                }
+                            }
+                            E::Call => {
+                                if let Some(id) = node.str_attr(UUID_ATTR) { mapper.native.assistant_cursors.insert(id.to_owned(), child.id); }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 E::Compaction => mapper.native.uncompacted.clear(),
                 _ => {}
             }
@@ -178,7 +312,7 @@ impl Mapper {
     }
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
-        let session_state = SessionProjection { model, mode };
+        let session_state = SessionProjection { model, mode, ..Default::default() };
         let native = NativeHistory { native_id, ..Default::default() };
         Self::new_attempt(sink, session, session_state, native)
     }
@@ -186,13 +320,34 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
+        Self { pending_opening: None, sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
         self.endpoint = super::version::custom_endpoint(config).await;
         self
+    }
+
+    pub(super) fn preserve_native_id(mut self) -> Self {
+        self.session.preserve_native_id = true;
+        self
+    }
+
+    pub(super) fn expect_fork(mut self, destination: uuid::Uuid) -> Self {
+        self.session.pending_fork = Some(destination);
+        self.preserve_native_id()
+    }
+
+    pub(super) fn fork_pending(&self) -> bool {
+        self.session.pending_fork.is_some()
+    }
+
+    pub(super) fn input_session_id(&self) -> String {
+        match self.session.pending_fork {
+            Some(destination) => destination.to_string(),
+            None => self.native_id().unwrap_or("default").to_owned(),
+        }
     }
 
     pub(super) fn endpoint(&self) -> Option<&str> {
@@ -215,6 +370,11 @@ impl Mapper {
         Self::new_attempt(self.sink.clone(), self.ledger.session, self.session.clone(), native)
     }
 
+    pub fn resume_notice(&self, message: &str) -> Result<()> {
+        self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Resume")], message)?;
+        Ok(())
+    }
+
     pub fn native_id(&self) -> Option<&str> {
         self.native.native_id.as_deref()
     }
@@ -231,7 +391,12 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
+    #[cfg(test)]
+    pub(super) fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
+        self.submit_opening_prompt(prompt, uuid, OpeningEvidence::Ordinary, || Ok(()))
+    }
+
+    pub(super) fn submit_opening_prompt(&mut self, prompt: &Prompt, uuid: &str, evidence: OpeningEvidence, write: impl FnOnce() -> Result<()>) -> Result<NodeId> {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -239,10 +404,42 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
-        self.w().insert(turn, E::Message, attrs, text)?;
+        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Streaming.into()), (attr::ID, uuid.into()), (attr::BY, prompt.by.as_str().into()), (OPENING_UNCONFIRMED, true.into())];
+        let user = self.w().commit(prompt.journal_message(turn, attrs)?)?;
+        self.native.user_nodes.insert(uuid.to_owned(), user);
         self.announce_mcp_auth()?;
+        if let Err(error) = write() {
+            self.w().set(user, attr::STATUS, MessageStatus::Error).and(self.exited())?;
+            return Err(error);
+        }
+        self.pending_opening = Some(Opening { uuid: uuid.to_owned(), turn, node: user, evidence });
         Ok(turn)
+    }
+
+    pub(super) fn prompt_confirmed(&self, uuid: &str) -> bool {
+        self.native.cursors.contains_key(uuid)
+    }
+
+    pub(super) fn abandon_receipt(&mut self, id: &str) {
+        if let Some(opening) = self.pending_opening.as_mut().filter(|opening| opening.uuid == id) {
+            opening.evidence = OpeningEvidence::Uncertain;
+        }
+    }
+
+    fn observe_opening(&mut self, kind: &str, raw: &Value) -> Result<()> {
+        let Some(Opening { uuid, turn, node, evidence }) = &self.pending_opening else { return Ok(()) };
+        match evidence {
+            OpeningEvidence::Uncertain => return Ok(()),
+            OpeningEvidence::Recovered if !self.native_id().is_some_and(|id| raw["session_id"] == id) => return Ok(()),
+            _ => {}
+        }
+        if acknowledged_prompt(kind, raw, uuid) {
+            self.w().set(*node, attr::STATUS, MessageStatus::Done)?;
+            self.w().clear(*node, OPENING_UNCONFIRMED)?;
+            self.native.cursors.insert(uuid.clone(), *turn);
+            self.pending_opening = None;
+        }
+        Ok(())
     }
 
     fn begin_turn(&mut self, id: &str) -> Result<NodeId> {
@@ -255,6 +452,7 @@ impl Mapper {
         self.native.uncompacted.push(node);
         self.mcp_announced.clear();
         self.version_warning = false;
+        self.clear_turn_reporting();
         Ok(node)
     }
 
@@ -285,6 +483,12 @@ impl Mapper {
     }
 
     fn end_turn(&mut self, status: TurnStatus) -> Result<()> {
+        if let Some(Opening { node, .. }) = &self.pending_opening {
+            // An uncorrelated terminal frame closes the visible turn, but cannot
+            // establish that its opening UUID exists in the native transcript.
+            self.w().set(*node, attr::STATUS, status.as_str())?;
+            self.pending_opening = None;
+        }
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
             let messages: Vec<_> = open.filter_map(|(key, node)| matches!(key, Key::Message(_)).then_some(*node)).collect();
@@ -310,11 +514,71 @@ impl Mapper {
         Ok(())
     }
 
+    pub fn before_rewind(&self, entry: &str) -> Option<(String, NodeId)> {
+        let at = self.native.cursors.get(entry)?;
+        self.native.cursors.iter().filter(|(uuid, node)| *node < at && uuid::Uuid::parse_str(uuid).is_ok())
+            .max_by_key(|(_, node)| *node).map(|(uuid, node)| (uuid.clone(), *node))
+    }
+
+    fn record_resume_at(&mut self, cursor: Option<&str>) -> Result<()> {
+        if self.session.resume_at.as_deref() == cursor {
+            return Ok(());
+        }
+        self.w().set(self.ledger.session, RESUME_AT_ATTR, cursor.unwrap_or_default())?;
+        self.session.resume_at = cursor.map(str::to_owned);
+        Ok(())
+    }
+
+    pub(super) fn rewind_cursor(&self, turn: NodeId, earlier_user: (&str, NodeId), preceding_assistant: Option<&str>) -> String {
+        // Claude can report an earlier assistant even when it retained a later interrupted prompt.
+        preceding_assistant.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()
+            && self.native.assistant_cursors.get(*uuid).is_some_and(|owner| *owner >= earlier_user.1 && *owner < turn))
+            .unwrap_or(earlier_user.0)
+            .to_owned()
+    }
+
+    pub(super) fn rewind_target(&self, entry: &str, target: NodeId, user_index: usize) -> Option<NodeId> {
+        let turn = *self.native.cursors.get(entry)?;
+        let matches_target = target == turn || self.native.user_nodes.get(entry) == Some(&target);
+        let user = *self.native.user_nodes.get(entry)?;
+        let index = self.native.user_nodes.values().filter(|&&node| node < user).count();
+        (matches_target && index == user_index).then_some(turn)
+    }
+
+    pub(super) fn after_rewind(&mut self, turn: NodeId, cursor: String) {
+        self.session.resume_at = Some(cursor);
+        self.native.cursors.retain(|_, node| *node < turn);
+        self.native.user_nodes.retain(|_, node| *node < turn);
+        self.native.assistant_cursors.retain(|_, node| *node < turn);
+        self.native.uncompacted.retain(|node| *node < turn);
+        self.native.tasks.retain(|_, versions| {
+            versions.retain(|row| row.turn < turn);
+            !versions.is_empty()
+        });
+        self.jobs.retain(|_, node| *node < turn);
+        self.calls.clear();
+        self.open_compaction = None;
+        self.clear_turn_reporting();
+    }
+
+    pub(super) fn after_reset(&mut self, id: String) {
+        self.native = NativeHistory { native_id: Some(id), ..Default::default() };
+        self.jobs.clear();
+        self.calls.clear();
+        self.pending.clear();
+        self.stream = None;
+        self.open_compaction = None;
+        self.clear_turn_reporting();
+        self.context_window = None;
+        self.session.resume_at = None;
+    }
+
     pub fn record_model(&mut self, model: &str) -> Result<()> {
         if self.session.model.as_deref() == Some(model) {
             return Ok(());
         }
         self.session.model = Some(model.to_owned());
+        self.context_window = None;
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
@@ -410,10 +674,29 @@ impl Mapper {
         }
     }
 
+    pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
+        match kind {
+            "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
+            "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
+                raw["session_id"].is_null() || self.native_id().is_none_or(|id| raw["session_id"] == id),
+            _ => true,
+        }
+    }
+
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
         if self.state() == SessionState::Closed {
             return Ok(None);
         }
+        if !self.accepts_frame(raw["type"].as_str().unwrap_or_default(), &raw) { return Ok(None); }
+        if self.fork_pending() {
+            match raw["type"].as_str() {
+                Some("system") if raw["subtype"] == "init" => {}
+                Some("result") => return self.reject_fork().map(|()| None),
+                Some("control_request" | "control_cancel_request") => {}
+                _ => return Ok(None),
+            }
+        }
+        self.observe_opening(raw["type"].as_str().unwrap_or_default(), &raw)?;
         if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
             self.finish_retry("completed")?;
         }
@@ -425,6 +708,7 @@ impl Mapper {
             "assistant" => self.on_assistant(&raw),
             "user" => self.on_user(&raw),
             "result" => self.on_result(&raw),
+            "rate_limit_event" => self.record_rate_limit(&raw["rate_limit_info"], None),
             "control_request" => return self.on_control(&raw),
             "control_cancel_request" => raw["request_id"].as_str().map_or(Ok(()), |id| self.on_cancel(id)),
             "stream_event" | "keep_alive" | "tool_progress" => Ok(()),
@@ -433,14 +717,35 @@ impl Mapper {
         .map(|()| None)
     }
 
+    fn reject_fork(&mut self) -> Result<()> {
+        let message = "Claude did not confirm the recovery fork's destination session";
+        self.timeout(message)?;
+        fail(Errc::Protocol, message)
+    }
+
     fn on_system(&mut self, raw: &Value) -> Result<()> {
         let mode = raw["permissionMode"].as_str().map(|m| if m == "plan" { SessionMode::Plan } else { SessionMode::Normal });
         let task = raw["task_id"].as_str();
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
-                if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
+                if let Some(destination) = self.session.pending_fork {
+                    if raw["session_id"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) != Some(destination) {
+                        return self.reject_fork();
+                    }
+                    let id = destination.to_string();
+                    if let Err(error) = self.w().set(self.ledger.session, attr::NATIVE_ID, id.clone()) {
+                        let _ = self.exited();
+                        return Err(error);
+                    }
+                    self.native.native_id = Some(id);
+                    self.session.pending_fork = None;
+                } else if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
+                    if self.session.preserve_native_id {
+                        return self.exited();
+                    }
                     self.native.native_id = Some(id.to_owned());
                     self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+                    self.record_resume_at(None)?;
                 }
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
@@ -528,7 +833,14 @@ impl Mapper {
             ("message_start", _) => {
                 self.current_turn()?;
                 let (message_id, model) = (event["message"]["id"].as_str().unwrap_or_default().to_owned(), event["message"]["model"].as_str().map(str::to_owned));
+                self.context_usage = Value::Null;
+                self.merge_context_usage(&event["message"]["usage"]);
                 self.stream = Some(Streaming { message_id, model, blocks: Vec::new(), finalized: 0 });
+                self.publish_context()?;
+            }
+            ("message_delta", _) if self.stream.is_some() && event["usage"].is_object() => {
+                self.merge_context_usage(&event["usage"]);
+                self.publish_context()?;
             }
             ("content_block_start", Some(index)) if event.get("content_block").is_some() => {
                 let (Some(turn), Some(stream)) = (self.turn(), &self.stream) else { return Ok(()) };
@@ -591,7 +903,7 @@ impl Mapper {
         let call = self.w().insert(turn, E::Call, attrs, "")?;
         let input = self.w().insert(call, E::Input, [(attr::FORMAT, "json")], input)?;
         self.ledger.open(Key::Call(id.to_owned()), call);
-        self.calls.insert(id.to_owned(), Call { node: call, job: None });
+        self.calls.insert(id.to_owned(), Call { node: call, job: None, task: None });
         Ok(StreamBlock { kind: "tool_use", node: call, target: input, streamed: false })
     }
 
@@ -602,6 +914,9 @@ impl Mapper {
         }
         if let Some(title) = call_title(input) {
             self.w().set(call, attr::TITLE, title)?;
+        }
+        if let Some(entry) = self.calls.get_mut(id) {
+            entry.task = TaskProjection::from_call(tool, input);
         }
         if !SUBAGENT_TOOLS.contains(&tool) || self.jobs.contains_key(id) {
             return Ok(());
@@ -666,6 +981,12 @@ impl Mapper {
                 self.finish_message(node)?;
             }
         }
+        if let Some(uuid) = uuid.filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok()) {
+            self.native.assistant_cursors.insert(uuid.to_owned(), turn);
+            if self.session.resume_at.is_some() {
+                self.record_resume_at(Some(uuid))?;
+            }
+        }
         Ok(())
     }
 
@@ -689,10 +1010,13 @@ impl Mapper {
             return self.w().set_text(compaction, content_text(content).unwrap_or_else(|| content.to_string()));
         }
         let Some(blocks) = content.as_array() else { return self.ext("user", raw) };
+        // The structured output belongs to a single tool call. Batched results carry their own text.
+        let single_result = blocks.iter().filter(|block| block["type"] == "tool_result").count() == 1;
+        let structured = if single_result { &raw["tool_use_result"] } else { &Value::Null };
         let mut rest = Vec::new();
         for block in blocks {
             if block["type"] == "tool_result" {
-                self.on_tool_result(block, raw["uuid"].as_str())?;
+                self.on_tool_result(block, structured, raw["uuid"].as_str())?;
             } else {
                 rest.push(block.clone());
             }
@@ -705,16 +1029,20 @@ impl Mapper {
         self.ext("user", &raw)
     }
 
-    fn on_tool_result(&mut self, block: &Value, uuid: Option<&str>) -> Result<()> {
+    fn on_tool_result(&mut self, block: &Value, structured: &Value, uuid: Option<&str>) -> Result<()> {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(&Call { node, job }) = self.calls.get(id) else { return self.ext("tool_result", block) };
+        let Some(call) = self.calls.get_mut(id) else { return self.ext("tool_result", block) };
+        let (node, job, task) = (call.node, call.job, call.task.take());
         let content = &block["content"];
         let (text, json) = match content_text(content) {
             _ if content.is_null() => (String::new(), false),
             Some(text) => (text, false),
             None => (content.to_string(), true),
         };
-        let is_error = block["is_error"] == true;
+        let mut is_error = block["is_error"] == true;
+        if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
+            is_error = self.apply_task_result(turn, task, structured, &text)? == TaskOutcome::Rejected;
+        }
         let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
         attrs.extend(json.then(|| (attr::FORMAT, "json".into())));
@@ -725,6 +1053,146 @@ impl Mapper {
             Some(job) => self.w().close(job, if is_error { JobStatus::Error } else { JobStatus::Done }),
             None => Ok(()),
         }
+    }
+
+    fn record_rate_limit(&self, info: &Value, detail: Option<&str>) -> Result<()> {
+        let overage_allowed = matches!(info["overageStatus"].as_str(), Some("allowed" | "allowed_warning"))
+            || info["isUsingOverage"] == true || info["overageInUse"] == true;
+        if detail.is_none() && (info["status"] != "rejected" || overage_allowed) {
+            return Ok(());
+        }
+        let window = match info["rateLimitType"].as_str() {
+            Some("five_hour") => "5-hour",
+            Some("seven_day") => "7-day",
+            Some("seven_day_opus") => "7-day Opus",
+            Some("seven_day_sonnet") => "7-day Sonnet",
+            Some("overage") => "overage",
+            Some(other) => other,
+            None => "API",
+        };
+        let status = info["status"].as_str().unwrap_or("rejected");
+        let failure = detail.and_then(rate_failure);
+        let relative_reset = failure.and_then(|(_, delay)| delay).and_then(|delay| now_ms().div_euclid(1_000).checked_add(delay));
+        let reset = ["resetsAt", "overageResetsAt"].iter().filter_map(|key| info[*key].as_i64()).chain(relative_reset).max();
+        let mut attrs = vec![(attr::HARNESS, V::from(HARNESS)), (attr::TYPE, "rate_limit".into()),
+            ("window", window.into()), ("status", status.into())];
+        attrs.extend(reset.map(|time| ("reset_at", time.into())));
+        attrs.extend(failure.map(|(kind, _)| ("failure", kind.into())));
+        let mut text = match failure {
+            Some(("overloaded", _)) => "Claude API is overloaded (529)".to_owned(),
+            Some(("rate_limited", _)) => format!("Claude {window} rate limit reached"),
+            _ => format!("Claude {window} limit: {}", status.replace('_', " ")),
+        };
+        if let Some(time) = reset {
+            text.push_str(&format!(" (resets at Unix time {time})"));
+        }
+        if let Some(detail) = detail {
+            text.push_str(&format!(" — {detail}"));
+        }
+        let parent = self.turn().unwrap_or(self.ledger.session);
+        self.w().insert(parent, E::Ext, attrs, text)?;
+        Ok(())
+    }
+
+    pub fn configure_context(&mut self, config: &SessionConfig) {
+        let variable = |name: &str| config.env.get(name).cloned().or_else(|| std::env::var(name).ok());
+        self.compact_window = variable("CLAUDE_CODE_AUTO_COMPACT_WINDOW").as_deref().and_then(token_window);
+        self.compact_percent = variable("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+            .and_then(|value| value.parse::<i64>().ok()).filter(|value| (1..=100).contains(value));
+    }
+
+    fn context_model(&self) -> Option<&str> {
+        self.stream.as_ref().and_then(|stream| stream.model.as_deref()).or(self.session.model.as_deref())
+    }
+
+    fn result_context_window(&mut self, models: &Value) {
+        let Some(models) = models.as_object() else { return };
+        let measured = self.context_model();
+        let window = measured.and_then(|model| Some((model, models.get(model)?)))
+            .or_else(|| {
+                let streamed_model = self.stream.as_ref().and_then(|stream| stream.model.as_deref());
+                if streamed_model.is_some() || models.len() != 1 { return None }
+                let (key, usage) = models.iter().next()?;
+                Some((measured.unwrap_or(key), usage))
+            });
+        if let Some((model, usage)) = window
+            && let Some(value) = usage["contextWindow"].as_i64().filter(|&value| value > 0)
+        {
+            self.context_window = Some((model.to_owned(), value));
+        }
+    }
+
+    fn clear_turn_reporting(&mut self) {
+        self.todos.clear();
+        self.context = None;
+        self.context_usage = Value::Null;
+    }
+
+    fn merge_context_usage(&mut self, usage: &Value) {
+        fn merge_counts(current: &mut Value, sample: &Value) {
+            for (_, key) in USAGE {
+                if let Some(tokens) = sample[key].as_i64().filter(|n| *n >= 0) {
+                    current[key] = tokens.into();
+                }
+            }
+        }
+        merge_counts(&mut self.context_usage, usage);
+        if let Some(iterations) = usage["iterations"].as_array() {
+            let latest = iterations.iter().enumerate().rev().find(|(_, sample)| sample["type"] == "message");
+            if let Some((index, sample)) = latest {
+                if self.context_usage["iteration_index"].as_u64() != Some(index as u64) {
+                    self.context_usage["iteration"] = Value::Null;
+                    self.context_usage["iteration_index"] = index.into();
+                }
+                merge_counts(&mut self.context_usage["iteration"], sample);
+            }
+        }
+        for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
+            if let Some(tokens) = usage["cache_creation"][key].as_i64() {
+                self.context_usage["cache_creation"][key] = tokens.into();
+            }
+        }
+    }
+
+    fn publish_context(&mut self) -> Result<()> {
+        let Some(turn) = self.turn() else { return Ok(()) };
+        let usage = &self.context_usage;
+        let sample = if usage["iteration_index"].is_number() { &usage["iteration"] } else { usage };
+        let Some(used) = USAGE.iter().filter_map(|(_, key)| sample[key].as_i64()).reduce(i64::saturating_add) else {
+            if let Some(node) = self.context {
+                self.w().remove(node)?;
+                self.context = None;
+            }
+            return Ok(());
+        };
+        let model_window = self.context_window.as_ref()
+            .filter(|(model, _)| self.context_model().is_none_or(|name| name == model))
+            .map(|(_, window)| *window);
+        let mut text = match model_window {
+            Some(window) => format!("{used} / {window} context tokens"),
+            None => format!("{used} context tokens"),
+        };
+        for (key, label) in [("ephemeral_5m_input_tokens", "5-minute"), ("ephemeral_1h_input_tokens", "1-hour")] {
+            if let Some(tokens) = usage["cache_creation"][key].as_i64().filter(|&tokens| tokens > 0) {
+                text.push_str(&format!(", {tokens} {label} cache tokens"));
+            }
+        }
+        let window = match (model_window, self.compact_window) {
+            (Some(model), Some(configured)) => Some(model.min(configured)),
+            (model, configured) => model.or(configured),
+        };
+        if let Some((window, percentage)) = window.zip(self.compact_percent) {
+            let target = window.saturating_mul(percentage) / 100;
+            text.push_str(&format!(", configured auto-compact target {target} tokens"));
+        } else if let Some(window) = window.filter(|_| self.compact_window.is_some()) {
+            text.push_str(&format!(", auto-compact window {window} tokens"));
+        }
+        if let Some(node) = self.context {
+            return self.w().set_text(node, text);
+        }
+        self.context = Some(self.w().insert(turn, E::Ext,
+            [(attr::HARNESS, HARNESS), (attr::TYPE, "Context usage")], text)?);
+        Ok(())
     }
 
     fn on_result(&mut self, raw: &Value) -> Result<()> {
@@ -740,6 +1208,16 @@ impl Mapper {
                 return Ok(());
             }
         }
+        let info = &raw["rate_limit_info"];
+        let result_error = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s.starts_with("error"));
+        let errors = raw["errors"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(result_error.then(|| raw["result"].as_str()).flatten());
+        let detail = errors.into_iter().find(|error| rate_failure(error).is_some());
+        if info.is_object() || detail.is_some() {
+            self.record_rate_limit(info, detail)?;
+        }
+        self.result_context_window(&raw["modelUsage"]);
+        self.publish_context()?;
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
@@ -763,6 +1241,11 @@ impl Mapper {
             }
             if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
+        if self.session.resume_at.is_some() && !self.native.assistant_cursors.values().any(|&owner| owner == turn)
+            && let Some(prompt) = self.prompt_uuid.as_ref().filter(|uuid| self.prompt_confirmed(uuid) && uuid::Uuid::parse_str(uuid).is_ok()).cloned()
+        {
+            self.record_resume_at(Some(&prompt))?;
+        }
         if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
             stop.phase = StopPhase::Result(status);
             return Ok(());
@@ -923,6 +1406,10 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    fn owner_prompt(text: &str) -> Prompt {
+        Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
+    }
+
     #[test]
     fn startup_retries_preserve_session_state_and_scope_native_history() {
         use super::*;
@@ -955,7 +1442,208 @@ mod tests {
     }
 
 
+    #[test]
+    fn claude_rate_failure_distinguishes_proxy_cooldown_and_overload() {
+        use super::rate_failure;
+        assert_eq!(rate_failure("429: reset after 2h 15m."), Some(("rate_limited", Some(8_100))));
+        assert_eq!(rate_failure("Reset after 1h2m3s"), Some(("rate_limited", Some(3_723))));
+        assert_eq!(rate_failure("429: reset after 529s"), Some(("rate_limited", Some(529))));
+        assert_eq!(rate_failure("HTTP 529: reset after 429s"), Some(("overloaded", Some(429))));
+        assert_eq!(rate_failure("API Error: 429, service overloaded"), Some(("rate_limited", None)));
+        assert_eq!(rate_failure("request 529 timed out"), None);
+        assert_eq!(rate_failure("529 overloaded"), Some(("overloaded", None)));
+        assert_eq!(rate_failure("error reference 14290"), None);
+        for duration in ["5m 2h", "500ms", "1h 500ms", "1m2", "1hour", "2m.5s", "3m2x"] {
+            assert_eq!(rate_failure(&format!("429: reset after {duration}")), Some(("rate_limited", None)), "{duration}");
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn claude_task_plan_updates_only_when_its_tool_succeeds() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "task-list-fixture".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&owner_prompt("plan"), "turn").unwrap();
+        let use_tool = |mapper: &mut Mapper, id, name, input: Value| {
+            mapper.handle(json!({"type":"assistant","message":{"id":id,"content":[
+                {"type":"tool_use","id":id,"name":name,"input":input}
+            ]}})).unwrap();
+        };
+        let tool_result = |mapper: &mut Mapper, id, text, failed| {
+            mapper.handle(json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":failed}
+            ]}})).unwrap();
+        };
+
+        use_tool(&mut mapper, "create", "TaskCreate", json!({"subject":"Test the plan"}));
+        tool_result(&mut mapper, "create", "Task #1 created successfully: Test the plan", false);
+        use_tool(&mut mapper, "update-rejected", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-rejected", "Denied", true);
+        let state = || sink.dom().iter().find(|node| node.kind == E::Todo)
+            .and_then(|node| node.str_attr(attr::STATE).map(str::to_owned)).unwrap();
+        assert_eq!(state(), TodoState::Pending.as_str());
+
+        use_tool(&mut mapper, "update-accepted", "TaskUpdate", json!({"taskId":"1","status":"completed"}));
+        tool_result(&mut mapper, "update-accepted", "Task updated", false);
+        assert_eq!(state(), TodoState::Done.as_str());
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"usage","usage":{"input_tokens":17}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","is_error":true,
+            "result":"429 rate limit","modelUsage":{"model":{"contextWindow":200_000}}})).unwrap();
+        assert_eq!(state(), TodoState::Done.as_str());
+        let dom = sink.dom();
+        let usage = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("Context usage")).unwrap();
+        assert_eq!(usage.text, "17 / 200000 context tokens");
+        let notice = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).unwrap();
+        assert_eq!(notice.str_attr("failure"), Some("rate_limited"));
+        assert_eq!(usage.parent, notice.parent);
+    }
+
+    #[test]
+    fn claude_rate_notices_use_effective_overage_and_preserve_explicit_errors() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig { session_id: "limits".into(), ..Default::default() }).unwrap();
+        mapper.open_turn(&owner_prompt("work"), "turn").unwrap();
+        for (key, value) in [("overageStatus", json!("allowed")), ("overageStatus", json!("allowed_warning")),
+            ("isUsingOverage", json!(true)), ("overageInUse", json!(true))] {
+            let info = json!({"status":"rejected", "rateLimitType":"five_hour", key:value});
+            mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":info})).unwrap();
+        }
+        mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}})).unwrap();
+        let notices = || sink.dom().iter().filter(|n| n.str_attr(attr::TYPE) == Some("rate_limit")).map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert!(notices().is_empty());
+        mapper.handle(json!({"type":"rate_limit_event","rate_limit_info":{
+            "status":"rejected","rateLimitType":"seven_day","overageStatus":"rejected"
+        }})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","result":"529 overloaded","rate_limit_info":{
+            "status":"rejected","isUsingOverage":true
+        }})).unwrap();
+        assert_eq!(notices(), ["Claude 7-day limit: rejected", "Claude API is overloaded (529) — 529 overloaded"]);
+    }
+
+    #[test]
+    fn claude_advisor_usage_separates_latest_message_context_from_billing() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig { session_id: "advisor".into(), ..Default::default() }).unwrap();
+        mapper.open_turn(&owner_prompt("work"), "turn").unwrap();
+        let mut stream = |event| { mapper.handle(json!({"type":"stream_event","event":event})).unwrap(); };
+        stream(json!({"type":"message_start","message":{"id":"one","usage":{
+            "input_tokens":900, "iterations":[{"type":"message","input_tokens":90},{"type":"advisor","input_tokens":700},
+                {"type":"message","input_tokens":100,"output_tokens":5,"cache_read_input_tokens":10},{"type":"advisor","input_tokens":80}],
+            "cache_creation":{"ephemeral_1h_input_tokens":12}
+        }}}));
+        stream(json!({"type":"message_delta","usage":{"iterations":[{"type":"message"},{"type":"advisor"},
+            {"type":"message","input_tokens":null,"cache_read_input_tokens":0,"output_tokens":9}]}}));
+        stream(json!({"type":"message_delta","usage":{"output_tokens":800}}));
+        for iterations in [json!([]), json!([{"type":"advisor","input_tokens":600}])] {
+            stream(json!({"type":"message_delta","usage":{"output_tokens":800,"iterations":iterations}}));
+        }
+        let context = || sink.dom().iter().find(|n| n.str_attr(attr::TYPE) == Some("Context usage")).unwrap().text.clone();
+        assert_eq!(context(), "109 context tokens, 12 1-hour cache tokens");
+        stream(json!({"type":"message_delta","usage":{"iterations":[{"type":"message"},{"type":"advisor"},
+            {"type":"message"},{"type":"advisor"},{"type":"message","input_tokens":88}]}}));
+        assert_eq!(context(), "88 context tokens, 12 1-hour cache tokens");
+        stream(json!({"type":"message_start","message":{"id":"two","usage":{"input_tokens":49}}}));
+        mapper.handle(json!({"type":"result","subtype":"success","usage":{"input_tokens":900,"output_tokens":800}})).unwrap();
+        let dom = sink.dom();
+        assert_eq!(context(), "49 context tokens");
+        let billed = dom.iter().find(|n| n.kind == E::Usage).unwrap();
+        assert_eq!(billed.int_attr(attr::INPUT_TOKENS), Some(900));
+        assert_eq!(billed.int_attr(attr::OUTPUT_TOKENS), Some(800));
+    }
+
+    #[test]
+    fn claude_context_usage_honors_the_configured_target_and_clears_between_turns() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig {
+            session_id: "context-fixture".into(),
+            env: [("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "120k".into()),
+                ("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "50".into())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.configure_context(&config);
+        mapper.open_turn(&owner_prompt("first"), "turn-one").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"msg-one","usage":{"input_tokens":1_000,"cache_read_input_tokens":2_000}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","modelUsage":{"model":{"contextWindow":200_000}}})).unwrap();
+        let dom = sink.dom();
+        let usage = dom.iter().find(|node| node.str_attr(attr::TYPE) == Some("Context usage")).unwrap();
+        assert_eq!(usage.text, "3000 / 200000 context tokens, configured auto-compact target 60000 tokens");
+
+        mapper.open_turn(&owner_prompt("second"), "turn-two").unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        assert_eq!(sink.dom().iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage")).count(), 1);
+    }
+
+    #[test]
+    fn claude_stream_usage_keeps_known_counts_until_the_next_message() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig { session_id: "partial-usage".into(), ..Default::default() }).unwrap();
+        mapper.open_turn(&owner_prompt("first"), "turn").unwrap();
+        let rows = || sink.dom().iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage"))
+            .map(|node| node.text.clone()).collect::<Vec<_>>();
+        let mut stream = |event| { mapper.handle(json!({"type":"stream_event","event":event})).unwrap(); };
+        stream(json!({"type":"message_start","message":{"id":"one","usage":{
+            "input_tokens":100, "output_tokens":4, "cache_read_input_tokens":50, "cache_creation_input_tokens":20,
+            "cache_creation":{"ephemeral_5m_input_tokens":15, "ephemeral_1h_input_tokens":5}
+        }}}));
+        stream(json!({"type":"message_delta","usage":{
+            "input_tokens":null, "output_tokens":7, "cache_read_input_tokens":0, "cache_creation_input_tokens":null,
+            "cache_creation":{"ephemeral_5m_input_tokens":null, "ephemeral_1h_input_tokens":0}
+        }}));
+        assert_eq!(rows(), ["127 context tokens, 15 5-minute cache tokens"]);
+        stream(json!({"type":"message_start","message":{"id":"two"}}));
+        assert!(rows().is_empty());
+        stream(json!({"type":"message_delta","usage":{"input_tokens":null}}));
+        stream(json!({"type":"message_stop"}));
+        mapper.handle(json!({"type":"result","subtype":"success","usage":{"output_tokens":300}})).unwrap();
+        assert!(rows().is_empty());
+        assert_eq!(sink.dom().iter().filter(|node| node.kind == E::Usage).count(), 1);
+    }
+
+    #[test]
+    fn claude_reporting_uses_the_current_stream_and_ignores_an_old_terminal_result() {
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let mut mapper = Mapper::create(sink.clone(), &SessionConfig {
+            session_id: "replaced-stream".into(), model: Some("configured".into()), ..Default::default()
+        }).unwrap();
+        mapper.open_turn(&owner_prompt("first"), "turn-one").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"first","model":"configured","usage":{"input_tokens":1_000}}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":"turn-one",
+            "modelUsage":{"configured":{"contextWindow":200_000}}})).unwrap();
+
+        mapper.open_turn(&owner_prompt("second"), "turn-two").unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"tool-use","model":"configured","usage":{"input_tokens":21,
+                "cache_creation":{"ephemeral_5m_input_tokens":10}}}}})).unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_start",
+            "message":{"id":"response","model":"actual"}}})).unwrap();
+        mapper.handle(json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":7}}})).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":"turn-one",
+            "is_error":true,"result":"529 overloaded",
+            "modelUsage":{"actual":{"contextWindow":100_000}}})).unwrap();
+
+        let dom = sink.dom();
+        let rows = |dom: &Dom| dom.iter().filter(|node| node.str_attr(attr::TYPE) == Some("Context usage"))
+            .map(|node| node.text.clone()).collect::<Vec<_>>();
+        assert_eq!(rows(&dom), ["1000 / 200000 context tokens", "7 context tokens"]);
+        assert!(!dom.iter().any(|node| node.str_attr(attr::TYPE) == Some("rate_limit")));
+        assert_eq!(mapper.state(), SessionState::Running);
+
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":"turn-two",
+            "is_error":true,"result":"429 rate limit","modelUsage":{
+                "configured":{"contextWindow":200_000}, "actual":{"contextWindow":1_000_000}
+            }})).unwrap();
+        let dom = sink.dom();
+        assert_eq!(rows(&dom), ["1000 / 200000 context tokens", "7 / 1000000 context tokens"]);
+        let notices: Vec<_> = dom.iter().filter(|node| node.str_attr(attr::TYPE) == Some("rate_limit")).collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].str_attr("failure"), Some("rate_limited"));
+    }
 
     #[test]
     fn allow_session_rewrites_suggestion_destinations_to_session() {

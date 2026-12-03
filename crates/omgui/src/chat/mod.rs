@@ -125,9 +125,12 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
-    match sessions::mcp_auth::view(app, session, id) {
-        Some(auth) => column![auth, container(transcript).height(Fill)].into(),
-        None => transcript,
+    let auth = sessions::mcp_auth::view(app, session, id);
+    let recovery = sessions::rewind::view(session, id);
+    if auth.is_some() || recovery.is_some() {
+        column![auth, recovery, container(transcript).height(Fill)].into()
+    } else {
+        transcript
     }
 }
 
@@ -206,11 +209,16 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
                 if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
                     && let Some(node) = session.dom.get(patch.node)
                 {
-                    match node.str_attr(omgui_core::attr::TYPE) {
-                        Some("set_editor_text") => conv.composer.set_text(&node.text),
-                        Some("restore_editor_text") => return conv.composer.give_back(&node.text),
-                        _ => {}
-                    }
+                    let task = match node.str_attr(omgui_core::attr::TYPE) {
+                        Some("set_editor_text") => {
+                            conv.composer.set_text(&node.text);
+                            Task::none()
+                        }
+                        Some("restore_editor_text") => conv.composer.give_back(&node.text),
+                        _ => return Task::none(),
+                    };
+                    sessions::rewind::remember_draft(app, id);
+                    return task;
                 }
             }
         }
@@ -258,13 +266,47 @@ pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
     }
 }
 
+pub(crate) fn has_editor_history(app: &App, id: &SessionId) -> bool {
+    app.chat.convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
+}
+
+pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
+    let editor = &app.chat.convs.get(&Some(id.clone()))?.composer;
+    let text = editor.draft();
+    let files = editor.draft_attachments(&text);
+    Some((text, files))
+}
+
+pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
+    let key = Some(id.clone());
+    ensure(app, &key);
+    let workspace_files = crate::panels::files::paths(app);
+    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
+        conv.composer.restore_rewind(text, files, submitted, &workspace_files)
+    });
+    if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
+}
+
+pub(crate) fn finish_image_delivery(app: &mut App, id: &SessionId) {
+    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
+}
+
+pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
+    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) {
+        if conv.composer.draft() != text { conv.composer.set_text(text); }
+        conv.composer.restore_attachments(files);
+    }
+}
+
 pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {
     let key = key.cloned().filter(|k| app.chat.convs.contains_key(&Some(k.clone())));
     ensure(app, &key);
-    app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
+    let task = app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
         c.composer.give_back(text)
-    })
+    });
+    if let Some(id) = key { sessions::rewind::remember_draft(app, &id); }
+    task
 }
 
 pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }

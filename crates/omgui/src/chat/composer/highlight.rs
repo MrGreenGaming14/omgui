@@ -112,7 +112,7 @@ fn spans(line: &str, first: bool, phase: u8, ghost: Option<(usize, usize)>) -> V
         }
     }
     spans.extend(mentions(committed).map(|range| (range, Highlight::Mention)));
-    spans.extend(images(committed));
+    spans.extend(image_tokens(committed).map(|(span, n)| (span, Highlight::Image(n))));
     for keyword in &KEYWORDS {
         for range in keyword_ranges(committed, keyword.word) {
             if spans.iter().any(|(taken, _)| taken.start < range.end && range.start < taken.end) {
@@ -152,12 +152,12 @@ pub(super) fn mentions(line: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-fn images(line: &str) -> impl Iterator<Item = (Range<usize>, Highlight)> + '_ {
+pub(super) fn image_tokens(line: &str) -> impl Iterator<Item = (Range<usize>, u32)> + '_ {
     line.match_indices("[Image #").filter_map(move |(at, prefix)| {
         let rest = &line[at + prefix.len()..];
         let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
         let n = rest[..digits].parse().ok()?;
-        rest[digits..].starts_with(']').then(|| (at..at + prefix.len() + digits + 1, Highlight::Image(n)))
+        rest[digits..].starts_with(']').then(|| (at..at + prefix.len() + digits + 1, n))
     })
 }
 
