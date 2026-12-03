@@ -675,7 +675,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
         }
     }
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::batch(tasks) };
-    if was_busy && !session.turn_busy() {
+    if was_busy && !session.turn_busy() && !session.running() {
         session.sent = false;
         if app.sessions.is_active(id.as_str()) {
             tasks.push(panels::diff::refresh(app));

@@ -493,6 +493,28 @@ fn install_claude_fixture(test: &mut TestApp) {
 }
 
 #[test]
+fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
+    let mut test = claude_rewind_fixture("");
+    test.prompt("open queue boundary");
+    test.until("the opening turn starts", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
+    test.prompt("/rename");
+    test.prompt("hold queued command");
+    test.until("the opening result arrives", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 1 && !session.turn_busy()
+    }));
+    let rename_notice = "Name the session: /rename <name>";
+    assert_ne!(test.notice(), rename_notice);
+
+    test.prompt("send during drain one");
+    test.prompt("send during drain two");
+    test.until("the queued slash runs after the final result", |app| {
+        app.shell.notice.as_deref() == Some(rename_notice) && app.sessions.active().is_some_and(|session| {
+            sessions::turns(&session.dom).count() == 4 && !session.busy()
+        })
+    });
+}
+
+#[test]
 fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores_the_draft() {
     use omgui_core::{TurnStatus, attr};
 

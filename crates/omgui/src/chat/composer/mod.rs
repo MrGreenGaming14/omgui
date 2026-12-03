@@ -607,6 +607,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
 }
 
 pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if sessions::busy(app, key.as_ref()) { return Task::none() }
     let active = key == &app.sessions.active;
     let Some(state) = composer(app, key) else { return Task::none() };
     if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
