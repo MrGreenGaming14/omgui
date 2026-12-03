@@ -457,7 +457,11 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
     if !app.tools.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
     let Some(child) = app.tools.interop.idle.get(id) else {
-        // An independently reopened or detached session has no in-process owner.
+        // A reopened child still belongs to the parent recorded in its journal, unless detached.
+        let parent = session.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
+        if let Some(parent) = parent.filter(|parent| is_active_child(app, parent, id)) {
+            return check_capacity(app, &parent, id, &config.interop);
+        }
         return if running_counts(app, "", id).1 < config.interop.max_live { Ok(()) } else { Err("too_many_children") };
     };
     check_capacity(app, &child.parent, id, &config.interop)?;
@@ -1491,6 +1495,25 @@ mod tests {
             assert_eq!(status["status"], "done");
             assert!(adapter.seen().prompts.iter().any(|prompt| prompt == text));
         }
+
+        // A restarted app rebuilds ownership from the two journals with empty run maps.
+        let args = json!({"harness":"omp","task":"Third child"});
+        call(&writer, &args);
+        let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+        test.send(message);
+        let Reply::Delegate(Ok((third, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
+        test.until("third child settles", |app| app.tools.interop.idle.contains_key(&third));
+        test.app.tools.interop.idle.clear();
+        test.app.edit_config("interop", |config| {
+            config.interop.max_live = 4;
+            config.interop.max_children = 1;
+        });
+        let (message, mut reply) = send(second, "ask");
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Ok(_))));
+        let (message, mut reply) = send(&third, "second reopened sibling");
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Err("too_many_children"))));
     }
 
     #[test]
