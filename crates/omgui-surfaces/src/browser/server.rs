@@ -58,14 +58,21 @@ const HEADED_ARGS: [&str; 26] = [
     "test-type", "noerrdialogs",
 ];
 
+fn create_profile(root: Option<&Path>) -> std::io::Result<TempDir> {
+    let mut profile = tempfile::Builder::new();
+    profile.prefix("omgui-chrome-");
+    match root {
+        Some(root) => {
+            std::fs::create_dir_all(root)?;
+            profile.tempdir_in(root)
+        }
+        None => profile.tempdir(),
+    }
+}
+
 impl Instance {
     async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>, app: bool) -> Result<Arc<Self>> {
-        let mut profile = tempfile::Builder::new();
-        profile.prefix("omgui-chrome-");
-        let profile = match &config.profile_root {
-            Some(root) => profile.tempdir_in(root)?,
-            None => profile.tempdir()?,
-        };
+        let profile = create_profile(config.profile_root.as_deref())?;
         let mut builder = CdpConfig::builder()
             .chrome_executable(&config.executable)
             .user_data_dir(profile.path())
@@ -291,5 +298,34 @@ impl BrowserServer {
             shared.shutdown().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_profile;
+
+    #[test]
+    fn first_launch_creates_independent_profiles_under_the_configured_root() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("surfaces").join("browser");
+        let first = create_profile(Some(&root)).unwrap();
+        let second = create_profile(Some(&root)).unwrap();
+        assert_eq!(first.path().parent(), Some(root.as_path()));
+        assert_eq!(second.path().parent(), Some(root.as_path()));
+        assert_ne!(first.path(), second.path());
+        drop(first);
+        assert!(second.path().is_dir());
+        drop(second);
+        assert_eq!(root.read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_at_the_configured_profile_root_returns_an_error() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("browser");
+        std::fs::write(&root, b"existing file").unwrap();
+        assert!(create_profile(Some(&root)).is_err());
+        assert_eq!(std::fs::read(root).unwrap(), b"existing file");
     }
 }

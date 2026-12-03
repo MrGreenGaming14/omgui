@@ -281,9 +281,6 @@ impl SurfaceHub {
             let setup = self.display()?;
             (config.executable, config.xvfb) = (setup.chrome, Some(setup.xvfb));
         }
-        if let Some(root) = &config.profile_root {
-            std::fs::create_dir_all(root)?;
-        }
         let server = Arc::new(BrowserServer::launch(config).await?);
         *slot = Some(server.clone());
         Ok(server)
