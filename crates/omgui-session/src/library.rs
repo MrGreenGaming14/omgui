@@ -52,23 +52,22 @@ impl Library {
     }
 
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
-        self.journal(source_id)?.fork_initialized(seq, new_id, |dom| {
+        let (journal, dom, ()) = self.journal(source_id)?.fork_initialized_owned(seq, new_id, |dom| {
             Ok((crate::rewind::detach_for_fork(dom).into_iter().collect(), ()))
         })?;
-        self.open(new_id)
+        self.attach(new_id, journal, dom)
     }
 
     pub fn fork_rewind(&self, source_id: &str, seq: u64, config: &SessionConfig,
         checkpoint: &VerifiedRewindCheckpoint, draft: impl Into<crate::rewind::RewindDraft>) -> Result<(Live, Dom, LaunchRewindFork)>
     {
         let id = &config.session_id;
-        let launch = self.journal(source_id)?.fork_initialized(seq, id, |dom| {
+        let (journal, dom, launch) = self.journal(source_id)?.fork_initialized_owned(seq, id, |dom| {
             let (mut drafts, launch) = checkpoint.prepare(config, dom)?.into_parts();
             drafts.insert(0, crate::rewind::fork_draft(dom, draft.into())?);
             Ok((drafts, launch))
         })?;
-        let live = self.open(id)?;
-        let dom = live.writer.with_dom(Dom::clone);
+        let live = self.attach(id, journal, dom.clone())?;
         Ok((live, dom, launch))
     }
 
