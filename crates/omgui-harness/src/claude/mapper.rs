@@ -22,6 +22,7 @@ pub enum Output {
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+const APPROVAL_SELECTION_ATTR: &str = "x-omgui-host-claude-approval-selection";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
 // Older journals have no marker and retain their original checkpoint semantics.
@@ -340,7 +341,7 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         mapper.session.title = text(attr::TITLE);
-        mapper.session.approval_selection = text("x-claude-approval-selection");
+        mapper.session.approval_selection = text(APPROVAL_SELECTION_ATTR);
         mapper.session.permission_mode = text("x-claude-permission-mode");
         for child in dom.children(root.id) {
             match child.kind {
@@ -768,7 +769,7 @@ impl Mapper {
 
     pub(super) fn record_approval_selection(&mut self, selection: &str) -> Result<()> {
         if self.approval_selection() != Some(selection) {
-            self.w().set(self.ledger.session, "x-claude-approval-selection", selection)?;
+            self.w().set(self.ledger.session, APPROVAL_SELECTION_ATTR, selection)?;
             self.session.approval_selection = Some(selection.to_owned());
         }
         Ok(())
