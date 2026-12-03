@@ -251,7 +251,7 @@ pub struct Mapper {
 #[derive(Clone)]
 struct AgentExecution {
     job: NodeId,
-    terminal: Option<JobStatus>,
+    terminal: Option<TerminalTask>,
     tool: Option<String>,
     run: Option<String>,
 }
@@ -262,6 +262,7 @@ impl AgentExecution {
     }
 }
 
+#[derive(Clone, Copy)]
 struct TerminalTask {
     status: JobStatus,
     received_summary: bool,
@@ -747,9 +748,9 @@ impl Mapper {
         }
         for (id, runs) in &self.subagents {
             if let Some(current) = runs.last() {
-                self.jobs.insert(id.clone(), current.job);
-                if let Some(status) = current.terminal {
-                    self.terminal_tasks.insert(id.clone(), TerminalTask::new(status));
+                if self.jobs.insert(id.clone(), current.job) == Some(current.job) { continue; }
+                if let Some(terminal) = current.terminal {
+                    self.terminal_tasks.insert(id.clone(), terminal);
                 } else {
                     self.terminal_tasks.remove(id);
                 }
@@ -1066,7 +1067,10 @@ impl Mapper {
                 || self.subagents.get(task).into_iter().flatten().any(|old| old.shares_identity(tool_use_id, run_id)) {
                 return Ok(());
             }
-            self.terminal_tasks.remove(task);
+            let terminal = self.terminal_tasks.remove(task);
+            if let Some(current) = self.subagents.get_mut(task).and_then(|runs| runs.last_mut()) {
+                current.terminal = terminal;
+            }
         } else if self.subagents.contains_key(task) || self.shell_tasks.contains_key(task) {
             return Ok(());
         }
@@ -1219,9 +1223,6 @@ impl Mapper {
                 workflow.close(&DomWriter::new(&*self.sink), status)?;
             }
             self.w().close(job, status)?;
-            if let Some(current) = self.subagents.get_mut(task).and_then(|runs| runs.last_mut()) {
-                current.terminal = Some(status);
-            }
             self.terminal_tasks.insert(task.to_owned(), TerminalTask::new(status));
         }
         let terminal = self.terminal_tasks.get_mut(task).expect("terminal task recorded above");
@@ -1925,6 +1926,14 @@ mod tests {
             start(&mut mapper, "tool-a", "run-a");
             let first = mapper.jobs["agent"];
             terminal(&mut mapper, "tool-a", "run-a", "completed");
+            let summary = |mapper: &mut Mapper, task: &str, tool: &str| {
+                mapper.handle(json!({"type":"system","subtype":"task_notification","task_id":task,
+                    "tool_use_id":tool,"status":"completed","summary":"Finished"})).unwrap();
+            };
+            summary(&mut mapper, "agent", "tool-a");
+            mapper.on_task_started("other", &json!({"task_type":"local_agent","tool_use_id":"tool-other"})).unwrap();
+            let other = mapper.jobs["other"];
+            summary(&mut mapper, "other", "tool-other");
             mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
             let removed = mapper.open_turn(&owner_prompt("resume"), "B").unwrap();
             start(&mut mapper, "tool-b", "run-b");
@@ -1938,6 +1947,10 @@ mod tests {
                 assert_eq!(mapper.jobs["agent"], first);
                 assert_eq!(mapper.subagent_status("agent"), Some(JobStatus::Done));
             }
+            summary(&mut mapper, "agent", "tool-a");
+            summary(&mut mapper, "other", "tool-other");
+            assert_eq!(sink.dom().get(first).unwrap().text, "Finished");
+            assert_eq!(sink.dom().get(other).unwrap().text, "Finished");
             mapper.open_turn(&owner_prompt("resume again"), "C").unwrap();
             start(&mut mapper, "tool-b", "run-b");
             start(&mut mapper, "tool-c", "run-c");
