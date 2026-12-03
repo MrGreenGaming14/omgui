@@ -1,11 +1,13 @@
 use super::*;
 use crate::key::{Slot, load_identity};
 use crate::scope::KINDS;
-use crate::token::token_scopes;
+use crate::token::{scopes_within, token_scopes};
 use Action::*;
+use biscuit_auth::{AuthorizerLimits, BiscuitBuilder};
 use futures::executor::block_on;
 use omgui_core::NodeId;
 use omgui_util::error::{Errc, Error, Result};
+use std::time::Duration;
 
 const NOW: i64 = 1_800_000_000_000;
 const TTL: i64 = 60_000;
@@ -67,6 +69,27 @@ fn authorize_matrix_covers_every_kind_and_prefix_traps() {
     for bad in ["relative", "/a/../b", "/a/", "/a//b", ""] {
         assert!(fails(Scope::new(folder(bad), [Read]), Errc::InvalidArgument, "normalized absolute path"), "{bad:?}");
     }
+}
+
+#[test]
+fn no_rule_scopes_do_not_share_the_query_clock() {
+    let (root, alice, store) = (key(1), key(2), store());
+    let given = vec![scope(Resource::Session { id: "one".into() }, Drive), scope(folder("/srv/share"), Read)];
+    let issued = issue(&root, &store, &alice, given.clone(), false);
+    let no_time = AuthorizerLimits { max_facts: 1000, max_iterations: 100, max_time: Duration::ZERO };
+    let scopes = scopes_within(&issued.token, &root.public_key(), no_time).unwrap();
+    assert_eq!(scopes.len(), given.len());
+    assert!(given.iter().all(|scope| scopes.contains(scope)));
+}
+
+#[test]
+fn scope_rules_still_hit_the_fact_limit() {
+    let root = key(1);
+    // The first rule pass produces 1,600 facts, exceeding the cap before its clock check.
+    let facts: String = (0..40).map(|i| format!("f({i});")).collect();
+    let hostile = BiscuitBuilder::new().code(format!("{facts} p($a, $b) <- f($a), f($b);")).unwrap();
+    let hostile = hostile.build(&root.biscuit().unwrap()).unwrap().to_vec().unwrap();
+    assert!(fails(token_scopes(&hostile, &root.public_key()), Errc::Internal, "execution limits"));
 }
 
 #[test]

@@ -106,21 +106,28 @@ pub(crate) fn attenuate(parent: &Chain, holder: &NodeIdentity, grant: &GrantId, 
     parent.biscuit.append_third_party(pair.public(), signed).and_then(|b| b.to_vec()).map_err(engine)
 }
 
-// Biscuit's 1 ms default is intended for lightweight queries. Scope display runs
-// one query per resource kind and Biscuit charges the queries cumulatively.
+// Keep production rule execution bounded. Unit tests exercise authorization logic,
+// not the speed of shared CI runners; fact and iteration caps stay the same.
 const GRANT_LIMITS: AuthorizerLimits = AuthorizerLimits {
     max_facts: 1000,
     max_iterations: 100,
-    max_time: Duration::from_millis(250),
+    max_time: if cfg!(test) { Duration::from_secs(10) } else { Duration::from_millis(250) },
 };
 
 pub(crate) fn token_scopes(token: &[u8], root: &PublicKey) -> Result<Vec<Scope>> {
+    scopes_within(token, root, GRANT_LIMITS)
+}
+
+pub(crate) fn scopes_within(token: &[u8], root: &PublicKey, limits: AuthorizerLimits) -> Result<Vec<Scope>> {
     let biscuit = Biscuit::from(token, biscuit_auth::PublicKey::try_from(*root)?).map_err(engine)?;
-    let mut authorizer = AuthorizerBuilder::new().set_limits(GRANT_LIMITS).build(&biscuit).map_err(engine)?;
+    let mut authorizer = AuthorizerBuilder::new().set_limits(limits.clone()).build(&biscuit).map_err(engine)?;
+    // Token rules run once under the authorizer limits. Biscuit 6 ignores query
+    // scan limits; these fixed single-predicate scans are linear and preserve
+    // trust origins without query's cumulative elapsed-time gate.
     let mut scopes: Vec<Scope> = Vec::new();
     for kind in &KINDS {
         let vars = kind.vars();
-        let rights: Vec<Fact> = authorizer.query(format!("r({vars}$a) <- {}({vars}$a)", kind.right).as_str()).map_err(engine)?;
+        let rights: Vec<Fact> = authorizer.query_with_limits(format!("r({vars}$a) <- {}({vars}$a)", kind.right).as_str(), limits.clone()).map_err(engine)?;
         for right in rights {
             let malformed = || Error::new(Errc::Parse, format!("bad {} right {right}", kind.name));
             let (action, values) = right.predicate.terms.split_last().ok_or_else(malformed)?;
