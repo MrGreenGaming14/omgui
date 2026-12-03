@@ -526,6 +526,9 @@ impl State {
                 if mixed && !item.mixed && !activity.individual_folds && self.expanded.contains(key) {
                     self.expanded_entries.extend(item.entries[activity.range(item.entries.len())].iter().copied());
                 }
+                if item.mixed && !mixed {
+                    activity.individual_folds = item.entries.iter().any(|id| !self.expanded_entries.contains(id));
+                }
                 item.mixed = mixed;
             }
         }

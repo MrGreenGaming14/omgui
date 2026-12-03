@@ -201,10 +201,13 @@ fn updating_a_tool_name_preserves_open_details() {
     ui.click("Read 1 file").unwrap();
     for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
 
-    apply(&mut dom, &mut state, Draft::set(second, attr::TOOL, "grep"));
-    let mut ui = iced_test::simulator(render(&state, &dom));
-    assert!(ui.find("first input").is_err());
-    assert!(ui.find("second result").is_ok());
+    // A late rename can make the group homogeneous and then mixed again.
+    for tool in ["read", "grep"] {
+        apply(&mut dom, &mut state, Draft::set(second, attr::TOOL, tool));
+        let mut ui = iced_test::simulator(render(&state, &dom));
+        assert!(ui.find("first input").is_err(), "{tool}");
+        assert!(ui.find("second result").is_ok(), "{tool}");
+    }
 }
 
 #[test]
