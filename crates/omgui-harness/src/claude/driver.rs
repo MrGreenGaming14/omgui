@@ -748,7 +748,7 @@ impl ClaudeSession {
         if *sent + added > attachments::PDF_SESSION_LIMIT {
             return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
         }
-        self.shared.mapped(|m| {
+        self.shared.mapped(|m| -> Result<()> {
             let session_id = m.input_session_id();
             let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
             let evidence = if completion.is_some() { OpeningEvidence::Recovered } else { OpeningEvidence::Ordinary };
