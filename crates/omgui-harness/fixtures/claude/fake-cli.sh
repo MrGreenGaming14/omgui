@@ -19,6 +19,19 @@ case "$STARTUP_KIND" in
     exit 23 ;;
   signal) kill -TERM "$$" ;;
 esac
+if [ -n "$RECOVERY_TRANSCRIPTS" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --resume=*) resume_id=${arg#--resume=} ;;
+      --session-id=*) destination_id=${arg#--session-id=} ;;
+      --fork-session) fork_session=yes ;;
+    esac
+  done
+  if [ "$fork_session" = yes ] && [ -f "$RECOVERY_TRANSCRIPTS/$destination_id" ]; then
+    echo "Error: Session ID $destination_id is already in use." >&2
+    exit 1
+  fi
+fi
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
@@ -142,9 +155,16 @@ while IFS= read -r line; do
             *'rollback fixture first'*) assistant=11111111-2222-4333-8444-555555555555 ;;
             *) assistant=22222222-2222-4333-8444-555555555555 ;;
           esac
-          printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-aaaa-4333-8444-555555555555","model":"fake-model"}'
+          native_id=${resume_id:-11111111-aaaa-4333-8444-555555555555}
+          if [ "$fork_session" = yes ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
+            native_id=$destination_id
+          fi
+          if [ -n "$RECOVERY_TRANSCRIPTS" ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
+            printf '%s\n' "$line" >> "$RECOVERY_TRANSCRIPTS/$native_id"
+          fi
+          printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
           printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"
-          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-aaaa-4333-8444-555555555555"}'
+          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$native_id"
           ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'

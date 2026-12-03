@@ -375,3 +375,100 @@ async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
     rewind::consume(&reopened, operation).unwrap();
     assert_eq!(rewind::recover(&reopened).unwrap(), None);
 }
+
+#[tokio::test]
+async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
+    use omgui_contracts::harness::{PreparedRewindFork, VerifiedRewindCheckpoint};
+    use omgui_session::rewind::{self, Recovery};
+
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Arc::new(library(dir.path()));
+    two_turns(&lib, &EchoAdapter::default()).await;
+    let source = lib.open("s1").unwrap();
+    let root = source.writer.with_dom(|dom| dom.root().unwrap().id);
+    source.writer.commit(Draft::set(root, attr::NATIVE_ID, "native-source")).unwrap();
+    rewind::stage_draft(&source, "source draft").unwrap();
+    let seq = source.writer.seq();
+    let config = SessionConfig { session_id: "fork".into(), ..Default::default() };
+
+    let observers = Arc::clone(&lib);
+    let interrupted = VerifiedRewindCheckpoint::new(move |config, _| {
+        assert_eq!(observers.ids().unwrap(), ["s1"]);
+        assert_eq!(observers.store().read(&config.session_id).unwrap_err().code, Errc::NotFound);
+        fail(Errc::Io, "interrupted fork preparation")
+    });
+    let error = lib.fork_rewind("s1", seq, &config, &interrupted, "recovered draft").err().unwrap();
+    assert_eq!(error.code, Errc::Io);
+    assert_eq!(lib.ids().unwrap(), ["s1"]);
+
+    let invalid_draft = VerifiedRewindCheckpoint::new(move |_, _| {
+        Ok(PreparedRewindFork::new(
+            vec![Draft::clear(NodeId(u64::MAX), attr::NATIVE_ID)],
+            |_, _, _| panic!("failed initialization cannot launch"),
+        ))
+    });
+    assert!(lib.fork_rewind("s1", seq, &config, &invalid_draft, "recovered draft").is_err());
+    assert_eq!(lib.ids().unwrap(), ["s1"]);
+
+    let initialized = VerifiedRewindCheckpoint::new(move |_, _| {
+        Ok(PreparedRewindFork::new(
+            vec![Draft::set(root, attr::NATIVE_ID, "native-fork")],
+            |_, _, _| panic!("the fork is never launched in this test"),
+        ))
+    });
+    let (fork, _, launch) = lib.fork_rewind("s1", seq, &config, &initialized, "recovered draft").unwrap();
+    drop(launch);
+    assert_eq!(fork.journal.parent().unwrap().session_id, "s1");
+    assert_eq!(fork.journal.parent().unwrap().forked_at, seq);
+    lib.close("fork").unwrap();
+    let reopened = lib.open("fork").unwrap();
+    assert!(reopened.writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::NATIVE_ID) == Some("native-fork")));
+    assert!(matches!(rewind::recover(&reopened).unwrap(), Some(Recovery::Completed { draft, .. }) if draft == "recovered draft"));
+    assert!(source.writer.with_dom(|dom| dom.root().unwrap().str_attr(attr::NATIVE_ID) == Some("native-source")));
+    assert!(matches!(rewind::recover(&source).unwrap(), Some(Recovery::Completed { draft, .. }) if draft == "source draft"));
+}
+
+#[tokio::test]
+async fn a_torn_rewind_projection_never_exposes_partial_truncation() {
+    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_session::rewind::{self, Recovery};
+
+    for after_restart_edit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = library(dir.path());
+        let turns = two_turns(&lib, &EchoAdapter::default()).await;
+        let live = lib.open("s1").unwrap();
+        let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+        let operation = rewind::begin(&live, live.writer.seq(), turns[0], "unsent").unwrap();
+        let receipt = RewindReceipt {
+            binding: RewindBinding { session_id: "s1".into(), operation_id: operation.to_string(), target: turns[0] },
+            editor_text: "first".into(),
+            root_attrs: vec![("x-test-resume-at".into(), Some("cursor".into()))],
+        };
+        rewind::confirm(&live, operation, &receipt).unwrap();
+        let confirmed = live.writer.with_dom(Dom::clone);
+        let path = dir.path().join("s1/journal.loaj");
+        let confirmed_len = path.metadata().unwrap().len();
+        assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation, draft: "unsent".into() }));
+        lib.close("s1").unwrap();
+
+        let projected_len = path.metadata().unwrap().len();
+        assert!(projected_len > confirmed_len);
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(projected_len - 1).unwrap();
+        drop(file);
+        assert_eq!(lib.store().read("s1").unwrap(), confirmed);
+        let reopened = lib.open("s1").unwrap();
+        assert_eq!(path.metadata().unwrap().len(), confirmed_len);
+        assert_eq!(reopened.writer.with_dom(Dom::clone), confirmed);
+
+        if after_restart_edit {
+            let another = reopened.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, Value::from("done"))], "")).unwrap().node;
+            assert_eq!(rewind::recover(&reopened).unwrap_err().code, Errc::Conflict);
+            assert!(reopened.writer.with_dom(|dom| turns.iter().chain([&another]).all(|id| dom.contains(*id))));
+        } else {
+            assert_eq!(rewind::recover(&reopened).unwrap(), Some(Recovery::Completed { operation, draft: "unsent".into() }));
+            assert!(reopened.writer.with_dom(|dom| turns.iter().all(|id| !dom.contains(*id))));
+        }
+    }
+}

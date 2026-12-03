@@ -520,7 +520,7 @@ pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     let Some(next) = state.queue.pop_sendable() else { return Task::none() };
-    dispatch_text(app, key, next.text.trim(), true)
+    dispatch_text(app, key, next.text.trim(), true, false)
 }
 
 pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
@@ -533,10 +533,10 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
-    dispatch_text(app, key, text, false)
+    dispatch_text(app, key, text, false, false)
 }
 
-fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<AppMessage> {
+fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: bool) -> Task<AppMessage> {
     if crate::panels::btw::blocked_start(app, key.as_ref(), text) {
         if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
         return Task::none();
@@ -545,6 +545,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<App
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
     if let Some((command, args)) = crate::commands::find_slash(app, text) {
+        if recovered && let Some(id) = key { sessions::rewind::remember_draft(app, id); }
         let task = (command.run)(app, args);
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
@@ -552,6 +553,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<App
     let files = crate::panels::files::paths(app);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
     match key.clone() {
+        Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
         None => {
             let before = app.sessions.starting.clone();
@@ -566,11 +568,23 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
     if crate::panels::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
+    let recovered = key.as_ref().is_some_and(|id| sessions::rewind::has_draft(app, id));
+    if recovered && let Some(id) = key {
+        if let Err(reason) = sessions::can_send(app, Some(id)) {
+            app.notify(reason);
+            return Task::none();
+        }
+        if sessions::busy(app, Some(id)) {
+            app.notify("Wait for the current turn to finish before sending the recovered draft");
+            return Task::none();
+        }
+    }
     if let Some(state) = composer(app, key) {
         state.content = Content::new();
         state.reset_editing();
     }
-    script_prompt(app, key, &message)
+    if recovered { dispatch_text(app, key, &message, false, true) }
+    else { script_prompt(app, key, &message) }
 }
 
 pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {

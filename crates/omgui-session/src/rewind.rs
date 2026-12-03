@@ -14,6 +14,7 @@ const MARKER: &str = "x-omgui-pending-rewind";
 pub enum Recovery {
     Unconfirmed { operation: NodeId, target: NodeId, draft: String, checkpoint: u64 },
     Completed { operation: NodeId, draft: String },
+    DeliveryUncertain { operation: NodeId, delivery: NodeId, draft: String, submitted: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -27,7 +28,19 @@ struct EditorDraft {
     operation: NodeId,
     session_id: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submission: Option<Submission>,
 }
+
+#[derive(Serialize, Deserialize)]
+struct Submission {
+    id: NodeId,
+    text: String,
+    state: DeliveryState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum DeliveryState { Prepared, Dispatched, Accepted, Rejected }
 
 #[derive(Serialize, Deserialize)]
 struct Operation {
@@ -180,8 +193,8 @@ pub fn reject(live: &Live, operation: NodeId) -> Result<()> {
     write(live, None, None)
 }
 
-// Replay can resume after any projection patch. A concurrently appended turn or
-// edit to the captured history is a different timeline and requires review.
+// Accept partially applied projections written by earlier versions. A concurrent
+// turn or edit to the captured history is a different timeline and requires review.
 fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &RewindReceipt, removals: &[NodeId]) -> Result<u64> {
     let revision = live.writer.seq();
     let mut confirmed = false;
@@ -212,7 +225,10 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
     let _guard = live.rewind.locked();
     let op = match live.writer.with_dom(read)? {
         Some(Record::Rewind(op)) => op,
-        Some(Record::EditorDraft(draft)) => return Ok(Some(Recovery::Completed { operation: draft.operation, draft: draft.text })),
+        Some(Record::EditorDraft(draft)) => {
+            live.journal.sync()?;
+            return recover_draft(live, draft);
+        }
         None => return Ok(None),
     };
     match &op.phase {
@@ -226,26 +242,34 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
                 return fail(Errc::Corrupt, "rewind target is absent from the recorded timeline");
             }
             let root = before.root().ok_or_else(crate::no_session)?.id;
-            let mut revision = verified_revision(live, &op, root, receipt, &removals)?;
-            for (name, value) in &receipt.root_attrs {
-                if live.writer.with_dom(|dom| dom.get(root).and_then(|n| n.str_attr(name)) == value.as_deref()) { continue }
-                let draft = match value {
-                    Some(text) => Draft::set(root, name, text.as_str()),
-                    None => Draft::clear(root, name),
-                };
-                revision = live.writer.commit_if_revision(revision, draft)?.seq;
-            }
-            for id in removals {
-                if live.writer.with_dom(|dom| dom.contains(id)) {
-                    revision = live.writer.commit_if_revision(revision, Draft::remove(id))?.seq;
-                }
-            }
+            let revision = verified_revision(live, &op, root, receipt, &removals)?;
+            let mut drafts: Vec<_> = receipt.root_attrs.iter().map(|(name, value)| match value {
+                Some(text) => Draft::set(root, name, text.as_str()),
+                None => Draft::clear(root, name),
+            }).collect();
+            live.writer.with_dom(|dom| {
+                drafts.extend(removals.into_iter().filter(|id| dom.contains(*id)).map(Draft::remove));
+            });
             let text = if op.draft.is_empty() { receipt.editor_text.clone() } else { op.draft };
-            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone() };
-            write(live, Some(Record::EditorDraft(draft)), Some(revision))?;
+            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), submission: None };
+            drafts.push(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?));
+            live.writer.commit_batch_if_revision(revision, drafts)?;
+            live.journal.sync()?;
             Ok(Some(Recovery::Completed { operation: op.id, draft: text }))
         }
     }
+}
+
+// A recovery fork replaces the copied editor state with its own draft before publication.
+pub(crate) fn fork_draft(dom: &Dom, text: &str) -> Result<Draft> {
+    let root = dom.root().ok_or_else(crate::no_session)?.id;
+    let draft = EditorDraft {
+        operation: NodeId(dom.seq() + 1),
+        session_id: crate::session_id(dom)?.to_owned(),
+        text: text.to_owned(),
+        submission: None,
+    };
+    Ok(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?))
 }
 
 /// Stage a draft in an explicitly chosen recovery destination before presenting it.
@@ -255,21 +279,133 @@ pub fn stage_draft(live: &Live, draft: &str) -> Result<()> {
         if read(dom)?.is_some() { return fail(Errc::Conflict, "the destination already has a recovery draft"); }
         Ok((dom.seq(), crate::session_id(dom)?.to_owned()))
     })?;
-    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned() };
+    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned(), submission: None };
     write(live, Some(Record::EditorDraft(draft)), Some(revision))
 }
 
-/// Keep edits to the recovered composer durable until its prompt is accepted.
-pub fn update_draft(live: &Live, operation: NodeId, draft: &str) -> Result<()> {
+/// Keep edits to the composer separate from a prompt already submitted to the harness.
+pub fn update_draft(live: &Live, operation: NodeId, text: &str) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
-    if saved.text == draft { return live.journal.sync() }
-    saved.text = draft.to_owned();
+    if text.is_empty() && saved.submission.is_none() {
+        write(live, None, None)?;
+        return Ok(false);
+    }
+    if saved.text == text {
+        live.journal.sync()?;
+    } else {
+        saved.text = text.to_owned();
+        write(live, Some(Record::EditorDraft(saved)), None)?;
+    }
+    Ok(true)
+}
+
+/// Reserve delivery before dispatch and verify the composer still owns the saved draft.
+pub fn submit_draft(live: &Live, operation: NodeId, text: &str) -> Result<NodeId> {
+    let _guard = live.rewind.locked();
+    let mut saved = editor_draft(live, operation)?;
+    if saved.submission.is_some() {
+        return fail(Errc::Busy, "Wait for the recovered prompt to finish sending");
+    }
+    if saved.text.trim() != text { return fail(Errc::Conflict, "The submitted text does not match the saved recovered draft"); }
+    let revision = live.writer.seq();
+    let id = NodeId(revision + 1);
+    saved.text.clear();
+    saved.submission = Some(Submission { id, text: text.to_owned(), state: DeliveryState::Prepared });
+    write(live, Some(Record::EditorDraft(saved)), Some(revision))?;
+    Ok(id)
+}
+
+/// Mark the point after which a crash can leave delivery uncertain.
+pub fn dispatch_draft(live: &Live, operation: NodeId, id: NodeId) -> Result<()> {
+    advance_delivery(live, operation, id, DeliveryState::Dispatched)
+}
+
+/// Save the native result before exposing it to the desktop event loop.
+pub fn record_delivery(live: &Live, operation: NodeId, id: NodeId, accepted: bool) -> Result<()> {
+    let state = if accepted { DeliveryState::Accepted } else { DeliveryState::Rejected };
+    advance_delivery(live, operation, id, state)
+}
+
+fn advance_delivery(live: &Live, operation: NodeId, id: NodeId, state: DeliveryState) -> Result<()> {
+    let _guard = live.rewind.locked();
+    let mut saved = editor_draft(live, operation)?;
+    let submission = saved.submission.as_mut().filter(|submission| submission.id == id)
+        .ok_or_else(|| Error::new(Errc::Conflict, "recovered draft delivery is no longer current"))?;
+    match (submission.state, state) {
+        (current, next) if current == next => return live.journal.sync(),
+        (DeliveryState::Prepared, DeliveryState::Dispatched | DeliveryState::Rejected)
+        | (DeliveryState::Dispatched, DeliveryState::Accepted | DeliveryState::Rejected) => {}
+        _ => return fail(Errc::Conflict, "recovered draft delivery already has a different result"),
+    }
+    submission.state = state;
     write(live, Some(Record::EditorDraft(saved)), None)
+}
+
+fn settle_draft(live: &Live, mut saved: EditorDraft, restore: bool) -> Result<Option<String>> {
+    if let Some(submission) = saved.submission.take().filter(|_| restore) {
+        saved.text = if saved.text.is_empty() { submission.text } else { format!("{}\n\n{}", submission.text, saved.text) };
+    }
+    if saved.text.is_empty() {
+        write(live, None, None)?;
+        return Ok(None);
+    }
+    let text = saved.text.clone();
+    write(live, Some(Record::EditorDraft(saved)), None)?;
+    Ok(Some(text))
+}
+
+pub enum DeliveryResult {
+    Finished { draft: Option<String>, rejected: bool },
+    Uncertain { submitted: String },
+    Stale,
+}
+
+/// Apply a result only to the attempt whose task produced it.
+pub fn finish_delivery(live: &Live, operation: NodeId, id: NodeId) -> Result<DeliveryResult> {
+    let _guard = live.rewind.locked();
+    let Some(Record::EditorDraft(saved)) = live.writer.with_dom(read)? else { return Ok(DeliveryResult::Stale) };
+    let Some(submission) = saved.submission.as_ref().filter(|submission| saved.operation == operation && submission.id == id)
+        else { return Ok(DeliveryResult::Stale) };
+    if submission.state == DeliveryState::Dispatched {
+        return Ok(DeliveryResult::Uncertain { submitted: submission.text.clone() });
+    }
+    let rejected = submission.state != DeliveryState::Accepted;
+    let draft = settle_draft(live, saved, rejected)?;
+    Ok(DeliveryResult::Finished { draft, rejected })
+}
+
+pub fn resolve_delivery(live: &Live, operation: NodeId, id: NodeId, restore: bool) -> Result<Option<String>> {
+    let _guard = live.rewind.locked();
+    let saved = editor_draft(live, operation)?;
+    if !saved.submission.as_ref().is_some_and(|submission| submission.id == id && submission.state == DeliveryState::Dispatched) {
+        return fail(Errc::Conflict, "recovered draft delivery is no longer uncertain");
+    }
+    settle_draft(live, saved, restore)
+}
+
+fn recover_draft(live: &Live, saved: EditorDraft) -> Result<Option<Recovery>> {
+    let operation = saved.operation;
+    let Some(submission) = &saved.submission else {
+        return if saved.text.is_empty() {
+            settle_draft(live, saved, false).map(|_| None)
+        } else {
+            Ok(Some(Recovery::Completed { operation, draft: saved.text }))
+        }
+    };
+    if submission.state == DeliveryState::Dispatched {
+        return Ok(Some(Recovery::DeliveryUncertain {
+            operation, delivery: submission.id, draft: saved.text, submitted: submission.text.clone(),
+        }));
+    }
+    let restore = submission.state != DeliveryState::Accepted;
+    Ok(settle_draft(live, saved, restore)?.map(|draft| Recovery::Completed { operation, draft }))
 }
 
 pub fn consume(live: &Live, operation: NodeId) -> Result<()> {
     let _guard = live.rewind.locked();
-    editor_draft(live, operation)?;
+    if editor_draft(live, operation)?.submission.is_some() {
+        return fail(Errc::Busy, "recovered draft delivery is still active");
+    }
     write(live, None, None)
 }

@@ -1,6 +1,6 @@
 use super::no_session;
 use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
-use omgui_contracts::harness::Adapter;
+use omgui_contracts::harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
@@ -63,6 +63,20 @@ impl Library {
             }
         }
         self.attach(new_id, fork, dom)
+    }
+
+    pub fn fork_rewind(&self, source_id: &str, seq: u64, config: &SessionConfig,
+        checkpoint: &VerifiedRewindCheckpoint, draft: &str) -> Result<(Live, Dom, LaunchRewindFork)>
+    {
+        let id = &config.session_id;
+        let launch = self.journal(source_id)?.fork_initialized(seq, id, |dom| {
+            let (mut drafts, launch) = checkpoint.prepare(config, dom)?.into_parts();
+            drafts.insert(0, crate::rewind::fork_draft(dom, draft)?);
+            Ok((drafts, launch))
+        })?;
+        let live = self.open(id)?;
+        let dom = live.writer.with_dom(Dom::clone);
+        Ok((live, dom, launch))
     }
 
     fn attach(&self, id: &str, journal: Journal, dom: Dom) -> Result<Live> {

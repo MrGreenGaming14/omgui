@@ -5,10 +5,10 @@ use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, Prompt, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 const EXIT_GRACE: Duration = Duration::from_secs(10);
@@ -27,6 +28,47 @@ const MCP_VERSION: &str = "2025-06-18";
 const PRIVATE_REQUEST: &str = "omgui_mcp_";
 const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 const REWIND_RESET_ATTR: &str = "x-claude-rewind-reset";
+const RECOVERY_FORK_ATTR: &str = "x-claude-recovery-fork";
+
+struct RecoveryFork {
+    source: Uuid,
+    checkpoint: Uuid,
+    destination: Uuid,
+}
+
+impl RecoveryFork {
+    fn read(dom: &Dom) -> Result<Option<Self>> {
+        let Some(value) = dom.root().and_then(|root| root.attr(RECOVERY_FORK_ATTR)) else { return Ok(None) };
+        let parse = |value: &V| value.as_str().and_then(|id| Uuid::parse_str(id).ok());
+        if let Some([source, checkpoint, destination]) = value.as_list()
+            && let (Some(source), Some(checkpoint), Some(destination)) = (parse(source), parse(checkpoint), parse(destination))
+            && source != destination
+        {
+            return Ok(Some(Self { source, checkpoint, destination }));
+        }
+        fail(Errc::Parse, "The Claude recovery fork has an invalid native checkpoint")
+    }
+
+    fn record(&self, root: NodeId) -> Draft {
+        let ids = [self.source, self.checkpoint, self.destination].map(|id| V::from(id.to_string()));
+        Draft::set(root, RECOVERY_FORK_ATTR, V::List(ids.into()))
+    }
+
+    fn launch_args(&self) -> Vec<String> {
+        vec![format!("--resume={}", self.source), "--fork-session".to_owned(),
+            format!("--resume-session-at={}", self.checkpoint), format!("--session-id={}", self.destination)]
+    }
+
+    fn confirmed(&self, dom: &Dom) -> Result<bool> {
+        let Some(root) = dom.root() else { return fail(Errc::Parse, "The Claude recovery fork has no session root") };
+        let Some(id) = root.str_attr(attr::NATIVE_ID) else { return Ok(false) };
+        let reset = root.str_attr(REWIND_RESET_ATTR) == Some("true");
+        if Uuid::parse_str(id).is_ok_and(|id| id == self.destination || (reset && id != self.source)) {
+            return Ok(true);
+        }
+        fail(Errc::Parse, "The Claude recovery fork has an invalid destination session")
+    }
+}
 
 const BOOT_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MCP_BOOT_LIMIT: Duration = Duration::from_secs(90);
@@ -70,6 +112,9 @@ impl ClaudeAdapter {
             Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
             None => return Err(error),
         };
+        let confirmed_fork = resume.iter().any(|arg| arg.starts_with("--session-id="))
+            .then(|| mapper.native_id().map(|id| [format!("--resume={id}")])).flatten();
+        let resume = confirmed_fork.as_ref().map_or(resume, |args| args.as_slice());
         self.launch_once(config, mapper, resume, legacy).await.map_err(|(error, _)| error)
     }
 
@@ -134,6 +179,10 @@ impl ClaudeAdapter {
                 }
             }
         }
+        if session.state() == SessionState::Closed && resume.iter().any(|arg| arg.starts_with("--session-id=")) {
+            session.abort_startup().await;
+            return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
+        }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         Ok(Box::new(session))
@@ -155,6 +204,9 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
     }
     if resumed && (diagnostic.contains("no conversation found") || diagnostic.contains("session not found")) {
         return Error::new(Errc::NotFound, "The Claude conversation was not found. Check the project and Claude configuration directories, or start a new session.");
+    }
+    if resumed && diagnostic.contains("session id") && diagnostic.contains("already in use") {
+        return Error::new(Errc::AlreadyExists, "Claude already has a transcript for this fork's destination session.");
     }
     if diagnostic.contains("not logged in") || diagnostic.contains("run /login") {
         return Error::new(Errc::Auth, "Claude Code requires sign-in. Sign in under Settings → Harnesses or run claude auth login.");
@@ -228,6 +280,25 @@ fn resume_cursor(dom: &Dom) -> Option<&str> {
     dom.root()?.str_attr(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok())
 }
 
+fn rewind_checkpoint(prefix: &Dom) -> Option<(Uuid, Uuid)> {
+    let root = prefix.root()?;
+    let source = Uuid::parse_str(root.str_attr(attr::NATIVE_ID)?).ok()?;
+    let turn = prefix.children_of_kind(root.id, ElementKind::Turn).last()?;
+    if turn.is_open_turn() || prefix.children_of_kind(root.id, ElementKind::Compaction).any(|node| node.id > turn.id) {
+        return None;
+    }
+    let node = prefix.descendants(turn.id).filter(|node| match node.kind {
+        ElementKind::Message => matches!(node.str_attr(attr::ROLE), Some("user" | "assistant")),
+        ElementKind::Call | ElementKind::Result => true,
+        _ => false,
+    }).last()?;
+    let cursor = match node.kind {
+        ElementKind::Message => node.str_attr(attr::ID)?,
+        _ => node.str_attr(UUID_ATTR)?,
+    };
+    Some((source, Uuid::parse_str(cursor).ok()?))
+}
+
 #[async_trait]
 impl Adapter for ClaudeAdapter {
     fn harness(&self) -> &'static str {
@@ -251,12 +322,18 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        let fork = RecoveryFork::read(dom)?;
+        if let Some(fork) = &fork && !fork.confirmed(dom)? {
+            let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
+            return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
+        }
         let resume = resume_args(dom, false)?;
         let cursor = resume_cursor(dom);
         let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
-        let recovery = if cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
+        let recovery = if fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
         let audit = resume::audit(&config, dom, cursor).await;
         let mapper = Mapper::attach(sink, dom)?;
+        let mapper = if fork.is_some() { mapper.preserve_native_id() } else { mapper };
         if audit.unseen {
             mapper.resume_notice("Claude’s transcript contains messages this app did not receive before reconnecting.")?;
         }
@@ -269,6 +346,9 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        if let Some(fork) = RecoveryFork::read(dom)? && !fork.confirmed(dom)? {
+            return fail(Errc::Busy, "The Claude recovery fork has no distinct destination session yet");
+        }
         let arguments = resume_args(dom, false)?;
         let mapper = Mapper::attach(sink, dom)?.preserve_native_id();
         self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
@@ -276,36 +356,28 @@ impl Adapter for ClaudeAdapter {
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let resume = resume_args(dom, true)?;
+        if let Some(root) = dom.root().filter(|root| root.attr(RECOVERY_FORK_ATTR).is_some()) {
+            DomWriter::new(&*sink).clear(root.id, RECOVERY_FORK_ATTR)?;
+        }
         self.launch(config, Mapper::attach(sink, dom)?, &resume).await
     }
 
     fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
-        let root = prefix.root()?;
-        let id = root.str_attr(attr::NATIVE_ID)?;
-        uuid::Uuid::parse_str(id).ok()?;
-        let turn = prefix.children_of_kind(root.id, ElementKind::Turn).last()?;
-        if turn.is_open_turn() || prefix.children_of_kind(root.id, ElementKind::Compaction).any(|node| node.id > turn.id) {
-            return None;
-        }
-        let node = prefix.descendants(turn.id).filter(|node| match node.kind {
-            ElementKind::Message => matches!(node.str_attr(attr::ROLE), Some("user" | "assistant")),
-            ElementKind::Call | ElementKind::Result => true,
-            _ => false,
-        }).last()?;
-        let cursor = match node.kind {
-            ElementKind::Message => node.str_attr(attr::ID)?,
-            _ => node.str_attr(UUID_ATTR)?,
-        };
-        uuid::Uuid::parse_str(cursor).ok()?;
-        let arguments = vec![format!("--resume={id}"), "--fork-session".to_owned(), format!("--resume-session-at={cursor}")];
+        let (source, checkpoint) = rewind_checkpoint(prefix)?;
         let adapter = self.clone();
-        let prefix = prefix.clone();
-        Some(VerifiedRewindCheckpoint::new(move |config, sink| {
-            let (adapter, prefix, arguments) = (adapter.clone(), prefix.clone(), arguments.clone());
-            Box::pin(async move {
-                let mapper = Mapper::attach(sink, &prefix)?;
-                adapter.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
-            })
+        Some(VerifiedRewindCheckpoint::new(move |_config, dom| {
+            let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "The Claude recovery fork has no session root"))?;
+            if rewind_checkpoint(dom) != Some((source, checkpoint)) {
+                return fail(Errc::Parse, "The Claude recovery checkpoint does not match the retained session history");
+            }
+            let fork = RecoveryFork { source, checkpoint, destination: Uuid::new_v4() };
+            let initial = vec![fork.record(root.id), Draft::clear(root.id, attr::NATIVE_ID),
+                Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
+            let adapter = adapter.clone();
+            Ok(PreparedRewindFork::new(initial, move |config, dom, sink| Box::pin(async move {
+                let mapper = Mapper::attach(sink, &dom)?.expect_fork(fork.destination);
+                adapter.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await
+            })))
         }))
     }
 
@@ -693,9 +765,7 @@ impl HarnessSession for ClaudeSession {
             content = Value::Array(blocks);
         }
         let uuid = uuid::Uuid::new_v4().to_string();
-        let session_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
         let message = json!({"role": "user", "content": content});
-        let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
@@ -703,6 +773,7 @@ impl HarnessSession for ClaudeSession {
         }
         self.shared.mapped(|m| {
             m.open_turn(&prompt.text, &prompt.by, &uuid)?;
+            let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": m.input_session_id(), "uuid": uuid});
             if let Err(error) = self.shared.write(&line) {
                 m.exited()?;
                 return Err(error);
@@ -830,6 +901,9 @@ impl HarnessSession for ClaudeSession {
             SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
             _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
         }
+        if self.shared.mapper.locked().fork_pending() {
+            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "The Claude recovery fork has no distinct destination session yet"));
+        }
         let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
         };
@@ -843,10 +917,18 @@ impl HarnessSession for ClaudeSession {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The native Claude rewind point is unavailable"));
         };
         if user_index == 0 {
+            let fork = match RecoveryFork::read(source) {
+                Ok(fork) => fork,
+                Err(error) => return RewindOutcome::Unchanged(error),
+            };
             let id = match self.reset_conversation().await {
                 Ok(id) => id,
                 Err(error) => return self.unknown_rewind(error).await,
             };
+            if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source)) {
+                let error = Error::new(Errc::Protocol, "Claude returned the source session ID when resetting the recovery fork");
+                return self.unknown_rewind(error).await;
+            }
             let receipt = RewindReceipt {
                 binding: binding.clone(), editor_text: text.to_owned(),
                 root_attrs: vec![

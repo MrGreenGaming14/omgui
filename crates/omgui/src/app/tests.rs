@@ -91,8 +91,10 @@ impl TestApp {
             let _entered = runtime.enter();
             drop((app, tracker));
         }
-        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
-        Self::open(runtime, harness, &name, dir, Arc::new(NoBrowser))
+        // The old runtime owns subscription tasks that can still hold journal handles.
+        drop(runtime);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        Self::open(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser))
     }
 
     pub(crate) fn send(&mut self, message: Message) {
@@ -516,7 +518,6 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     assert_eq!(test.active(), Some(id.as_str()));
     assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input "));
 
-    // Release the test's journal handle before simulating process exit.
     let persisted = test.app.services.library.live(id.as_str()).unwrap().journal.load().unwrap();
     assert_eq!(persisted.root().unwrap().str_attr(attr::NATIVE_ID), Some(native.as_str()));
     assert!(persisted.get(target_turn).is_none());
@@ -863,4 +864,150 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     assert_eq!(reopened.notice(), "");
     assert_eq!(reopened.app.shell.appearance.theme.as_str(), "moon");
     assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0x00ff00));
+}
+
+fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui_harness::testing::FakeProcess) {
+    use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
+    use omgui_harness::testing::{FakeProcess, handshake_v2};
+
+    let mut test = App::test("omp");
+    let mut script = handshake_v2();
+    let mut reply = |command: &str, data: &str| {
+        script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
+    };
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] { reply(command, "{}"); }
+    reply("get_state", r#"{"sessionId":"native-test","sessionFile":"/tmp/native-test.jsonl","isStreaming":false}"#);
+    reply("live_stop", "null");
+    reply("prompt", r#"{"agentInvoked":false}"#);
+    script.push_str("< prompt draft\n");
+    script.push_str(prompt_reply);
+
+    let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
+    let adapter = Arc::new(OmpAdapter::new(OmpAdapterConfig {
+        executable: fake.executable().to_owned(),
+        ..OmpAdapterConfig::new(test.app.services.node.key.as_str(), test.dir.path().join("state"))
+    }));
+    let id = omgui_bus::SessionId::from(sessions::new_session_id());
+    let library = Arc::clone(&test.app.services.library);
+    let start: sessions::SpawnStart = Arc::new(move |mut config| {
+        config.executable = None;
+        config.host_tools.clear();
+        let (adapter, library) = (adapter.clone(), library.clone());
+        Box::pin(async move {
+            let live = library.create(&config.session_id).map_err(|error| error.msg)?;
+            let running = adapter.start(config, live.writer.clone()).await.map_err(|error| error.msg)?;
+            running.send(Prompt { text: "prior turn".into(), ..Prompt::default() }).await.map_err(|error| error.msg)?;
+            omgui_session::rewind::stage_draft(&live, "recovered prompt").map_err(|error| error.msg)?;
+            Ok(Arc::from(running))
+        })
+    });
+    let spawn = {
+        let _entered = test.runtime.enter();
+        sessions::spawn(&mut test.app, sessions::Spawn { id: id.clone(), harness: "omp".into(), start, prompt: None })
+    };
+    test.run(spawn);
+    assert_eq!(test.active(), Some(id.as_str()), "{}", test.notice());
+    assert_eq!(test.composer(), "recovered prompt");
+    let running = test.app.sessions.active().and_then(|session| session.harness.as_ref()).unwrap();
+    assert_eq!(running.state(), SessionState::Idle, "{:?}", fake.received());
+    (test, id, fake)
+}
+
+fn submit_recovered_draft(test: &mut TestApp) -> Task<Message> {
+    let _entered = test.runtime.enter();
+    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit));
+    let send = test.app.update(message);
+    assert!(test.composer().is_empty(), "{}", test.notice());
+    send
+}
+
+fn edit_draft_during_send(test: &mut TestApp) {
+    let _entered = test.runtime.enter();
+    let edit = composer::Message::Edit(Action::Edit(Edit::Paste(Arc::new("newer draft".into()))));
+    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), edit));
+    // Keep the editor edit but do not ask the fixture for an autocomplete prediction.
+    drop(test.app.update(message));
+}
+
+fn draft_send_result(test: &TestApp, send: Task<Message>) -> Message {
+    test.runtime.block_on(async {
+        let mut messages = iced_runtime::task::into_stream(send).expect("a send task");
+        tokio::time::timeout(PATIENCE, async {
+            while let Some(action) = messages.next().await {
+                if let RuntimeAction::Output(message) = action {
+                    match message {
+                        Message::Sessions(sessions::Msg::DraftSent { .. }) => return message,
+                        Message::Sessions(sessions::Msg::Started { result, .. }) => {
+                            panic!("the open OMP harness did not receive the draft: {:?}", result.err());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            panic!("the send task produced no draft delivery result");
+        }).await.expect("the send task finished")
+    })
+}
+
+#[test]
+fn rejected_recovered_prompt_and_newer_draft_survive_closing_the_tab() {
+    let (mut test, id, fake) = staged_omp_draft(
+        r#"> {"type":"response","id":"{{draft}}","command":"prompt","success":false,"error":"Rejected test prompt"}
+"#,
+    );
+    let send = submit_recovered_draft(&mut test);
+    edit_draft_during_send(&mut test);
+    let completion = draft_send_result(&test, send);
+    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("Rejected test prompt")));
+    test.send(completion);
+    let restored = "recovered prompt\n\nnewer draft";
+    assert_eq!(test.composer(), restored);
+    assert!(fake.received().iter().any(|frame| frame["message"] == "recovered prompt"));
+
+    let close = sessions::close(&mut test.app, id.as_str(), false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(test.composer(), restored);
+}
+
+#[test]
+fn accepted_recovered_prompt_stays_sent_if_desktop_exits_before_processing_the_reply() {
+    let (mut test, id, fake) = staged_omp_draft(
+        r#"> {"type":"response","id":"{{draft}}","command":"prompt","success":true,"data":{"agentInvoked":false}}
+"#,
+    );
+    let send = submit_recovered_draft(&mut test);
+    edit_draft_during_send(&mut test);
+    let completion = draft_send_result(&test, send);
+    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
+    drop(completion);
+
+    let mut restarted = test.reopen();
+    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
+    assert_eq!(restarted.composer(), "newer draft");
+    let dom = restarted.app.services.library.load(id.as_str()).unwrap();
+    assert_eq!(dom.iter().filter(|node| node.is_user_message() && node.text == "recovered prompt").count(), 1);
+}
+
+#[test]
+fn lost_prompt_reply_keeps_uncertain_text_separate_until_the_user_resolves_it() {
+    let (mut test, id, fake) = staged_omp_draft("exit 0\n");
+    let send = submit_recovered_draft(&mut test);
+    edit_draft_during_send(&mut test);
+    let completion = draft_send_result(&test, send);
+    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(_), .. })));
+    assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
+    drop(completion);
+
+    let mut restarted = test.reopen();
+    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
+    assert_eq!(restarted.composer(), "newer draft");
+    assert!(sessions::can_send(&restarted.app, Some(&id)).is_err());
+    restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore: true }));
+    assert_eq!(restarted.composer(), "recovered prompt\n\nnewer draft");
+    assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
+    assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
 }

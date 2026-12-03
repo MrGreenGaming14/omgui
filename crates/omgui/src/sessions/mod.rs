@@ -27,7 +27,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
-pub(crate) use ops::resume;
+pub(crate) use ops::{resume, send_recovered};
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
 
 #[derive(Clone, Debug)]
@@ -44,7 +44,7 @@ pub enum Change {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum How { New, Spawned, Resumed }
+pub enum How { New, Spawned, RecoveryFork, Resumed }
 
 type Started = Result<Arc<dyn HarnessSession>, Error>;
 
@@ -56,9 +56,10 @@ pub enum Msg {
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
-    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, result: Started },
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<String>, result: Started },
     Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
     ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
+    DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
@@ -71,6 +72,7 @@ pub enum Msg {
     Remote(remote::Msg),
     Rewound { session: SessionId, writer: Arc<SessionWriter>, result: rewind::Finished },
     RecoverRewind { session: SessionId, fork: bool },
+    ResolveDraftDelivery { session: SessionId, restore: bool },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
     StopSubagents(SessionId),
     Notify(Result<String, String>),
@@ -149,6 +151,7 @@ pub struct Session {
     rewinding: bool,
     rewind_recovery: Option<rewind::Recovery>,
     rewind_draft: Option<NodeId>,
+    draft_delivery: Option<rewind::Delivery>,
     summary: Option<SessionSummary>,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
@@ -169,7 +172,7 @@ impl Session {
         Self {
             source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -186,10 +189,9 @@ impl Session {
         let send_pending = self.sent && self.harness.as_ref().is_none_or(|harness| harness.state() != SessionState::Closed);
         send_pending || self.running()
     }
-    fn rewind_block(&self) -> Option<&'static str> {
+    pub(crate) fn rewind_block(&self) -> Option<&'static str> {
         if self.rewinding { Some("Wait for the rewind to finish") }
-        else if self.rewind_recovery.as_ref().is_some_and(|recovery| recovery.blocked) { Some("Recover this rewind before continuing") }
-        else { None }
+        else { self.rewind_recovery.as_ref().and_then(rewind::Recovery::block_reason) }
     }
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
     pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }
@@ -453,7 +455,7 @@ pub fn running(app: &App, key: Option<&SessionId>) -> bool {
 }
 
 pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
-    let harness = key.and_then(|id| app.sessions.get(id.as_str())).and_then(Session::live_harness).map(|h| h.harness());
+    let harness = key.and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.restart_for_access).and_then(Session::live_harness).map(|h| h.harness());
     harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
@@ -527,6 +529,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Remote(msg) => remote::update(app, msg),
         Msg::Rewound { session, writer, result } => rewind::finished(app, session, writer, result),
         Msg::RecoverRewind { session, fork } => rewind::recover_to_new(app, session, fork),
+        Msg::ResolveDraftDelivery { session, restore } => rewind::resolve_delivery(app, &session, restore),
         Msg::StatsLoaded { session, result } => {
             if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
                 open.stats = Some(stats);
@@ -563,22 +566,23 @@ fn ask_stop_subagents(app: &mut App, id: &SessionId) {
 }
 
 fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
+    if app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access) {
+        return maybe_restart(app, id);
+    }
     if app.sessions.is_active(id.as_str()) && roles::hold(app) { return Task::none() }
-    if app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access) { return Task::none() }
     chat::release(app, id)
 }
 
 fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
-    let due = app.sessions.is_active(id.as_str())
-        && app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access && !session.sent && !session.turn_busy() && !session.btw_running());
-    if !due { return Task::none() }
-    Task::batch([ops::restart(app), chat::release(app, id)])
+    let Some(retire) = ops::retire_for_access(app, id) else { return Task::none() };
+    Task::batch([retire, chat::release(app, id)])
 }
 
 fn undelivered(app: &mut App, id: &SessionId, text: &str, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false }
     app.notify(notice);
-    chat::unsent(app, Some(id), text)
+    let restored = chat::unsent(app, Some(id), text);
+    Task::batch([restored, maybe_restart(app, id)])
 }
 
 const SMALL_MODEL: &str = "@smol";

@@ -209,11 +209,16 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
                 if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
                     && let Some(node) = session.dom.get(patch.node)
                 {
-                    match node.str_attr(omgui_core::attr::TYPE) {
-                        Some("set_editor_text") => conv.composer.set_text(&node.text),
-                        Some("restore_editor_text") => return conv.composer.give_back(&node.text),
-                        _ => {}
-                    }
+                    let task = match node.str_attr(omgui_core::attr::TYPE) {
+                        Some("set_editor_text") => {
+                            conv.composer.set_text(&node.text);
+                            Task::none()
+                        }
+                        Some("restore_editor_text") => conv.composer.give_back(&node.text),
+                        _ => return Task::none(),
+                    };
+                    sessions::rewind::remember_draft(app, id);
+                    return task;
                 }
             }
         }
@@ -269,13 +274,21 @@ pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str) -> Task<Me
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 
+pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str) {
+    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) {
+        conv.composer.set_text(text);
+    }
+}
+
 pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {
     let key = key.cloned().filter(|k| app.chat.convs.contains_key(&Some(k.clone())));
     ensure(app, &key);
-    app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
+    let task = app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
         c.composer.give_back(text)
-    })
+    });
+    if let Some(id) = key { sessions::rewind::remember_draft(app, &id); }
+    task
 }
 
 pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }

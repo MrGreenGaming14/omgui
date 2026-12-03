@@ -13,7 +13,7 @@ pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, Mode
 
 use crate::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, NodeId, PatchSink, SessionMode};
+use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,21 +59,37 @@ pub enum RewindOutcome {
 pub type RewindRecorder = dyn Fn(&RewindReceipt) -> Result<()> + Send + Sync;
 
 pub type CheckpointFork = Pin<Box<dyn Future<Output = Result<Box<dyn HarnessSession>>> + Send>>;
+pub type LaunchRewindFork = Box<dyn FnOnce(SessionConfig, Dom, Arc<dyn PatchSink>) -> CheckpointFork + Send>;
+type PrepareRewindFork = dyn Fn(&SessionConfig, &Dom) -> Result<PreparedRewindFork> + Send + Sync;
+
+/// The initial journal changes and their corresponding native fork launch.
+pub struct PreparedRewindFork {
+    drafts: Vec<Draft>,
+    launch: LaunchRewindFork,
+}
+
+impl PreparedRewindFork {
+    pub fn new(drafts: Vec<Draft>, launch: impl FnOnce(SessionConfig, Dom, Arc<dyn PatchSink>) -> CheckpointFork + Send + 'static) -> Self {
+        Self { drafts, launch: Box::new(launch) }
+    }
+
+    pub fn into_parts(self) -> (Vec<Draft>, LaunchRewindFork) { (self.drafts, self.launch) }
+}
 
 /// Adapter-owned proof of a native fork at one exact retained prefix.
 #[derive(Clone)]
-pub struct VerifiedRewindCheckpoint(Arc<dyn Fn(SessionConfig, Arc<dyn PatchSink>) -> CheckpointFork + Send + Sync>);
+pub struct VerifiedRewindCheckpoint(Arc<PrepareRewindFork>);
 
 impl VerifiedRewindCheckpoint {
-    pub fn new(fork: impl Fn(SessionConfig, Arc<dyn PatchSink>) -> CheckpointFork + Send + Sync + 'static) -> Self {
-        Self(Arc::new(fork))
+    pub fn new(prepare: impl Fn(&SessionConfig, &Dom) -> Result<PreparedRewindFork> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(prepare))
     }
 
-    pub async fn fork(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        (self.0)(config, sink).await
+    /// Prepare the fork's journal changes without launching the native process.
+    pub fn prepare(&self, config: &SessionConfig, dom: &Dom) -> Result<PreparedRewindFork> {
+        (self.0)(config, dom)
     }
 }
-
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpTransport {

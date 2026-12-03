@@ -90,11 +90,11 @@ fn probe(app: &mut App, id: String) -> Task<Message> {
 
 pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     if id == app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT) { return Task::none() }
-    app.edit_config("settings", |config| config.harness.approval_mode = Some(id.clone()));
+    if app.edit_config("settings", |config| config.harness.approval_mode = Some(id.clone())).is_none() { return Task::none() }
     let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
     app.harness.access = Some(id);
     let (now, restart) = sessions::restart_for_access(app);
-    app.notify(if now { format!("{label}: applies from your next message") } else { format!("{label}: applies once this turn ends") });
+    app.notify(if now { format!("{label} applies from your next message") } else { format!("{label} is pending and will apply before your next message can run") });
     restart
 }
 

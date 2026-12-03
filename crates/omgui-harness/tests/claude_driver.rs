@@ -430,11 +430,18 @@ async fn claude_records_only_a_correlated_ack_and_keeps_projection_writes_after_
 }
 
 #[tokio::test]
-async fn verified_claude_checkpoint_forks_the_bound_prefix_after_source_advances() {
+async fn unsent_claude_recovery_fork_reopens_at_the_bound_checkpoint_and_keeps_its_own_native_session() {
     let files = Files::new();
+    let transcripts = files.dir.path().join("transcripts");
+    std::fs::create_dir(&transcripts).unwrap();
+    let configure = |files: &Files| {
+        let mut config = files.config(None);
+        config.env.insert("RECOVERY_TRANSCRIPTS".into(), transcripts.display().to_string());
+        config
+    };
     let adapter = claude();
     let sink = Arc::<WatchSink>::default();
-    let session = adapter.start(files.config(None), sink.clone()).await.unwrap();
+    let session = adapter.start(configure(&files), sink.clone()).await.unwrap();
     assert!(adapter.verify_rewind_checkpoint(&sink.inner.dom()).is_none());
     session.send(prompt("rollback fixture first")).await.unwrap();
     session.wait_idle().await.unwrap();
@@ -443,13 +450,111 @@ async fn verified_claude_checkpoint_forks_the_bound_prefix_after_source_advances
     session.send(prompt("rollback fixture second")).await.unwrap();
     session.wait_idle().await.unwrap();
     session.shutdown().await.unwrap();
+    let source = root_attr(&sink, attr::NATIVE_ID).unwrap();
+    let source_transcript = std::fs::read_to_string(transcripts.join(&source)).unwrap();
+    assert!(source_transcript.contains("rollback fixture second"));
+    let source_seq = sink.inner.dom().seq();
 
+    let fork_files = Files::new();
+    let mut config = configure(&fork_files);
+    config.session_id = "recovery-app".into();
+    assert!(checkpoint.prepare(&config, &sink.inner.dom()).is_err());
     let forked_sink = sink_from(&prefix);
-    let forked = checkpoint.fork(files.config(None), forked_sink.clone()).await.unwrap();
-    assert!(files.args().iter().any(|arg| arg == "--fork-session"));
-    assert!(files.args().iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
+    let prepared = checkpoint.prepare(&config, &prefix).unwrap();
+    let (drafts, launch) = prepared.into_parts();
+    for draft in drafts {
+        DomWriter::new(&*forked_sink).commit(draft).unwrap();
+    }
+    let forked = launch(config.clone(), forked_sink.inner.dom(), forked_sink.clone()).await.unwrap();
+    let fork_args = fork_files.args();
+    let destination = fork_args.iter().find_map(|arg| arg.strip_prefix("--session-id=")).unwrap();
+    assert!(uuid::Uuid::parse_str(destination).is_ok());
+    assert_ne!(destination, source);
+    assert!(fork_args.contains(&format!("--resume={source}")));
+    assert!(fork_args.iter().any(|arg| arg == "--fork-session"));
+    assert!(fork_args.iter().any(|arg| arg == "--resume-session-at=11111111-2222-4333-8444-555555555555"));
+    assert_eq!(root_attr(&forked_sink, attr::NATIVE_ID), None);
     assert_eq!(forked_sink.inner.with_dom(|dom| find(dom, ElementKind::Turn).len()), 1);
     forked.shutdown().await.unwrap();
+    assert!(fork_files.stdin().iter().all(|frame| frame["type"] != "user"));
+    assert!(!transcripts.join(destination).exists());
+
+    let reopened_sink = sink_from(&forked_sink.inner.dom());
+    let reopened = adapter.resume(config.clone(), &reopened_sink.inner.dom(), reopened_sink.clone()).await.unwrap();
+    assert_eq!(fork_files.args(), fork_args);
+    reopened.send(prompt("rollback fixture recovered draft")).await.unwrap();
+    reopened.wait_idle().await.unwrap();
+    assert_eq!(reopened.state(), SessionState::Idle);
+    assert_eq!(root_attr(&reopened_sink, attr::NATIVE_ID).as_deref(), Some(destination));
+    assert_eq!(reopened_sink.inner.with_dom(|dom| find(dom, ElementKind::Turn).len()), 2);
+    assert_eq!(fork_files.stdin().iter().find(|frame| frame["type"] == "user").unwrap()["session_id"], destination);
+    reopened.shutdown().await.unwrap();
+
+    let confirmed = adapter.resume(config.clone(), &reopened_sink.inner.dom(), reopened_sink.clone()).await.unwrap();
+    let confirmed_args = fork_files.args();
+    assert!(confirmed_args.contains(&format!("--resume={destination}")));
+    assert!(!confirmed_args.iter().any(|arg| arg == "--fork-session" || arg.starts_with("--resume-session-at=")));
+    confirmed.send(prompt("rollback fixture subsequent message")).await.unwrap();
+    confirmed.wait_idle().await.unwrap();
+    confirmed.shutdown().await.unwrap();
+    let destination_transcript = std::fs::read_to_string(transcripts.join(destination)).unwrap();
+    assert!(destination_transcript.contains("rollback fixture recovered draft"));
+    assert!(destination_transcript.contains("rollback fixture subsequent message"));
+    assert_eq!(std::fs::read_to_string(transcripts.join(&source)).unwrap(), source_transcript);
+    assert_eq!(sink.inner.dom().seq(), source_seq);
+
+    let pending = forked_sink.inner.dom();
+    let error = adapter.resume(config, &pending, sink_from(&pending)).await.err().unwrap();
+    assert_eq!(error.code, Errc::AlreadyExists, "a collision must end the launch without reusing either transcript");
+    assert_eq!(fork_files.args(), fork_args);
+    assert_eq!(std::fs::read_to_string(transcripts.join(destination)).unwrap(), destination_transcript);
+    assert_eq!(std::fs::read_to_string(transcripts.join(&source)).unwrap(), source_transcript);
+}
+
+#[tokio::test]
+async fn first_claude_recovery_fork_launch_requires_its_own_native_identity() {
+    let files = Files::new();
+    let adapter = claude();
+    let mut config = files.config(None);
+    config.env.insert("RECOVERY_TRANSCRIPTS".into(), files.dir.path().display().to_string());
+    let sink = Arc::<WatchSink>::default();
+    let session = adapter.start(config.clone(), sink.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.shutdown().await.unwrap();
+    let prefix = sink.inner.dom();
+    let source = root_attr(&sink, attr::NATIVE_ID).unwrap();
+
+    for reports_source in [false, true] {
+        if reports_source {
+            config.env.insert("CLAUDE_TEST_RECOVERY_ALIAS".into(), "yes".into());
+        }
+        let forked_sink = sink_from(&prefix);
+        let prepared = adapter.verify_rewind_checkpoint(&prefix).unwrap().prepare(&config, &prefix).unwrap();
+        let (drafts, launch) = prepared.into_parts();
+        for draft in drafts {
+            DomWriter::new(&*forked_sink).commit(draft).unwrap();
+        }
+        let forked = launch(config.clone(), forked_sink.inner.dom(), forked_sink.clone()).await.unwrap();
+        let args = files.args();
+        let destination = args.iter().find_map(|arg| arg.strip_prefix("--session-id=")).unwrap();
+        assert_ne!(destination, source);
+        forked.send(prompt("rollback fixture recovered draft")).await.unwrap();
+        forked.wait_idle().await.unwrap();
+        if reports_source {
+            assert_eq!(forked.state(), SessionState::Closed);
+            assert_eq!(root_attr(&forked_sink, attr::NATIVE_ID), None);
+            assert_eq!(forked_sink.inner.with_dom(|dom| status_of(dom, ElementKind::Turn)).as_deref(), Some("error"));
+            assert_eq!(forked.send(prompt("too late")).await.unwrap_err().code, Errc::Closed);
+        } else {
+            assert_eq!(forked.state(), SessionState::Idle);
+            assert_eq!(root_attr(&forked_sink, attr::NATIVE_ID).as_deref(), Some(destination));
+        }
+        forked.shutdown().await.unwrap();
+        let sent = files.stdin().into_iter().filter(|frame| frame["type"] == "user").last().unwrap();
+        assert_eq!(sent["session_id"], destination);
+    }
+    assert!(!std::fs::read_to_string(files.dir.path().join(source)).unwrap().contains("recovered draft"));
 }
 
 #[tokio::test]

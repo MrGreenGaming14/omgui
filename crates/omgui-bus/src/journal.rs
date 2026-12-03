@@ -6,6 +6,7 @@ use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::fs::sync_dir;
 use prost::Message as _;
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,9 +14,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const JOURNAL_FILE: &str = "journal.loaj";
+const BATCH_LOCK: &str = "batch.lock";
 const MAGIC: [u8; 8] = *b"LOAJRNL\0";
 const SNAP_MAGIC: [u8; 8] = *b"LOASNAP\0";
 const VERSION: u32 = 1;
+const BATCH_VERSION: u32 = 2;
+const BATCH_FLAG: u32 = 1 << 31;
 const SNAP_HEADER: usize = 52;
 const PREAMBLE: usize = 12;
 const RECORD_HEADER: u64 = 8;
@@ -30,6 +34,11 @@ struct Header {
     #[prost(string, tag = "1")] session_id: String,
     #[prost(string, optional, tag = "2")] parent_session: Option<String>,
     #[prost(uint64, optional, tag = "3")] forked_at: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct Batch {
+    #[prost(message, repeated, tag = "1")] patches: Vec<proto::Patch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,24 +82,25 @@ fn corrupt(path: &Path, offset: u64, reason: impl std::fmt::Display) -> Error {
     Error::new(Errc::Corrupt, format!("{}: corrupt record at byte {offset}: {reason}", path.display()))
 }
 
-fn put(buf: &mut Vec<u8>, msg: &impl prost::Message) -> Result<()> {
+fn put(buf: &mut Vec<u8>, msg: &impl prost::Message) -> Result<()> { put_frame(buf, msg, 0) }
+
+fn put_frame(buf: &mut Vec<u8>, msg: &impl prost::Message, flags: u32) -> Result<()> {
+    let len = msg.encoded_len();
+    let Some(len32) = u32::try_from(len).ok().filter(|l| *l <= MAX_PAYLOAD) else {
+        return fail(Errc::InvalidArgument, format!("encoded patch takes {len} bytes, more than a record holds"));
+    };
     let start = buf.len();
     let body = start + RECORD_HEADER as usize;
     buf.resize(body, 0);
     msg.encode(buf).expect("a Vec never runs out of room");
-    let len = buf.len() - body;
-    let Some(len32) = u32::try_from(len).ok().filter(|l| *l <= MAX_PAYLOAD) else {
-        buf.truncate(start);
-        return fail(Errc::InvalidArgument, format!("encoded patch takes {len} bytes, more than a record holds"));
-    };
     let crc = crc32fast::hash(&buf[body..]);
-    buf[start..start + 4].copy_from_slice(&len32.to_le_bytes());
+    buf[start..start + 4].copy_from_slice(&(len32 | flags).to_le_bytes());
     buf[start + 4..body].copy_from_slice(&crc.to_le_bytes());
     Ok(())
 }
 
 enum Frame {
-    Whole(u32),
+    Whole { len: u32, batch: bool },
     Short,
     BadLen(u32),
     BadCrc(u32),
@@ -100,33 +110,35 @@ fn read_frame(r: &mut impl Read, room: u64, buf: &mut Vec<u8>) -> io::Result<Fra
     if room < RECORD_HEADER { return Ok(Frame::Short); }
     let mut h = [0; RECORD_HEADER as usize];
     r.read_exact(&mut h)?;
-    let len = le32(&h, 0);
+    let flagged = le32(&h, 0);
+    let len = flagged & !BATCH_FLAG;
+    let batch = flagged != len;
     if RECORD_HEADER + u64::from(len) > room { return Ok(Frame::Short); }
     if len == 0 || len > MAX_PAYLOAD { return Ok(Frame::BadLen(len)); }
     buf.resize(len as usize, 0);
     r.read_exact(buf)?;
-    Ok(if crc32fast::hash(buf) == le32(&h, 4) { Frame::Whole(len) } else { Frame::BadCrc(len) })
+    Ok(if crc32fast::hash(buf) == le32(&h, 4) { Frame::Whole { len, batch } } else { Frame::BadCrc(len) })
 }
 
-fn read_header(path: &Path) -> Result<(Header, u64, u64)> {
+fn read_header(path: &Path) -> Result<(Header, u32, u64, u64)> {
     let mut file = File::open(path).with_context(|| path.display())?;
     let file_len = file.metadata().with_context(|| path.display())?.len();
     let mut fixed = [0u8; PREAMBLE];
     if file_len < PREAMBLE as u64 + RECORD_HEADER || file.read_exact(&mut fixed).is_err() || fixed[..8] != MAGIC {
         return fail(Errc::Corrupt, format!("{} is not a journal", path.display()));
     }
-    if le32(&fixed, 8) != VERSION {
-        let found = le32(&fixed, 8);
-        return fail(Errc::Unsupported, format!("{} uses journal format {found}, this build reads {VERSION}", path.display()));
+    let version = le32(&fixed, 8);
+    if !matches!(version, VERSION | BATCH_VERSION) {
+        return fail(Errc::Unsupported, format!("{} uses journal format {version}, this build reads through {BATCH_VERSION}", path.display()));
     }
     let mut buf = Vec::new();
     let room = (file_len - PREAMBLE as u64).min(RECORD_HEADER + MAX_HEADER);
     let header = match read_frame(&mut file, room, &mut buf) {
-        Ok(Frame::Whole(len)) => Header::decode(buf.as_slice()).ok().map(|h| (h, len)),
+        Ok(Frame::Whole { len, batch: false }) => Header::decode(buf.as_slice()).ok().map(|h| (h, len)),
         _ => None,
     };
     let (header, len) = header.ok_or_else(|| Error::new(Errc::Corrupt, format!("{}: header is corrupt", path.display())))?;
-    Ok((header, PREAMBLE as u64 + RECORD_HEADER + u64::from(len), file_len))
+    Ok((header, version, PREAMBLE as u64 + RECORD_HEADER + u64::from(len), file_len))
 }
 
 pub struct Patches {
@@ -135,6 +147,8 @@ pub struct Patches {
     offset: u64,
     end: u64,
     next_seq: u64,
+    record: (u64, u64),
+    queued: VecDeque<Patch>,
     buf: Vec<u8>,
 }
 
@@ -143,7 +157,7 @@ impl Patches {
         let mut file = File::open(path).with_context(|| path.display())?;
         file.seek(SeekFrom::Start(offset)).with_context(|| path.display())?;
         let reader = BufReader::with_capacity(64 * 1024, file);
-        Ok(Self { path: path.to_owned(), reader, offset, end, next_seq, buf: Vec::new() })
+        Ok(Self { path: path.to_owned(), reader, offset, end, next_seq, record: (offset, next_seq), queued: VecDeque::new(), buf: Vec::new() })
     }
 
     fn corrupt(&self, reason: impl std::fmt::Display) -> Error { corrupt(&self.path, self.offset, reason) }
@@ -151,24 +165,54 @@ impl Patches {
         read_frame(&mut self.reader, self.end - self.offset, &mut self.buf).with_context(|| self.path.display())
     }
 
-    fn accept(&mut self, len: u32) -> Result<Patch> {
-        let patch: Patch = proto::decode::<proto::Patch, _>(&self.buf).map_err(|e| self.corrupt(e))?;
-        if patch.seq != self.next_seq {
-            return Err(self.corrupt(format!("expected seq {}, found {}", self.next_seq, patch.seq)));
+    fn accept(&mut self, len: u32, batch: bool, expected: Option<u64>) -> Result<Patch> {
+        let patch = if batch {
+            let batch = Batch::decode(self.buf.as_slice()).map_err(|e| self.corrupt(e))?;
+            let mut patches = batch.patches.into_iter().map(|patch| Patch::try_from(patch).map_err(|e| self.corrupt(e)));
+            let first = patches.next().ok_or_else(|| self.corrupt("empty patch batch"))??;
+            self.queued = patches.enumerate().map(|(i, patch)| {
+                let patch = patch?;
+                if Some(patch.seq) != first.seq.checked_add(i as u64 + 1) {
+                    return Err(self.corrupt("nonconsecutive patch batch"));
+                }
+                Ok(patch)
+            }).collect::<Result<_>>()?;
+            first
+        } else {
+            proto::decode::<proto::Patch, _>(&self.buf).map_err(|e| self.corrupt(e))?
+        };
+        if let Some(expected) = expected.filter(|seq| *seq != patch.seq) {
+            self.queued.clear();
+            return Err(self.corrupt(format!("expected seq {expected}, found {}", patch.seq)));
         }
+        if patch.seq == 0 || patch.seq.checked_add(self.queued.len() as u64 + 1).is_none() {
+            self.queued.clear();
+            return Err(self.corrupt("invalid patch sequence"));
+        }
+        self.record = (self.offset, patch.seq);
         self.offset += RECORD_HEADER + u64::from(len);
-        self.next_seq += 1;
+        self.next_seq = patch.seq + 1;
         Ok(patch)
     }
 
     fn next_patch(&mut self) -> Result<Option<Patch>> {
+        if let Some(patch) = self.queued.pop_front() {
+            self.next_seq += 1;
+            return Ok(Some(patch));
+        }
         if self.offset >= self.end { return Ok(None); }
         match self.read()? {
-            Frame::Whole(len) => self.accept(len).map(Some),
+            Frame::Whole { len, batch } => self.accept(len, batch, Some(self.next_seq)).map(Some),
             Frame::Short => Err(self.corrupt("record runs past the end")),
             Frame::BadLen(len) => Err(self.corrupt(format!("bad record length {len}"))),
             Frame::BadCrc(_) => Err(self.corrupt("checksum mismatch")),
         }
+    }
+
+    fn finish_frame(&mut self) -> u64 {
+        self.next_seq += self.queued.len() as u64;
+        self.queued.clear();
+        self.next_seq - 1
     }
 
     fn expect(&mut self, target: u64) -> Result<Patch> {
@@ -179,9 +223,9 @@ impl Patches {
         while self.offset < self.end {
             let off = self.offset;
             let (tail_from, reason) = match self.read()? {
-                Frame::Whole(len) => {
-                    let patch = self.accept(len)?;
-                    (inner.end, inner.last_seq, inner.last_record) = (self.offset, patch.seq, Some(off));
+                Frame::Whole { len, batch } => {
+                    self.accept(len, batch, Some(self.next_seq))?;
+                    (inner.end, inner.last_seq, inner.last_record) = (self.offset, self.finish_frame(), Some(self.record));
                     continue;
                 }
                 Frame::Short => return Ok(()),
@@ -190,6 +234,7 @@ impl Patches {
             };
             let mut rest = File::open(&self.path).with_context(|| self.path.display())?;
             rest.seek(SeekFrom::Start(tail_from)).with_context(|| self.path.display())?;
+            let mut rest = rest.take(self.end - tail_from);
             let mut chunk = [0u8; 8192];
             loop {
                 match rest.read(&mut chunk).with_context(|| self.path.display())? {
@@ -287,7 +332,8 @@ struct Inner {
     data_start: u64,
     end: u64,
     last_seq: u64,
-    last_record: Option<u64>,
+    last_record: Option<(u64, u64)>,
+    version: u32,
     snapshots: Vec<Snapshot>,
     pending: usize,
     oldest: Option<Instant>,
@@ -324,6 +370,15 @@ impl Journal {
 
     fn open(dir: &Path, options: JournalOptions) -> Result<Self> {
         let lock = lock(dir)?;
+        let gate_path = dir.join(BATCH_LOCK);
+        let _gate = match OpenOptions::new().read(true).write(true).open(&gate_path) {
+            Ok(gate) => {
+                gate.lock().with_context(|| gate_path.display())?;
+                Some(gate)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error).with_context(|| gate_path.display()),
+        };
         let (header, file_len, mut inner) = recover(dir, options)?;
         if inner.end < file_len {
             truncate_file(&inner.path, inner.end).with_context(|| inner.path.display())?;
@@ -343,6 +398,9 @@ impl Journal {
     pub fn parent(&self) -> Option<&Parent> { self.parent.as_ref() }
     pub fn last_seq(&self) -> u64 { self.inner.locked().last_seq }
     pub fn append(&self, patch: &Patch) -> Result<()> { self.inner.locked().append(patch) }
+    pub(crate) fn append_batch<'a>(&self, patches: impl IntoIterator<Item = &'a Patch>) -> Result<()> {
+        self.inner.locked().append_batch(patches.into_iter())
+    }
     pub fn append_applied(&self, patch: &Patch, dom: &Dom) -> Result<()> {
         if dom.seq() != patch.seq {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the patch at seq {}", dom.seq(), patch.seq));
@@ -373,21 +431,59 @@ impl Journal {
 
     pub fn fork(&self, at_seq: u64, new_session_id: &str) -> Result<Journal> {
         validate_session_id(new_session_id)?;
+        self.fork_into(at_seq, new_session_id, None)
+    }
+
+    /// Publish a fork only when its lineage and initialization are durable.
+    pub fn fork_initialized<T>(&self, at_seq: u64, new_session_id: &str,
+        initialize: impl FnOnce(&Dom) -> Result<(Vec<Draft>, T)>) -> Result<T>
+    {
+        validate_session_id(new_session_id)?;
+        let root = self.live()?.dir.parent().unwrap_or(Path::new(".")).to_owned();
+        // Place the journal one level below the staging directory, outside Store's listing.
+        let staging = tempfile::Builder::new().prefix(".fork-").tempdir_in(&root).with_context(|| root.display())?;
+        let fork = self.fork_into(at_seq, new_session_id, Some(staging.path()))?;
+        let mut dom = fork.load()?;
+        let (drafts, prepared) = initialize(&dom)?;
+        let ts = now_ms();
+        for draft in drafts {
+            fork.append_applied(&dom.commit(draft, ts)?, &dom)?;
+        }
+        fork.close()?;
+
+        let dir = root.join(new_session_id);
+        if dir.exists() {
+            return fail(Errc::AlreadyExists, format!("session {new_session_id} already exists"));
+        }
+        fs::rename(staging.path().join(new_session_id), &dir).with_context(|| dir.display())?;
+        sync_dir(&root).with_context(|| root.display())?;
+        Ok(prepared)
+    }
+
+    fn fork_into(&self, at_seq: u64, new_session_id: &str, staging_root: Option<&Path>) -> Result<Journal> {
         let src = self.live()?;
         let mut dom = src.load_at(at_seq)?;
-        let (at_record, cut) = match at_seq {
-            0 => (None, src.data_start),
-            _ => {
-                let mut at = src.reader_at(at_seq)?;
-                (Some(at.offset), at.expect(at_seq).map(|_| at.offset)?)
+        let (at_record, cut, copied_seq, partial_frame) = if at_seq == 0 {
+            (None, src.data_start, 0, Vec::new())
+        } else {
+            let mut at = src.reader_at(at_seq)?;
+            at.expect(at_seq)?;
+            if at.queued.is_empty() {
+                (Some(at.record), at.offset, at_seq, Vec::new())
+            } else {
+                let (offset, first_seq) = at.record;
+                let mut frame = Patches::new(&src.path, offset, at.offset, first_seq)?;
+                let prefix = (first_seq..=at_seq).map(|seq| frame.expect(seq)).collect::<Result<_>>()?;
+                (None, offset, first_seq - 1, prefix)
             }
         };
-        let dir = src.dir.parent().unwrap_or(Path::new("")).join(new_session_id);
+        let dir = staging_root.or_else(|| src.dir.parent()).unwrap_or(Path::new(".")).join(new_session_id);
         let parent_session = Some(self.session_id.clone());
         let header = Header { session_id: new_session_id.to_owned(), parent_session, forked_at: Some(at_seq) };
         let fork = Self::create(&dir, header, src.options.clone())?;
         let filled = (|| {
             let mut out = fork.inner.locked();
+            if src.version == BATCH_VERSION && cut > src.data_start { out.set_version(BATCH_VERSION)?; }
             let len = cut - src.data_start;
             let mut file = File::open(&src.path).with_context(|| src.path.display())?;
             file.seek(SeekFrom::Start(src.data_start)).with_context(|| src.path.display())?;
@@ -397,7 +493,8 @@ impl Journal {
             }
             let (from, to) = (src.data_start, out.data_start);
             let shift = move |offset: u64| offset - from + to;
-            (out.end, out.last_seq, out.last_record, out.pending) = (shift(cut), at_seq, at_record.map(shift), 1);
+            (out.end, out.last_seq, out.last_record, out.pending) = (shift(cut), copied_seq, at_record.map(|(offset, seq)| (shift(offset), seq)), 1);
+            for patch in partial_frame { out.append(&patch)?; }
             if let Some(root) = dom.root().map(|n| n.id) {
                 let ts = now_ms();
                 for draft in lineage(root, new_session_id, self.session_id.as_str(), at_seq) {
@@ -423,6 +520,7 @@ impl Drop for Journal {
 
 impl Persist for Arc<Journal> {
     fn append(&mut self, patch: &Patch) -> Result<()> { Journal::append(self, patch) }
+    fn append_batch(&mut self, patches: &[Patch]) -> Result<()> { Journal::append_batch(self, patches) }
     fn applied(&mut self, dom: &Dom) {
         let _ = self.inner.locked().snapshot_if_due(dom);
     }
@@ -431,7 +529,7 @@ impl Persist for Arc<Journal> {
 impl Inner {
     fn new(dir: &Path, options: JournalOptions, data_start: u64) -> Self {
         let (dir, path) = (dir.to_owned(), dir.join(JOURNAL_FILE));
-        Self { dir, path, options, data_start, end: data_start, ..Self::default() }
+        Self { dir, path, options, data_start, end: data_start, version: VERSION, ..Self::default() }
     }
 
     fn file(&mut self) -> Result<&mut File> {
@@ -441,11 +539,16 @@ impl Inner {
         }
     }
 
-    fn append(&mut self, patch: &Patch) -> Result<()> {
+    fn writable(&mut self) -> Result<()> {
         self.file()?;
         if self.damaged {
             return Err(corrupt(&self.path, self.end, "an earlier failed write left a partial record; reopen the journal"));
         }
+        Ok(())
+    }
+
+    fn append(&mut self, patch: &Patch) -> Result<()> {
+        self.writable()?;
         if patch.seq != self.last_seq + 1 {
             return fail(Errc::Conflict, format!("patch seq {} doesn't follow seq {}", patch.seq, self.last_seq));
         }
@@ -458,10 +561,67 @@ impl Inner {
             self.damaged = truncate_file(&self.path, self.end).is_err();
             return Err(e).with_context(|| self.path.display());
         }
-        (self.last_record, self.end, self.last_seq) = (Some(self.end), self.end + len, patch.seq);
+        (self.last_record, self.end, self.last_seq) = (Some((self.end, patch.seq)), self.end + len, patch.seq);
         self.pending += 1;
         let oldest = *self.oldest.get_or_insert_with(Instant::now);
         if self.pending >= SYNC_PATCHES || oldest.elapsed() >= SYNC_DELAY { self.sync() } else { Ok(()) }
+    }
+
+    fn set_version(&mut self, version: u32) -> Result<()> {
+        (|| -> io::Result<()> {
+            let mut file = OpenOptions::new().write(true).open(&self.path)?;
+            file.seek(SeekFrom::Start(8))?;
+            file.write_all(&version.to_le_bytes()[..1])?;
+            file.sync_data()
+        })().with_context(|| self.path.display())?;
+        self.version = version;
+        Ok(())
+    }
+
+    fn append_batch<'a>(&mut self, patches: impl Iterator<Item = &'a Patch>) -> Result<()> {
+        self.writable()?;
+        let first_seq = self.last_seq + 1;
+        let patches = patches.enumerate().map(|(i, patch)| {
+            if Some(patch.seq) != first_seq.checked_add(i as u64) {
+                return fail(Errc::Conflict, format!("patch seq {} is out of order in the batch", patch.seq));
+            }
+            Ok(proto::Patch::from(patch))
+        }).collect::<Result<Vec<_>>>()?;
+        let Some(last_seq) = patches.last().map(|patch| patch.seq) else { return Ok(()); };
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        let encoded = put_frame(&mut buf, &Batch { patches }, BATCH_FLAG);
+        let len = buf.len() as u64;
+        let written = encoded.and_then(|()| self.publish_batch(&buf));
+        self.buf = buf;
+        written?;
+        (self.last_record, self.end, self.last_seq) = (Some((self.end, first_seq)), self.end + len, last_seq);
+        (self.pending, self.oldest) = (0, None);
+        Ok(())
+    }
+
+    fn publish_batch(&mut self, buf: &[u8]) -> Result<()> {
+        let gate_path = self.dir.join(BATCH_LOCK);
+        let gate = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&gate_path)
+            .with_context(|| gate_path.display())?;
+        gate.lock().with_context(|| gate_path.display())?;
+        let upgrade = self.version == VERSION;
+        let written = (|| -> Result<()> {
+            // Older builds reject this version before attempting to repair any tail.
+            if upgrade { self.set_version(BATCH_VERSION)?; }
+            let file = self.file()?;
+            file.write_all(buf)?;
+            file.sync_data()?;
+            Ok(())
+        })();
+        if let Err(error) = written {
+            self.damaged = truncate_file(&self.path, self.end).is_err() || (upgrade && self.set_version(VERSION).is_err());
+            if self.damaged {
+                return Err(error).context("could not roll back the journal batch; reopen the journal");
+            }
+            return Err(error).with_context(|| self.path.display());
+        }
+        Ok(())
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -480,7 +640,7 @@ impl Inner {
 
     fn write_snapshot(&mut self, dom: &Dom) -> Result<()> {
         self.file()?;
-        let Some(prev) = self.last_record.filter(|_| dom.seq() == self.last_seq) else {
+        let Some((prev, _)) = self.last_record.filter(|_| dom.seq() == self.last_seq) else {
             return fail(Errc::InvalidArgument, format!("the DOM is at seq {}, the journal at seq {}", dom.seq(), self.last_seq));
         };
         if self.snapshots.last().is_some_and(|s| s.seq == self.last_seq) { return Ok(()); }
@@ -521,7 +681,7 @@ impl Inner {
         }
         let (offset, next) = match self.last_record {
             _ if seq == self.last_seq + 1 => (self.end, seq),
-            Some(offset) if seq == self.last_seq => (offset, seq),
+            Some((offset, first_seq)) if seq >= first_seq => (offset, first_seq),
             _ => self.snapshots.iter().rev().find(|s| s.seq < seq).map_or((self.data_start, 1), |s| (s.offset, s.seq + 1)),
         };
         let mut reader = Patches::new(&self.path, offset, self.end, next)?;
@@ -540,12 +700,22 @@ fn parent_of(header: &Header, path: &Path) -> Result<Option<Parent>> {
 
 fn recover(dir: &Path, options: JournalOptions) -> Result<(Header, u64, Inner)> {
     let path = dir.join(JOURNAL_FILE);
-    let (header, data_start, file_len) = read_header(&path)?;
+    recover_at(dir, options, read_header(&path)?)
+}
+
+fn recover_at(dir: &Path, options: JournalOptions, sample: (Header, u32, u64, u64)) -> Result<(Header, u64, Inner)> {
+    let path = dir.join(JOURNAL_FILE);
+    let (header, version, data_start, file_len) = sample;
     let mut inner = Inner::new(dir, options, data_start);
+    inner.version = version;
     for s in Snapshot::list(dir)? {
         let mut probe = Patches::new(&path, s.prev_offset, file_len, s.seq)?;
-        if s.prev_offset >= data_start && matches!(probe.next_patch(), Ok(Some(_))) && probe.offset == s.offset {
-            (inner.end, inner.last_seq, inner.last_record) = (s.offset, s.seq, Some(s.prev_offset));
+        if (data_start..file_len).contains(&s.prev_offset)
+            && let Ok(Frame::Whole { len, batch }) = probe.read()
+            && probe.accept(len, batch, None).is_ok()
+            && probe.offset == s.offset && probe.finish_frame() == s.seq
+        {
+            (inner.end, inner.last_seq, inner.last_record) = (s.offset, s.seq, Some(probe.record));
             inner.snapshots.push(s);
         }
     }
@@ -617,9 +787,28 @@ impl Store {
         Ok(out)
     }
 
+    fn view<T>(&self, dir: &Path, read: impl FnOnce(Header, Inner) -> Result<T>) -> Result<T> {
+        let path = dir.join(JOURNAL_FILE);
+        let sample = read_header(&path)?;
+        let gate_path = dir.join(BATCH_LOCK);
+        let (sample, _gate) = match File::open(&gate_path) {
+            Ok(gate) => {
+                gate.lock_shared().with_context(|| gate_path.display())?;
+                (read_header(&path)?, Some(gate))
+            }
+            // The sampled length predates the first batch, which creates the gate
+            // before changing the journal. The existing prefix remains readable.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (sample, None),
+            Err(error) => return Err(error).with_context(|| gate_path.display()),
+        };
+        let (header, _, inner) = recover_at(dir, self.options.clone(), sample)?;
+        read(header, inner)
+    }
+
     fn info(&self, dir: &Path) -> Result<SessionInfo> {
-        let (header, _, inner) = recover(dir, self.options.clone())?;
-        Ok(SessionInfo { parent: parent_of(&header, &inner.path)?, id: header.session_id, last_seq: inner.last_seq })
+        self.view(dir, |header, inner| {
+            Ok(SessionInfo { parent: parent_of(&header, &inner.path)?, id: header.session_id, last_seq: inner.last_seq })
+        })
     }
 
     pub fn inspect(&self, id: &str) -> Result<SessionInfo> { self.info(&self.dir(id)?) }
@@ -630,8 +819,7 @@ impl Store {
 
     pub fn open(&self, id: &str) -> Result<Journal> { Journal::open(&self.dir(id)?, self.options.clone()) }
     pub fn read(&self, id: &str) -> Result<Dom> {
-        let (_, _, inner) = recover(&self.dir(id)?, self.options.clone())?;
-        inner.load_at(inner.last_seq)
+        self.view(&self.dir(id)?, |_, inner| inner.load_at(inner.last_seq))
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {

@@ -83,6 +83,7 @@ struct SessionProjection {
     // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
     preserve_native_id: bool,
+    pending_fork: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Default)]
@@ -225,6 +226,22 @@ impl Mapper {
     pub(super) fn preserve_native_id(mut self) -> Self {
         self.session.preserve_native_id = true;
         self
+    }
+
+    pub(super) fn expect_fork(mut self, destination: uuid::Uuid) -> Self {
+        self.session.pending_fork = Some(destination);
+        self.preserve_native_id()
+    }
+
+    pub(super) fn fork_pending(&self) -> bool {
+        self.session.pending_fork.is_some()
+    }
+
+    pub(super) fn input_session_id(&self) -> String {
+        match self.session.pending_fork {
+            Some(destination) => destination.to_string(),
+            None => self.native_id().unwrap_or("default").to_owned(),
+        }
     }
 
     pub(super) fn endpoint(&self) -> Option<&str> {
@@ -505,6 +522,14 @@ impl Mapper {
         if self.state() == SessionState::Closed {
             return Ok(None);
         }
+        if self.fork_pending() {
+            match raw["type"].as_str() {
+                Some("system") if raw["subtype"] == "init" => {}
+                Some("result") => return self.reject_fork().map(|()| None),
+                Some("control_request" | "control_cancel_request") => {}
+                _ => return Ok(None),
+            }
+        }
         if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
             self.finish_retry("completed")?;
         }
@@ -524,12 +549,29 @@ impl Mapper {
         .map(|()| None)
     }
 
+    fn reject_fork(&mut self) -> Result<()> {
+        let message = "Claude did not confirm the recovery fork's destination session";
+        self.timeout(message)?;
+        fail(Errc::Protocol, message)
+    }
+
     fn on_system(&mut self, raw: &Value) -> Result<()> {
         let mode = raw["permissionMode"].as_str().map(|m| if m == "plan" { SessionMode::Plan } else { SessionMode::Normal });
         let task = raw["task_id"].as_str();
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
-                if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
+                if let Some(destination) = self.session.pending_fork {
+                    if raw["session_id"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) != Some(destination) {
+                        return self.reject_fork();
+                    }
+                    let id = destination.to_string();
+                    if let Err(error) = self.w().set(self.ledger.session, attr::NATIVE_ID, id.clone()) {
+                        let _ = self.exited();
+                        return Err(error);
+                    }
+                    self.native.native_id = Some(id);
+                    self.session.pending_fork = None;
+                } else if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
                     if self.session.preserve_native_id {
                         return self.exited();
                     }
