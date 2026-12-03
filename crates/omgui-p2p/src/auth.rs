@@ -82,6 +82,9 @@ fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
 
 impl Authorize for GrantAccess {
     fn authorize(&self, session: &SessionId, requester: &NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
+        if !crate::projection::can_link_call(dom, draft, &|dom, action, node| self.allows_in(requester, dom, action, node)) {
+            return fail(Errc::PermissionDenied, "the change names a call outside the grant");
+        }
         if writes_private_record(draft, dom) {
             return fail(Errc::PermissionDenied, "only the host can change native OpenCode records");
         }

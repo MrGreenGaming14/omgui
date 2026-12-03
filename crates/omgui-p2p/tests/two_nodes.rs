@@ -111,6 +111,60 @@ fn first_message(dom: &Dom) -> DomNodeId { dom.iter().find(|n| n.kind == Element
 fn given(node: &Node) -> Vec<GrantId> { node.grants().into_iter().filter(|g| g.direction == GrantDirection::Given && !g.ended).map(|g| g.id).collect() }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn opening_again_resolves_forward_and_removed_call_references() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-forward-call";
+    let (writer, _) = session(&owner, id);
+    let turn = writer.with_dom(|d| d.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+    grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, Action::View).await;
+    let owner_key = owner.node.key().to_string();
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let next = writer.with_dom(Dom::next_id);
+    let future = DomNodeId(next.0 + 1);
+    let job = Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from("shell")), (attr::CALL, future.into())], "");
+    writer.commit(job).unwrap();
+    eventually("the job without its future call", || view.source_seq() == writer.seq()).await;
+    let linked_call = |dom: &Dom| {
+        let job = dom.iter().find(|n| n.kind == ElementKind::Job).unwrap();
+        job.int_attr(attr::CALL).map(|id| dom.get(DomNodeId(id as u64)).unwrap().kind)
+    };
+    assert_eq!(view.writer().with_dom(linked_call), None);
+    let call = writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "")).unwrap().node;
+    assert_eq!(call, future);
+    eventually("the forward link to require reopening", || view.ended().is_some()).await;
+    assert!(view.ended().unwrap().contains("open the session again"));
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    assert_eq!(view.writer().with_dom(linked_call), Some(ElementKind::Call));
+    writer.commit(Draft::remove(call)).unwrap();
+    eventually("the removed target to require reopening", || view.ended().is_some()).await;
+    assert!(view.ended().unwrap().contains("open the session again"));
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    assert_eq!(view.writer().with_dom(linked_call), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_calls_require_current_view_grants_in_both_directions() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-revoked-call";
+    let (writer, _) = session(&owner, id);
+    let (root, turn) = writer.with_dom(|dom| (dom.root().unwrap().id, dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id));
+    let call = writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "")).unwrap().node;
+    let other = writer.commit(Draft::insert(root, ElementKind::Turn, std::iter::empty::<(&str, Value)>(), "")).unwrap().node;
+    let job = writer.commit(Draft::insert(other, ElementKind::Job, [(attr::KIND, "shell")], "")).unwrap().node;
+    let target_grant = grant(&owner.node, &guest.node, Resource::Prompt { session: id.into(), turn }, Action::View).await;
+    grant(&owner.node, &guest.node, Resource::Prompt { session: id.into(), turn: other }, Action::Drive).await;
+    let view = guest.node.open_remote(&owner.node.key().to_string(), id).await.unwrap();
+    let visible = |kind| view.writer().with_dom(|dom| dom.iter().find(|n| n.kind == kind).unwrap().id);
+    let (vjob, vcall) = (visible(ElementKind::Job), visible(ElementKind::Call));
+    assert!(view.drive(Draft::set(vjob, attr::CALL, vjob)).await.is_err());
+    owner.node.revoke_grant(&target_grant).await.unwrap();
+    assert!(view.drive(Draft::set(vjob, attr::CALL, vcall)).await.is_err());
+    writer.commit(Draft::set(job, attr::CALL, call)).unwrap();
+    eventually("the redacted link update", || view.source_seq() == writer.seq()).await;
+    view.writer().with_dom(|dom| assert!(dom.get(vjob).unwrap().attr(attr::CALL).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn drive_preserves_native_file_identity_and_the_owner_payload() {
     let (owner, guest) = pair("owner", "guest").await;
     let id = "s-native-part";

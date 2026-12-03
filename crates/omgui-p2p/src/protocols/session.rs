@@ -126,7 +126,9 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
         let answer = tokio::select! {
             event = events.recv() => match event {
                 Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
-                    let visible = projection.accept(&patch, &allows)?;
+                    let std::ops::ControlFlow::Continue(visible) = projection.accept(&patch, &allows)? else {
+                        break Some("call references changed; open the session again");
+                    };
                     Body::Update(WireUpdate { source_seq: patch.seq, patch: visible.as_ref().map(Into::into) })
                 }
                 Some(Event::Patch(_)) => break Some("the grant ended"),
