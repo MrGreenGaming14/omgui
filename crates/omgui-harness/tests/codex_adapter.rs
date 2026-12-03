@@ -87,6 +87,8 @@ async fn resume_reopens_the_stored_thread_without_prompting() {
     session.shutdown().await.unwrap();
 }
 
+// Windows reads child pipes on blocking threads, which stop paused time from auto-advancing.
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_silent_codex_times_out_during_startup() {
     let dir = tempfile::tempdir().unwrap();
