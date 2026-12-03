@@ -121,7 +121,7 @@ impl Default for Interop {
     }
 }
 
-fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) }
+fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) } // lint:allow MCP tool response payload
 fn problem(code: &str) -> ToolOutput { ToolOutput::error(json!({"code":code}).to_string()) }
 
 async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operation) -> Option<Reply> {
@@ -136,7 +136,14 @@ fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
 fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled" | "detached")) }
 
 async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, mode: Mode, timeout: Duration) -> Json {
-    if matches!(mode, Mode::Async) { return working(&id); }
+    if matches!(mode, Mode::Async) {
+        let current = status.borrow();
+        if terminal(&current) {
+            *delivery.locked() = Delivery::Acknowledged;
+            return current.clone();
+        }
+        return working(&id);
+    }
     let result = match tokio::time::timeout(timeout, status.wait_for(|value| {
         terminal(value) || value["status"] == "waiting_for_input"
     })).await {
@@ -369,10 +376,13 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
 fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
     let parent = app.sessions.get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
-    if let Some((session, status)) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
-        let (updates, delivery) = match app.tools.interop.live.get(&session).filter(|child| !child.follow_up) {
+    if let Some(session) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
+        let (updates, delivery) = match app.tools.interop.live.get(&session).filter(|child| !child.follow_up && child.parent == parent_id) {
             Some(child) => (child.status.subscribe(), child.delivery.clone()),
-            None => (watch::channel(status).1, Arc::new(Mutex::new(Delivery::Acknowledged))),
+            None => {
+                let status = acknowledge_opening_result(app, &writer, parent_id, &session)?;
+                (watch::channel(status).1, Arc::new(Mutex::new(Delivery::Acknowledged)))
+            }
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
@@ -527,11 +537,9 @@ fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     calls.next().is_none().then_some(call)
 }
 
-fn prior_request(dom: &Dom, request_id: &str) -> Option<(String, Json)> {
+fn prior_request(dom: &Dom, request_id: &str) -> Option<String> {
     let job = delegations(dom).find(|node| node.str_attr(attr::REQUEST_ID) == Some(request_id))?;
-    let id = job.str_attr(attr::SESSION)?.to_owned();
-    let status = stored_result(&id, job);
-    Some((id, status))
+    job.str_attr(attr::SESSION).map(str::to_owned)
 }
 
 fn delegations(dom: &Dom) -> impl Iterator<Item = &Node> {
@@ -734,12 +742,18 @@ pub(super) fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
 
 fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Result<Json, &'static str> {
     let writer = app.sessions.get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
+    if app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent) {
+        if !writer.with_dom(|dom| task_job(dom, id).is_some()) { return Err("task_not_found"); }
+        return Ok(child_decisions::status(app, id, Some(access)));
+    }
+    let status = acknowledge_opening_result(app, &writer, parent, id)?;
+    Ok(app.tools.interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
+}
+
+fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {
     let (job, status, acknowledged) = writer.with_dom(|dom| {
         task_job(dom, id).map(|job| (job.id, stored_result(id, job), job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()))
     }).ok_or("task_not_found")?;
-    if app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent) {
-        return Ok(child_decisions::status(app, id, Some(access)));
-    }
     if !acknowledged {
         writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).map_err(|_| "parent_journal_unavailable")?;
     }
@@ -750,7 +764,7 @@ fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Re
             false
         });
     }
-    Ok(app.tools.interop.idle.get(id).filter(|child| child.follow_up).map_or(status, |child| child.status.borrow().clone()))
+    Ok(status)
 }
 
 pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
@@ -979,11 +993,18 @@ mod tests {
             assert_eq!(job.str_attr(attr::SESSION), Some(child.as_str()));
             assert_eq!(job.str_attr(attr::STATUS), Some("done"));
         });
-        let (retry, mut recv) = request(parent.as_str(), Operation::Delegate(args));
-        test.send(retry);
-        let Reply::Delegate(Ok((same, status, _))) = recv.try_recv().unwrap() else { panic!("expected the existing child") };
-        assert_eq!(same, child);
-        assert_eq!(status.borrow()["text"], "ok");
+        use iced::futures::FutureExt;
+        let tools = test.app.tools.interop.tools(test.app.services.config.clone());
+        let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
+        let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, serde_json::to_value(args).unwrap());
+        assert!(retry.as_mut().now_or_never().is_none());
+        let request = test.app.tools.interop.recv.try_lock().unwrap().try_recv().unwrap();
+        test.send(Message::Tools(super::super::Msg::Interop(request)));
+        let output = retry.now_or_never().unwrap().unwrap();
+        assert!(!output.is_error);
+        assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
+        assert!(test.app.tools.interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
+        assert!(test.app.tools.interop.recv.try_lock().unwrap().try_recv().is_err());
         assert_eq!(target.seen().configs.len(), 1);
     }
 
