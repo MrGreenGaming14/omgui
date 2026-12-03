@@ -167,6 +167,10 @@ pub mod native_attr {
         OMP_ENTRY = "x-omp-entry",
         OMP_SESSION_FILE = "x-omp-session-file",
         OMP_REWIND_ENTRY = "x-rewind-entry",
+        OPENCODE_MESSAGE = "x-message",
+        OPENCODE_PART = "x-part",
+        OPENCODE_RESIDUAL = "x-oc",
+        OPENCODE_CHILD_SESSION = "x-native-session",
         OPENCODE_REVERT = "x-revert",
     }
 }
