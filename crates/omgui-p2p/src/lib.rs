@@ -8,6 +8,10 @@ mod sessions;
 mod transport;
 mod wire;
 
+#[cfg(test)]
+#[path = "../tests/support/peers.rs"]
+mod test_peers;
+
 pub use auth::{GrantDirection, GrantInfo};
 pub use discovery::{Availability, NearbyPeer, NearbySource};
 pub use omgui_settings::app::DEFAULT_PORT;

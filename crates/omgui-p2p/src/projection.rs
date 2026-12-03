@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) type Access<'a> = &'a dyn Fn(&Dom, Action, Option<NodeId>) -> bool;
 
 pub(crate) struct Projection {
+    project_call_links: bool,
     source: Dom,
     visible: Dom,
     ids: HashMap<NodeId, NodeId>,
@@ -49,8 +50,8 @@ impl Projection {
         })
     }
 
-    pub fn seeded(source: &Dom, access: Access<'_>) -> Result<(Self, Vec<Patch>)> {
-        let mut projection = Self { source: source.clone(), visible: Dom::new(), ids: HashMap::new(), referrers: HashMap::new() };
+    pub fn seeded(source: &Dom, access: Access<'_>, project_call_links: bool) -> Result<(Self, Vec<Patch>)> {
+        let mut projection = Self { project_call_links, source: source.clone(), visible: Dom::new(), ids: HashMap::new(), referrers: HashMap::new() };
         let whole = access(source, Action::View, None);
         let mut patches = Vec::new();
         let mut forward_calls = Vec::new();
@@ -66,7 +67,7 @@ impl Projection {
                 Draft::Insert { parent, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, None, access), text: shared_text(node.kind, &node.attrs, &node.text).into() }
             };
             let patch = projection.visible.commit(draft, ts)?;
-            if let Some(call) = reference_target(node) {
+            if project_call_links && let Some(call) = reference_target(node) {
                 projection.referrers.entry(call).or_default().insert(node.id);
                 if !projection.ids.contains_key(&call) { forward_calls.push((patch.node, call)); }
             }
@@ -152,7 +153,7 @@ impl Projection {
         if matches!(source_patch.op, Op::Insert { .. }) {
             self.ids.insert(source_patch.node, patch.node);
         }
-        if (setting_call || matches!(source_patch.op, Op::Insert { .. }))
+        if self.project_call_links && (setting_call || matches!(source_patch.op, Op::Insert { .. }))
             && let Some(call) = source.and_then(reference_target)
         {
             self.referrers.entry(call).or_default().insert(source_patch.node);
@@ -182,6 +183,9 @@ impl Projection {
     }
 
     fn visible_call(&self, call: NodeId, access: Access<'_>) -> Option<NodeId> {
+        // A single-patch subscriber cannot clear a cross-node attribute and remove its target in one update.
+        // Omit these optional links from its entire projection, including seeds and subsequent Set operations.
+        if !self.project_call_links { return None; }
         let visible = *self.ids.get(&call)?;
         viewable_call(&self.source, call, access).then_some(visible)
     }
@@ -268,12 +272,12 @@ mod tests {
         let hidden = add_call();
         let call = add_call();
         let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
-        let (mut live, _) = Projection::seeded(&source, &access).unwrap();
+        let (mut live, _) = Projection::seeded(&source, &access, true).unwrap();
         let job = source.commit(Draft::Insert { parent: turn, index: Some(0), kind: K::Job,
             attrs: [(attr::KIND.into(), Value::from("shell")), (attr::CALL.into(), call.into())].into_iter().collect(),
             text: String::new() }, 1).unwrap();
         accepted(&mut live, &job, &access).unwrap();
-        let (seed, _) = Projection::seeded(&source, &access).unwrap();
+        let (seed, _) = Projection::seeded(&source, &access, true).unwrap();
         for projection in [&live, &seed] {
             let visible_call = projection.ids[&call];
             let visible_job = projection.ids[&job.node];
@@ -283,7 +287,7 @@ mod tests {
         let update = source.commit(Draft::set(job.node, attr::CALL, hidden), 2).unwrap();
         accepted(&mut live, &update, &access).unwrap();
         assert!(live.visible.get(live.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
-        let (seed, _) = Projection::seeded(&source, &access).unwrap();
+        let (seed, _) = Projection::seeded(&source, &access, true).unwrap();
         assert!(seed.visible.get(seed.ids[&job.node]).unwrap().attr(attr::CALL).is_none());
     }
 
@@ -298,12 +302,12 @@ mod tests {
         let first = source.commit(Draft::insert(a, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "pending")], "First"), 4).unwrap().node;
         source.commit(Draft::insert(a, K::Todo, [(attr::STATE, "pending")], "Unrelated"), 5).unwrap();
         let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
-        let (mut live, mut patches) = Projection::seeded(&source, &access).unwrap();
+        let (mut live, mut patches) = Projection::seeded(&source, &access, true).unwrap();
         let b = source.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "done")], ""), 6).unwrap();
         patches.push(accepted(&mut live, &b, &access).unwrap());
         let revision = source.commit(Draft::insert(b.node, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "done")], "Renamed"), 7).unwrap();
         patches.push(accepted(&mut live, &revision, &access).unwrap());
-        let (_, seed) = Projection::seeded(&source, &access).unwrap();
+        let (_, seed) = Projection::seeded(&source, &access, true).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
         for (name, history) in [("live", patches), ("seed", seed)] {
@@ -329,7 +333,7 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-harness/fixtures/opencode/native.json");
         let sink = MemorySink::new();
         OpenCodeNative::import(&fixture, &sink).unwrap();
-        let (_, seed) = Projection::seeded(&sink.dom(), &|_, _, _| true).unwrap();
+        let (_, seed) = Projection::seeded(&sink.dom(), &|_, _, _| true, true).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
         let mut dom = fork(&store, &seed, "fork", "peer").unwrap().load().unwrap();
@@ -359,7 +363,7 @@ mod tests {
         let message = source.commit(Draft::insert(root.node, ElementKind::Ext, [
             (attr::HARNESS,"opencode"), (attr::TYPE,"message"), ("x-message","private-message"),
         ], r#"{"parentID":"private-parent"}"#), 2).unwrap();
-        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true).unwrap();
+        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
         let update = source.commit(Draft::set_text(file.node, private), 3).unwrap();
         let lineage = source.commit(Draft::set(root.node, native_attr::CLAUDE_FORK, "private-lineage"), 4).unwrap();
         let metadata = source.commit(Draft::set(message.node, "x-oc", r#"{"attachments":[{"url":"file:///private-path"}]}"#), 5).unwrap();
@@ -394,7 +398,7 @@ mod tests {
         let prompt = Prompt { text: "@notes.md [Image #1]".into(), editor_files: files.clone(), ..Default::default() };
         let message = || prompt.journal_message(root.node, [(attr::ROLE, "user"), ("x-shared", "tag")]).unwrap();
         let first = source.commit(message(), 2).unwrap();
-        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true).unwrap();
+        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
         let second = source.commit(message(), 3).unwrap();
         let public = accepted(&mut projection, &second, &|_, _, _| true).unwrap();
         for patch in [seed.last().unwrap(), &public] {

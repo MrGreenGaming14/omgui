@@ -22,3 +22,9 @@ flowchart LR
 - QUIC over UDP is fine. It adds delivery guarantees, TLS 1.3, and checks against spoofed addresses and amplification on top of UDP
 - The real UDP risk is networks that block it (campus, corporate, hotel). TCP on 31415 covers those
 - If the control and session traffic ever need separate firewall rules or rate limits, `omp/session/1` moves to its own endpoint on 9265 (3.14159265)
+
+## Live session projections
+
+On `omp/session/1`, a subscriber can advertise `supports_continuations`. The owner can then send several projected patches for one source revision, each in its own Update frame. Every frame carries the same source sequence. The subscriber applies each patch in order and advances its drive base sequence when the final frame arrives. This lets a late Call acquire references from existing Jobs and Decisions, and lets the owner clear those references before removing the Call.
+
+An owner serving a subscriber that omits this capability sends exactly one Update per source revision. Its seed and live updates omit the optional numeric `call` attribute on Jobs and Decisions. The records and their stable IDs still reach the subscriber under its view grants. A shell Job can still group by matching harness IDs, and a Decision can still show an ancestor Call's tool. Other Jobs appear independently and Decisions without an ancestor Call omit the tool label. Answers target the Decision's own ID and require a current drive grant.
