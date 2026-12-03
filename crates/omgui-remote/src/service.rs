@@ -15,7 +15,7 @@ use omgui_trust::NodeIdentity;
 
 use crate::audit::{Action, Audit, AuditRecord, Outcome};
 use crate::hosts::{Host, HostRegistry, Limits, normalize, refused, split, within};
-use crate::netd::{self, Connector, ExecEnd, ExecOutput, Session, Shell, WriteMode, too_large};
+use crate::netd::{self, Connector, ExecEnd, ExecOutput, FileAttributes, Session, Shell, WriteMode, too_large};
 use crate::prompts::{Approval, ApprovalRequest, PromptQueue};
 
 pub const SERVER_NAME: &str = "remote";
@@ -96,21 +96,11 @@ pub(crate) enum EntryKind {
     Symlink,
     Other,
 }
-
-#[derive(Debug, Serialize)]
-struct DirEntry {
-    name: String,
-    kind: EntryKind,
-    size: Option<u64>,
-    mtime: Option<u32>,
-    permissions: Option<u32>,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum FileOutput {
     Read { path: String, encoding: &'static str, content: String, size: u64 },
-    List { path: String, entries: Vec<DirEntry> },
+    List { path: String, entries: Vec<FileAttributes> },
     Write { path: String, bytes: u64, mode: WriteMode },
     Edit { path: String, bytes: u64, mode: WriteMode },
 }
@@ -244,9 +234,9 @@ impl RemoteService {
         if args.command.trim().is_empty() {
             return fail(Errc::InvalidArgument, "command is empty");
         }
-        if let Some(cwd) = &args.cwd {
-            host.entry.check_path(&normalize(cwd)?)?;
-        }
+        let checked_cwd = args.cwd.as_deref()
+            .map(|cwd| host.entry.check_path(&normalize(cwd)?).map(|prefixes| (cwd, prefixes)))
+            .transpose()?;
         let secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
         let detail = match &args.cwd {
             Some(cwd) => format!("in {cwd}, timeout {secs}s"),
@@ -259,10 +249,10 @@ impl RemoteService {
             } => r?,
             () = cancel.cancelled() => return Err(cancelled()),
         };
-        if let Some(cwd) = &args.cwd
-            && !host.entry.allows_every_path()
+        if let Some((cwd, prefixes)) = checked_cwd
+            && !prefixes.iter().any(|p| p == "/")
         {
-            real_target(&host, &session, cwd, false, &mut String::new()).await?;
+            real_target(&host, &session, cwd, false, &prefixes, &mut String::new()).await?;
         }
         session.exec(command, secs, cancel).await
     }
@@ -299,18 +289,14 @@ impl RemoteService {
         host.entry.check_action(action)?;
         let path = normalize(path)?;
         target.clone_from(&path);
-        host.entry.check_path(&path)?;
+        let prefixes = host.entry.check_path(&path)?;
         match op {
             FileOp::Write(content) if content.len() as u64 > MAX_FILE => return Err(too_large(&path, content.len() as u64)),
             FileOp::Edit { old, .. } if old.is_empty() => return fail(Errc::InvalidArgument, "edit needs a non-empty `old` string"),
             _ => {}
         }
-        let session = self.connector.session(&host).await?;
-        self.file_on(session_id, &host, &session, op, &path, target).await
-    }
-
-    async fn file_on(&self, session_id: &str, host: &Host, sftp: &Session, op: &FileOp, path: &str, target: &mut String) -> Result<FileOutput> {
-        let path = real_target(host, sftp, path, matches!(op, FileOp::Write(_)), target).await?;
+        let sftp = self.connector.session(&host).await?;
+        let path = real_target(&host, &sftp, &path, matches!(op, FileOp::Write(_)), &prefixes, target).await?;
         match op {
             FileOp::Read => {
                 let bytes = sftp.read(&path).await?;
@@ -321,14 +307,9 @@ impl RemoteService {
                 };
                 Ok(FileOutput::Read { path, encoding, content, size })
             }
-            FileOp::List => {
-                let entries = sftp.list(&path).await?.into_iter().map(|a| {
-                    DirEntry { name: a.name, kind: a.kind, size: a.size, mtime: a.mtime, permissions: a.permissions }
-                });
-                Ok(FileOutput::List { path, entries: entries.collect() })
-            }
+            FileOp::List => Ok(FileOutput::List { entries: sftp.list(&path).await?, path }),
             FileOp::Write(content) => {
-                self.approve(session_id, host, Action::Write, &path, format!("{} bytes", content.len())).await?;
+                self.approve(session_id, &host, Action::Write, &path, format!("{} bytes", content.len())).await?;
                 let mode = sftp.write(&path, content).await?;
                 Ok(FileOutput::Write { bytes: content.len() as u64, path, mode })
             }
@@ -343,7 +324,7 @@ impl RemoteService {
                 if edited.len() as u64 > MAX_FILE {
                     return Err(too_large(&path, edited.len() as u64));
                 }
-                self.approve(session_id, host, Action::Edit, &path, format!("replace {:?} with {:?}", preview(old), preview(new))).await?;
+                self.approve(session_id, &host, Action::Edit, &path, format!("replace {:?} with {:?}", preview(old), preview(new))).await?;
                 let mode = sftp.write(&path, edited.as_bytes()).await?;
                 Ok(FileOutput::Edit { bytes: edited.len() as u64, path, mode })
             }
@@ -351,7 +332,7 @@ impl RemoteService {
     }
 }
 
-async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, target: &mut String) -> Result<String> {
+async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, prefixes: &[String], target: &mut String) -> Result<String> {
     let real = if creating && sftp.stat(path, true).await?.is_none() {
         if sftp.stat(path, false).await?.is_some() {
             return Err(refused(format!("{path} references an unresolved target")));
@@ -367,19 +348,19 @@ async fn real_target(host: &Host, sftp: &Session, path: &str, creating: bool, ta
     if real != path {
         *target = format!("{path} -> {real}");
     }
-    if host.entry.allows_every_path() {
+    if prefixes.iter().any(|p| p == "/") {
         return Ok(real);
     }
-    let mut prefixes = Vec::new();
-    for prefix in host.entry.prefixes() {
-        match sftp.realpath(&prefix).await {
-            Ok(p) => prefixes.extend(normalize(&p).ok()),
+    let mut allowed = false;
+    for prefix in prefixes {
+        allowed |= within(&real, prefix);
+        match sftp.realpath(prefix).await {
+            Ok(p) => allowed |= normalize(&p).is_ok_and(|p| within(&real, &p)),
             Err(e) if e.code == Errc::Io => {}
             Err(e) => return Err(e),
         }
-        prefixes.push(prefix);
     }
-    match prefixes.iter().any(|p| within(&real, p)) {
+    match allowed {
         true => Ok(real),
         false => Err(refused(format!("{path} resolves to {real}, outside the allowed paths"))),
     }

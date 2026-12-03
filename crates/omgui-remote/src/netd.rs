@@ -337,7 +337,7 @@ async fn cancellable_call<T: DeserializeOwned>(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct FileAttributes {
     pub(crate) name: String,
     pub(crate) kind: crate::service::EntryKind,

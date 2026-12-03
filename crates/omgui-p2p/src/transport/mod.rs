@@ -6,9 +6,10 @@ use crate::{NodeId, protocol};
 use data_encoding::{BASE64, HEXLOWER, HEXLOWER_PERMISSIVE};
 use futures::future::BoxFuture;
 use omgui_net::NetdClient;
-use omgui_util::error::{Errc, Error, OrCode, Result, fail};
+use omgui_util::error::{Errc, Error, OrCode, Result};
 use omgui_util::LockExt;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use tokio::io::{AsyncRead, AsyncWrite};
 use std::net::SocketAddr;
@@ -27,6 +28,16 @@ pub enum TransportKind {
     Tcp,
     TailscaleDirect,
     TailscaleRelay,
+}
+
+fn parse_kind(text: Option<&str>) -> Option<TransportKind> {
+    match text {
+        Some("quic") => Some(TransportKind::Quic),
+        Some("tcp") => Some(TransportKind::Tcp),
+        Some("tailscale_direct") => Some(TransportKind::TailscaleDirect),
+        Some("tailscale_relay") => Some(TransportKind::TailscaleRelay),
+        _ => None,
+    }
 }
 
 pub(crate) type SendHalf = Box<dyn AsyncWrite + Send + Unpin>;
@@ -129,14 +140,7 @@ impl Connection {
     pub fn close(&self, code: u32, reason: &[u8]) {
         let reason = String::from_utf8_lossy(reason);
         self.inner.done.send_replace(Some(format!("{code}: {reason}")));
-        let netd = self.inner.netd.clone();
-        let conn_id = self.inner.conn_id;
-        let reason = reason.into_owned();
-        spawn_best_effort(async move {
-            if let Err(error) = netd.call::<_, Value>("p2p.close_conn", &json!({ "conn_id": conn_id, "code": code, "reason": reason })).await {
-                tracing::debug!(%error, "closing connection {} failed", conn_id);
-            }
-        });
+        spawn_best_effort(close_conn(self.inner.netd.clone(), self.inner.conn_id, code, Cow::Owned(reason.into_owned())));
     }
 
 }
@@ -144,14 +148,14 @@ impl Connection {
 impl Drop for ConnectionInner {
     fn drop(&mut self) {
         if self.done.borrow().is_none() {
-            let netd = self.netd.clone();
-            let conn_id = self.conn_id;
-            spawn_best_effort(async move {
-                if let Err(error) = netd.call::<_, Value>("p2p.close_conn", &json!({ "conn_id": conn_id, "code": 0, "reason": "connection handles dropped" })).await {
-                    tracing::debug!(%error, "closing connection {} failed", conn_id);
-                }
-            });
+            spawn_best_effort(close_conn(self.netd.clone(), self.conn_id, 0, Cow::Borrowed("connection handles dropped")));
         }
+    }
+}
+
+async fn close_conn(netd: Arc<NetdClient>, conn_id: u64, code: u32, reason: Cow<'static, str>) {
+    if let Err(error) = netd.call::<_, Value>("p2p.close_conn", &json!({ "conn_id": conn_id, "code": code, "reason": reason })).await {
+        tracing::debug!(%error, "closing connection {} failed", conn_id);
     }
 }
 
@@ -167,8 +171,6 @@ pub(crate) type Handler = Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Sen
 pub(crate) struct Router(pub BTreeMap<Vec<u8>, Handler>);
 
 impl Router {
-    fn alpns(&self) -> Vec<Vec<u8>> { self.0.keys().cloned().collect() }
-
     async fn dispatch(&self, conn: Connection) {
         match self.0.get(conn.alpn()) {
             Some(handler) => handler(conn).await,
@@ -177,8 +179,8 @@ impl Router {
     }
 }
 
-fn alpn_text(label: &[u8]) -> Result<String> {
-    String::from_utf8(label.to_vec()).or_code(Errc::InvalidArgument)
+fn alpn_text(label: &[u8]) -> Result<&str> {
+    std::str::from_utf8(label).or_code(Errc::InvalidArgument)
 }
 
 fn availability(state: &str, reason: &str) -> Availability {
@@ -242,13 +244,7 @@ async fn run_events(
             "p2p.inbound_conn" => {
                 let Some(conn_id) = event.data.get("conn_id").and_then(Value::as_u64) else { continue };
                 let Some(peer) = event.data.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()) else { continue };
-                let kind = match event.data.get("transport_kind").and_then(Value::as_str) {
-                    Some("quic") => TransportKind::Quic,
-                    Some("tcp") => TransportKind::Tcp,
-                    Some("tailscale_direct") => TransportKind::TailscaleDirect,
-                    Some("tailscale_relay") => TransportKind::TailscaleRelay,
-                    _ => continue,
-                };
+                let Some(kind) = parse_kind(event.data.get("transport_kind").and_then(Value::as_str)) else { continue };
                 let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
                 let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, &conns, &closed_ids);
                 let router = router.clone();
@@ -335,7 +331,7 @@ impl Net {
         on_discovery: OnDiscovery,
     ) -> Result<(Self, Bound)> {
         let cert = BASE64.encode(&identity.self_signed_tls_cert_der());
-        let alpns = router.alpns().into_iter().map(|label| alpn_text(&label)).collect::<Result<Vec<_>>>()?;
+        let alpns = router.0.keys().map(|label| alpn_text(label)).collect::<Result<Vec<_>>>()?;
         let events = netd.subscribe_events();
         let resp: Value = netd.call("p2p.bind", &json!({
             "bind_addr": bind.to_string(),
@@ -369,13 +365,8 @@ impl Net {
         let conn_id = resp.get("conn_id").and_then(Value::as_u64).ok_or_else(|| protocol("p2p.dial returned no conn_id"))?;
         let got = resp.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()).ok_or_else(|| protocol("p2p.dial returned no peer"))?;
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
-        let kind = match resp.get("transport_kind").and_then(Value::as_str) {
-            Some("quic") => TransportKind::Quic,
-            Some("tcp") => TransportKind::Tcp,
-            Some("tailscale_direct") => TransportKind::TailscaleDirect,
-            Some("tailscale_relay") => TransportKind::TailscaleRelay,
-            _ => return fail(Errc::Protocol, "p2p.dial returned an unknown transport kind"),
-        };
+        let kind = parse_kind(resp.get("transport_kind").and_then(Value::as_str))
+            .ok_or_else(|| protocol("p2p.dial returned an unknown transport kind"))?;
         Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, &self.conns, &self.closed_ids))
     }
 

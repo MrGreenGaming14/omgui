@@ -248,28 +248,13 @@ impl Rig {
 
     pub fn asked(&self) -> (Vec<u16>, Vec<String>) {
         let asked = self.asked.lock().unwrap();
-        let keys = asked
-            .iter()
-            .filter_map(|p| {
-                if let Prompt::HostKey(k) = p {
-                    Some(k.port)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        (
-            keys,
-            asked
-                .iter()
-                .filter_map(|p| {
-                    if let Prompt::Approval(r) = p {
-                        Some(r.target.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-        )
+        let (mut keys, mut targets) = (Vec::new(), Vec::new());
+        for prompt in asked.iter() {
+            match prompt {
+                Prompt::HostKey(k) => keys.push(k.port),
+                Prompt::Approval(r) => targets.push(r.target.clone()),
+            }
+        }
+        (keys, targets)
     }
 }

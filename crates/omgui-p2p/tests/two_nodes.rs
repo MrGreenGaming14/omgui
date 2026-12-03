@@ -15,6 +15,11 @@ use peers::{Peer, addresses, meet, pair, peer, peer_with};
 async fn grant(owner: &Node, guest: &Node, resource: Resource, action: Action) -> GrantId {
     owner.issue_grant(&guest.key().to_string(), vec![Scope::new(resource, [action]).unwrap()], None, false).await.unwrap()
 }
+async fn drive_and_fork(owner: &Node, guest: &Node, id: &str) {
+    for action in [Action::Drive, Action::Fork] {
+        grant(owner, guest, Resource::Session { id: id.into() }, action).await;
+    }
+}
 
 fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str) -> DomNodeId {
     let ts = now_ms();
@@ -126,9 +131,7 @@ async fn drive_preserves_native_file_identity_and_the_owner_payload() {
     let attrs = [(attr::HARNESS, "opencode"), (attr::TYPE, "part")];
     let file = r#"{"type":"file","url":"file:///owner/private.txt"}"#;
     let native = writer.commit(Draft::insert(turn, ElementKind::Ext, attrs, file)).unwrap().node;
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, id).await;
     let owner_key = owner.node.key().to_string();
     let view = guest.node.open_remote(&owner_key, id).await.unwrap();
     let visible = view.writer().with_dom(|dom| {
@@ -167,9 +170,7 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
 
     let (writer, answer) = session(&owner, "s-shared");
     let mut owner_events = owner.node.events();
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: "s-shared".into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, "s-shared").await;
     let received: Vec<_> = guest.node.grants().into_iter().filter(|g| g.direction == GrantDirection::Received).collect();
     assert_eq!(received.len(), 2, "both grants were delivered over omp/control/1");
     assert!(received.iter().all(|g| g.peer == owner.node.key() && g.renews_at_ms.is_some()));
@@ -246,9 +247,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }
     let message_fields = [attr::EDITOR_FILES, attr::ID, native::CLAUDE_UUID, native::OMP_ENTRY, "x-omgui-host-future-adapter"];
     for name in &message_fields[1..] { writer.commit(Draft::set(message, *name, "owner checkpoint")).unwrap(); }
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, id).await;
     let owner_key = owner.node.key().to_string();
     let view = guest.node.open_remote(&owner_key, id).await.unwrap();
     let visible_message = view.writer().with_dom(first_message);

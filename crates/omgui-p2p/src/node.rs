@@ -185,6 +185,10 @@ impl Node {
         change(&mut self.0.state.locked().status);
         self.changed();
     }
+    fn fail_start(&self, error: Error) -> Result<()> {
+        self.status_with(|s| s.endpoint = Endpoint::Failed(error.to_string()));
+        Err(error)
+    }
 
     pub async fn start(&self) -> Result<()> {
         if self.0.net.locked().is_some() {
@@ -208,10 +212,7 @@ impl Node {
         let identity = self.0.grants.identity.clone();
         let netd = match self.0.config.netd.get_or_spawn(Arc::new(identity.clone())).await {
             Ok(client) => client,
-            Err(error) => {
-                self.status_with(|s| s.endpoint = Endpoint::Failed(error.to_string()));
-                return Err(error);
-            }
+            Err(error) => return self.fail_start(error),
         };
         let on_discovery: OnDiscovery = Arc::new({
             let weak = weak.clone();
@@ -235,10 +236,7 @@ impl Node {
         });
         let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery).await {
             Ok(bound) => bound,
-            Err(error) => {
-                self.status_with(|s| s.endpoint = Endpoint::Failed(error.to_string()));
-                return Err(error);
-            }
+            Err(error) => return self.fail_start(error),
         };
         *self.0.net.locked() = Some(Arc::new(net));
         self.0.state.locked().tasks = vec![tokio::spawn(background(weak, config.presence_interval))];
