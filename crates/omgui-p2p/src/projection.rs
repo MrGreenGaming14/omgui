@@ -5,7 +5,6 @@ use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, Value, attr,
 use omgui_trust::Action;
 use omgui_util::error::{Errc, Result};
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow::{self, Break, Continue};
 
 pub(crate) type Access<'a> = &'a dyn Fn(&Dom, Action, Option<NodeId>) -> bool;
 
@@ -82,19 +81,27 @@ impl Projection {
         Ok((projection, patches))
     }
 
-    pub fn accept(&mut self, source_patch: &Patch, access: Access<'_>) -> Result<ControlFlow<(), Option<Patch>>> {
+    pub fn accept(&mut self, source_patch: &Patch, access: Access<'_>) -> Result<Vec<Patch>> {
         let removing = matches!(source_patch.op, Op::Remove);
         let removed_ids: HashSet<NodeId> = if removing { self.source.descendants(source_patch.node).map(|node| node.id).collect() } else { HashSet::new() };
         let remove_allowed = removing && access(&self.source, Action::View, Some(source_patch.node));
-        // Removing a subtree already removes its internal links in the same patch.
-        // A displayed link outside it would need a second patch to clear the attribute.
+        let mut patches = Vec::new();
+        // Clear surviving links before removing their target, so observers never see a dangling link.
+        let mut clear = Vec::new();
         for target in &removed_ids {
-            if self.referrers.get(target).is_some_and(|refs| refs.iter().any(|id| {
-                !removed_ids.contains(id) && self.ids.get(id).and_then(|id| self.visible.get(*id))
-                    .is_some_and(|n| n.attr(attr::CALL).is_some())
-            })) {
-                return Ok(Break(()));
+            if let Some(refs) = self.referrers.get(target) {
+                for id in refs {
+                    if !removed_ids.contains(id) && let Some(node) = self.ids.get(id).and_then(|id| self.visible.get(*id))
+                        && node.attr(attr::CALL).is_some()
+                    {
+                        clear.push(node.id);
+                    }
+                }
             }
+        }
+        clear.sort_unstable();
+        for node in clear {
+            patches.push(self.visible.commit(Draft::Set { node, name: attr::CALL.into(), value: None }, source_patch.ts)?);
         }
         let setting_call = matches!(&source_patch.op, Op::Set { name, .. } if name == attr::CALL);
         if setting_call { self.forget_reference(source_patch.node); }
@@ -113,12 +120,7 @@ impl Projection {
                 text: String::new(),
             },
             Op::Insert { parent, kind, attrs, text, .. } if allowed => {
-                let Some(&visible_parent) = self.ids.get(parent) else { return Ok(Continue(None)) };
-                if *kind == ElementKind::Call && self.referrers.get(&source_patch.node).is_some_and(|refs|
-                    refs.iter().any(|&id| access(&self.source, Action::View, Some(id))))
-                {
-                    return Ok(Break(()));
-                }
+                let Some(&visible_parent) = self.ids.get(parent) else { return Ok(patches) };
                 let preceding = self.source.children(*parent).take_while(|child| child.id != source_patch.node).filter(|child| self.ids.contains_key(&child.id)).count();
                 Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: self.visible_attrs(*kind, attrs, None, access), text: shared_text(*kind, attrs, text).into() }
             }
@@ -144,7 +146,7 @@ impl Projection {
                 removed_ids.iter().for_each(|id| drop(self.ids.remove(id)));
                 Draft::Remove { node }
             }
-            _ => return Ok(Continue(None)),
+            _ => return Ok(patches),
         };
         let patch = self.visible.commit(draft, source_patch.ts)?;
         if matches!(source_patch.op, Op::Insert { .. }) {
@@ -155,7 +157,19 @@ impl Projection {
         {
             self.referrers.entry(call).or_default().insert(source_patch.node);
         }
-        Ok(Continue(Some(patch)))
+        patches.push(patch);
+        if matches!(source_patch.op, Op::Insert { kind: ElementKind::Call, .. })
+            && let Some(refs) = self.referrers.get(&source_patch.node)
+            && let Some(target) = self.visible_call(source_patch.node, access)
+        {
+            let mut links: Vec<_> = refs.iter().filter(|id| access(&self.source, Action::View, Some(**id)))
+                .filter_map(|id| self.ids.get(id).copied()).collect();
+            links.sort_unstable();
+            for node in links {
+                patches.push(self.visible.commit(Draft::set(node, attr::CALL, target), source_patch.ts)?);
+            }
+        }
+        Ok(patches)
     }
 
     fn forget_reference(&mut self, id: NodeId) {
@@ -238,7 +252,9 @@ mod tests {
     use omgui_core::{Value, schema::is_host_only_field};
 
     fn accepted(projection: &mut Projection, patch: &Patch, access: Access<'_>) -> Option<Patch> {
-        projection.accept(patch, access).unwrap().continue_value().expect("stream should stay open")
+        let mut patches = projection.accept(patch, access).unwrap();
+        assert!(patches.len() <= 1);
+        patches.pop()
     }
 
     #[test]

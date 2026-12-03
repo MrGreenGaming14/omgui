@@ -111,35 +111,40 @@ fn first_message(dom: &Dom) -> DomNodeId { dom.iter().find(|n| n.kind == Element
 fn given(node: &Node) -> Vec<GrantId> { node.grants().into_iter().filter(|g| g.direction == GrantDirection::Given && !g.ended).map(|g| g.id).collect() }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn opening_again_resolves_forward_and_removed_call_references() {
+async fn open_view_tracks_forward_and_removed_call_references() {
     let (owner, guest) = pair("owner", "guest").await;
     let id = "s-forward-call";
     let (writer, _) = session(&owner, id);
     let turn = writer.with_dom(|d| d.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
-    grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, Action::View).await;
+    grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, Action::Drive).await;
     let owner_key = owner.node.key().to_string();
     let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let replica = Arc::clone(view.writer());
     let next = writer.with_dom(Dom::next_id);
-    let future = DomNodeId(next.0 + 1);
+    let future = DomNodeId(next.0 + 2);
     let job = Draft::insert(turn, ElementKind::Job, [(attr::KIND, Value::from("shell")), (attr::CALL, future.into())], "");
+    writer.commit(job.clone()).unwrap();
     writer.commit(job).unwrap();
     eventually("the job without its future call", || view.source_seq() == writer.seq()).await;
     let linked_call = |dom: &Dom| {
-        let job = dom.iter().find(|n| n.kind == ElementKind::Job).unwrap();
-        job.int_attr(attr::CALL).map(|id| dom.get(DomNodeId(id as u64)).unwrap().kind)
+        dom.iter().filter(|n| n.kind == ElementKind::Job).map(|job|
+            job.int_attr(attr::CALL).map(|id| dom.get(DomNodeId(id as u64)).unwrap().kind)
+        ).collect::<Vec<_>>()
     };
-    assert_eq!(view.writer().with_dom(linked_call), None);
+    assert_eq!(replica.with_dom(linked_call), [None, None]);
     let call = writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "")).unwrap().node;
     assert_eq!(call, future);
-    eventually("the forward link to require reopening", || view.ended().is_some()).await;
-    assert!(view.ended().unwrap().contains("open the session again"));
-    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
-    assert_eq!(view.writer().with_dom(linked_call), Some(ElementKind::Call));
+    eventually("the forward link on the open view", || view.source_seq() == writer.seq()).await;
+    assert_eq!(replica.with_dom(linked_call), [Some(ElementKind::Call); 2]);
+    let peer_job = replica.with_dom(|d| d.iter().find(|n| n.kind == ElementKind::Job).unwrap().id);
+    let before_removal = view.source_seq();
     writer.commit(Draft::remove(call)).unwrap();
-    eventually("the removed target to require reopening", || view.ended().is_some()).await;
-    assert!(view.ended().unwrap().contains("open the session again"));
-    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
-    assert_eq!(view.writer().with_dom(linked_call), None);
+    eventually("the cleared link on the open view", || view.source_seq() == writer.seq()).await;
+    assert_eq!(replica.with_dom(linked_call), [None, None]);
+    assert_eq!(view.drive_at(before_removal, Draft::set(peer_job, "x-progress", "old")).await.unwrap(), DriveOutcome::Conflict { current: writer.seq() });
+    assert!(matches!(view.drive(Draft::set(peer_job, "x-progress", "done")).await.unwrap(), DriveOutcome::Applied { .. }));
+    eventually("the peer write on the same view", || replica.with_dom(|d| d.get(peer_job).unwrap().str_attr("x-progress") == Some("done"))).await;
+    assert!(view.ended().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

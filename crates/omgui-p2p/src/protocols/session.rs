@@ -126,10 +126,16 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
         let answer = tokio::select! {
             event = events.recv() => match event {
                 Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
-                    let std::ops::ControlFlow::Continue(visible) = projection.accept(&patch, &allows)? else {
+                    let mut visible = projection.accept(&patch, &allows)?;
+                    if visible.len() > 1 && !subscribe.supports_continuations {
                         break Some("call references changed; open the session again");
-                    };
-                    Body::Update(WireUpdate { source_seq: patch.seq, patch: visible.as_ref().map(Into::into) })
+                    }
+                    // Send one bounded frame per projected patch. Only the last one advances the peer's base sequence.
+                    let last = visible.pop();
+                    for projected in visible {
+                        send(&mut tx, Body::Update(WireUpdate { source_seq: patch.seq, patch: Some((&projected).into()), more: true })).await?;
+                    }
+                    Body::Update(WireUpdate { source_seq: patch.seq, patch: last.as_ref().map(Into::into), more: false })
                 }
                 Some(Event::Patch(_)) => break Some("the grant ended"),
                 Some(Event::Lagged { .. }) => break Some("fell behind; open the session again"),
@@ -236,7 +242,7 @@ impl std::fmt::Debug for RemoteView {
 }
 
 pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<RemoteView> {
-    let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0 })).await?;
+    let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0, supports_continuations: true })).await?;
     let Stream { send: tx, recv: mut rx } = stream;
     let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut rx).await?.body else { return Err(protocol("expected the session seed")) };
     let patches = Arc::new(Mutex::new(Vec::new()));
@@ -277,7 +283,7 @@ async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU6
             if let Some(patch) = update.patch && let Err(error) = replicate(&writer, patch) {
                 break error.to_string();
             }
-            source.store(update.source_seq, Ordering::Release);
+            if !update.more { source.store(update.source_seq, Ordering::Release); }
             continue;
         }
         let answer = Frame::from(body).into_ack().map(|frame| frame.body.expect("an ack has a body"));
