@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 pub struct Live {
     pub writer: Arc<SessionWriter>,
     pub journal: Arc<Journal>,
+    pub(crate) rewind: Arc<Mutex<()>>,
 }
 
 pub struct Library {
@@ -70,7 +71,7 @@ impl Library {
             persist: Box::new(Arc::clone(&journal)),
             authorize: Arc::clone(&self.authorize),
         }));
-        let session = Live { writer, journal };
+        let session = Live { writer, journal, rewind: Arc::default() };
         live.insert(id.to_owned(), session.clone());
         Ok(session)
     }

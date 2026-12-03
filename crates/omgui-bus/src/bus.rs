@@ -59,12 +59,17 @@ impl SessionWriter {
 
     pub fn request(&self, requester: &NodeKey, expected_seq: Option<u64>, draft: Draft, ts: i64) -> Result<Patch> {
         let mut inner = self.writable()?;
-        let actual = inner.dom.seq();
-        if let Some(expected) = expected_seq.filter(|e| *e != actual) {
-            return fail(Errc::Conflict, format!("stale session revision: expected {expected}, actual {actual}"));
-        }
+        inner.check_revision(expected_seq)?;
         self.authorize.authorize(&self.session, requester, &draft, &inner.dom)?;
         let patch = inner.dom.prepare(draft, ts);
+        inner.write(patch)
+    }
+
+    /// Commit a local edit only if the snapshot used to prepare it is still current.
+    pub fn commit_if_revision(&self, revision: u64, draft: Draft) -> Result<Patch> {
+        let mut inner = self.writable()?;
+        inner.check_revision(Some(revision))?;
+        let patch = inner.dom.prepare(draft, omgui_util::time::now_ms());
         inner.write(patch)
     }
 
@@ -88,6 +93,14 @@ impl SessionWriter {
 }
 
 impl Inner {
+    fn check_revision(&self, expected: Option<u64>) -> Result<()> {
+        let actual = self.dom.seq();
+        if let Some(expected) = expected.filter(|e| *e != actual) {
+            return fail(Errc::Conflict, format!("stale session revision: expected {expected}, actual {actual}"));
+        }
+        Ok(())
+    }
+
     fn shut(&mut self) {
         self.closed = true;
         self.subs.drain(..).for_each(|queue| queue.close());
