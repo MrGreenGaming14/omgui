@@ -28,7 +28,7 @@ icons! {
     Cpu = "cpu", ExternalLink = "external-link", FileText = "file-text", Files = "files", Folder = "folder",
     Gauge = "gauge", GitCompare = "git-compare", GitFork = "git-fork", Globe = "globe", Image = "image",
     LoaderCircle = "loader-circle", Maximize = "maximize-2", Mic = "mic", MicOff = "mic-off", Minimize = "minimize-2", Monitor = "monitor",
-    PanelRight = "panel-right", PanelRightClose = "panel-right-close",
+    Paperclip = "paperclip", PanelRight = "panel-right", PanelRightClose = "panel-right-close",
     Pin = "pin", Plus = "plus", Search = "search", Settings = "settings-2", Shield = "shield",
     SlidersHorizontal = "sliders-horizontal", Sparkles = "sparkles", Square = "square", Terminal = "terminal",
     TriangleAlert = "triangle-alert", Wrench = "wrench", X = "x",

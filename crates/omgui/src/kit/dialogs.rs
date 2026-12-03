@@ -51,13 +51,15 @@ try {
     Ok((!path.is_empty()).then(|| PathBuf::from(path)))
 }
 
-#[cfg(not(windows))]
-async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
+const ZENITY_CANCEL: i32 = 42;
+
+#[cfg(unix)]
+fn commands(start: PathBuf, picker: Picker<'_>) -> [(&'static str, Command); 2] {
     let mut zenity = Command::new("zenity");
     let mut kdialog = Command::new("kdialog");
-    zenity.arg("--file-selection");
+    let cancel = ZENITY_CANCEL.to_string();
+    zenity.arg("--file-selection").env("ZENITY_CANCEL", &cancel).env("ZENITY_ESC", &cancel);
     match picker {
         Picker::Folder => {
             zenity.args(["--directory", "--title=Choose a folder"]);
@@ -65,7 +67,9 @@ async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
             zenity.arg("--filename").arg(start.join(""));
         }
         Picker::Open(pattern) => {
-            zenity.arg(format!("--file-filter={pattern}")).arg("--filename").arg(start.join(""));
+            let mut unselected = start.join(".omgui-picker-start");
+            while unselected.exists() { unselected.as_mut_os_string().push("_"); }
+            zenity.arg(format!("--file-filter={pattern}")).arg("--filename").arg(unselected);
             kdialog.arg("--getopenfilename").arg(start).arg(pattern);
         }
         Picker::Save(name) => {
@@ -74,15 +78,14 @@ async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
             kdialog.arg("--getsavefilename").arg(path);
         }
     }
-    for (program, mut command) in [("zenity", zenity), ("kdialog", kdialog)] {
+    [("zenity", zenity), ("kdialog", kdialog)]
+}
+
+#[cfg(unix)]
+async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
+    for (program, mut command) in commands(start, picker) {
         match command.output().await {
-            Ok(mut output) if output.status.success() => {
-                // Strip the dialog's record terminator, not whitespace in the path itself.
-                if output.stdout.last() == Some(&b'\n') { output.stdout.pop(); }
-                return Ok((!output.stdout.is_empty()).then(|| PathBuf::from(OsString::from_vec(output.stdout))));
-            }
-            Ok(output) if output.status.code() == Some(1) && output.stderr.is_empty() => return Ok(None),
-            Ok(output) => return Err(dialog_error(program, &output)),
+            Ok(output) => return selection(program, output),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("The {program} dialog failed: {error}")),
         }
@@ -90,9 +93,59 @@ async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
     Err("No file dialog found: install zenity or kdialog".to_owned())
 }
 
+#[cfg(unix)]
+fn selection(program: &str, mut output: std::process::Output) -> Selection {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    if output.status.success() {
+        // Strip the dialog's record terminator, not whitespace in the path itself.
+        if output.stdout.last() == Some(&b'\n') { output.stdout.pop(); }
+        return Ok((!output.stdout.is_empty()).then(|| PathBuf::from(OsString::from_vec(output.stdout))));
+    }
+    let code = output.status.code();
+    if (program == "zenity" && code == Some(ZENITY_CANCEL)) || (program == "kdialog" && code == Some(1) && output.stderr.is_empty()) { return Ok(None); }
+    Err(dialog_error(program, &output))
+}
+
 fn dialog_error(program: &str, output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail = stderr.trim();
     if detail.is_empty() { format!("The {program} dialog failed ({})", output.status) }
     else { format!("The {program} dialog failed: {detail}") }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    #[test]
+    fn open_starts_inside_workspace_without_selecting_an_existing_file() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join(".omgui-picker-start"), b"existing user file").unwrap();
+        let [(_, zenity), (_, kdialog)] = commands(workspace.path().to_owned(), Picker::Open("*"));
+        let args: Vec<_> = zenity.as_std().get_args().collect();
+        assert_eq!(args[..3], ["--file-selection", "--file-filter=*", "--filename"].map(OsStr::new));
+        let target = std::path::Path::new(args[3]);
+        assert_eq!(target.parent(), Some(workspace.path()));
+        assert!(!target.exists());
+        assert_eq!(kdialog.as_std().get_args().collect::<Vec<_>>(), [OsStr::new("--getopenfilename"), workspace.path().as_os_str(), OsStr::new("*")]);
+    }
+
+    #[test]
+    fn cancellation_and_startup_errors_have_distinct_results() {
+        let [(_, zenity), _] = commands(PathBuf::from("/"), Picker::Open("*"));
+        let env: std::collections::BTreeMap<_, _> = zenity.as_std().get_envs().collect();
+        let output = |code: i32, stderr: &[u8]| Output { status: ExitStatus::from_raw(code << 8), stdout: Vec::new(), stderr: stderr.to_vec() };
+        for key in ["ZENITY_CANCEL", "ZENITY_ESC"] {
+            let code = env[OsStr::new(key)].unwrap().to_str().unwrap().parse().unwrap();
+            assert_eq!(selection("zenity", output(code, b"GtkDialog mapped without a transient parent. This is discouraged.")).unwrap(), None);
+        }
+        for program in ["zenity", "kdialog"] {
+            assert!(selection(program, output(1, b"could not open display")).unwrap_err().contains("could not open display"));
+        }
+        assert_eq!(selection("kdialog", output(1, b"")).unwrap(), None);
+    }
 }
