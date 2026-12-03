@@ -19,7 +19,7 @@ use omgui_bus::{Event, SessionId, SessionWriter};
 use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::session::SessionSummary;
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
+use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
 use omgui_util::error::{Errc, Error, fail};
 
@@ -189,7 +189,7 @@ impl Session {
     pub fn running(&self) -> bool {
         match self.live_harness() {
             // A submitted prompt can still be draining after the previous DOM turn finished.
-            Some(harness) => self.turn_busy() || harness.state() == SessionState::Running,
+            Some(harness) => self.turn_busy() || harness.has_pending_input(),
             None => !self.is_local() && self.turn_busy(),
         }
     }
@@ -562,12 +562,23 @@ fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     settings::updates::before_send(app, session, prompt);
 }
 
-pub(crate) fn running_subagents(app: &App, id: &SessionId) -> usize {
-    app.sessions.get(id.as_str()).map_or(0, |session| session.dom.iter().filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str())).count())
+fn running_job(job: &Node) -> bool { job.kind == ElementKind::Job && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) }
+
+pub(crate) fn running_jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> {
+    dom.iter().filter(move |job| running_job(job) && job.str_attr(attr::KIND) == Some(kind.as_str()))
+}
+
+pub(crate) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
+
+pub(crate) fn can_stop_job(job: &Node) -> bool { running_job(job) && allows_cancel(job) }
+
+fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
+    running_jobs(dom, JobKind::Subagent).filter(|job| allows_cancel(job))
+        .filter_map(|job| job.str_attr(attr::ID).filter(|id| !id.is_empty()))
 }
 
 fn cancellable_subagent_count(app: &App, id: &SessionId) -> usize {
-    app.sessions.get(id.as_str()).map_or(0, |s| panels::agents::cancellable_subagents(&s.dom).count())
+    app.sessions.get(id.as_str()).map_or(0, |s| cancellable_subagents(&s.dom).count())
 }
 
 fn ask_stop_subagents(app: &mut App, id: &SessionId) {

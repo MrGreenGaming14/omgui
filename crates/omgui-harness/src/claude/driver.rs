@@ -374,8 +374,15 @@ impl Adapter for ClaudeAdapter {
 
     fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
         let Some(user) = dom.get(target).filter(|node| node.is_user_message() && confirmed_message(node)) else { return false };
-        user.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok())
-            && dom.children(user.parent).find(|node| node.is_user_message()).is_some_and(|first| first.id == target)
+        if !user.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok())
+            || dom.children(user.parent).find(|node| node.is_user_message()).is_none_or(|first| first.id != target)
+        { return false }
+        // Resetting the native conversation is valid only for the first desktop prompt.
+        // A later target needs a confirmed user cursor in the retained prefix.
+        let Some(root) = dom.root() else { return false };
+        let mut earlier = dom.descendants(root.id).take_while(|node| node.id != target).filter(|node| node.is_user_message()).peekable();
+        earlier.peek().is_none() || earlier.any(|node| confirmed_message(node)
+            && node.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok()))
     }
 
     fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
@@ -1245,6 +1252,11 @@ impl HarnessSession for ClaudeSession {
         self.shared.mapper.locked().state()
     }
 
+    fn has_pending_input(&self) -> bool {
+        // A consumed steer may already have opened its next turn ahead of desktop feed delivery.
+        matches!(self.state(), SessionState::Running | SessionState::Waiting)
+    }
+
     async fn wait_idle(&self) -> Result<()> {
         let _ = self.shared.state.subscribe().wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await;
         Ok(())
@@ -1298,6 +1310,32 @@ mod tests {
         let sink = Arc::new(MemorySink::new());
         let mapper = Mapper::create(sink.clone(), &config).unwrap();
         (Shared::new(config, mapper), sink)
+    }
+
+    #[test]
+    fn a_rewind_after_an_unconfirmed_opening_requires_a_retained_native_user() {
+        let (shared, sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [session, missing, first_native, later] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        mapper.open_turn(&prompt, &missing).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","session_id":session})).unwrap();
+        for id in [&first_native, &later] {
+            mapper.open_turn(&prompt, id).unwrap();
+            mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":id})).unwrap();
+        }
+        let dom = sink.dom();
+        let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        let adapter = ClaudeAdapter::with_executable("claude");
+        for (index, id) in [&missing, &first_native, &later].into_iter().enumerate() {
+            let node = dom.iter().find(|n| n.is_user_message() && n.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+            let eligible = index == 2;
+            assert_eq!(adapter.can_rewind_message(&dom, node.id), eligible);
+            for state in [&*mapper, &attached] {
+                assert_eq!(state.rewind_target(id, node.id, index).is_some(), eligible);
+            }
+        }
     }
 
     #[test]

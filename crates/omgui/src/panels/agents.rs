@@ -36,11 +36,6 @@ pub fn job_label(node: &Node) -> &str {
     [attr::TITLE, attr::AGENT, attr::COMMAND].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_else(|| job_kind(node).map_or("job", JobKind::as_str))
 }
 fn jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> { dom.iter().filter(move |n| job_kind(n) == Some(kind)) }
-pub(super) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
-fn can_stop_job(job: &Node) -> bool { job_status(job) == JobStatus::Running && allows_cancel(job) }
-pub(crate) fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
-    jobs(dom, JobKind::Subagent).filter(|job| can_stop_job(job)).filter_map(|job| attr_of(job, attr::ID))
-}
 fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
@@ -65,7 +60,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Cancel(n) => {
-            let Some(job) = node(app, n).filter(|job| can_stop_job(job)) else { return Task::none() };
+            let Some(job) = node(app, n).filter(|job| sessions::can_stop_job(job)) else { return Task::none() };
             if job_kind(job) == Some(JobKind::Subagent)
                 && let Some(id) = attr_of(job, attr::ID)
             {
@@ -112,7 +107,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let Some(dom) = app.sessions.active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
     let state = &app.jobs;
     let wait = waiting(dom);
-    let running = jobs(dom, kind).filter(|n| job_status(n) == JobStatus::Running).count();
+    let running = sessions::running_jobs(dom, kind).count();
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
     let none = jobs(dom, kind).next().is_none().then(|| label(empty, T::Label, Tone::Muted));
@@ -140,7 +135,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
         space().width(Fill),
         can_open.then(|| action("Open", Msg::Open(n))),
         (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Detach(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
-        can_stop_job(job).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
+        sessions::can_stop_job(job).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
     let output = job.text.as_str();

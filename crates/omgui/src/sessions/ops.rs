@@ -400,7 +400,7 @@ pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
     if session.rewind_block().is_some() { return Task::none() }
     let Some(harness) = session.harness.clone().filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent)) else { return Task::none() };
-    let ids = panels::agents::cancellable_subagents(&session.dom).map(str::to_owned).collect::<Vec<_>>();
+    let ids = super::cancellable_subagents(&session.dom).map(str::to_owned).collect::<Vec<_>>();
     Task::batch(ids.into_iter().map(move |subagent| {
         let harness = harness.clone();
         fallible(async move {

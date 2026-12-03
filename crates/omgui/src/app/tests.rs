@@ -222,16 +222,23 @@ impl HarnessSession for TestBinding {
 }
 
 #[test]
-fn a_draining_adapter_keeps_stop_available_after_the_dom_turn_ends() {
+fn a_stale_running_snapshot_does_not_hold_the_queue_after_the_final_dom_patch() {
+    use omgui_core::{DomWriter, TurnStatus, attr};
+
     let mut test = App::test("fake");
     let id = test.session("first");
+    test.prompt("ask");
+    test.until("the approval is pending", |app| sessions::turn_status(&app.sessions.get(&id).unwrap().dom) == Some("Waiting"));
+    test.prompt("/rename");
+    let notice = "Name the session: /rename <name>";
+    assert_ne!(test.notice(), notice);
+
     let session = test.app.sessions.get_mut(&id).unwrap();
-    assert!(!session.turn_busy());
-    for (state, busy) in [(SessionState::Running, true), (SessionState::Idle, false), (SessionState::Closed, false)] {
-        session.harness = Some(Arc::new(TestBinding::new(state)));
-        assert_eq!(session.running(), busy);
-        assert_eq!(session.busy(), busy);
-    }
+    session.harness = Some(Arc::new(TestBinding::new(SessionState::Running)));
+    let turn = sessions::turns(&session.dom).last().unwrap().id;
+    DomWriter::new(session.writer.as_ref().unwrap().as_ref()).set(turn, attr::STATUS, TurnStatus::Done).unwrap();
+    test.until("the final patch releases the queued slash", |app| app.shell.notice.as_deref() == Some(notice));
+    assert!(!test.app.sessions.get(&id).unwrap().busy());
 }
 
 #[test]
@@ -253,6 +260,7 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
         let node = w.insert(turn, ElementKind::Job, [(attr::ID, job), (attr::KIND, "subagent"), (attr::STATUS, "running")], "").unwrap();
         if job != "coordinator" { w.set(node, attr::CANCELLABLE, false).unwrap(); }
     }
+    w.insert(turn, ElementKind::Job, [(attr::ID, "unknown"), (attr::KIND, "subagent")], "").unwrap();
     session.dom = writer.with_dom(Clone::clone);
     session.stop = true;
     let task = sessions::react(&mut test.app, &sessions::Change::TurnEnded { session: id.clone(), turn, status: TurnStatus::Cancelled });
@@ -559,6 +567,7 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     }));
     let rename_notice = "Name the session: /rename <name>";
     assert_ne!(test.notice(), rename_notice);
+    assert!(test.app.sessions.active().unwrap().running());
 
     test.prompt("send during drain one");
     test.prompt("send during drain two");

@@ -486,6 +486,10 @@ pub trait HarnessSession: Send + Sync {
 
     fn state(&self) -> SessionState;
 
+    /// Whether already submitted input still occupies the foreground when the desktop
+    /// journal shows no open turn. Read consistently with the adapter's journal writes.
+    fn has_pending_input(&self) -> bool { false }
+
     async fn wait_idle(&self) -> Result<()>;
 
     async fn shutdown(&self) -> Result<()>;
