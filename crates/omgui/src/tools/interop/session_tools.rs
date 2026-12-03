@@ -66,6 +66,10 @@ impl State {
         let _ = self.events.send(());
     }
 
+    pub(super) fn queued_sessions(&self) -> impl Iterator<Item = &String> {
+        self.queues.keys()
+    }
+
     pub(super) fn close(&mut self, id: &str) {
         self.queues.remove(id);
         self.queues.retain(|_, queue| {
@@ -292,7 +296,10 @@ fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs,
         SendMode::Steer if busy(app, id.as_str()) && !sessions::steerable(app, Some(&id)) => {
             return Err("session_steering_unsupported");
         }
-        _ => ("sent", sessions::send(app, id, prompt(args.text.clone()))),
+        _ => {
+            super::reserve_turn(app, id.as_str())?;
+            ("sent", sessions::send(app, id, prompt(args.text.clone())))
+        }
     };
     Ok((Answer::Output(response(json!({"id":child.id,"status":status}))), task))
 }
@@ -308,6 +315,11 @@ pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
         let children = descendants(app, &caller);
         let allowed = children.iter().any(|child| child.id == id.as_str() && child.active(app) && child.check_access(app, access).is_ok());
         if !allowed { continue; }
+        if super::reserve_turn(app, id.as_str()).is_err() {
+            queue.push_front(QueuedPrompt { caller, text });
+            app.tools.interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
+            return Task::none();
+        }
         if !queue.is_empty() { app.tools.interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
         return sessions::send(app, id.clone(), prompt(text));
     }

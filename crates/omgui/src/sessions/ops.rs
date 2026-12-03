@@ -341,6 +341,12 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             None => refuse(app, Some(&id), reason.to_owned(), Some(prompt)),
         };
     }
+    if let Err(reason) = crate::tools::reserve_delegated_turn(app, id.as_str()) {
+        return match delivery {
+            Some(delivery) => delivery.reject_before_send(app, &id, reason.to_owned()),
+            None => refuse(app, Some(&id), reason.into(), Some(prompt)),
+        };
+    }
     let session = app.sessions.get_mut(id.as_str()).expect("the session remains open");
     session.sent = true;
     let Some(harness) = session.live_harness().cloned() else {

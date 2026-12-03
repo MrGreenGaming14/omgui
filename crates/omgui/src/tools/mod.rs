@@ -648,9 +648,10 @@ pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::Job
 }
 
 pub(crate) fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
-    let results = interop::release_results(app, id);
-    Task::batch([results, interop::release_session_prompts(app, id)])
+    interop::release_ready(app, id)
 }
+
+pub(crate) fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
 
 pub(crate) fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
 

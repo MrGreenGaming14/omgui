@@ -94,6 +94,8 @@ struct Child {
     status: watch::Sender<Json>,
     delivery: Arc<Mutex<Delivery>>,
     answer_by: child_decisions::AnswerBy,
+    follow_up: bool,
+    previous_turn: Option<NodeId>,
     announced: HashSet<NodeId>,
     question: Option<(NodeId, Request)>,
 }
@@ -106,6 +108,7 @@ pub(super) struct Interop {
     send: mpsc::Sender<Request>,
     recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>,
     live: HashMap<String, Child>,
+    idle: HashMap<String, Child>,
     pending: HashMap<String, VecDeque<PendingResult>>,
     session_tools: session_tools::State,
 }
@@ -113,7 +116,7 @@ pub(super) struct Interop {
 impl Default for Interop {
     fn default() -> Self {
         let (send, recv) = mpsc::channel(32);
-        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), pending: HashMap::new(), session_tools: Default::default() }
+        Self { host: None, callers: Default::default(), send, recv: Arc::new(tokio::sync::Mutex::new(recv)), live: HashMap::new(), idle: HashMap::new(), pending: HashMap::new(), session_tools: Default::default() }
     }
 }
 
@@ -366,7 +369,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     let parent = app.sessions.get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
     if let Some((session, status)) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
-        let (updates, delivery) = match app.tools.interop.live.get(&session) {
+        let (updates, delivery) = match app.tools.interop.live.get(&session).filter(|child| !child.follow_up) {
             Some(child) => (child.status.subscribe(), child.delivery.clone()),
             None => (watch::channel(status).1, Arc::new(Mutex::new(Delivery::Acknowledged))),
         };
@@ -387,17 +390,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions.starting.is_some() { return Err("session_starting"); }
     let id = sessions::new_session_id();
-    let ancestors = ancestors(app, parent_id)?;
-    let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
-    let live = &app.tools.interop.live;
-    let siblings = live.values().filter(|child| child.parent == parent_id).count();
-    check_delegation_limits(&ancestor_refs, &id, siblings, live.len(), policy.max_depth, policy.max_children, policy.max_live)
-        .map_err(|error| match error.msg.as_str() {
-            "depth_exceeded" => "depth_exceeded",
-            "too_many_children" => "too_many_children",
-            "ancestor_loop" => "ancestor_loop",
-            _ => "parent_not_active",
-        })?;
+    check_capacity(app, parent_id, &id, policy)?;
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
     let (config, prompt) = (
@@ -417,10 +410,65 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, announced: HashSet::new(), question: None });
+    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
     let start = start_child(app, args, parent_id, call, title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
+}
+
+fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
+    let ancestors = ancestors(app, parent_id)?;
+    let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
+    let live = &app.tools.interop.live;
+    let mut total = live.len();
+    let mut siblings = live.values().filter(|child| child.parent == parent_id).count();
+    // Reopened and user-detached sessions can run without an owner in this process.
+    for (session_id, session) in &app.sessions.open {
+        if session_id.as_str() == id || live.contains_key(session_id.as_str()) || !session.is_local()
+            || (app.tools.interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some()) { continue; }
+        if let Some(owner) = session.with_journal(|dom| {
+            let root = dom.root()?;
+            (root.attr(attr::DELEGATED_ACCESS).is_some() && (session.sent || sessions::dom_busy(dom)))
+                .then(|| root.str_attr(attr::PARENT_SESSION).map(str::to_owned)).flatten()
+        }) {
+            total += 1;
+            siblings += usize::from(owner == parent_id);
+        }
+    }
+    check_delegation_limits(&ancestor_refs, id, siblings, total, policy.max_depth, policy.max_children, policy.max_live)
+        .map_err(|error| match error.msg.as_str() {
+            "depth_exceeded" => "depth_exceeded",
+            "too_many_children" => "too_many_children",
+            "ancestor_loop" => "ancestor_loop",
+            _ => "parent_not_active",
+        })
+}
+
+// The app update loop serializes the capacity check and the move into the running set.
+// The opening delegation owns its result and wake. Explicit later sends own separate turns.
+pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
+    if app.tools.interop.live.contains_key(id) { return Ok(()) }
+    let Some(session) = app.sessions.get(id) else { return Ok(()) };
+    let owner = session.with_journal(|dom| {
+        let root = dom.root()?;
+        root.attr(attr::DELEGATED_ACCESS)?;
+        root.str_attr(attr::PARENT_SESSION).map(str::to_owned)
+    });
+    let Some(owner) = owner else { return Ok(()) };
+    if !app.tools.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
+    let config = app.services.config.load().map_err(|_| "interop_disabled")?;
+    check_capacity(app, &owner, id, &config.interop)?;
+    if session.live_harness().is_none() { return Ok(()) }
+    let previous = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
+        sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id)
+    }));
+    let Some(mut child) = app.tools.interop.idle.remove(id) else { return Ok(()) };
+    child.follow_up = true;
+    child.previous_turn = previous;
+    child.status = watch::channel(working(id)).0;
+    child.delivery = Arc::new(Mutex::new(Delivery::Acknowledged));
+    app.tools.interop.live.insert(id.to_owned(), child);
+    Ok(())
 }
 
 fn validate(args: &Delegate) -> Result<(), &'static str> {
@@ -591,25 +639,29 @@ impl Drop for Worktree {
 const MAX_RESULT_CHARS: usize = 16_384;
 
 pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: String) -> Task<Message> {
-    let Some(child) = app.tools.interop.live.remove(id) else { return Task::none() };
+    let Some(mut child) = app.tools.interop.live.remove(id) else { return Task::none() };
     let cut = text.char_indices().nth(MAX_RESULT_CHARS).map(|(index, _)| index);
     if let Some(cut) = cut {
         text.truncate(cut);
-        let _ = child.writer.commit(Draft::set(child.job, attr::TRUNCATED, true));
+        if !child.follow_up { let _ = child.writer.commit(Draft::set(child.job, attr::TRUNCATED, true)); }
     }
     let text = text.trim();
-    if !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, text)); }
-    child_decisions::cancel_question(app, id, child.question.as_ref());
+    if !child.follow_up && !text.is_empty() { let _ = child.writer.commit(Draft::append(child.job, text)); }
+    child_decisions::cancel_question(app, id, child.question.take().as_ref());
     child_decisions::set_notice(&child, false);
-    let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
-    let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
+    if !child.follow_up {
+        let _ = child.writer.commit(Draft::set(child.job, attr::ENDED, now_ms()));
+        let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
+    }
     child.status.send_replace(result(id, status, text, cut.is_some()));
     app.tools.interop.session_tools.notify();
-    queue_result(app, &child.parent, id, child.delivery)
+    let wake = queue_result(app, &child.parent, id, child.delivery.clone());
+    if app.sessions.get(id).is_some() { app.tools.interop.idle.insert(id.to_owned(), child); }
+    wake
 }
 
 fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Delivery>>) -> Task<Message> {
-    if *delivery.locked() != Delivery::Wake || app.tools.interop.live.contains_key(id)
+    if *delivery.locked() != Delivery::Wake || app.tools.interop.live.get(id).is_some_and(|child| !child.follow_up)
         || app.sessions.get(parent).is_none()
     {
         return Task::none();
@@ -628,14 +680,20 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
     if session.busy() || session.with_journal(sessions::dom_busy) { return Task::none(); }
     let Some(mut pending) = app.tools.interop.pending.remove(parent.as_str()) else { return Task::none() };
     while let Some(PendingResult { id, delivery }) = pending.pop_front() {
-        let mut delivery = delivery.locked();
-        if *delivery != Delivery::Wake { continue; }
+        let mut state = delivery.locked();
+        if *state != Delivery::Wake { continue; }
         let Some((job, value)) = writer.with_dom(|dom| {
             let job = task_job(dom, &id)?;
             (!job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()).then(|| (job.id, stored_result(&id, job)))
         }) else { continue };
+        if reserve_turn(app, parent.as_str()).is_err() {
+            drop(state);
+            pending.push_front(PendingResult { id, delivery });
+            app.tools.interop.pending.insert(parent.as_str().to_owned(), pending);
+            return Task::none();
+        }
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
-        *delivery = Delivery::Acknowledged;
+        *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.tools.interop.pending.insert(parent.as_str().to_owned(), pending); }
         let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
         return sessions::send(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() });
@@ -643,7 +701,15 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
     Task::none()
 }
 
-pub(super) fn release_session_prompts(app: &mut App, id: &SessionId) -> Task<Message> { session_tools::release(app, id) }
+pub(super) fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
+    let mut parents = HashSet::from([id.as_str().to_owned()]);
+    parents.extend(app.tools.interop.pending.keys().cloned());
+    parents.extend(app.tools.interop.live.values().filter(|child| child.answer_by == child_decisions::AnswerBy::Parent).map(|child| child.parent.clone()));
+    let mut tasks: Vec<_> = parents.into_iter().map(|parent| release_results(app, &SessionId::from(parent.as_str()))).collect();
+    let queued: Vec<_> = app.tools.interop.session_tools.queued_sessions().cloned().collect();
+    tasks.extend(queued.into_iter().map(|id| session_tools::release(app, &SessionId::from(id.as_str()))));
+    Task::batch(tasks)
+}
 
 fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Result<Json, &'static str> {
     let writer = app.sessions.get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
@@ -663,7 +729,7 @@ fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Re
             false
         });
     }
-    Ok(status)
+    Ok(app.tools.interop.idle.get(id).filter(|child| child.follow_up).map_or(status, |child| child.status.borrow().clone()))
 }
 
 pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
@@ -676,9 +742,13 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,
     };
-    if !app.tools.interop.live.contains_key(id) { return decisions; }
+    let Some(child) = app.tools.interop.live.get(id) else { return decisions };
     let terminal = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
-        let turn = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).next())?;
+        let turn = match change {
+            Change::TurnEnded { turn, .. } => dom.get(*turn)?,
+            _ => sessions::turns(dom).last()?,
+        };
+        if child.previous_turn.is_some_and(|previous| turn.id <= previous) { return None; }
         let status = match turn.str_attr(attr::STATUS).and_then(TurnStatus::parse)? {
             TurnStatus::Done => JobStatus::Done,
             TurnStatus::Cancelled => JobStatus::Cancelled,
@@ -727,6 +797,7 @@ pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
     app.tools.interop.session_tools.close(id);
     let children = active_children(app, id);
     let mut tasks = vec![finish(app, id, JobStatus::Cancelled, String::new())];
+    app.tools.interop.idle.remove(id);
     for child in children {
         if let Some(child) = app.tools.interop.live.get(&child) { *child.delivery.locked() = Delivery::Acknowledged; }
         tasks.push(cancel(app, id, &child));
@@ -1305,6 +1376,70 @@ mod tests {
         session_request(&mut test, &parent, Session::Interrupt(grandchild.clone())).unwrap();
         assert_eq!(target.seen().interrupts, 1);
         assert!(test.app.sessions.get(&grandchild).is_some());
+    }
+
+    #[test]
+    fn follow_up_turns_share_capacity_and_keep_their_parent() {
+        use session_tools::Operation as Session;
+
+        let mut test = App::test("claude");
+        let adapter = target(&mut test.app);
+        let parent = test.session("Parent");
+        test.app.edit_config("interop", |config| config.interop.max_live = 1);
+        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let mut children = Vec::new();
+        for task in ["First child", "Second child"] {
+            let args = json!({"harness":"omp","task":task,"answer_by":"parent"});
+            call(&writer, &args);
+            let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+            test.send(message);
+            let Reply::Delegate(Ok((id, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
+            test.until("opening turn frees its slot", |app| app.tools.interop.idle.contains_key(&id));
+            children.push(id);
+        }
+        let (first, second) = (&children[0], &children[1]);
+        let send = |id: &str, text: &str| request(&parent, Operation::Session(Session::Send(
+            serde_json::from_value(json!({"id":id,"mode":"queue","text":text})).unwrap()
+        )));
+        let (message, mut reply) = send(first, "ask");
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Ok(_))));
+        let (message, mut reply) = send(second, "blocked tool send");
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Err("too_many_children"))));
+        let blocked = sessions::send(&mut test.app, SessionId::from(second.as_str()), Prompt { text: "blocked desktop send".into(), ..Default::default() });
+        test.run(blocked);
+        assert!(!adapter.seen().prompts.iter().any(|text| text.starts_with("blocked")));
+
+        let ask = serde_json::from_value(json!({"question":"Follow-up format?"})).unwrap();
+        let (message, mut question) = request(first, Operation::Question(ask));
+        test.send(message);
+        let decision = test.app.tools.interop.live[first].question.as_ref().unwrap().0;
+        test.until("follow-up has a question card", |app| crate::decisions::is_open(app.sessions.get(first).unwrap(), decision));
+        for (caller, allowed) in [(second, false), (&parent, true)] {
+            let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
+            let (message, mut reply) = request(caller, Operation::Answer(args));
+            test.send(message);
+            match reply.try_recv().unwrap() {
+                Reply::Answer(Ok(_)) if allowed => {}
+                Reply::Answer(Err("task_not_found")) if !allowed => {}
+                other => panic!("unexpected answer {other:?}"),
+            }
+        }
+        assert!(matches!(question.try_recv().unwrap(), Reply::Question(Ok(_))));
+        let (message, mut reply) = request(&parent, Operation::Cancel(first.clone()));
+        test.send(message);
+        assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
+        assert!(!test.app.tools.interop.idle.contains_key(first));
+        for text in ["Next turn", "One more turn"] {
+            let (message, mut reply) = send(second, text);
+            test.send(message);
+            assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Ok(_))));
+            test.until("follow-up frees the slot", |app| app.tools.interop.idle.contains_key(second));
+            let status = task_status(&mut test.app, &parent, second, AccessLevel::ReadOnly).unwrap();
+            assert_eq!(status["status"], "done");
+            assert!(adapter.seen().prompts.iter().any(|prompt| prompt == text));
+        }
     }
 
     #[test]

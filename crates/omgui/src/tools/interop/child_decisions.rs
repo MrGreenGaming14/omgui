@@ -222,6 +222,7 @@ pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>
         .min_by_key(|(id, _)| *id)?;
     let id = id.clone();
     let value = json!({"id": id, "question": details(&decision)});
+    super::reserve_turn(app, parent.as_str()).ok()?;
     app.tools.interop.live.get_mut(&id)?.announced.insert(decision.id);
     let text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
     Some(sessions::send(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }))

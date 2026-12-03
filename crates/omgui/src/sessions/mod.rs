@@ -194,7 +194,7 @@ impl Session {
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
     pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| Arc::as_ptr(events) as usize) }
     pub fn turn_busy(&self) -> bool { dom_busy(&self.dom) }
-    fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
+    pub(crate) fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
         self.harness.as_ref().filter(|harness| harness.state() != SessionState::Closed)
     }
     pub fn running(&self) -> bool {
