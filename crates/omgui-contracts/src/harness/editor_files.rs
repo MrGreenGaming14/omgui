@@ -63,10 +63,13 @@ mod image_paths {
         #[serde(untagged)]
         enum StoredPath { Text(String), Native(OsString) }
 
-        let images = BTreeMap::<u32, StoredPath>::deserialize(deserializer)?;
-        Ok(images.into_iter().map(|(n, path)| {
+        // A flattened rewind operation buffers its JSON keys as strings before
+        // passing them to this deserializer.
+        let images = BTreeMap::<String, StoredPath>::deserialize(deserializer)?;
+        images.into_iter().map(|(key, path)| {
+            let n = key.parse().map_err(serde::de::Error::custom)?;
             let path = match path { StoredPath::Text(s) => PathBuf::from(s), StoredPath::Native(s) => PathBuf::from(s) };
-            (n, path)
-        }).collect())
+            Ok((n, path))
+        }).collect()
     }
 }
