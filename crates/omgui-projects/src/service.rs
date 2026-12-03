@@ -4,7 +4,7 @@ use crate::sessions::{LiveSessions, SessionInfo, blocking, exclude_draft, is_exc
 use crate::settings::FileSettingsStore;
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{Dom, Draft, ElementKind, attr};
-use crate::model::{ProjectOverview, ProjectSettings, SessionRow};
+use crate::model::{Ideas, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_util::error::{Errc, Result, fail};
 use omgui_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +233,10 @@ impl ProjectService {
         sessions.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.id.cmp(&b.id)));
         let cwd = settings.folder.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or_else(|| cwd.map(|(_, dir)| dir));
         Ok(ProjectOverview { name: project.to_owned(), cwd, settings, ideas, sessions })
+    }
+
+    pub fn load_ideas(&self, project: &str) -> Result<Ideas> {
+        self.settings.load_ideas(project)
     }
 
     pub fn save_settings(&self, project: &str, settings: &ProjectSettings, ideas: Option<(Snapshot, &str)>) -> Result<Option<Snapshot>> {
