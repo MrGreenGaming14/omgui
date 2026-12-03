@@ -1544,7 +1544,7 @@ mod tests {
         let mut state = shared.state.subscribe();
         let rpc = Arc::new(StdioRpc::spawn_grouped(child, ClaudeControl::default(), shared.clone()).unwrap());
         assert!(shared.writer.set(rpc.writer()).is_ok());
-        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: tokio::sync::Mutex::new(()) };
+        let session = ClaudeSession { shared: shared.clone(), rpc, models: None, changes: Default::default(), rename: Default::default(), flags: Default::default() };
         tokio::time::timeout(Duration::from_secs(5), async {
             while shared.mapper.locked().native_id() != Some(native.as_str()) { state.changed().await.unwrap(); }
         }).await.unwrap();
