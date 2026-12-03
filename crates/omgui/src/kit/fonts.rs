@@ -1,6 +1,39 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 static FAMILIES: LazyLock<Mutex<Option<Vec<String>>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Font load batches still in flight.
+#[cfg(not(test))]
+static LOADING: AtomicUsize = AtomicUsize::new(0);
+
+// Tests run in parallel threads, each with its own app; keep their counters apart.
+#[cfg(test)]
+thread_local! {
+    static LOADING: AtomicUsize = const { AtomicUsize::new(0) };
+}
+
+fn with_loading<R>(f: impl FnOnce(&AtomicUsize) -> R) -> R {
+    #[cfg(not(test))]
+    { f(&LOADING) }
+    #[cfg(test)]
+    { LOADING.with(f) }
+}
+
+/// Marks the start of a font load batch.
+pub fn begin_load() {
+    with_loading(|n| n.fetch_add(1, Ordering::SeqCst));
+}
+
+/// Marks a font load batch finished; never goes below zero.
+pub fn end_load() {
+    with_loading(|n| n.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))).ok();
+}
+
+/// Whether any font load batch is still in flight.
+pub fn loading() -> bool {
+    with_loading(|n| n.load(Ordering::SeqCst) > 0)
+}
 
 /// Sorted, deduplicated first family names of every face in the font system, cached.
 pub fn families() -> Vec<String> {
@@ -30,6 +63,20 @@ pub fn rescan() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_counter_saturates() {
+        assert!(!loading());
+        end_load();
+        assert!(!loading());
+        begin_load();
+        begin_load();
+        assert!(loading());
+        end_load();
+        assert!(loading());
+        end_load();
+        assert!(!loading());
+    }
 
     #[test]
     fn families_are_sorted_and_deduplicated() {

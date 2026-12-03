@@ -109,7 +109,6 @@ pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) ->
     app.shell.appearance.clone_from(&profile.appearance);
     app.appearance = Default::default();
     app.shell.screen = None;
-    notices.extend(theme_errors(app));
     let layout = windows::apply_layout(app, &profile.layout);
     let duplicates = app.shell.tiles.take_duplicates();
     if !duplicates.is_empty() { notices.push(format!("Duplicate tiles removed: {}", duplicates.join(", "))); }
@@ -124,6 +123,8 @@ pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) ->
     refresh_rows(app);
     let state = &app.profiles;
     let fonts = assets::refresh(app, state.store.stamps(&state.slug), true, &mut notices);
+    // After `assets::refresh` starts its font loads, so the profile's own fonts aren't reported missing.
+    notices.extend(theme_errors(app));
     notify(app, &mut notices);
     Task::batch([layout, fonts])
 }
@@ -137,12 +138,16 @@ fn notify(app: &mut App, notices: &mut Vec<String>) {
 }
 
 pub(crate) fn fonts_loaded(app: &mut App, warning: Option<String>) -> Task<Message> {
+    crate::kit::fonts::end_load();
     crate::kit::fonts::rescan();
-    let mut notices = theme_errors(app);
-    notices.extend(warning);
-    if !notices.is_empty() {
-        if let Some(previous) = app.shell.notice.take() { notices.insert(0, previous); }
-        app.notify(notices.join("; "));
+    // Parse errors were already reported when the appearance changed.
+    app.shell.refresh_theme();
+    if let Some(warning) = warning {
+        let combined = match app.shell.notice.take() {
+            Some(previous) => format!("{previous}; {warning}"),
+            None => warning,
+        };
+        app.notify(combined);
     }
     Task::none()
 }

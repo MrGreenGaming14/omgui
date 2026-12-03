@@ -22,10 +22,9 @@ const KEYWORDS: [Keyword; 5] = [
     Keyword { word: "jevify", hue: (300.0, 420.0), lightness: None },
 ];
 
-use crate::kit::theme::{IMAGE_COLORS, MENTION};
-
+/// The composer chip colour for image `#n` (`chip.1`..`chip.5`, cycling).
 pub(crate) fn image_color(n: u32) -> Color {
-    IMAGE_COLORS[(n.saturating_sub(1) as usize) % IMAGE_COLORS.len()]
+    tokens().color(ColorRole::chip(n))
 }
 
 pub(crate) fn image_token(n: u32) -> String {
@@ -88,13 +87,13 @@ impl highlighter::Highlighter for Highlighter {
 }
 
 pub fn format(highlight: &Highlight, theme: &Theme) -> Format<Font> {
-    let bold = Font { weight: font::Weight::Semibold, ..tokens().font(T::Body) };
+    let (t, bold) = (for_theme(theme), Font { weight: font::Weight::Semibold, ..tokens().font(T::Body) });
     match *highlight {
-        Highlight::Command => Format { color: Some(for_theme(theme).color(ColorRole::Accent)), font: Some(bold) },
-        Highlight::Mention => Format { color: Some(MENTION), font: None },
-        Highlight::Image(n) => Format { color: Some(image_color(n)), font: Some(bold) },
+        Highlight::Command => Format { color: Some(t.color(ColorRole::Accent)), font: Some(bold) },
+        Highlight::Mention => Format { color: Some(t.color(ColorRole::Mention)), font: None },
+        Highlight::Image(n) => Format { color: Some(t.color(ColorRole::chip(n))), font: Some(bold) },
         Highlight::Keyword(color) => Format { color: Some(color), font: Some(bold) },
-        Highlight::Ghost => Format { color: Some(for_theme(theme).color(ColorRole::Text2)), font: None },
+        Highlight::Ghost => Format { color: Some(t.color(ColorRole::Text2)), font: None },
     }
 }
 

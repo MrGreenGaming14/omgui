@@ -108,7 +108,8 @@ impl App {
             app.notify(notices.join("; "));
         }
         let open = shell::windows::open_main(&mut app);
-        (app, Task::batch([open, task]))
+        // Iced processes font loads only once the window compositor exists.
+        (app, open.chain(task))
     }
 
     pub fn build(services: Services) -> (Self, Task<Message>) {
@@ -118,7 +119,7 @@ impl App {
             Err(error) => (Default::default(), Some(error)),
         };
         let themes = services.dirs.data.join("themes");
-        let theme_notices = crate::kit::theme::scan_themes(&themes);
+        let mut theme_notices = crate::kit::theme::scan_themes(&themes);
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
         let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
@@ -159,7 +160,6 @@ impl App {
         app.harness.access = saved.harness.approval_modes;
         app.decisions.policy = saved.unattended;
         if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
-        if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")) }
         chat::boot(&mut app);
         let boots = [
             settings::harness::boot(&mut app),
@@ -178,17 +178,15 @@ impl App {
             panels::files::boot(&mut app),
             panels::diff::boot(&mut app),
             usage::boot(&mut app),
+            // Before the profile boots so its theme refresh sees the theme fonts as loading.
+            shell::load_theme_fonts(&mut app, &mut theme_notices),
             profiles::boot(&mut app),
         ];
         shell::boot(&mut app);
         shell::sidebar::reorder(&mut app);
-        if let Some(notice) = profile_notice {
-            if let Some(previous) = app.shell.notice.take() {
-                app.notify(format!("{previous}; {notice}"));
-            } else {
-                app.notify(notice);
-            }
-        }
+        theme_notices.extend(app.shell.notice.take());
+        theme_notices.extend(profile_notice);
+        if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")); }
         (app, Task::batch(boots.into_iter().chain([setup])))
     }
 
@@ -322,6 +320,9 @@ pub const COMMANDS: &[Command] = &[
     Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
     Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
     Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, tiles::Msg::Reset)),
+    Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleLock))
+        .keys(&[(C('l'), PRIMARY.union(SHIFT))])
+        .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
@@ -336,6 +337,7 @@ pub const COMMANDS: &[Command] = &[
     })
     .each(|_| crate::kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
     Command::new("appearance.open", "Appearance settings", "Commands", |app, _| settings::appearance::open(app)),
+    Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| settings::appearance::update(app, settings::appearance::Msg::Export)),
     Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| settings::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
     Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| settings::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
     Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| settings::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),

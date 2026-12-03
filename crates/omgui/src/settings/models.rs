@@ -8,7 +8,7 @@ use iced::event::{self, Event};
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
 use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack};
-use iced::{Alignment, Background, Border, Color, Element, Fill, Subscription, Task, Theme};
+use iced::{Alignment, Background, Border, Element, Fill, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{HarnessModel, LoginUpdate, ModelSelection, SessionConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, attr};
@@ -257,15 +257,11 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
     let mut heading = column![label(title, TextRole::Heading, Tone::Accent)].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
     let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), crate::kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
     let toggle = shell::picker::toggle_message("model");
-    heading = heading.push(button(name).padding(pad_x(SpaceRole::Xs)).style(style::button(ButtonKind::Ghost)).on_press(toggle));
+    heading = heading.push(button(name).padding(style::button_padding(ButtonKind::Ghost, pad_x(SpaceRole::Xs))).style(style::button(ButtonKind::Ghost)).on_press(toggle));
     let header = row![crate::kit::icons::muted(Icon::Brain, text_size(TextRole::Body)), heading, Space::new().width(text_size(TextRole::Body))].align_y(Alignment::Center);
     let value = u8::try_from(shown.unwrap_or(0)).unwrap_or(u8::MAX);
     let last = u8::try_from(levels.len().saturating_sub(1)).unwrap_or(u8::MAX);
-    let bar = slider(0..=last, value, |v| own(Msg::EffortSlid(v))).step(1u8).on_release(own(Msg::EffortReleased)).height(track + 6.0).style(move |theme: &Theme, _| {
-        let t = for_theme(theme);
-        let rail = slider::Rail { backgrounds: (Background::Color(t.color(ColorRole::Accent)), Background::Color(t.color(ColorRole::Raised))), width: track, border: Border { color: t.color(ColorRole::Line), width: 1.0, radius: (track / 2.0).into() } };
-        slider::Style { rail, handle: slider::Handle { shape: slider::HandleShape::Circle { radius: knob }, background: Background::Color(Color::WHITE), border_width: 0.0, border_color: Color::TRANSPARENT } }
-    });
+    let bar = slider(0..=last, value, |v| own(Msg::EffortSlid(v))).step(1u8).on_release(own(Msg::EffortReleased)).height(track + 6.0).style(style::effort_slider(track, knob));
     let mut dots = row![].align_y(Alignment::Center);
     for index in 0..levels.len() {
         if index > 0 {
@@ -273,13 +269,14 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
         }
         let filled = index < usize::from(value);
         let mark = container(Space::new()).width(dot).height(dot).style(move |theme: &Theme| {
-            let color = if filled { Color::WHITE.scale_alpha(0.6) } else { for_theme(theme).color(ColorRole::Text3) };
+            let t = for_theme(theme);
+            let color = if filled { style::effort_handle(&t).scale_alpha(0.6) } else { t.color(ColorRole::Text3) };
             container::Style { background: Some(Background::Color(color)), border: Border { radius: dot.into(), ..Border::default() }, ..container::Style::default() }
         });
         dots = dots.push(if index == usize::from(value) { Element::from(Space::new().width(dot)) } else { mark.into() });
     }
     let dots = container(dots).padding(iced::Padding { left: knob - dot / 2.0, right: knob - dot / 2.0, ..iced::Padding::ZERO }).height(track + 6.0).center_y(track + 6.0).width(Fill);
-    let card = container(column![header, stack![bar, dots]].spacing(sp(SpaceRole::M))).padding(sp(SpaceRole::M)).width(width(LayoutRole::NavWidth) * 1.2).style(style::container(Surface::Popup));
+    let card = container(column![header, stack![bar, dots]].spacing(sp(SpaceRole::M))).padding(style::surface_padding(Surface::Popup, sp(SpaceRole::M))).width(width(LayoutRole::NavWidth) * 1.2).style(style::container(Surface::Popup));
     let chip_label = capitalized(effort.as_deref().unwrap_or("Effort"));
     Some(picker_with(app, "effort", Icon::Brain, chip_label, false, card.into()))
 }
@@ -477,7 +474,7 @@ impl Picker {
         let empty = self.rows.is_empty().then(|| label("No models match", TextRole::Label, Tone::Muted));
         let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar);
         let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", None)].align_y(Alignment::Center);
-        let body = container(column![head, search, list].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
+        let body = container(column![head, search, list].spacing(sp(SpaceRole::S))).padding(style::surface_padding(Surface::Popup, sp(SpaceRole::S))).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
         container(body).center_x(Fill).padding(pad_y(SpaceRole::Xl)).into()
     }
 

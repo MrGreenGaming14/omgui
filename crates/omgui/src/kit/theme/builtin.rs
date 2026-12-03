@@ -12,6 +12,10 @@ const DARK: [Color; C::COUNT] = [
     color!(0x3a3a37), color!(0xe8a0a0), color!(0x6fbf73), color!(0xf0b866), color!(0x6fa0bf), color!(0xaca0b0),
     color!(0x6fb099), color!(0xbabab6), color!(0x7f7f7b), color!(0xe9b6b5), color!(0x94cc95), color!(0xefc78c),
     color!(0x94b7cb), color!(0xbfb7c0), color!(0x94c1b0), color!(0xecebe6),
+    // mention, chip.1..chip.5
+    color!(0x79c0ff), color!(0xffa657), color!(0x79c0ff), color!(0xc69cff), color!(0x7ee787), color!(0xff7bb0), color!(0xffffff),
+    // syntax.*: placeholders (copies of what they follow until a theme sets them)
+    color!(0x9a988f), color!(0xe8a0a0), color!(0x6fbf73), color!(0xf0b866), color!(0x6fa0bf), color!(0xaca0b0), color!(0x6fb099), color!(0xf0b866), color!(0xf0b866),
 ];
 
 const LIGHT: [Color; C::COUNT] = [
@@ -22,6 +26,10 @@ const LIGHT: [Color; C::COUNT] = [
     color!(0x353433), color!(0xb3423a), color!(0x2f8f5b), color!(0x8a560c), color!(0x2f438f), color!(0x714364),
     color!(0x2f6975), color!(0xc3c2bf), color!(0x82817e), color!(0xc87972), color!(0x6caf89), color!(0xac8752),
     color!(0x6c7aae), color!(0x9a7990), color!(0x6c949b), color!(0xfaf9f5),
+    // mention, chip.1..chip.5
+    color!(0x79c0ff), color!(0xffa657), color!(0x79c0ff), color!(0xc69cff), color!(0x7ee787), color!(0xff7bb0), color!(0xffffff),
+    // syntax.*: placeholders (copies of what they follow until a theme sets them)
+    color!(0x6f6d66), color!(0xb3423a), color!(0x2f8f5b), color!(0x8a560c), color!(0x2f438f), color!(0x714364), color!(0x2f6975), color!(0x8a560c), color!(0x8a560c),
 ];
 
 fn set(variant: Variant) -> TokenSet {
@@ -37,8 +45,11 @@ fn set(variant: Variant) -> TokenSet {
         layout: [700.0, 272.0, 380.0, 520.0, 760.0, 160.0, 190.0, 1440.0, 900.0, 900.0, 640.0, 660.0, 640.0, 560.0, 780.0, 360.0, 280.0, 52.0],
         styles: styles(),
         line_height: 1.3,
+        lines: [1.6, 1.25, 1.0],
         text_scale: 1.0,
         space_scale: 1.0,
+        explicit_colors: 0,
+        fonts: Vec::new(),
     }
     .with_mono()
 }
@@ -51,30 +62,49 @@ impl TokenSet {
 }
 
 fn spec(bg: Option<Paint>, fg: Option<C>, border: Option<Paint>, radius: Option<RadiusRole>) -> Option<StyleSpec> {
-    Some(StyleSpec { bg, fg: fg.map(Paint::Role), border: border.map(|p| (p, 1.0)), radius })
+    Some(StyleSpec { bg, fg: fg.map(Paint::Role), border, radius, ..StyleSpec::default() })
+}
+
+/// A state array with `entries` set and every other state empty.
+fn states(entries: &[(StyleState, Option<StyleSpec>)]) -> [Option<StyleSpec>; StyleState::COUNT] {
+    let mut s = [None; StyleState::COUNT];
+    for (state, spec) in entries {
+        s[*state as usize] = *spec;
+    }
+    s
 }
 
 fn styles() -> HashMap<StyleKey, StyleStates> {
     use Paint::{Alpha, Role};
-    use RadiusRole::{Card, Chip, Row};
+    use RadiusRole::{Card, Chip, Dot, Pill, Row};
+    use StyleState::{Base, Disabled, Focused, Hover, Pressed, Selected};
     let filled = |bg: C, fg: C, r| {
-        let mut s = [None; StyleState::COUNT];
-        s[0] = spec(Some(Role(bg)), Some(fg), None, Some(r));
-        s[StyleState::Hover as usize] = spec(Some(Alpha(bg, AlphaRole::Hover)), None, None, None);
-        s[StyleState::Disabled as usize] = spec(Some(Alpha(bg, AlphaRole::Disabled)), None, None, None);
-        s
+        states(&[
+            (Base, spec(Some(Role(bg)), Some(fg), None, Some(r))),
+            (Hover, spec(Some(Alpha(bg, AlphaRole::Hover)), None, None, None)),
+            (Disabled, spec(Some(Alpha(bg, AlphaRole::Disabled)), None, None, None)),
+        ])
     };
-    let hovered = |base: Option<StyleSpec>, hover: Option<StyleSpec>, selected: Option<StyleSpec>| [base, hover, None, selected, None];
-    let plain = |bg: Option<C>, fg: Option<C>, border: Option<Paint>, r| [spec(bg.map(Role), fg, border, r), None, None, None, None];
+    let hovered = |base: Option<StyleSpec>, hover: Option<StyleSpec>, selected: Option<StyleSpec>| states(&[(Base, base), (Hover, hover), (Selected, selected)]);
+    let plain = |bg: Option<C>, fg: Option<C>, border: Option<Paint>, r| states(&[(Base, spec(bg.map(Role), fg, border, r))]);
+    let only_bg = |bg: Paint, r| states(&[(Base, spec(Some(bg), None, None, Some(r)))]);
+    let border = |role: C| spec(None, None, Some(Role(role)), None);
     let hover = spec(Some(Role(C::Hover)), Some(C::Text), None, None);
     let selected = spec(Some(Role(C::Selected)), Some(C::Text), None, None);
+    let field = states(&[(Base, spec(Some(Role(C::Side)), Some(C::Text), Some(Role(C::Line)), Some(Chip))), (Hover, border(C::LineStrong)), (Focused, border(C::Accent))]);
+    let mut popup = plain(Some(C::Card), Some(C::Text), Some(Role(C::LineStrong)), Some(Card));
+    if let Some(base) = &mut popup[Base as usize] {
+        base.shadow = Some(Role(C::Shadow));
+        base.shadow_y = Some(16.0);
+        base.shadow_blur = Some(40.0);
+    }
     [
         ("button", "primary", filled(C::Text, C::Side, Row)),
         ("button", "accent", filled(C::Accent, C::OnAccent, Row)),
         ("button", "danger", filled(C::Danger, C::OnAccent, Row)),
         ("button", "secondary", hovered(spec(None, Some(C::Text), Some(Role(C::LineStrong)), Some(Row)), hover, None)),
         ("button", "ghost", hovered(spec(None, Some(C::Text2), None, Some(Chip)), hover, None)),
-        ("button", "row", [spec(None, Some(C::Text), None, Some(Row)), hover, selected, selected, None]),
+        ("button", "row", states(&[(Base, spec(None, Some(C::Text), None, Some(Row))), (Hover, hover), (Pressed, selected), (Selected, selected)])),
         ("button", "tab", hovered(spec(None, Some(C::Text2), None, Some(Row)), hover, selected)),
         ("button", "flat", plain(None, Some(C::Text), None, Some(Chip))),
         ("container", "ground", plain(Some(C::Ground), Some(C::Text), None, None)),
@@ -82,12 +112,35 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
         ("container", "card", plain(Some(C::Card), Some(C::Text), Some(Role(C::Line)), Some(Card))),
         ("container", "attention", plain(Some(C::Card), Some(C::Text), Some(Alpha(C::Warn, AlphaRole::Tint)), Some(Card))),
         ("container", "raised", plain(Some(C::Raised), Some(C::Text), Some(Role(C::Line)), Some(Card))),
-        ("container", "popup", plain(Some(C::Card), Some(C::Text), Some(Role(C::LineStrong)), Some(Card))),
+        ("container", "popup", popup),
         ("container", "tooltip", plain(Some(C::Raised), Some(C::Text), Some(Role(C::LineStrong)), Some(Chip))),
         ("container", "well", plain(Some(C::Ground), Some(C::Text), Some(Role(C::LineStrong)), Some(Chip))),
-        ("container", "error", [spec(Some(Alpha(C::Danger, AlphaRole::Tint)), Some(C::Text), Some(Role(C::Danger)), Some(Chip)), None, None, None, None]),
+        ("container", "error", states(&[(Base, spec(Some(Alpha(C::Danger, AlphaRole::Tint)), Some(C::Text), Some(Role(C::Danger)), Some(Chip)))])),
         ("container", "badge", plain(None, Some(C::Text3), None, None)),
         ("container", "scrim", plain(Some(C::Scrim), None, None, None)),
+        ("input", "field", field),
+        ("input", "bare", states(&[])),
+        ("pick", "field", field),
+        ("editor", "field", states(&[])),
+        ("editor", "bare", states(&[])),
+        (
+            "check",
+            "box",
+            states(&[
+                (Base, spec(None, Some(C::OnAccent), Some(Role(C::LineStrong)), Some(Chip))),
+                (Hover, border(C::Text3)),
+                (Selected, spec(Some(Role(C::Accent)), None, Some(Role(C::Accent)), None)),
+            ]),
+        ),
+        ("slider", "rail", states(&[])),
+        ("slider", "handle", states(&[])),
+        ("progress", "track", states(&[])),
+        ("progress", "fill", states(&[])),
+        ("scrollbar", "scroller", states(&[(Base, spec(Some(Role(C::LineStrong)), None, None, Some(Pill))), (Hover, spec(Some(Role(C::Text3)), None, None, None))])),
+        ("meter", "track", only_bg(Role(C::LineStrong), Dot)),
+        ("meter", "fill", only_bg(Role(C::Accent), Dot)),
+        ("meter", "warn", only_bg(Role(C::Warn), Dot)),
+        ("meter", "danger", only_bg(Role(C::Danger), Dot)),
     ]
     .into_iter()
     .map(|(component, part, states)| (StyleKey { component, part }, StyleStates(states)))

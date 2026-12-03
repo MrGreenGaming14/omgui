@@ -326,6 +326,161 @@ fn export_snapshot_archives_the_live_profile() {
     assert_eq!(store_b.load(&slug2).unwrap(), expected);
 }
 
+/// Writes a folder theme `<data>/themes/<id>/theme.toml` with `fonts/<name>` files.
+fn folder_theme(tmp: &tempfile::TempDir, id: &str, toml: &[u8], fonts: &[(&str, &[u8])]) {
+    let folder = themes_dir(tmp).join(id);
+    fs::create_dir_all(folder.join("fonts")).unwrap();
+    fs::write(folder.join("theme.toml"), toml).unwrap();
+    for (name, bytes) in fonts {
+        fs::write(folder.join("fonts").join(name), bytes).unwrap();
+    }
+}
+
+fn archive_names(path: &std::path::Path) -> Vec<String> {
+    let archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    let mut names: Vec<String> = archive.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn folder_theme_with_fonts_round_trips() {
+    let (tmp_a, store_a) = store();
+    let mut p = portable_profile("Folder");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store_a.create("Folder", &p).unwrap();
+    let theme = b"name = \"Nord\"\nbase = \"dark\"\n";
+    folder_theme(&tmp_a, "nord", theme, &[("Nord.TTF", b"nord-font"), ("readme.txt", b"not a font")]);
+
+    let zip_path = tmp_a.path().join("folder.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(archive_names(&zip_path), ["fonts/Nord.TTF", "profile.toml", "themes/nord.toml"]);
+
+    let (tmp_b, store_b) = store();
+    let (slug2, notices) = store_b.import(&zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(fs::read(themes_dir(&tmp_b).join("nord.toml")).unwrap(), theme);
+    assert_eq!(store_b.load(&slug2).unwrap().appearance.theme.0, "nord");
+    assert_eq!(fs::read(store_b.dir(&slug2).join("fonts/Nord.TTF")).unwrap(), b"nord-font");
+}
+
+#[test]
+fn folder_theme_font_clashes_rename_the_theme_font() {
+    let (tmp_a, store_a) = store();
+    let mut p = portable_profile("Clash");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store_a.create("Clash", &p).unwrap();
+    let fonts = store_a.dir(&slug).join("fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    fs::write(fonts.join("mine.ttf"), b"profile-font").unwrap();
+    fs::write(fonts.join("same.otf"), b"shared-font").unwrap();
+    folder_theme(&tmp_a, "nord", b"name = \"Nord\"\n", &[
+        ("mine.ttf", b"theme-font"),
+        ("same.otf", b"shared-font"),
+        ("extra.ttc", b"extra-font"),
+    ]);
+
+    let zip_path = tmp_a.path().join("clash.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("mine.ttf") && notices[0].contains("nord") && notices[0].contains("mine-2.ttf"), "{notices:?}");
+    assert_eq!(archive_names(&zip_path), ["fonts/extra.ttc", "fonts/mine-2.ttf", "fonts/mine.ttf", "fonts/same.otf", "profile.toml", "themes/nord.toml"]);
+
+    let (tmp_b, store_b) = store();
+    let (slug2, notices) = store_b.import(&zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    let imported = store_b.dir(&slug2).join("fonts");
+    assert_eq!(fs::read(imported.join("mine.ttf")).unwrap(), b"profile-font");
+    assert_eq!(fs::read(imported.join("mine-2.ttf")).unwrap(), b"theme-font");
+    assert_eq!(fs::read(imported.join("same.otf")).unwrap(), b"shared-font");
+    assert_eq!(fs::read(imported.join("extra.ttc")).unwrap(), b"extra-font");
+
+    // Re-exporting the imported profile is stable: the theme font keeps its new
+    // name and nothing clashes again.
+    let re_zip = tmp_b.path().join("clash-re.omgui-profile");
+    let notices = store_b.export(&slug2, &re_zip).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(archive_names(&re_zip), ["fonts/extra.ttc", "fonts/mine-2.ttf", "fonts/mine.ttf", "fonts/same.otf", "profile.toml", "themes/nord.toml"]);
+}
+
+#[test]
+fn folder_theme_font_rename_avoids_taken_names() {
+    let (tmp_a, store_a) = store();
+    let mut p = portable_profile("Clash2");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store_a.create("Clash2", &p).unwrap();
+    let fonts = store_a.dir(&slug).join("fonts");
+    fs::create_dir_all(&fonts).unwrap();
+    fs::write(fonts.join("mine.ttf"), b"profile-font").unwrap();
+    fs::write(fonts.join("mine-2.ttf"), b"taken-name").unwrap();
+    fs::write(fonts.join("mine-3.ttf"), b"taken-name-3").unwrap();
+    // A case-different theme font (in its own directory, so no Windows file
+    // clobbering) collides case-insensitively with `mine.ttf` and skips the
+    // taken `mine-2`/`mine-3` names before landing on `MINE-4.TTF`.
+    folder_theme(&tmp_a, "nord", b"name = \"Nord\"\n", &[("MINE.TTF", b"theme-font")]);
+
+    let zip_path = tmp_a.path().join("clash2.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("MINE.TTF") && notices[0].contains("MINE-4.TTF"), "{notices:?}");
+    assert_eq!(archive_names(&zip_path), ["fonts/MINE-4.TTF", "fonts/mine-2.ttf", "fonts/mine-3.ttf", "fonts/mine.ttf", "profile.toml", "themes/nord.toml"]);
+}
+
+#[test]
+fn folder_theme_import_respects_an_installed_folder_theme() {
+    let (tmp_a, store_a) = store();
+    let mut p = portable_profile("FolderDest");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store_a.create("FolderDest", &p).unwrap();
+    let theme = b"name = \"Nord\"\nbase = \"dark\"\n";
+    folder_theme(&tmp_a, "nord", theme, &[]);
+    let zip_path = tmp_a.path().join("folderdest.omgui-profile");
+    assert!(store_a.export(&slug, &zip_path).unwrap().is_empty());
+
+    // The destination already has a folder theme under the same id.
+    let (tmp_b, store_b) = store();
+    folder_theme(&tmp_b, "nord", b"folder kept = true\nbase = \"dark\"\n", &[("local.ttf", b"local-font")]);
+    let (slug2, notices) = store_b.import(&zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(store_b.load(&slug2).unwrap().appearance.theme.0, "nord-folderdest");
+    assert_eq!(fs::read(themes_dir(&tmp_b).join("nord-folderdest.toml")).unwrap(), theme);
+    // The installed folder theme is untouched.
+    assert_eq!(fs::read(themes_dir(&tmp_b).join("nord/theme.toml")).unwrap(), b"folder kept = true\nbase = \"dark\"\n");
+    assert_eq!(fs::read(themes_dir(&tmp_b).join("nord/fonts/local.ttf")).unwrap(), b"local-font");
+}
+
+#[test]
+fn flat_theme_file_exports_as_before_and_wins_over_a_folder() {
+    let (tmp_a, store_a) = store();
+    let mut p = portable_profile("Flat");
+    p.buttons.clear();
+    p.bars.clear();
+    let slug = store_a.create("Flat", &p).unwrap();
+    fs::create_dir_all(themes_dir(&tmp_a)).unwrap();
+    fs::write(themes_dir(&tmp_a).join("nord.toml"), b"flat = true").unwrap();
+
+    let zip_path = tmp_a.path().join("flat.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(archive_names(&zip_path), ["profile.toml", "themes/nord.toml"]);
+
+    // a folder with the same id is ignored, fonts included
+    folder_theme(&tmp_a, "nord", b"folder = true", &[("nord.ttf", b"font")]);
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(archive_names(&zip_path), ["profile.toml", "themes/nord.toml"]);
+
+    let (tmp_b, store_b) = store();
+    let (slug2, _) = store_b.import(&zip_path).unwrap();
+    assert_eq!(fs::read(themes_dir(&tmp_b).join("nord.toml")).unwrap(), b"flat = true");
+    assert_eq!(store_b.load(&slug2).unwrap().appearance.theme.0, "nord");
+}
+
 #[test]
 fn builtin_themes_are_never_exported_or_imported() {
     let (tmp_a, store_a) = store();
