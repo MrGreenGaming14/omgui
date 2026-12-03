@@ -10,7 +10,7 @@ use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
 use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
 use crate::kit::widgets::{code, label, plain};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
@@ -156,21 +156,50 @@ pub(super) fn mixed_activity(dom: &Dom, entries: &[NodeId]) -> bool {
     })
 }
 
-fn activity_label(dom: &Dom, entries: &[NodeId]) -> String {
-    let mut counts = Vec::new();
-    let mut previous_call = None;
+// Jobs may reference their call directly, or mirror an OMP shell call as a sibling.
+fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, Vec<&'a Node>)> {
+    let omp = entries.first().and_then(|id| dom.ancestors(*id).find(|n| n.kind == ElementKind::Session))
+        .and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp");
+    let mut calls = HashMap::new();
+    let mut shell_calls = HashMap::new();
+    for node in entries.iter().filter_map(|id| dom.get(*id)).filter(|n| n.kind == ElementKind::Call) {
+        calls.insert(node.id, node);
+        if omp && matches!(node.str_attr(attr::TOOL), Some("bash" | "shell" | "exec" | "remote_bash"))
+            && let Some(id) = node.str_attr(attr::CALL_ID)
+        {
+            shell_calls.insert((node.parent, id), node);
+        }
+    }
+    let mut groups: Vec<(&Node, Vec<&Node>)> = Vec::new();
+    let mut indices = HashMap::new();
     for node in entries.iter().filter_map(|id| dom.get(*id)) {
+        let call = if node.kind != ElementKind::Job {
+            None
+        } else if let Some(id) = node.int_attr(attr::CALL) {
+            u64::try_from(id).ok().and_then(|id| calls.get(&NodeId(id))).copied()
+        } else if node.str_attr(attr::KIND) == Some("shell") {
+            node.str_attr(attr::ID).and_then(|id| shell_calls.get(&(node.parent, id))).copied()
+        } else {
+            None
+        };
+        let representative = call.unwrap_or(node);
+        let index = *indices.entry(representative.id).or_insert_with(|| {
+            groups.push((representative, Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].1.push(node);
+    }
+    groups
+}
+
+fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
+    let mut counts = Vec::new();
+    for (node, _) in invocations {
         let words = if node.kind == ElementKind::Call {
-            previous_call = node.str_attr(attr::CALL_ID);
             let tool = node.str_attr(attr::TOOL).unwrap_or_default();
             let (verb, one, many) = tool_words(tool);
             if verb == tool { ("Used", "tool", "tools") } else { (verb, one, many) }
         } else {
-            // OMP emits a job alongside a shell call with the same ID.
-            let call_id = previous_call.take();
-            if call_id.is_some() && call_id == node.str_attr(attr::ID) {
-                continue;
-            }
             match node.str_attr(attr::KIND).and_then(JobKind::parse) {
                 Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
                 _ => ("Ran", "shell job", "shell jobs"),
@@ -192,41 +221,41 @@ fn activity_label(dom: &Dom, entries: &[NodeId]) -> String {
     labels.join(" · ")
 }
 
-fn activity_status(dom: &Dom, entries: &[NodeId]) -> (Status, Option<i64>, usize) {
+fn activity_status(dom: &Dom, invocations: &[(&Node, Vec<&Node>)]) -> (Status, Option<i64>, usize) {
     let (mut running, mut cancelled, mut failed, mut span, mut timed) = (false, 0, 0, (i64::MAX, i64::MIN), true);
-    let mut previous_failed_call = None;
-    for node in entries.iter().filter_map(|id| dom.get(*id)) {
-        let status = if node.kind == ElementKind::Job {
-            job_status(node)
-        } else {
-            match node.str_attr(attr::STATUS).and_then(CallStatus::parse) {
-                Some(CallStatus::Done | CallStatus::Error) => Status::Done,
-                Some(CallStatus::Cancelled) => Status::Cancelled,
-                _ => Status::Running,
+    for (_, nodes) in invocations {
+        let mut invocation_failed = false;
+        let mut invocation_cancelled = false;
+        for node in nodes {
+            let status = if node.kind == ElementKind::Job {
+                job_status(node)
+            } else if is_failed(dom, node) {
+                Status::Error
+            } else {
+                match node.str_attr(attr::STATUS).and_then(CallStatus::parse) {
+                    Some(CallStatus::Done) => Status::Done,
+                    Some(CallStatus::Cancelled) => Status::Cancelled,
+                    _ => Status::Running,
+                }
+            };
+            running |= status == Status::Running;
+            invocation_failed |= status == Status::Error;
+            invocation_cancelled |= status == Status::Cancelled;
+            match (node.int_attr(attr::STARTED), node.int_attr(attr::ENDED)) {
+                (Some(s), Some(e)) => span = (span.0.min(s), span.1.max(e)),
+                _ => timed = false,
             }
-        };
-        running |= status == Status::Running;
-        cancelled += usize::from(status == Status::Cancelled);
-        if node.kind == ElementKind::Call {
-            let call_failed = is_failed(dom, node);
-            failed += usize::from(call_failed);
-            previous_failed_call = node.str_attr(attr::CALL_ID).filter(|_| call_failed);
-        } else {
-            let call_id = previous_failed_call.take();
-            failed += usize::from(status == Status::Error && (call_id.is_none() || call_id != node.str_attr(attr::ID)));
         }
-        match (node.int_attr(attr::STARTED), node.int_attr(attr::ENDED)) {
-            (Some(s), Some(e)) => span = (span.0.min(s), span.1.max(e)),
-            _ => timed = false,
-        }
+        failed += usize::from(invocation_failed);
+        cancelled += usize::from(invocation_cancelled);
     }
     let status = match () {
         _ if running => Status::Running,
         _ if failed > 0 => Status::Error,
-        _ if cancelled > 0 && cancelled == entries.len() => Status::Cancelled,
+        _ if cancelled > 0 && cancelled == invocations.len() => Status::Cancelled,
         _ => Status::Done,
     };
-    let duration_ms = (timed && !running && !entries.is_empty()).then(|| (span.1 - span.0).max(0));
+    let duration_ms = (timed && !running && !invocations.is_empty()).then(|| span.1.saturating_sub(span.0).max(0));
     (status, duration_ms, failed)
 }
 
@@ -323,7 +352,8 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
             calls(cx.dom, std::slice::from_ref(id), toggle, expanded)
         })
     })).spacing(sp(Sp::Xs)).into());
-    activity_row(cx.dom, &item.entries, Icon::Wrench, activity_label(cx.dom, &item.entries), toggle, body)
+    let invocations = activity_invocations(cx.dom, &item.entries);
+    activity_row(cx.dom, &invocations, Icon::Wrench, activity_label(&invocations), toggle, body)
 }
 
 fn calls<'a>(dom: &'a Dom, calls: &'a [NodeId], toggle: Message, expanded: bool) -> Element<'a, Message> {
@@ -335,13 +365,13 @@ fn calls<'a>(dom: &'a Dom, calls: &'a [NodeId], toggle: Message, expanded: bool)
         _ => Icon::FileText,
     };
     let body = expanded.then(|| column(calls.iter().filter_map(|id| dom.get(*id)).map(|c| call_details(dom, c))).spacing(sp(Sp::S)).into());
-    activity_row(dom, calls, icon, call_label(dom, calls), toggle, body)
+    activity_row(dom, &activity_invocations(dom, calls), icon, call_label(dom, calls), toggle, body)
 }
 
 fn activity_row<'a>(
-    dom: &Dom, entries: &[NodeId], icon: Icon, label: String, toggle: Message, body: Option<Element<'a, Message>>,
+    dom: &Dom, invocations: &[(&Node, Vec<&Node>)], icon: Icon, label: String, toggle: Message, body: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let (status, duration_ms, failed) = activity_status(dom, entries);
+    let (status, duration_ms, failed) = activity_status(dom, invocations);
     let mut parts = vec![glyph(icon, failed > 0), muted(label).into()];
     match (status, duration_ms) {
         (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),

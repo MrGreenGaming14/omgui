@@ -129,3 +129,43 @@ fn streaming_a_different_tool_keeps_visible_call_details_open() {
     assert!(ui.find("second result").is_ok());
     assert!(ui.find("unopened command").is_err());
 }
+
+#[test]
+fn activity_counts_linked_and_independent_jobs() {
+    for (harness, tool) in [("opencode", "task"), ("claude", "Agent"), ("omp", "bash")] {
+        let mut dom = Dom::new();
+        let mut insert = |parent, kind, attrs: Attrs| dom.commit(Draft::insert(parent, kind, attrs, ""), 0).unwrap().node;
+        let session = insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("s")), (attr::HARNESS, harness.into()),
+            (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+        ].into_attrs());
+        let turn = insert(session, ElementKind::Turn, Attrs::new());
+        let call = insert(turn, ElementKind::Call, [
+            (attr::TOOL, tool), (attr::STATUS, "error"), (attr::CALL_ID, "invocation"),
+        ].into_attrs());
+        insert(turn, ElementKind::Call, [(attr::TOOL, "read"), (attr::STATUS, "done")].into_attrs());
+        if harness == "omp" {
+            insert(turn, ElementKind::Job, [
+                (attr::KIND, "shell"), (attr::STATUS, "error"), (attr::ID, "invocation"),
+            ].into_attrs());
+        } else {
+            insert(call, ElementKind::Job, [
+                (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Error.into()), (attr::CALL, call.into()),
+            ].into_attrs());
+        }
+        // Native job IDs can collide with a call ID without linking the two.
+        insert(turn, ElementKind::Job, [
+            (attr::KIND, "subagent"), (attr::STATUS, "error"), (attr::ID, "invocation"),
+        ].into_attrs());
+        let mut state = State::default();
+        state.load(&dom);
+        assert_eq!(state.items.len(), 1);
+        let item = &state.items[0];
+        let cx = state.cx(&dom, item, false, false).unwrap();
+        let mut ui = iced_test::simulator(rows::view(item, &cx));
+        let label = if harness == "omp" { "Ran 1 command · Read 1 file · Ran 1 agent" } else { "Ran 2 agents · Read 1 file" };
+        assert!(ui.find(label).is_ok(), "{harness}");
+        assert!(ui.find("2 failed").is_ok(), "{harness}");
+        assert!(ui.find("running…").is_err(), "{harness}");
+    }
+}
