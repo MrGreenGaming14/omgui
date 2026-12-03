@@ -429,6 +429,42 @@ fn prompt_round_trip_renders_the_reply() {
     assert!(ui.find("ok").is_ok(), "the transcript shows the reply");
 }
 
+#[test]
+fn composer_attachment_picker_routes_rendered_clicks() {
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), shell::view(app))
+    }
+
+    fn open(test: &mut TestApp) {
+        let mut ui = render(&test.app);
+        assert!(ui.find("Upload File").is_err());
+        ui.click(iced::widget::Id::new("composer.attach")).expect("the attachment button");
+        let messages: Vec<_> = ui.into_messages().collect();
+        for message in messages { test.send(message); }
+    }
+
+    let mut test = App::test("omp");
+    test.session("hi");
+    test.type_text("review");
+    open(&mut test);
+    let mut ui = render(&test.app);
+    let mention = ui.find("@ mention").unwrap().bounds();
+    let upload = ui.find("Upload File").unwrap().bounds();
+    assert!(mention.y + mention.height <= upload.y);
+    ui.click("@ mention").unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    for message in messages { test.send(message); }
+    assert_eq!(test.composer(), "review @");
+    assert!(test.app.shell.picker.is_none());
+
+    open(&mut test);
+    let mut ui = render(&test.app);
+    ui.click("Upload File").unwrap();
+    let mut messages = ui.into_messages();
+    assert!(messages.any(|message| matches!(message, Message::Shell(shell::Msg::Picked(action))
+        if matches!(*action, Message::Chat(chat::Msg::Composer(ref key, composer::Message::UploadFile)) if key == &test.app.sessions.active))));
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");

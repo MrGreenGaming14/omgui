@@ -1079,7 +1079,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
     });
     let controls = if local {
-        let anchor = tip(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER)), "Add an attachment", Top);
+        let anchor = tip(container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER), "Add an attachment", Top);
         let open = app.shell.picker == Some(ATTACH_PICKER);
         let menu = open.then(|| {
             let action = |content, message| {
