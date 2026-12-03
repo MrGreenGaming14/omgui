@@ -28,7 +28,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
-pub(crate) use ops::{resume, send_notice, send_recovered};
+pub(crate) use ops::{reserve_notice, resume, send_notice, send_recovered};
 pub(crate) use ops::start_from_center;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
 pub(crate) use ops::interrupt_and_close;
@@ -62,6 +62,7 @@ pub enum Msg {
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
+    NoticeReady(SessionId, Weak<dyn HarnessSession>),
     NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<crate::tools::DelegatedSend>, String),
     DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, crate::tools::DelegatedSend, Prompt, String),
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
@@ -167,6 +168,7 @@ pub struct Session {
     pub restart_for_access: bool,
     pub sent: bool,
     pending_renames: usize,
+    waiting_to_notify: bool,
     pub stop: bool,
     rewinding: bool,
     rewind_recovery: Option<rewind::Recovery>,
@@ -195,7 +197,7 @@ impl Session {
         Self {
             attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            pending_renames: 0, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }

@@ -39,8 +39,8 @@ fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
 pub(crate) struct TestApp {
     pub app: App,
     pub harness: ScriptedAdapter,
-    dir: TempDir,
-    runtime: Arc<Runtime>,
+    pub(crate) dir: TempDir,
+    pub(crate) runtime: Arc<Runtime>,
     tracker: Tracker,
     feed: (mpsc::Sender<Message>, mpsc::Receiver<Message>),
 }
@@ -600,7 +600,7 @@ fn claude_rewind_fixture(ack: &str) -> TestApp {
     test
 }
 
-fn install_claude_fixture(test: &mut TestApp) {
+pub(crate) fn install_claude_fixture(test: &mut TestApp) {
     use omgui_harness::claude::{ClaudeAdapter, HARNESS};
     let executable = omgui_util::exec::resolve(&test.dir.path().join("claude"));
     test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));

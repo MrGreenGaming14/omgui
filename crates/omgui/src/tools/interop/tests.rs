@@ -765,3 +765,92 @@ fn antigravity_opt_in_requires_an_enforceable_access_level() {
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_access_unsupported"))));
     assert!(agy.seen().configs.is_empty());
 }
+
+#[test]
+fn claude_delivers_child_results_and_questions_after_an_approved_app_call() {
+    use futures::{FutureExt, StreamExt};
+    use iced_runtime::Action;
+    use omgui_harness::claude::HARNESS;
+
+    for (question, withdraw) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut test = App::test(HARNESS);
+        let executable = test.dir.path().join("claude");
+        let fixture = include_str!("../../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
+            r#"#!/bin/sh
+ARGS_FILE=/dev/null
+LOG_FILE="$0.stdin"
+APP_TEST=yes
+APP_NATIVE=ask
+APP_RELEASE_FILE="$0.release""#, 1);
+        omgui_util::exec::write_executable(&executable, fixture).unwrap();
+        crate::app::tests::install_claude_fixture(&mut test);
+        let adapter = target(&mut test.app);
+        if question { test.app.services.harnesses.add_adapter(Arc::new(adapter.with_question()), "omp", true, None, None); }
+        let parent = test.session("test mcp app");
+        let session = test.app.sessions.get(&parent).unwrap();
+        let harness = session.harness.clone().unwrap();
+        let writer = session.writer.clone().unwrap();
+        let mut apps = harness.mcp_apps().unwrap();
+        let mut permission = harness.mcp_app_permission().unwrap();
+        let call_task = test.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let result = apps.wait_for(|apps| !apps.is_empty()).await.unwrap()[0].result;
+                let caller = harness.clone();
+                let task = tokio::spawn(async move { caller.call_mcp_app_tool(1, result, "refresh.weather", json!({"region":"TX"})).await });
+                let ask = permission.wait_for(Option::is_some).await.unwrap().as_ref().unwrap().clone();
+                harness.answer_mcp_app_permission(1, result, &ask.request_id, true).unwrap();
+                task
+            }).await.unwrap()
+        });
+
+        let args = json!({"harness":"omp","task":"Pick a color","mode":"async","answer_by":"parent","access":"read-only"});
+        let node = call(&writer, &args);
+        let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+        test.send(message);
+        let Reply::Delegate(Ok((child, _, _))) = reply.try_recv().unwrap() else { panic!("expected child") };
+        test.until("the child result or question is ready", |app| {
+            if question {
+                task_job(&app.sessions.get(&parent).unwrap().dom, &child)
+                    .and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
+            } else {
+                app.tools.interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty())
+            }
+        });
+        let turn = writer.with_dom(|dom| dom.get(node).unwrap().parent);
+        writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+        test.app.sessions.get_mut(&parent).unwrap().dom = writer.with_dom(Dom::clone);
+        let parent_id = SessionId::from(parent.as_str());
+        test.app.sessions.get_mut(&parent).unwrap().restart_for_access = true;
+        let blocked = release_results(&mut test.app, &parent_id);
+        assert!(iced_runtime::task::into_stream(blocked).is_none());
+        test.app.sessions.get_mut(&parent).unwrap().restart_for_access = false;
+        let notice = release_results(&mut test.app, &parent_id);
+        let mut stream = iced_runtime::task::into_stream(notice).expect("a child notice was scheduled");
+        test.runtime.block_on(async { assert!(stream.next().now_or_never().is_none(), "the notice must wait for Claude's app reply"); });
+        if withdraw {
+            if question {
+                let detached = detach(&mut test.app, &parent, &child);
+                test.run(detached);
+            } else {
+                task_status(&mut test.app, &parent, &child, AccessLevel::ReadOnly).unwrap();
+            }
+        }
+        let output = test.runtime.block_on(async {
+            std::fs::write(executable.with_extension("release"), "").unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                call_task.await.unwrap().unwrap();
+                stream.collect::<Vec<_>>().await
+            }).await.unwrap()
+        });
+        for action in output {
+            if let Action::Output(message) = action { test.send(message); }
+        }
+        let prefix = if question { "A delegated task is waiting" } else { "Delegated task result" };
+        let log = executable.with_extension("stdin");
+        if !withdraw { test.until("Claude receives the child notice", |_| {
+            std::fs::read_to_string(&log).unwrap().lines().any(|line| line.contains(prefix))
+        }); }
+        assert_eq!(std::fs::read_to_string(log).unwrap().lines().filter(|line| line.contains(prefix)).count(), usize::from(!withdraw));
+        assert!(crate::chat::draft_text(&test.app, Some(&parent_id)).is_empty());
+    }
+}

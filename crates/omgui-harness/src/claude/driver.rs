@@ -1403,14 +1403,24 @@ impl HarnessSession for ClaudeSession {
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
-    async fn send_notice(&self, prompt: Prompt) -> Result<()> {
-        let mut state = self.shared.state.subscribe();
-        let _gate = tokio::select! {
-            biased;
-            _ = state.wait_for(|state| *state == SessionState::Closed) => return fail(Errc::Closed, "The session is closed"),
-            gate = self.shared.app_gate.lock() => gate,
-        };
-        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+    fn reserve_notice(self: Arc<Self>) -> omgui_contracts::harness::NoticeAdmission {
+        use omgui_contracts::harness::NoticeAdmission;
+        let gate = self.shared.app_gate.clone();
+        match gate.clone().try_lock_owned() {
+            Ok(permit) => NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move {
+                let _permit = permit;
+                self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+            }))),
+            Err(_) => {
+                let mut state = self.shared.state.subscribe();
+                NoticeAdmission::Wait(Box::pin(async move {
+                    tokio::select! {
+                        _ = state.wait_for(|state| *state == SessionState::Closed) => {}
+                        _ = gate.lock() => {}
+                    }
+                }))
+            }
+        }
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {

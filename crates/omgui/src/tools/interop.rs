@@ -715,17 +715,22 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
             let job = task_job(dom, &id)?;
             (!job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()).then(|| (job.id, stored_result(&id, job)))
         }) else { continue };
-        if reserve_turn(app, parent.as_str()).is_err() {
-            drop(state);
-            pending.push_front(PendingResult { id, delivery });
-            app.tools.interop.pending.insert(parent.as_str().to_owned(), pending);
-            return Task::none();
-        }
+        let sender = sessions::reserve_notice(app, parent).and_then(|send|
+            reserve_turn(app, parent.as_str()).map(|()| send).map_err(|_| Task::none()));
+        let sender = match sender {
+            Ok(send) => send,
+            Err(wait) => {
+                drop(state);
+                pending.push_front(PendingResult { id, delivery });
+                app.tools.interop.pending.insert(parent.as_str().to_owned(), pending);
+                return wait;
+            }
+        };
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
         *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.tools.interop.pending.insert(parent.as_str().to_owned(), pending); }
         let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
-        return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() });
+        return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
     }
     Task::none()
 }

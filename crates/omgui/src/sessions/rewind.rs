@@ -166,7 +166,7 @@ pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>,
             present(app, &id, &live, journal::recover(&live), reason, true)
         }
     };
-    Task::batch([recovery, super::maybe_restart(app, &id)])
+    Task::batch([recovery, super::maybe_restart(app, &id), crate::tools::release_delegation_results(app, &id)])
 }
 
 pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
@@ -319,7 +319,7 @@ impl Delivery {
                     crate::tools::finish_delegation(app, id.as_str(), status, result.err().unwrap_or_default())
                 } else { Task::none() };
                 let next = if rejected {
-                    super::maybe_restart(app, id)
+                    Task::batch([super::maybe_restart(app, id), crate::tools::release_delegation_results(app, id)])
                 } else if shell {
                     super::turn_ended(app, id)
                 } else {
@@ -359,7 +359,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
             }
             restore_settled_editor(app, id, &live, operation, text.as_deref());
             crate::chat::finish_image_delivery(app, id);
-            Task::none()
+            crate::tools::release_delegation_results(app, id)
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),
     }

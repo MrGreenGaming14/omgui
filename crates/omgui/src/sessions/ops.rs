@@ -322,8 +322,24 @@ pub(super) fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message
     send_prompt(app, id, prompt, None)
 }
 
+pub(crate) fn reserve_notice(app: &mut App, id: &SessionId) -> Result<omgui_contracts::harness::NoticeSender, Task<Message>> {
+    use omgui_contracts::harness::NoticeAdmission;
+    let session = app.sessions.get_mut(id.as_str()).ok_or_else(Task::none)?;
+    if session.waiting_to_notify || session.binding_send_block().is_some() { return Err(Task::none()); }
+    let harness = session.live_harness().cloned().ok_or_else(Task::none)?;
+    let binding = Arc::downgrade(&harness);
+    match harness.reserve_notice() {
+        NoticeAdmission::Ready(send) => Ok(send),
+        NoticeAdmission::Wait(ready) => {
+            session.waiting_to_notify = true;
+            let id = id.clone();
+            Err(Task::perform(ready, move |()| own(Msg::NoticeReady(id.clone(), binding.clone()))))
+        }
+    }
+}
+
 /// The interop queue has already reserved this parent's turn. Keep notice failures out of the editor.
-pub(crate) fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
+pub(crate) fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt, send: omgui_contracts::harness::NoticeSender) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
     let Some(harness) = session.live_harness().cloned() else { return Task::none() };
     session.sent = true;
@@ -331,7 +347,7 @@ pub(crate) fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt) -> T
     let binding = Arc::downgrade(&harness);
     let delegated = crate::tools::DelegatedSend::begin(app, id.as_str());
     Task::future(async move {
-        harness.send_notice(prompt).await.err().map(|error| own(Msg::NoticeFailed(id, binding, delegated, error.msg)))
+        send(prompt).await.err().map(|error| own(Msg::NoticeFailed(id, binding, delegated, error.msg)))
     }).and_then(Task::done)
 }
 
@@ -608,6 +624,7 @@ pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Me
 pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
     session.restart_for_access = false;
     session.pending_renames = 0;
+    session.waiting_to_notify = false;
     session.stop = false;
     session.mcp_auth = Default::default();
     session.events = None;
@@ -708,6 +725,10 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             delivery.finished(app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
+        Msg::NoticeReady(id, binding) if has_binding(app, &id, &binding) => {
+            app.sessions.get_mut(id.as_str()).unwrap().waiting_to_notify = false;
+            crate::tools::release_delegation_results(app, &id)
+        }
         Msg::NoticeFailed(id, binding, send, error) if has_binding(app, &id, &binding) => {
             let finish = send.is_some_and(|send| send.opens_current_turn(app, id.as_str()));
             unsend(app, &id);
@@ -829,6 +850,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
     session.pending_renames = 0;
+    session.waiting_to_notify = false;
     session.harness = Some(harness);
     session.restart_for_access = stale_access;
     if stale_access { session.sent = false }
@@ -873,8 +895,9 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     }
     tasks.extend(prompt.map(|prompt| {
         let delivery = take_draft_delivery(app, &id);
-        send_prompt(app, id, prompt, delivery)
+        send_prompt(app, id.clone(), prompt, delivery)
     }));
+    if how == How::Resumed { tasks.push(crate::tools::release_delegation_results(app, &id)); }
     if !stale_access { tasks.extend(history) }
     (Task::batch(tasks), Ok(()))
 }
