@@ -73,7 +73,8 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if let Some(mode) = session.approval_mode.as_ref().or(self.approval_mode.as_ref()) {
+        if let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
+            .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
             arg("--approval-mode", mode.into());
         }
         if let Some(model) = &session.model {
@@ -966,6 +967,18 @@ mod tests {
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
         assert!(tools.starts_with("--tools=read,") && !tools.contains("find") && !tools.contains("lsp") && !tools.contains("bash"), "{tools}");
         assert!(!drop_unavailable_tools(&mut opts, "Error: Built-in tool unavailable in this session: find."));
+    }
+
+    #[test]
+    fn omp_launch_discards_approval_modes_from_other_adapters() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionConfig { approval_mode: Some("acceptEdits".into()), ..Default::default() };
+        let mut config = OmpAdapterConfig::new("owner", dir.path());
+        config.approval_mode = Some("always-ask".into());
+        let args = config.spawn_options(&session, None).unwrap().args;
+        assert!(args.windows(2).any(|w| w[0] == "--approval-mode" && w[1] == "always-ask"));
+        config.approval_mode = Some("bypassPermissions".into());
+        assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--approval-mode"));
     }
 
     #[test]

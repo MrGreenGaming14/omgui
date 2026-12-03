@@ -8,7 +8,7 @@ active_project = { name = "omgui", cwd = "/src/omgui" }
 [harness]
 default = "claude"
 executables = { omp = "/opt/omp/bin/omp" }
-approval_mode = "write"
+approval_modes = { omp = { mode = "write" } }
 
 [network]
 port = 4242

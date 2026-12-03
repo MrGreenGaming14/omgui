@@ -218,14 +218,14 @@ impl State {
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
         let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::SCROLLBAR).scroller_width(crate::kit::widgets::SCROLLBAR);
-        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).on_scroll(move |v| {
+        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
         let root = stack![transcript];
         if self.follow {
             return root.into();
         }
-        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding([sp(Sp::S), sp(Sp::L)]).on_press(Message::JumpToLatest);
+        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding(kit::button_padding(ButtonKind::Primary, [sp(Sp::S), sp(Sp::L)])).on_press(Message::JumpToLatest);
         let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
         root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
     }

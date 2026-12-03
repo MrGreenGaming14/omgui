@@ -6128,6 +6128,7 @@ dependencies = [
  "portable-pty",
  "process-wrap",
  "pulldown-cmark",
+ "ratex-katex-fonts",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",

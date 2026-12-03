@@ -45,6 +45,10 @@ pub struct Shell {
     system: Mode,
     pub theme: Theme,
     pub notice: Option<String>,
+    pub(crate) font_notice: Option<String>,
+    /// The font notice text the user dismissed, so identical refreshes stay hidden.
+    pub(crate) font_notice_dismissed: Option<String>,
+    pub(crate) layout_locked: bool,
     pub ask: Option<Ask>,
     pub screen: Option<&'static str>,
     pub tiles: tiles::Tiles,
@@ -54,6 +58,10 @@ pub struct Shell {
     pub workspace: workspace::Workspace,
     pub picker: Option<&'static str>,
     pub(crate) themes_stamp: Option<std::time::SystemTime>,
+    /// Theme font files already handed to the font system, with the mtime they had then.
+    pub(crate) theme_fonts: std::collections::BTreeMap<std::path::PathBuf, Option<std::time::SystemTime>>,
+    /// The theme ground image, its decode state and contrast verdict.
+    pub(crate) ground: crate::kit::ground::State,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +79,15 @@ pub enum Msg {
     OpenRecent(String),
     CheckProfile,
     ProfileFontsLoaded(Option<String>),
+    DismissNotice,
+    DismissFontNotice,
     TogglePicker(&'static str),
     Folder(std::path::PathBuf),
     Browse,
     Picked(Box<Message>),
     PickerClosed,
     Ask(bool),
+    GroundDecoded(u64, crate::kit::ground::Outcome),
 }
 
 impl Shell {
@@ -87,6 +98,9 @@ impl Shell {
             system: Mode::None,
             theme: Theme::Dark,
             notice: None,
+            font_notice: None,
+            font_notice_dismissed: None,
+            layout_locked: false,
             ask: None,
             screen: None,
             tiles: tiles::Tiles::default(),
@@ -96,6 +110,8 @@ impl Shell {
             workspace: workspace::Workspace::default(),
             picker: None,
             themes_stamp: None,
+            theme_fonts: std::collections::BTreeMap::new(),
+            ground: Default::default(),
         };
         shell.apply_config(saved);
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
@@ -105,11 +121,33 @@ impl Shell {
         self.workspace.project_tabs = saved.project_tabs;
         self.sidebar.pins = saved.pinned.iter().cloned().collect();
         self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
+        self.set_layout_locked(saved.layout_locked);
+        crate::kit::motion::set_preference(saved.reduce_motion);
+    }
+
+    /// Enters or leaves layout lock. Locking closes any open pane menu and cancels an in-flight tile drag.
+    pub(crate) fn set_layout_locked(&mut self, locked: bool) {
+        self.layout_locked = locked;
+        if locked {
+            self.tiles.menu = None;
+            tiles::drag::cancel(&mut self.tiles.drag);
+        }
+    }
+
+    /// Decides the visible font notice given the one the user dismissed: an identical refresh
+    /// stays hidden, and changed contents clear the dismissal so the new notice shows.
+    fn font_notice_view(dismissed: &mut Option<String>, incoming: Option<String>) -> Option<String> {
+        if *dismissed != incoming {
+            *dismissed = None;
+        }
+        if dismissed.is_some() { None } else { incoming }
     }
 
     pub(crate) fn refresh_theme(&mut self) -> Vec<Error> {
         let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
         let (set, errors) = resolve(&self.appearance, preferred);
+        let missing = crate::kit::theme::missing_fonts(&set);
+        self.font_notice = Self::font_notice_view(&mut self.font_notice_dismissed, (!missing.is_empty()).then(|| theme_notices(missing)));
         self.theme = set.theme();
         set_active(set);
         errors
@@ -129,6 +167,10 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
         app.notify(format!("There is no {id} tab"));
         return Task::none();
     }
+    if app.shell.layout_locked && !app.shell.tiles.contains(id) {
+        app.notify(format!("Unlock the tile layout to add the {id} tab"));
+        return Task::none();
+    }
     app.shell.tiles.open(id, true);
     Task::none()
 }
@@ -139,6 +181,9 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
     }
     if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
+        return Task::none();
+    }
+    if app.shell.layout_locked && !app.shell.tiles.contains(id) {
         return Task::none();
     }
     if app.shell.tiles.dock().is_some() {
@@ -190,6 +235,10 @@ pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
     if app.shell.screen == Some(screen) {
         app.shell.screen = None;
     }
+    // Locked layouts can't change: only the non-layout screen overlay may close.
+    if app.shell.layout_locked {
+        return Task::none();
+    }
     if let Some((pane, index)) = app.shell.tiles.find(&id) {
         app.shell.tiles.close(pane, index);
     }
@@ -206,27 +255,75 @@ pub fn chat_hidden(app: &App) -> bool {
         || (!shell.windows.is_detached("chat") && !shell.tiles.rendered("chat"))
 }
 pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
+    let previous = app.shell.appearance.theme.clone();
     change(&mut app.shell.appearance);
-    let errors = app.shell.refresh_theme();
-    if !errors.is_empty() {
-        app.notify(errors.iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; "));
-    }
+    if app.shell.appearance.theme != previous { app.appearance.clear_drafts(); }
+    refresh_theme(app);
     profiles::mark_dirty(app);
+}
+
+fn theme_notices(errors: Vec<Error>) -> String {
+    errors.into_iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; ")
+}
+
+fn refresh_theme(app: &mut App) {
+    let errors = app.shell.refresh_theme();
+    if !errors.is_empty() { app.notify(theme_notices(errors)); }
+}
+
+pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
+    let fonts = if rescan || crate::kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
+        app.appearance.clear_drafts();
+        rescan_themes(app)
+    } else {
+        Task::none()
+    };
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app)])
 }
 
 pub fn themes_dir(app: &App) -> std::path::PathBuf {
     app.services.dirs.data.join("themes")
 }
 
-pub fn rescan_themes(app: &mut App) {
+/// Rescans the user themes folder, refreshes the active theme and loads any new theme fonts.
+pub fn rescan_themes(app: &mut App) -> Task<Message> {
     let dir = themes_dir(app);
-    let notices = crate::kit::theme::scan_themes(&dir);
-    if !notices.is_empty() { app.notify(notices.join("; ")) }
+    let mut notices = crate::kit::theme::scan_themes(&dir);
     app.shell.themes_stamp = crate::kit::theme::themes_stamp(&dir);
+    // Start the font loads first so the refresh doesn't report a theme's own fonts as missing.
+    let fonts = load_theme_fonts(app, &mut notices);
     let errors = app.shell.refresh_theme();
-    if !errors.is_empty() {
-        app.notify(errors.iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; "));
+    if !errors.is_empty() { notices.push(theme_notices(errors)); }
+    if !notices.is_empty() { app.notify(notices.join("; ")) }
+    fonts
+}
+
+/// Loads every user theme font file that is new or changed since it was last loaded.
+/// Finishes with `ProfileFontsLoaded`, which refreshes the theme once the fonts are in.
+pub(crate) fn load_theme_fonts(app: &mut App, notices: &mut Vec<String>) -> Task<Message> {
+    let mut files = crate::kit::theme::theme_font_files();
+    files.sort_unstable();
+    let mut loads = Vec::new();
+    app.shell.theme_fonts.retain(|path, _| files.binary_search(path).is_ok());
+    for path in files {
+        let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        if app.shell.theme_fonts.get(&path) == Some(&stamp) { continue }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                app.shell.theme_fonts.insert(path.clone(), stamp);
+                loads.push(iced::font::load(bytes).map(move |result| {
+                    result.err().map(|error| format!("Can't load font {}: {error:?}", path.display()))
+                }));
+            }
+            Err(error) => notices.push(format!("Can't read font {}: {error}", path.display())),
+        }
     }
+    if loads.is_empty() { return Task::none() }
+    crate::kit::fonts::begin_load();
+    Task::batch(loads).collect().map(|results| {
+        let errors: Vec<_> = results.into_iter().flatten().collect();
+        Message::Shell(Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))
+    })
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -249,16 +346,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::SetTheme(theme) => edit_appearance(app, |appearance| appearance.theme = theme),
         Msg::SystemTheme(mode) => {
             shell.system = mode;
-            shell.refresh_theme();
+            if shell.appearance.theme.as_str() == "system" { refresh_theme(app); }
         }
         Msg::Ask(yes) => return shell.ask.take().filter(|_| yes).map_or_else(Task::none, |ask| Task::done(ask.yes)),
-        Msg::CheckProfile => {
-            let stamp = app.shell.themes_stamp;
-            if crate::kit::theme::themes_stamp(&themes_dir(app)) != stamp {
-                rescan_themes(app);
-            }
-            return profiles::check(app);
-        }
+        Msg::CheckProfile => return check_profile(app, false),
+        Msg::DismissNotice => shell.notice = None,
+        Msg::DismissFontNotice => shell.font_notice_dismissed = shell.font_notice.take(),
+        Msg::GroundDecoded(ticket, outcome) => crate::kit::ground::decoded(app, ticket, outcome),
         Msg::ProfileFontsLoaded(warning) => {
             return profiles::fonts_loaded(app, warning);
         }
@@ -343,7 +437,7 @@ fn escape(app: &mut App) -> Task<Message> {
     if windows.overlay.take().is_some() {
         return Task::none();
     }
-    if app.shell.tiles.restore() {
+    if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
     }
     if decisions::focused(app) {
@@ -376,7 +470,6 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         },
         #[cfg(windows)]
         tray::subscription(),
-        #[cfg(windows)]
         iced::window::close_requests().map(|id| Message::Window(id, iced::window::Event::CloseRequested)),
         iced::window::close_events().map(|id| Message::Window(id, iced::window::Event::Closed)),
         if busy { iced::time::every(TICK).map(|_| Message::Tick) } else { Subscription::none() },
@@ -386,7 +479,14 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let frame = column![settings::profiles::import_notice(app), tiles::view(app)].height(Fill);
+    let font_notice = app.shell.font_notice.as_deref().map(|notice| {
+        let body = row![
+            label(notice, T::Caption, Tone::Muted).width(Fill),
+            icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissFontNotice))),
+        ].align_y(Alignment::Center);
+        container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
+    });
+    let frame = column![settings::profiles::import_notice(app), font_notice, tiles::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
@@ -396,7 +496,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(scrim).push(container(opaque(window)).center_x(Fill).padding(top));
     }
     if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
-    layers.into()
+    crate::kit::ground::layer(app, layers)
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {
@@ -416,7 +516,13 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         None => ground,
     };
     let ground = match &s.notice {
-        Some(notice) => column![ground, container(label(notice.as_str(), T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::Xl)])].into(),
+        Some(notice) => {
+            let body = row![
+                label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
+                icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
+            ].align_y(Alignment::Center);
+            column![ground, container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])].into()
+        }
         None => ground,
     };
     column![strip, topbar(app), container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
@@ -548,3 +654,6 @@ fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     mouse_area(tab_scroll(tabs).id(id)).on_scroll(move |d| shell(Msg::TabsWheel(id, d))).into()
 }
+
+#[cfg(test)]
+mod tests;

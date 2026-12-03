@@ -9,10 +9,13 @@ use omgui_settings::app::{Layout, ThemeRef, WindowTab};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::theme::{Backdrop, ChromePaint, LayoutRole, SpaceRole, TextRole, sp, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
 use crate::shell::tiles::Tiles;
 use crate::{script, settings, tools, usage};
+
+#[cfg(windows)]
+pub(crate) mod effects;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
@@ -107,11 +110,183 @@ pub struct Windows {
     pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
     pub tray: bool,
+    pub effects: Effects,
 }
 
 impl Windows {
     pub fn is_detached(&self, tab: &str) -> bool { self.detached.iter().any(|(_, what)| matches!(what, Detached::Tab(t) if t == tab)) }
     fn find(&self, what: &Detached) -> Option<window::Id> { self.detached.iter().find(|(_, shown)| shown == what).map(|(id, _)| *id) }
+}
+/// Native window-effect state. Lets `sync_effects` skip windows whose last
+/// applied effect set already matches the active theme.
+#[derive(Debug, Default)]
+pub struct Effects {
+    applied: HashMap<window::Id, AppliedEffects>,
+    /// Where the unsupported-effects notice stands this session.
+    notice: EffectsNotice,
+}
+
+/// A resolved snapshot of the native effects a window should have right now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedEffects {
+    /// Whole-window opacity, 0.3–1.0.
+    pub opacity: f32,
+    /// System backdrop; `None` keeps the opaque surface.
+    pub backdrop: Backdrop,
+    /// Caption background as COLORREF; `None` (= system) restores the native colour.
+    pub caption_bg: Option<u32>,
+    /// Caption text as COLORREF; `None` restores the native colour.
+    pub caption_fg: Option<u32>,
+    /// Window border as COLORREF; `None` restores the native colour.
+    pub border: Option<u32>,
+    /// Whether the theme is dark (the immersive dark-mode toggle on Windows 10).
+    pub dark_mode: bool,
+}
+
+impl Default for AppliedEffects {
+    fn default() -> Self {
+        Self { opacity: 1.0, backdrop: Backdrop::None, caption_bg: None, caption_fg: None, border: None, dark_mode: false }
+    }
+}
+/// Where the unsupported-effects notice stands this session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EffectsNotice {
+    /// Not shown yet; the next effect sync adds it.
+    #[default]
+    Waiting,
+    /// Shown once; the sync brings it back if a newer notice evicts it before
+    /// the user dismisses the slot.
+    Shown,
+    /// The slot emptied after the notice was in it (dismissed); never again.
+    Dismissed,
+}
+
+
+/// Whether the current renderer composites the window surface with alpha.
+///
+/// The phase 6 spike measured both wgpu backends iced_wgpu 0.14 uses: Vulkan
+/// (the default) offers `PreMultiplied` but shows no DWM backdrop, and DX12
+/// only offers `Opaque` (reaching `Dx12SwapchainKind::DxgiFromVisual` would
+/// need `InstanceDescriptor::with_env`, which iced does not expose). Until a
+/// positive native control proves otherwise, system backdrops stay disabled:
+/// a theme asking for one gets a notice and an opaque surface.
+pub(crate) fn backdrop_supported() -> bool {
+    false
+}
+
+/// Converts an iced colour to a Win32 COLORREF (`0x00BBGGRR`); DWM drops alpha.
+fn color_to_colorref(color: iced::Color) -> u32 {
+    let [r, g, b, _] = color.into_rgba8();
+    r as u32 | (g as u32) << 8 | (b as u32) << 16
+}
+
+/// Rounds whole-window opacity to the byte alpha `SetLayeredWindowAttributes` takes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn opacity_alpha(opacity: f32) -> u8 {
+    (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The effect snapshot `tokens` wants. A theme that sets no window key yields `AppliedEffects::default()`.
+fn desired_effects(tokens: &crate::kit::theme::TokenSet) -> AppliedEffects {
+    let colorref = |p: ChromePaint| tokens.chrome(p).map(color_to_colorref);
+    let (caption_bg, caption_fg, border) = (colorref(tokens.window.caption_bg), colorref(tokens.window.caption_fg), colorref(tokens.window.border));
+    let opted_in = caption_bg.is_some() || caption_fg.is_some() || border.is_some();
+    AppliedEffects {
+        opacity: tokens.window_opacity(),
+        backdrop: if backdrop_supported() { tokens.window_backdrop() } else { Backdrop::None },
+        caption_bg,
+        caption_fg,
+        border,
+        // Windows 10 only understands the dark-mode caption; apply it only for opted-in dark themes.
+        dark_mode: opted_in && tokens.is_dark(),
+    }
+}
+
+/// The one notice a theme earns for effects this build cannot show, if any.
+fn unsupported_notice(tokens: &crate::kit::theme::TokenSet, windows: bool) -> Option<&'static str> {
+    let backdrop = tokens.window_backdrop() != Backdrop::None;
+    let faded = tokens.window_opacity() < 1.0;
+    if !windows && (backdrop || faded) {
+        Some(match (backdrop, faded) {
+            (true, true) => "Theme: window backdrop and opacity are not supported on this platform",
+            (true, false) => "Theme: window backdrop is not supported on this platform",
+            (false, true) => "Theme: window opacity is not supported on this platform",
+            (false, false) => unreachable!("guarded by the outer condition"),
+        })
+    } else if backdrop && !backdrop_supported() {
+        Some("Theme: window backdrop is not supported by the renderer; the window shows without a system backdrop")
+    } else {
+        None
+    }
+}
+
+impl Effects {
+    /// Records `desired` for every id that does not already have it and returns those ids.
+    fn pending(&mut self, ids: impl IntoIterator<Item = window::Id>, desired: AppliedEffects) -> Vec<window::Id> {
+        let mut changed = Vec::new();
+        for id in ids {
+            if self.applied.get(&id) != Some(&desired) {
+                self.applied.insert(id, desired);
+                changed.push(id);
+            }
+        }
+        changed
+    }
+}
+
+/// Applies the active theme's window effects to the main and every detached
+/// window whose last applied state differs. Idempotent; cheap when nothing
+/// changed. When the theme asks for an effect this build cannot show, one notice
+/// is added (joining whatever occupies the slot instead of overwriting it, so an
+/// async startup error does not swallow it); if a newer notice evicts it, it is
+/// brought back until the user dismisses the slot.
+pub(crate) fn sync_effects(app: &mut App) -> Task<Message> {
+    let tokens = crate::kit::theme::tokens();
+    let desired = desired_effects(&tokens);
+    if let Some(notice) = unsupported_notice(&tokens, cfg!(windows)) {
+        let add = {
+            let effects = &mut app.shell.windows.effects;
+            match effects.notice {
+                EffectsNotice::Waiting => {
+                    effects.notice = EffectsNotice::Shown;
+                    true
+                }
+                EffectsNotice::Shown => match app.shell.notice.as_deref() {
+                    // The slot emptied after our notice was in it: dismissed, never re-show.
+                    None => {
+                        effects.notice = EffectsNotice::Dismissed;
+                        false
+                    }
+                    // A newer notice evicted ours before it was read; bring it back alongside.
+                    Some(current) if !current.contains(notice) => true,
+                    _ => false,
+                },
+                EffectsNotice::Dismissed => false,
+            }
+        };
+        if add { app.add_notice(notice); }
+    }
+    let windows = &mut app.shell.windows;
+    let ids = windows.main.into_iter().chain(windows.detached.iter().map(|(id, _)| *id)).collect::<Vec<_>>();
+    Task::batch(windows.effects.pending(ids, desired).into_iter().map(|id| effects_task(id, desired)))
+}
+
+/// A task that applies `desired` to the native window `id`.
+fn effects_task(id: window::Id, desired: AppliedEffects) -> Task<Message> {
+    #[cfg(windows)]
+    {
+        window::run(id, move |window| effects::apply(window, &desired)).discard()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, desired);
+        Task::none()
+    }
+}
+
+/// Like `effects_task`, but skips the native calls for a window that opens with the system defaults.
+fn open_effects(id: window::Id, desired: AppliedEffects) -> Task<Message> {
+    if desired == AppliedEffects::default() { Task::none() } else { effects_task(id, desired) }
 }
 
 #[derive(Debug, Clone)]
@@ -181,9 +356,13 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = window::Settings { exit_on_close_request: false, ..settings };
     let (id, open) = window::open(settings);
     (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
+    let desired = desired_effects(&crate::kit::theme::tokens());
+    app.shell.windows.effects.applied.insert(id, desired);
     #[cfg(windows)]
-    if close_to_tray(app) { return open.then(super::tray::show_at_start) }
-    open.discard()
+    if close_to_tray(app) {
+        return open.then(move |opened| Task::batch([open_effects(opened, desired), super::tray::show_at_start(opened)]));
+    }
+    open.then(move |opened| open_effects(opened, desired))
 }
 
 pub fn main_blurred(app: &App) -> bool {
@@ -208,6 +387,11 @@ pub fn close_overlay(app: &mut App) {
 fn replace_overlay(app: &mut App, overlay: Overlay) {
     close_overlay(app);
     app.shell.windows.overlay = Some(overlay);
+}
+
+fn can_reattach(app: &App, what: &Detached) -> bool {
+    !app.shell.layout_locked || matches!(what, Detached::Transcript(_))
+        && (app.shell.tiles.find("agents").is_some() || app.shell.windows.is_detached("agents"))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -296,16 +480,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             close_overlay(app);
             Task::none()
         }
-        Msg::Detach(tab) => detach(app, Detached::Tab(tab)),
-        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, window::gain_focus),
-        Msg::Dismiss(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
-            Some(id) => {
-                let (_, closed) = forget(app, id);
-                Task::batch([closed, window::close(id)])
+        Msg::Detach(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            detach(app, Detached::Tab(tab))
+        }
+        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, |id| {
+            // Restore a locked detached tile that was minimized by a native close request.
+            window::minimize(id, false).chain(window::gain_focus(id))
+        }),
+        Msg::Dismiss(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            match app.shell.windows.find(&Detached::Tab(tab)) {
+                Some(id) => {
+                    let (_, closed) = forget(app, id);
+                    Task::batch([closed, window::close(id)])
+                }
+                None => Task::none(),
             }
-            None => Task::none(),
-        },
+        }
         Msg::Remove(tab) => {
+            if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
             if let Some((pane, index)) = app.shell.tiles.find(&tab) {
                 if !app.shell.tiles.can_close(pane) {
@@ -316,11 +510,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.tiles.remove_hidden_tab(&tab);
             update(app, Msg::Dismiss(tab))
         }
-        Msg::ReattachTab(tab) => match app.shell.windows.find(&Detached::Tab(tab)) {
-            Some(id) => update(app, Msg::Reattach(id)),
-            None => Task::none(),
-        },
+        Msg::ReattachTab(tab) => {
+            if app.shell.layout_locked { return Task::none() }
+            match app.shell.windows.find(&Detached::Tab(tab)) {
+                Some(id) => update(app, Msg::Reattach(id)),
+                None => Task::none(),
+            }
+        }
         Msg::Reattach(id) => {
+            if app.shell.windows.detached.iter().any(|(window, what)| *window == id && !can_reattach(app, what)) {
+                return Task::none();
+            }
             let (what, closed) = forget(app, id);
             let Some(what) = what else { return Task::none() };
             let task = match what {
@@ -340,6 +540,12 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         #[cfg(windows)]
         window::Event::CloseRequested if app.shell.windows.main == Some(id) => {
             if close_to_tray(app) { super::tray::prepare(app, id) } else { iced::exit() }
+        }
+        window::Event::CloseRequested => {
+            if !app.shell.windows.detached.iter().any(|(window, what)| *window == id && matches!(what, Detached::Tab(_))) {
+                return Task::none();
+            }
+            if app.shell.layout_locked { window::minimize(id, true) } else { window::close(id) }
         }
         window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
         window::Event::Closed => {
@@ -365,6 +571,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         }
         window::Event::Focused => {
             app.shell.windows.focused = Some(id);
+            crate::kit::motion::refresh_system();
             Task::none()
         }
         window::Event::Unfocused => {
@@ -383,10 +590,23 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     if let Some(id) = app.shell.windows.find(&what) {
         return window::gain_focus(id);
     }
-    let (id, open) = window::open(settings_for(size));
+    let (id, open) = window::open(detached_settings(&what, size));
     app.shell.windows.detached.push((id, what));
-    let open: Task<Message> = open.discard();
+    let desired = desired_effects(&crate::kit::theme::tokens());
+    app.shell.windows.effects.applied.insert(id, desired);
+    let open: Task<Message> = open.then(move |opened| open_effects(opened, desired));
     if app.shell.windows.tray { open.chain(window::set_mode(id, window::Mode::Hidden)) } else { open }
+}
+
+// Detached tile windows intercept close requests so the layout lock can keep a
+// minimized window instead of letting the native close change tile placement.
+// Transcript windows keep the runtime default (close exits the window directly).
+fn detached_settings(what: &Detached, size: Size) -> window::Settings {
+    let settings = settings_for(size);
+    match what {
+        Detached::Tab(_) => window::Settings { exit_on_close_request: false, ..settings },
+        Detached::Transcript(_) => settings,
+    }
 }
 
 pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
@@ -408,6 +628,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
     let windows = &mut app.shell.windows;
     let Some(index) = windows.detached.iter().position(|(window, _)| *window == id) else { return (None, Task::none()) };
     let (_, what) = windows.detached.remove(index);
+    windows.effects.applied.remove(&id);
     if let Detached::Tab(tab) = &what {
         app.shell.tiles.windows.retain(|w| w.tab != *tab);
         app.shell.tiles.touch();
@@ -493,18 +714,20 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
                 Some((pane, _)) if !app.shell.tiles.can_close(pane) => None,
                 _ => Some(own(Msg::Remove(tab.clone()))),
             };
-            crate::shell::tiles::unknown_kind(tab, on_remove)
+            crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
         Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
-    let header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)]
-        .push(text_button("Reattach", ButtonKind::Ghost, Some(own(Msg::Reattach(id)))))
-        .spacing(sp(SpaceRole::S))
-        .align_y(Alignment::Center);
+    let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];
+    if can_reattach(app, what) {
+        header = header.push(text_button("Reattach", ButtonKind::Ghost, Some(own(Msg::Reattach(id)))));
+    }
+    let header = header.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
-    container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill).into()
+    let content = container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
+    crate::kit::ground::detached(app, content)
 }
 
 fn window_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -646,4 +869,195 @@ fn general_settings(app: &App) -> Element<'_, Message> {
 #[cfg(windows)]
 fn close_to_tray(app: &App) -> bool {
     app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_settings::app::{Layout, Tile};
+
+    fn stack(tabs: &[&str], active: usize) -> Tile {
+        Tile::Stack { tabs: tabs.iter().map(|&tab| tab.into()).collect(), active }
+    }
+
+    fn detached_window_id(app: &App, tab: &str) -> window::Id {
+        app.shell.windows.detached.iter().find_map(|(id, what)| {
+            matches!(what, Detached::Tab(t) if t == tab).then_some(*id)
+        }).expect("the detached window")
+    }
+
+    #[test]
+    fn lock_blocks_detach_remove_and_reattach_for_tiles() {
+        let mut test = App::test("lockwin");
+        test.app.shell.layout_locked = true;
+        test.send(own(Msg::Detach("files".into())));
+        assert!(!test.app.shell.windows.is_detached("files"), "locked detach is ignored");
+
+        test.app.shell.layout_locked = false;
+        test.send(own(Msg::Detach("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"));
+        let id = detached_window_id(&test.app, "files");
+
+        test.app.shell.layout_locked = true;
+        test.send(own(Msg::Remove("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Remove keeps the detached window");
+        test.send(own(Msg::ReattachTab("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked ReattachTab is ignored");
+        test.send(own(Msg::Dismiss("files".into())));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Dismiss is ignored");
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.is_detached("files"), "locked Reattach(id) is ignored");
+    }
+
+    #[test]
+    fn close_request_minimizes_locked_detached_tiles_and_closes_otherwise() {
+        let mut test = App::test("closewin");
+        test.app.shell.tiles = Tiles::from_layout(&Layout {
+            main: stack(&["chat", "files"], 0),
+            hidden: vec![],
+            windows: vec![],
+        });
+        test.send(own(Msg::Detach("files".into())));
+        let id = detached_window_id(&test.app, "files");
+
+        test.app.shell.layout_locked = true;
+        test.send(Message::Window(id, window::Event::CloseRequested));
+        assert!(test.app.shell.windows.is_detached("files"), "locked close request keeps the window");
+        assert!(test.app.shell.tiles.contains("files"), "the inline placeholder stays");
+
+        test.app.shell.layout_locked = false;
+        test.send(Message::Window(id, window::Event::CloseRequested));
+        test.send(Message::Window(id, window::Event::Closed));
+        assert!(!test.app.shell.windows.is_detached("files"), "unlocked close request closes the window");
+        assert!(test.app.shell.tiles.contains("files"), "the tab remains inline after closing its window");
+    }
+
+    #[test]
+    fn locked_transcript_can_reattach_only_to_an_existing_agents_tile() {
+        let mut test = App::test("transwin");
+        test.app.shell.tiles = Tiles::from_layout(&Layout { main: stack(&["chat"], 0), hidden: vec![], windows: vec![] });
+        let session = omgui_bus::SessionId::from("s1");
+        test.app.shell.set_layout_locked(true);
+        let task = super::detach_transcript(&mut test.app, session.clone());
+        test.run(task);
+        let id = test.app.shell.windows.detached.iter().find_map(|(id, what)| {
+            matches!(what, Detached::Transcript(key) if *key == session).then_some(*id)
+        }).expect("the detached transcript window");
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.detached.iter().any(|(window, _)| *window == id), "reattach must not close the transcript if it cannot open Agents");
+        assert!(!test.app.shell.tiles.contains("agents"));
+
+        test.app.shell.set_layout_locked(false);
+        test.command("panel.agents");
+        test.app.shell.set_layout_locked(true);
+        test.send(own(Msg::Reattach(id)));
+        assert!(test.app.shell.windows.detached.iter().all(|(window, _)| *window != id));
+        assert!(test.app.shell.tiles.rendered("agents"));
+    }
+
+    mod effect_state {
+        use super::*;
+        use crate::kit::theme::{Paint, TokenSet, Variant, builtin_tokens};
+        use crate::kit::theme::{Backdrop, ChromePaint};
+        use iced::Color;
+
+        fn dark() -> TokenSet { (*builtin_tokens(Variant::Dark)).clone() }
+
+        #[test]
+        fn a_theme_without_window_keys_wants_the_system_defaults() {
+            assert_eq!(desired_effects(&dark()), AppliedEffects::default());
+            assert_eq!(desired_effects(&(*builtin_tokens(Variant::Light)).clone()), AppliedEffects::default());
+        }
+
+        #[test]
+        fn chrome_colours_become_colorrefs_and_opt_dark_themes_into_the_caption_toggle() {
+            let mut tokens = dark();
+            tokens.window.caption_bg = ChromePaint::Paint(Paint::Literal(Color::from_rgb8(0x10, 0x20, 0x30))); // lint:allow
+            let wanted = desired_effects(&tokens);
+            assert_eq!(wanted.caption_bg, Some(0x0030_2010));
+            assert_eq!((wanted.caption_fg, wanted.border), (None, None));
+            assert!(wanted.dark_mode);
+            tokens.window.caption_bg = ChromePaint::System;
+            assert!(!desired_effects(&tokens).dark_mode, "dark mode follows an opted-in theme only");
+        }
+
+        #[test]
+        fn opacity_maps_to_a_byte_and_plain_windows_ignore_it() {
+            assert_eq!((opacity_alpha(1.0), opacity_alpha(0.85), opacity_alpha(0.4)), (255, 217, 102));
+            let mut tokens = dark();
+            tokens.window.opacity = 0.85;
+            assert!((desired_effects(&tokens).opacity - 0.85).abs() < 1e-6);
+            tokens.window.plain = true;
+            assert_eq!(desired_effects(&tokens).opacity, 1.0);
+        }
+
+        #[test]
+        fn pending_reports_each_window_once_until_the_state_changes() {
+            let mut effects = Effects::default();
+            let (a, b) = (window::Id::unique(), window::Id::unique());
+            let base = AppliedEffects::default();
+            let faded = AppliedEffects { opacity: 0.85, ..base };
+            assert!(effects.pending([a, b], base).len() == 2, "an unseen window is applied");
+            assert!(effects.pending([a, b], base).is_empty(), "same state is a no-op");
+            assert_eq!(effects.pending([a, b], faded), vec![a, b]);
+            assert!(effects.pending([a, b], faded).is_empty());
+            let c = window::Id::unique();
+            assert_eq!(effects.pending([a, b, c], faded), vec![c], "only the new window is applied");
+            assert_eq!(effects.pending([a], base), vec![a], "reverting to defaults applies again");
+        }
+
+        #[test]
+        fn a_requested_backdrop_gets_one_notice_and_stays_opaque() {
+            let mut tokens = dark();
+            tokens.window.backdrop = Backdrop::Mica;
+            assert!(unsupported_notice(&tokens, true).is_some_and(|n| n.contains("renderer")));
+            assert_eq!(desired_effects(&tokens).backdrop, Backdrop::None);
+            assert!(unsupported_notice(&tokens, false).is_some_and(|n| n.contains("platform")));
+            tokens.window.backdrop = Backdrop::None;
+            assert!(unsupported_notice(&tokens, true).is_none());
+            tokens.window.opacity = 0.9;
+            assert!(unsupported_notice(&tokens, true).is_none(), "opacity works on Windows");
+            assert!(unsupported_notice(&tokens, false).is_some());
+        }
+
+        #[test]
+        fn sync_notifies_once_and_tracks_windows() {
+            let mut test = App::test("effects");
+            let tokens = {
+                let mut tokens = dark();
+                tokens.window.backdrop = Backdrop::Acrylic;
+                tokens
+            };
+            crate::kit::theme::set_active(tokens);
+
+            // An async startup peer bind error occupies the notice slot when the first
+            // effect sync runs: the backdrop warning joins it instead of being
+            // overwritten, and the pending notice stays visible.
+            test.app.shell.notice = Some("The peer endpoint didn't start: address in use".into());
+            drop(sync_effects(&mut test.app));
+            let notice = test.app.shell.notice.clone().expect("a notice is showing");
+            assert!(notice.contains("peer endpoint") && notice.contains("backdrop"), "{notice}");
+            drop(sync_effects(&mut test.app));
+            assert_eq!(test.app.shell.notice.as_deref(), Some(notice.as_str()), "the warning is not repeated");
+
+            // A newer notice evicting the warning before it is read brings it back alongside.
+            test.app.shell.notice = Some("a newer startup notice".into());
+            drop(sync_effects(&mut test.app));
+            assert!(test.app.shell.notice.as_deref().is_some_and(|n| n.contains("newer startup notice") && n.contains("backdrop")));
+
+            // Dismissing the slot empties it; a later notice no longer brings the warning back.
+            test.app.shell.notice = None;
+            drop(sync_effects(&mut test.app));
+            assert!(test.app.shell.notice.is_none());
+            test.app.shell.notice = Some("a later notice".into());
+            drop(sync_effects(&mut test.app));
+            assert_eq!(test.app.shell.notice.as_deref(), Some("a later notice"), "the warning does not return after dismissal");
+
+            test.send(own(Msg::Detach("files".into())));
+            let id = detached_window_id(&test.app, "files");
+            assert!(test.app.shell.windows.effects.applied.contains_key(&id));
+            test.send(Message::Window(id, window::Event::CloseRequested));
+            test.send(Message::Window(id, window::Event::Closed));
+            assert!(!test.app.shell.windows.effects.applied.contains_key(&id), "closed windows are forgotten");
+        }
+    }
 }

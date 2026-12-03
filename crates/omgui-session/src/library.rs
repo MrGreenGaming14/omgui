@@ -16,6 +16,24 @@ pub struct Live {
     pub(crate) rewind: Arc<Mutex<()>>,
 }
 
+impl Live {
+    /// Return a launchable snapshot after durably migrating any adapter-specific fork lineage.
+    pub fn restore_fork_lineage(&self, adapter: &dyn Adapter) -> Result<Dom> {
+        let _guard = self.rewind.locked();
+        let dom = self.writer.with_dom(Dom::clone);
+        let prefix = || self.journal.parent().map(|parent| self.journal.load_at(parent.forked_at)).transpose();
+        let drafts = adapter.restore_fork_lineage(&dom, &prefix)?;
+        if !drafts.is_empty() {
+            self.writer.commit_batch_if_revision(dom.seq(), drafts)?;
+        } else if dom.root().is_none_or(|root| root.attr(attr::PARENT_SESSION).is_none()) {
+            return Ok(dom);
+        }
+        // A previous migration may have committed its batch before its sync failed.
+        self.journal.sync()?;
+        Ok(self.writer.with_dom(Dom::clone))
+    }
+}
+
 pub struct Library {
     store: Store,
     local: NodeKey,
@@ -52,8 +70,14 @@ impl Library {
     }
 
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
+        self.fork_with(source_id, seq, new_id, |_| Ok(Vec::new()))
+    }
+
+    pub(crate) fn fork_with(&self, source_id: &str, seq: u64, new_id: &str, initialize: impl FnOnce(&Dom) -> Result<Vec<Draft>>) -> Result<Live> {
         let (journal, dom, ()) = self.journal(source_id)?.fork_initialized_owned(seq, new_id, |dom| {
-            Ok((crate::rewind::detach_for_fork(dom).into_iter().collect(), ()))
+            let mut drafts = initialize(dom)?;
+            drafts.extend(crate::rewind::detach_for_fork(dom));
+            Ok((drafts, ()))
         })?;
         self.attach(new_id, journal, dom)
     }

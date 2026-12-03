@@ -2,6 +2,7 @@ mod tasks;
 use tasks::{TaskOutcome, TaskProjection};
 
 use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
+use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
@@ -22,6 +23,7 @@ pub enum Output {
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+const EFFORT_PREFERENCE: &str = "x-omgui-host-claude-effort-preference";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
 // Older journals have no marker and retain their original checkpoint semantics.
@@ -193,8 +195,13 @@ pub(super) enum StartupRetry {
 // The desktop session survives either retry. Native history belongs to one Claude conversation.
 #[derive(Clone, Default)]
 struct SessionProjection {
+    effort_preference: Option<String>,
+    effort: Option<String>,
     model: Option<String>,
     mode: Option<SessionMode>,
+    title: Option<String>,
+    permission_mode: Option<String>,
+    launch_permission: Option<LaunchPermission>,
     // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
     preserve_native_id: bool,
@@ -213,6 +220,7 @@ struct NativeHistory {
     tasks: HashMap<String, Vec<tasks::TaskRow>>,
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
+    fork_source: Option<String>,
     cursors: HashMap<String, Cursor>,
     assistant_cursors: HashMap<String, Cursor>,
     last_order: u64,
@@ -225,6 +233,11 @@ pub struct Mapper {
     native: NativeHistory,
     sink: Arc<dyn PatchSink>,
     ledger: TurnLedger<Key>,
+    title_revision: u64,
+    permission_revision: u64,
+    confirmed_init: bool,
+    confirmed_permission: bool,
+    launch_preference: Option<(String, String)>,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
@@ -244,6 +257,7 @@ pub struct Mapper {
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
     pending_opening: Option<Opening>,
+    restore_plan: bool,
     active_prompts: BTreeSet<String>,
     queued_opening_order: Option<u64>,
     retry: Option<NodeId>,
@@ -352,8 +366,12 @@ fn job_status(status: Option<&str>) -> Option<JobStatus> {
 
 impl Mapper {
     pub fn create(sink: Arc<dyn PatchSink>, config: &SessionConfig) -> Result<Self> {
-        let session = insert_root(&DomWriter::new(&*sink), HARNESS, config)?;
-        Ok(Self::new(sink, session, None, config.model.clone(), config.mode))
+        let writer = DomWriter::new(&*sink);
+        let session = insert_root(&writer, HARNESS, config)?;
+        writer.set(session, super::FORK_OWNER_ATTR, config.session_id.as_str())?;
+        let mut mapper = Self::new(sink, session, None, config.model.clone(), config.mode);
+        mapper.session.effort = config.effort.clone();
+        Ok(mapper)
     }
 
     pub fn attach(sink: Arc<dyn PatchSink>, dom: &Dom) -> Result<Self> {
@@ -361,6 +379,10 @@ impl Mapper {
         let text = |name| root.str_attr(name).map(str::to_owned);
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
+        mapper.session.title = text(attr::TITLE);
+        mapper.session.effort = text(attr::EFFORT);
+        mapper.session.effort_preference = text(EFFORT_PREFERENCE);
+        mapper.session.launch_permission = LaunchPermission::read(dom);
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => {
@@ -410,6 +432,12 @@ impl Mapper {
         Ok(mapper)
     }
 
+    pub fn expect_fork_init(mut self, source: &str) -> Self {
+        self.native.native_id = None;
+        self.native.fork_source = Some(source.to_owned());
+        self
+    }
+
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let session_state = SessionProjection { model, mode, ..Default::default() };
         let native = NativeHistory { native_id, ..Default::default() };
@@ -419,8 +447,8 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
+        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
@@ -751,6 +779,7 @@ impl Mapper {
     }
 
     pub(super) fn rewind_target(&self, entry: &str, target: NodeId, user_index: usize) -> Option<NodeId> {
+        if self.native.fork_source.is_some() { return None }
         let user = self.native.cursors.get(entry)?;
         let matches_target = target == user.turn || target == user.node;
         let mut earlier = self.native.cursors.values().filter(|cursor| cursor.order < user.order);
@@ -802,6 +831,7 @@ impl Mapper {
     }
 
     pub(super) fn after_reset(&mut self, id: String) {
+        self.confirmed_init = true;
         self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
         self.subagents.clear();
@@ -820,6 +850,106 @@ impl Mapper {
         self.session.resume_at = None;
     }
 
+    pub(super) fn restore_effort(&self, config: &mut SessionConfig) {
+        // A pending model switch may select a model with different supported efforts.
+        if config.effort.is_none() && (config.model.is_none() || config.model == self.session.model) {
+            config.effort = self.effort_preference().map(str::to_owned);
+        }
+    }
+
+    pub(super) fn effort_preference(&self) -> Option<&str> {
+        self.session.effort_preference.as_deref()
+    }
+
+    pub(super) fn record_effort(&mut self, preference: Option<&str>, effort: Option<&str>) -> Result<()> {
+        if preference != self.session.effort_preference.as_deref() {
+            if let Some(preference) = preference {
+                self.w().set(self.ledger.session, EFFORT_PREFERENCE, preference)?;
+            } else {
+                self.w().clear(self.ledger.session, EFFORT_PREFERENCE)?;
+            }
+            self.session.effort_preference = preference.map(str::to_owned);
+        }
+        if effort != self.session.effort.as_deref() {
+            if let Some(effort) = effort {
+                self.w().set(self.ledger.session, attr::EFFORT, effort)?;
+            } else {
+                self.w().clear(self.ledger.session, attr::EFFORT)?;
+            }
+            self.session.effort = effort.map(str::to_owned);
+        }
+        Ok(())
+    }
+
+    pub fn title_revision(&self) -> u64 { self.title_revision }
+
+    pub(super) fn requested_permission<'a>(&self, config: &'a SessionConfig) -> Option<&'a str> {
+        permission::requested(config, self.session.launch_permission.as_ref())
+    }
+
+    pub(super) fn finish_permission_startup(&mut self, config: &SessionConfig, requested: Option<&str>) -> Result<()> {
+        self.launch_preference = Some((config.approval_selection.clone().unwrap_or_default(), config.approval_mode.clone().unwrap_or_default()));
+        if let Some(mode) = self.effective_approval_mode() {
+            self.save_permission(&mode)?;
+        } else if let Some(mode) = requested {
+            // Older CLIs can accept the launch flag without reporting the effective mode.
+            self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
+            self.save_permission(mode)?;
+        }
+        Ok(())
+    }
+
+    fn save_permission(&mut self, mode: &str) -> Result<()> {
+        let Some((selection, configured)) = self.launch_preference.as_ref() else { return Ok(()) };
+        if self.session.launch_permission.as_ref().is_none_or(|p| !p.persisted || &p.selection != selection || &p.configured != configured || p.mode != mode) {
+            self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.as_str().into(), configured.as_str().into(), mode.into()]))?;
+            self.session.launch_permission = Some(LaunchPermission { selection: selection.clone(), configured: configured.clone(), mode: mode.into(), persisted: true });
+        }
+        Ok(())
+    }
+
+    pub(super) fn effective_approval_mode(&self) -> Option<String> { self.session.permission_mode.clone().filter(|_| self.confirmed_permission) }
+
+    /// A control reply identifies only its request. Bind recovered controls to the
+    /// confirmed foreground session and close the binding on a later identity change.
+    pub(super) fn bind_recovered_control(&mut self) -> Result<String> {
+        if self.state() != SessionState::Idle {
+            return fail(Errc::Busy, "Wait for the current turn before renaming the recovered session");
+        }
+        let id = self.confirmed_destination().ok_or_else(|| Error::new(Errc::Busy,
+            "Claude has not confirmed the destination for this recovered rename"))?.to_owned();
+        self.session.preserve_native_id = true;
+        Ok(id)
+    }
+
+    pub(super) fn confirmed_destination(&self) -> Option<&str> {
+        if self.confirmed_init && self.native.fork_source.is_none() && !self.fork_pending() && self.state() != SessionState::Closed {
+            self.native_id()
+        } else {
+            None
+        }
+    }
+
+    pub fn permission_revision(&self) -> u64 { self.permission_revision }
+
+    pub fn acknowledge_title(&mut self, revision: u64, title: &str) -> Result<()> {
+        if self.title_revision == revision {
+            self.record_title(title)?;
+            self.title_revision += 1;
+        }
+        Ok(())
+    }
+
+    fn record_title(&mut self, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() || self.session.title.as_deref() == Some(title) {
+            return Ok(());
+        }
+        self.w().set(self.ledger.session, attr::TITLE, title)?;
+        self.session.title = Some(title.to_owned());
+        Ok(())
+    }
+
     pub fn record_model(&mut self, model: &str) -> Result<()> {
         if self.session.model.as_deref() == Some(model) {
             return Ok(());
@@ -827,6 +957,34 @@ impl Mapper {
         self.session.model = Some(model.to_owned());
         self.context_window = None;
         self.w().set(self.ledger.session, attr::MODEL, model)
+    }
+
+    pub fn permission_notice(&self, mode: &str, text: &str) -> Result<()> {
+        if self.session.permission_mode.as_deref() == Some(mode) {
+            self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Permission mode")], text)?;
+        }
+        Ok(())
+    }
+
+    pub fn take_plan_restore(&mut self) -> bool {
+        std::mem::take(&mut self.restore_plan)
+    }
+
+    pub fn acknowledge_permission(&mut self, revision: u64, mode: &str) -> Result<bool> {
+        if self.permission_revision == revision {
+            self.record_permission_mode(mode)?;
+        }
+        Ok(self.session.permission_mode.as_deref() == Some(mode))
+    }
+
+    fn record_permission_mode(&mut self, mode: &str) -> Result<()> {
+        if self.session.permission_mode.as_deref() != Some(mode) {
+            self.w().set(self.ledger.session, "x-claude-permission-mode", mode)?;
+            self.session.permission_mode = Some(mode.to_owned());
+        }
+        self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
+        self.confirmed_permission = true;
+        self.save_permission(mode)
     }
 
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
@@ -938,7 +1096,10 @@ impl Mapper {
     }
 
     pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
+        if self.native.fork_source.as_deref().is_some_and(|source| raw["session_id"] == source) { return false }
         match kind {
+            "control_request" | "control_cancel_request" => raw["session_id"].is_null()
+                || self.confirmed_destination().is_some_and(|id| raw["session_id"] == id),
             "result" if result_prompts(raw).any(|id| self.native.cursors.get(id).is_some_and(|cursor| Some(cursor.turn) != self.turn())) => false,
             "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
             "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
@@ -955,7 +1116,7 @@ impl Mapper {
         if self.fork_pending() {
             match raw["type"].as_str() {
                 Some("system") if raw["subtype"] == "init" => {}
-                Some("result") => return self.reject_fork().map(|()| None),
+                Some("result") if raw["parent_tool_use_id"].is_null() => return self.reject_fork().map(|()| None),
                 Some("control_request" | "control_cancel_request") => {}
                 _ => return Ok(None),
             }
@@ -989,9 +1150,37 @@ impl Mapper {
     }
 
     fn on_system(&mut self, raw: &Value) -> Result<()> {
-        let mode = raw["permissionMode"].as_str().map(|m| if m == "plan" { SessionMode::Plan } else { SessionMode::Normal });
-        let task = raw["task_id"].as_str();
         let subtype = raw["subtype"].as_str().unwrap_or_default();
+        let id = raw["session_id"].as_str();
+        let foreground = raw["parent_tool_use_id"].is_null();
+        let different_session = self.native.native_id.as_deref().zip(id).is_some_and(|(active, id)| active != id);
+        if self.native.fork_source.is_some()
+            && matches!(subtype, "init" | "status" | "session_title_changed")
+            && !(foreground && subtype == "init" && id.is_some_and(|id| !id.is_empty()))
+        {
+            return Ok(());
+        }
+        if foreground && subtype == "init"
+            && let Some(destination) = self.session.pending_fork
+            && id.and_then(|id| uuid::Uuid::parse_str(id).ok()) != Some(destination)
+        {
+            return self.reject_fork();
+        }
+        if foreground && subtype == "init" && different_session && self.session.preserve_native_id {
+            return self.exited();
+        }
+        if matches!(subtype, "init" | "status" | "session_title_changed")
+            && (!foreground || different_session)
+        {
+            return Ok(());
+        }
+        if matches!(subtype, "init" | "status")
+            && let Some(mode) = raw["permissionMode"].as_str().filter(|mode| super::PERMISSION_MODES.contains(mode))
+        {
+            self.record_permission_mode(mode)?;
+            self.permission_revision += 1;
+        }
+        let task = raw["task_id"].as_str();
         if matches!(subtype, "task_updated" | "task_notification" | "task_progress")
             && let Some(task) = task
             && !self.current_task_frame(task, raw) {
@@ -1000,9 +1189,6 @@ impl Mapper {
         match subtype {
             "init" => {
                 if let Some(destination) = self.session.pending_fork {
-                    if raw["session_id"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) != Some(destination) {
-                        return self.reject_fork();
-                    }
                     let id = destination.to_string();
                     if let Err(error) = self.w().set(self.ledger.session, attr::NATIVE_ID, id.clone()) {
                         let _ = self.exited();
@@ -1010,21 +1196,29 @@ impl Mapper {
                     }
                     self.native.native_id = Some(id);
                     self.session.pending_fork = None;
-                } else if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
-                    if self.session.preserve_native_id {
-                        return self.exited();
+                } else if let Some(id) = id {
+                    if self.native.native_id.as_deref() != Some(id) {
+                        self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
+                        self.native.native_id = Some(id.to_owned());
+                        self.record_resume_at(None)?;
+                        self.native.fork_source = None;
                     }
-                    self.native.native_id = Some(id.to_owned());
-                    self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
-                    self.record_resume_at(None)?;
                 }
+                self.confirmed_init |= id.is_some();
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
                 self.record_mcp_status(&raw["mcp_servers"])?;
-                mode.map_or(Ok(()), |m| self.record_mode(m))
+                Ok(())
             }
-            "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
+            "session_title_changed" => {
+                if let Some(title) = raw["title"].as_str().map(str::trim).filter(|title| !title.is_empty()) {
+                    self.record_title(title)?;
+                    self.title_revision += 1;
+                }
+                Ok(())
+            }
+            "status" => Ok(()),
             "compact_boundary" => {
                 let open = self.turn();
                 let covers = self.native.uncompacted.iter().filter(|t| Some(**t) != open).map(|t| V::from(*t)).collect();
@@ -1757,6 +1951,12 @@ impl Mapper {
         }
         let turn = self.current_turn()?;
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
+        if tool == "Bash" && self.effective_approval_mode().as_deref() == Some("bypassPermissions")
+            && let Some(reason) = removal_safety_reason(request)
+        {
+            let deny = json!({"behavior": "deny", "message": format!("The desktop declined this request in Bypass permissions mode. Claude reported: {reason}")});
+            return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
+        }
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);
         let kind = match tool {
             "AskUserQuestion" => DecisionKind::Question,
@@ -1840,8 +2040,15 @@ impl Mapper {
         }
         let pending = self.pending.remove(at);
         let response = permission_response(&pending);
-        if pending.kind == DecisionKind::Plan && response["behavior"] == "allow" {
-            self.record_mode(SessionMode::Normal)?;
+        if pending.kind == DecisionKind::Plan {
+            if response["behavior"] == "allow" {
+                // Claude can report the mode it restored before the user answers.
+                if self.effective_approval_mode().is_none_or(|mode| mode == "plan") {
+                    self.record_permission_mode("default")?;
+                }
+            } else {
+                self.restore_plan = true;
+            }
         }
         self.resume_turn()?;
         Ok(Some(control_response(&pending.request_id, Ok(response))))
@@ -1850,6 +2057,23 @@ impl Mapper {
     fn ext(&mut self, kind: &str, raw: &Value) -> Result<()> {
         self.w().ext(self.turn().unwrap_or(self.ledger.session), HARNESS, kind, raw).map(drop)
     }
+}
+
+// Claude's wire format identifies safety checks but has no removal-specific code.
+fn removal_safety_reason(request: &Value) -> Option<&str> {
+    match request.get("decision_reason_type") {
+        None => {} // Older CLI frames only carry the human-readable reason.
+        Some(kind) if kind == "safetyCheck" || kind == "subcommandResults" => {}
+        _ => return None,
+    }
+    if request.get("decision_reason_code").is_some() || request["classifier_approvable"] == true {
+        return None;
+    }
+    request["decision_reason"].as_str().filter(|reason| {
+        reason.starts_with("Dangerous rm operation ") || reason.starts_with("Dangerous rmdir operation ")
+            || *reason == "This shell -c script runs rm and could not be checked"
+            || *reason == "A permission rule denies a command in this shell -c script"
+    })
 }
 
 fn permission_response(pending: &Pending) -> Value {
@@ -1889,6 +2113,23 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removal_warnings_respect_native_reason_metadata() {
+        let reason = "Dangerous rmdir operation on system root";
+        for kind in ["safetyCheck", "subcommandResults"] {
+            assert_eq!(removal_safety_reason(&json!({"decision_reason_type":kind, "classifier_approvable":false, "decision_reason":reason})), Some(reason));
+        }
+        for frame in [
+            json!({"decision_reason_type":"hook", "decision_reason":reason}),
+            json!({"decision_reason_type":"rule", "decision_reason":reason}),
+            json!({"decision_reason_type":"safetyCheck", "classifier_approvable":true, "decision_reason":reason}),
+            json!({"decision_reason_code":"outside_reads_blocked", "decision_reason":reason}),
+            json!({"decision_reason":"Rule text mentions Dangerous rm operation on system root"}),
+        ] {
+            assert_eq!(removal_safety_reason(&frame), None);
+        }
+    }
+
     fn owner_prompt(text: &str) -> Prompt {
         Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
     }
@@ -2012,6 +2253,66 @@ mod tests {
             assert_eq!(dom.get(current).unwrap().str_attr(attr::STATUS), Some(JobStatus::Cancelled.as_str()));
             assert_eq!(dom.get(first).unwrap().str_attr(attr::STATUS), Some(JobStatus::Done.as_str()));
         }
+    }
+
+    #[test]
+    fn fork_and_rewind_resumption_treat_the_source_identity_differently() {
+        use super::*;
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "fork-lineage".into(), ..Default::default() };
+        Mapper::create(sink.clone(), &config).unwrap();
+        let root = sink.dom().root().unwrap().id;
+        DomWriter::new(&*sink).set(root, attr::NATIVE_ID, "source").unwrap();
+        let source = sink.dom();
+        let init = |id, parent| json!({"type":"system", "subtype":"init", "session_id":id, "parent_tool_use_id":parent});
+        let mut fork = Mapper::attach(sink.clone(), &source).unwrap().expect_fork_init("source");
+        fork.handle(json!({"type":"system","subtype":"init","session_id":"source","permissionMode":"plan"})).unwrap();
+        fork.handle(json!({"type":"system","subtype":"status","session_id":"source","permissionMode":"plan"})).unwrap();
+        fork.handle(json!({"type":"system","subtype":"session_title_changed","session_id":"source","title":"source title"})).unwrap();
+        assert_eq!((fork.title_revision(), fork.permission_revision()), (0, 0));
+        assert!(fork.confirmed_destination().is_none());
+        assert_eq!(fork.input_session_id(), "default");
+        fork.handle(init("nested", json!("subagent"))).unwrap();
+        assert_eq!(fork.input_session_id(), "default");
+        fork.handle(init("fork", Value::Null)).unwrap();
+        fork.handle(init("source", Value::Null)).unwrap();
+        assert_eq!(fork.input_session_id(), "fork");
+        assert_eq!(sink.dom().root().unwrap().str_attr(attr::NATIVE_ID), Some("fork"));
+
+        let resume_sink = Arc::new(omgui_core::MemorySink::from_dom(source.clone()));
+        let mut resumed = Mapper::attach(resume_sink.clone(), &source).unwrap().preserve_native_id();
+        resumed.handle(init("different", Value::Null)).unwrap();
+        assert_eq!(resumed.state(), SessionState::Closed);
+        assert_eq!(resume_sink.dom().root().unwrap().str_attr(attr::NATIVE_ID), Some("source"));
+    }
+
+    #[test]
+    fn scoped_controls_require_the_confirmed_fork_destination_across_reopen() {
+        use super::*;
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "branch".into(), ..Default::default() };
+        let mut fork = Mapper::create(sink.clone(), &config).unwrap().expect_fork_init("source");
+        let request = |id: Option<&str>| {
+            let mut frame = json!({"type":"control_request", "request_id":"request",
+                "request":{"subtype":"mcp_message","server_name":"test","message":{"method":"tools/call"}}});
+            if let Some(id) = id { frame["session_id"] = json!(id); }
+            frame
+        };
+        let check = |mapper: &mut Mapper, confirmed: bool| {
+            for (id, accepted) in [(None, true), (Some("source"), false), (Some("foreign"), false), (Some("destination"), confirmed)] {
+                let frame = request(id);
+                assert_eq!(mapper.handle(frame.clone()).unwrap().is_some(), accepted);
+                assert_eq!(mapper.accepts_frame("control_cancel_request", &frame), accepted);
+            }
+        };
+        let init = || json!({"type":"system","subtype":"init","session_id":"destination"});
+        check(&mut fork, false);
+        fork.handle(init()).unwrap();
+        check(&mut fork, true);
+        let mut reopened = Mapper::attach(sink.clone(), &sink.dom()).unwrap().preserve_native_id();
+        check(&mut reopened, false);
+        reopened.handle(init()).unwrap();
+        check(&mut reopened, true);
     }
 
     #[test]

@@ -93,7 +93,7 @@ pub async fn fork(adapter: &dyn Adapter, library: &Library, source: &Dom, config
     if !adapter.capabilities().has(Feature::Fork) {
         return start_linked(adapter, library, config, &translated_history(source)?, old_id, seq).await;
     }
-    let writer = library.fork(old_id, seq, &config.session_id)?.writer;
+    let writer = library.fork_with(old_id, seq, &config.session_id, |dom| adapter.prepare_fork(dom))?.writer;
     if writer.with_dom(|dom| dom.root().is_none()) {
         return Err(no_session());
     }

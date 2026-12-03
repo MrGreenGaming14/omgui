@@ -45,10 +45,15 @@ pub struct Config {
     pub active_project: Option<ActiveProject>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_tabs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_locked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_hint_seen: bool,
+    /// The **Reduce motion** setting: `None` follows the system, `Some(true)` always reduces, `Some(false)` never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
     #[serde(default)]
     pub harness: HarnessSettings,
     #[serde(default)]
@@ -165,10 +170,18 @@ pub enum BrowserCapture {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalPreference {
+    pub mode: String,
+    /// Identifies an explicit picker change, including reselecting a mode after a native override.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub selection: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessSettings {
     #[serde(default = "omp")] pub default: String,
     #[serde(default)] pub executables: BTreeMap<String, PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub(crate) approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub approval_modes: BTreeMap<String, ApprovalPreference>,
 }
 
 impl HarnessSettings {
@@ -306,4 +319,22 @@ impl ProjectTools {
 
 impl Config {
     pub fn project_tools(&self, id: &str) -> ProjectTools { self.projects.get(id).cloned().unwrap_or_default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(text: &str) -> Config { text.parse::<Table>().unwrap().try_into().unwrap() }
+
+    #[test]
+    fn reduce_motion_is_system_unless_set_and_only_saved_when_set() {
+        assert_eq!(Config::default().reduce_motion, None);
+        assert!(!toml::to_string(&Config::default()).unwrap().contains("reduce_motion"));
+        for (text, expected) in [("reduce_motion = true", Some(true)), ("reduce_motion = false", Some(false))] {
+            let loaded = config(text);
+            assert_eq!(loaded.reduce_motion, expected);
+            assert!(toml::to_string(&loaded).unwrap().contains(text), "{text} survives a save");
+        }
+    }
 }

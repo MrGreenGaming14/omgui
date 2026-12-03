@@ -7,7 +7,7 @@ pub use button_validation::valid_control_id;
 
 pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
 pub use schema::{
-    ActiveProject, Appearance, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
+    ActiveProject, Appearance, ApprovalPreference, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,
 };
 
@@ -107,6 +107,17 @@ fn decode(mut doc: Table) -> Result<Config> {
         let key = e.path().to_string();
         invalid(if key == "." { "(top level)".to_owned() } else { key }, e.into_inner().message().to_owned())
     })?;
+    // These are the two disjoint sets of values that the legacy global picker wrote.
+    if let Some(mode) = config.harness.approval_mode.take() {
+        let adapter = match mode.as_str() {
+            "always-ask" | "always-ask-cached" | "write" | "yolo" => Some("omp"),
+            "default" | "plan" | "dontAsk" | "acceptEdits" | "bypassPermissions" | "auto" => Some("claude-code"),
+            _ => None,
+        };
+        if let Some(adapter) = adapter {
+            config.harness.approval_modes.entry(adapter.to_owned()).or_insert(ApprovalPreference { mode, selection: String::new() });
+        }
+    }
     config.unknown = ignored.into_iter().filter_map(|path| Some(UnknownKey { value: lookup(&source, &path)?.clone(), path })).collect();
     config.validate()?;
     Ok(config)
