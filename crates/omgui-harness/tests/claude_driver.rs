@@ -1726,14 +1726,15 @@ async fn a_silent_dispatched_app_call_closes_the_cli_and_resumes_without_replay(
             assert_eq!(call.await.unwrap_err().code, Errc::Timeout);
         }
         assert_eq!(session.send(prompt("too soon")).await.unwrap_err().code, Errc::Busy);
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(11)).await;
+        // The worker can observe detachment on any scheduler turn. Keep driving its
+        // virtual grace period while giving the real child time to exit.
+        let started = std::time::Instant::now();
+        while session.state() != SessionState::Closed {
+            assert!(started.elapsed() < Duration::from_secs(15), "Claude did not close after the unconfirmed call");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
         tokio::time::resume();
-        tokio::time::timeout(limit, async {
-            while session.state() != SessionState::Closed {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }).await.unwrap();
         session.shutdown().await.unwrap();
         let original = sink.inner.dom();
         let resumed = claude().resume(files.config(None), &original, sink_from(&original)).await.unwrap();
