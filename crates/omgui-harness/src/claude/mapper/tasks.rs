@@ -403,4 +403,79 @@ mod tests {
         assert_eq!(mapper.native.tasks["1"].last().unwrap().state, TodoState::Pending);
         assert!(!mapper.native.tasks.contains_key("2"));
     }
+
+    #[test]
+    fn claude_task_history_survives_confirmed_rewind_reopen_and_fork() {
+        use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+        use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+        use omgui_core::{Dom, Draft};
+        use omgui_session::{library::Library, rewind};
+
+        struct LocalOnly;
+        impl Authorize for LocalOnly {
+            fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
+                omgui_util::error::fail(omgui_util::error::Errc::PermissionDenied, "local only")
+            }
+        }
+        let prompt = |text: &str| Prompt { text: text.into(), by: "me".into(), ..Default::default() };
+
+        fn assert_task(dom: &Dom, turn: NodeId, subject: &str, state: &str) {
+            let tasks: Vec<_> = dom.children_of_kind(turn, E::Todo).collect();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].str_attr(attr::ID), Some("1"));
+            assert_eq!(tasks[0].text, subject);
+            assert_eq!(tasks[0].str_attr(attr::STATE), Some(state));
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path(), JournalOptions::default()).unwrap();
+        let lib = Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly));
+        let live = lib.create("s1").unwrap();
+        let mut mapper = Mapper::create(live.writer.clone(), &SessionConfig { session_id: "s1".into(), node: "me".into(), ..Default::default() }).unwrap();
+        let a = mapper.open_turn(&prompt("A"), "A").unwrap();
+        tool(&mut mapper, "create", "TaskCreate", json!({"subject":"First"}), "Created",
+            json!({"task":{"id":"1","subject":"First"}}));
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        let fork = lib.fork("s1", live.writer.seq(), "branch").unwrap();
+        let b = mapper.open_turn(&prompt("B"), "B").unwrap();
+        for (id, status, expected) in [("complete","completed","done"), ("delete","deleted","cancelled")] {
+            tool(&mut mapper, id, "TaskUpdate", json!({"taskId":"1","status":status,"subject":"Later"}), "Updated",
+                json!({"success":true,"taskId":"1","updatedFields":["status","subject"]}));
+            live.writer.with_dom(|dom| {
+                assert_task(dom, a, "First", "pending");
+                assert_task(dom, b, "Later", expected);
+            });
+        }
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        assert_task(&lib.before_turn("s1", b).unwrap(), a, "First", "pending");
+        let target = live.writer.with_dom(|dom| dom.get(b).unwrap().children[0]);
+        let operation = rewind::begin(&live, live.writer.seq(), target, "B").unwrap();
+        let receipt = RewindReceipt {
+            binding: RewindBinding { session_id: "s1".into(), operation_id: operation.to_string(), target },
+            editor_text: "B".into(), root_attrs: vec![],
+        };
+        rewind::confirm(&live, operation, &receipt).unwrap();
+        rewind::recover(&live).unwrap();
+        drop(mapper);
+        drop(live);
+        lib.close("s1").unwrap();
+
+        for branch in [lib.open("s1").unwrap(), fork] {
+            let dom = branch.writer.with_dom(Clone::clone);
+            assert!(!dom.contains(b));
+            assert_task(&dom, a, "First", "pending");
+            let mut mapper = Mapper::attach(branch.writer.clone(), &dom).unwrap();
+            let next = mapper.open_turn(&prompt("Continue"), "next").unwrap();
+            tool(&mut mapper, "resume", "TaskUpdate", json!({"taskId":"1","status":"in_progress"}), "Updated",
+                json!({"success":true,"taskId":"1"}));
+            branch.writer.with_dom(|dom| assert_task(dom, next, "First", "in_progress"));
+            tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
+                {"id":"1","subject":"Authoritative","status":"pending"}
+            ]}));
+            branch.writer.with_dom(|dom| {
+                assert_task(dom, a, "First", "pending");
+                assert_task(dom, next, "Authoritative", "pending");
+            });
+        }
+    }
 }
