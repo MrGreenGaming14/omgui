@@ -1,10 +1,10 @@
-use crate::auth::{GrantAccess, Refuse, target};
+use crate::auth::{GrantAccess, Refuse};
 use crate::node::{Node, NodeEvent};
 use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
+use omgui_bus::{Authorize, Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch};
 use omgui_trust::{Action, PublicKey, SessionFacts};
 use omgui_util::LockExt;
@@ -160,8 +160,8 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
         Err(error) => return failed(error.to_string()),
     };
     let Some(draft) = projection.source_draft(draft) else { return failed("the change names a node outside the grant".into()) };
-    if !writer.with_dom(|dom| access.allows_in(&peer, dom, Action::Drive, Some(target(&draft)))) {
-        return failed(format!("no drive grant on {}", writer.session()));
+    if let Err(error) = writer.with_dom(|dom| access.authorize(writer.session(), &peer, &draft, dom)) {
+        return failed(error.to_string());
     }
     match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },

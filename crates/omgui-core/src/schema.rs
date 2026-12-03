@@ -100,6 +100,7 @@ schema! {
         TOKENS_BEFORE = "tokens_before", SOURCE_SEQ = "source_seq", STALE = "stale",
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw",
+        EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -148,6 +149,9 @@ schema! {
     }
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
 }
+
+/// Local journal state may contain filesystem paths and pending editor submissions.
+pub fn is_host_only_attr(name: &str) -> bool { matches!(name, attr::EDITOR_FILES | attr::PENDING_REWIND) }
 
 impl From<ElementKind> for Value {
     fn from(v: ElementKind) -> Self {

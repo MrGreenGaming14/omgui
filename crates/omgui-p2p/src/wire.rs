@@ -171,7 +171,18 @@ impl Seed {
 }
 
 pub fn patches(wire: Vec<omgui_bus::proto::Patch>) -> Result<Vec<omgui_core::Patch>> {
-    wire.into_iter().map(omgui_core::Patch::try_from).collect::<Result<Vec<_>>>().map_err(|e| protocol(e.to_string()))
+    use omgui_core::{Op, Patch, schema::is_host_only_attr};
+    wire.into_iter().map(|encoded| {
+        let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
+        // Older owners may send local attributes. Keep replica sequence numbers intact
+        // while ensuring that a subsequent local fork can never adopt their values.
+        match &mut patch.op {
+            Op::Insert { attrs, .. } => attrs.retain(|name, _| !is_host_only_attr(name)),
+            Op::Set { name, value } if is_host_only_attr(name) => *value = None,
+            _ => {}
+        }
+        Ok(patch)
+    }).collect()
 }
 
 pub fn actions(names: &[String]) -> Vec<Action> { names.iter().filter_map(|a| Action::parse(a)).collect() }

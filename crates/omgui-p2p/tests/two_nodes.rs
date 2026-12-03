@@ -185,6 +185,44 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_grants() {
+    let (owner, guest) = pair("owner", "guest").await;
+    let id = "s-editor-files";
+    let (writer, _) = session(&owner, id);
+    let message = writer.with_dom(first_message);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(message, attr::EDITOR_FILES, "owner file fixture")).unwrap();
+    writer.commit(Draft::set(root, attr::PENDING_REWIND, "owner editor fixture")).unwrap();
+    for action in [Action::Drive, Action::Fork] {
+        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
+    }
+    let owner_key = owner.node.key().to_string();
+    let view = guest.node.open_remote(&owner_key, id).await.unwrap();
+    let visible_message = view.writer().with_dom(first_message);
+    let visible_root = view.writer().with_dom(|dom| dom.root().unwrap().id);
+    let before = writer.seq();
+    for (name, node) in [(attr::EDITOR_FILES, visible_message), (attr::PENDING_REWIND, visible_root)] {
+        for draft in [
+            Draft::insert(visible_root, ElementKind::Message, [(attr::ROLE, "user"), (name, "guest fixture")], "sample"),
+            Draft::set(node, name, "guest fixture"),
+            Draft::clear(node, name),
+        ] {
+            assert_eq!(view.drive(draft).await.unwrap_err().code, Errc::Rejected);
+        }
+    }
+    assert_eq!(writer.seq(), before);
+    writer.with_dom(|dom| {
+        assert_eq!(dom.get(message).unwrap().str_attr(attr::EDITOR_FILES), Some("owner file fixture"));
+        assert_eq!(dom.get(root).unwrap().str_attr(attr::PENDING_REWIND), Some("owner editor fixture"));
+    });
+    assert_eq!(view.drive(Draft::set(visible_message, "x-shared", "public")).await.unwrap(), DriveOutcome::Applied { source_seq: before + 1 });
+    let forked = guest.node.fork_remote(&owner_key, id).await.unwrap();
+    let fork = guest.library.store().open(&forked).unwrap().load().unwrap();
+    assert!(fork.iter().all(|node| node.attrs.keys().all(|name| !omgui_core::schema::is_host_only_attr(name))));
+    assert_eq!(fork.get(first_message(&fork)).unwrap().str_attr("x-shared"), Some("public"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn view_only_grants_refuse_drive_and_hide_other_prompts() {
     let (owner, guest) = pair("owner", "guest").await;
     let (writer, _) = session(&owner, "s-view");

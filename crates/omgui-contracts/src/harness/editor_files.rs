@@ -1,5 +1,5 @@
 use super::Prompt;
-use omgui_core::{Draft, NodeId};
+use omgui_core::{Draft, NodeId, attr};
 use omgui_util::error::Result;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -22,13 +22,11 @@ impl DraftAttachments {
     }
 }
 
-const EDITOR_FILES: &str = "x-omgui-editor-files";
-
 impl Prompt {
     pub fn journal_message(&self, turn: NodeId, attrs: impl omgui_core::IntoAttrs) -> Result<Draft> {
         let mut attrs = attrs.into_attrs();
         if !self.editor_files.is_empty() {
-            attrs.insert(EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
+            attrs.insert(attr::EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
         }
         Ok(Draft::insert(turn, omgui_core::ElementKind::Message, attrs, &self.text))
     }
@@ -36,7 +34,7 @@ impl Prompt {
 
 impl DraftAttachments {
     pub fn from_message(node: &omgui_core::Node) -> Result<Self> {
-        Ok(node.str_attr(EDITOR_FILES).map(serde_json::from_str).transpose()?.unwrap_or_default())
+        Ok(node.str_attr(attr::EDITOR_FILES).map(serde_json::from_str).transpose()?.unwrap_or_default())
     }
 }
 

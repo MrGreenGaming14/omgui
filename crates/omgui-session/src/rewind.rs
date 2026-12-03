@@ -8,7 +8,7 @@ use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::{Deserialize, Serialize};
 
-const MARKER: &str = "x-omgui-pending-rewind";
+use omgui_core::attr::PENDING_REWIND as MARKER;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recovery {
@@ -193,7 +193,7 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
 }
 
 fn validate_receipt(op: &Operation, receipt: &RewindReceipt) -> Result<()> {
-    if receipt.binding != op.binding || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID && (!key.starts_with("x-") || key == MARKER)) {
+    if receipt.binding != op.binding || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID && (!key.starts_with("x-") || omgui_core::schema::is_host_only_attr(key))) {
         return fail(Errc::Conflict, "rewind receipt does not match the operation or contains an invalid session attribute");
     }
     Ok(())

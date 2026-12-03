@@ -1,7 +1,7 @@
 use super::Message;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Status};
+use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Position, Status};
 use omgui_contracts::harness::Attachment;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,26 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Snapshot {
     pub text: String,
     pub cursor: Cursor,
+}
+
+impl Snapshot {
+    pub fn rename_image(&mut self, old: &str, new: &str) {
+        if !self.text.contains(old) { return }
+        let adjust = |position: &mut Position| {
+            let line = self.text.split('\n').nth(position.line).unwrap_or_default();
+            // Work backwards so earlier matches still use their original byte offsets.
+            for (start, _) in line.rmatch_indices(old) {
+                if position.column >= start + old.len() {
+                    position.column = position.column - old.len() + new.len();
+                } else if position.column > start {
+                    position.column = position.column.min(start + new.len() - 1);
+                }
+            }
+        };
+        adjust(&mut self.cursor.position);
+        if let Some(selection) = &mut self.cursor.selection { adjust(selection); }
+        self.text = self.text.replace(old, new);
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -29,6 +49,14 @@ pub(crate) struct History {
 const UNDO_DEPTH: usize = 200;
 
 impl History {
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().chain(&self.redo).map(|snapshot| snapshot.text.as_str())
+    }
+
+    pub fn rename_image(&mut self, old: &str, new: &str) {
+        for snapshot in self.undo.iter_mut().chain(&mut self.redo) { snapshot.rename_image(old, new); }
+    }
+
     pub fn continues(&self, kind: EditKind) -> bool {
         match (self.open, kind) {
             (Some(EditKind::Insert { whitespace: before }), EditKind::Insert { whitespace }) => !before || whitespace,

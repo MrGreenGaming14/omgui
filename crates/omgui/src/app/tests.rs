@@ -1223,3 +1223,42 @@ fn legacy_rewind_tokens_do_not_claim_the_next_dropped_image() {
     assert!(text.contains("[Image #1]") && text.contains("[Image #2]"), "{text:?}");
     assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(2, file)]);
 }
+
+#[test]
+fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
+    let mut test = claude_rewind_fixture("");
+    let source = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    let saved = test.dir.path().join("sent.png");
+    let edited = test.dir.path().join("unsent.png");
+    for path in [&saved, &edited] {
+        std::fs::write(path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    }
+    test.type_text("rollback fixture target");
+    let drop_image = chat::file_dropped(&mut test.app, saved.clone());
+    test.run(drop_image);
+    test.prompt("");
+    test.until("image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+    test.type_text("unsent");
+    let drop_image = chat::file_dropped(&mut test.app, edited.clone());
+    test.run(drop_image);
+    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(source.clone()), msg));
+    test.send(ui(composer::Message::RemoveImage(1)));
+    assert!(!test.composer().contains("[Image #1]"));
+    let rewind = sessions::rewind(&mut test.app, &source, target);
+    test.run(rewind);
+    assert!(test.composer().contains("rollback fixture target"));
+    let merged = test.composer();
+    test.send(ui(composer::Message::Undo));
+    let removed = test.composer();
+    test.send(ui(composer::Message::Undo));
+    let (text, files) = chat::recovered_editor(&test.app, &source).unwrap();
+    assert!(text.starts_with("unsent") && text.contains("[Image #"));
+    assert_eq!(files.images.into_values().collect::<Vec<_>>(), [edited], "restored editor {text:?}");
+    test.send(ui(composer::Message::Redo));
+    assert_eq!(test.composer(), removed);
+    test.send(ui(composer::Message::Redo));
+    let (text, files) = chat::recovered_editor(&test.app, &source).unwrap();
+    assert_eq!(text, merged);
+    assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
+}

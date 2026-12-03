@@ -242,43 +242,44 @@ impl State {
     }
 
     pub(super) fn restore_rewind(&mut self, recovered: &str, files: DraftAttachments, submitted: &str) -> Task<AppMessage> {
-        let mut existing = self.draft();
+        self.clear_ghost();
+        let mut existing = self.snapshot();
         let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
             .map(|(_, n)| n).chain(files.images.keys().copied()).collect();
-        let mut used = self.occupied_images(&existing);
+        let occupied = self.occupied_images(&existing.text);
+        let mut used = occupied.clone();
         used.extend(&incoming);
-        // Both independently composed drafts can call their first image #1. Keep the
-        // journal's numbering (also used by any pending submission) and move conflicts.
-        for n in incoming.iter().copied() {
+        // Pending submissions use the journal's numbers. Move the editor's conflicting
+        // tokens everywhere they can be restored, including edits no longer on screen.
+        for n in incoming.iter().copied().filter(|n| occupied.contains(n)) {
             let previous = self.images.iter_mut().find(|image| image.n == n);
             if previous.as_ref().map(|image| &image.path) == files.images.get(&n) { continue }
-            let token = highlight::image_token(n);
-            if previous.is_none() && !existing.contains(&token) { continue }
             let free = free_image(self.next_image, &used);
             used.insert(free);
             self.next_image = free;
             if let Some(image) = previous { image.n = free; }
-            existing = existing.replace(&token, &highlight::image_token(free));
+            let (old, new) = (highlight::image_token(n), highlight::image_token(free));
+            existing.rename_image(&old, &new);
+            self.history.rename_image(&old, &new);
+            for item in &mut self.queue.items { item.text = item.text.replace(&old, &new); }
         }
         self.reserved_images.extend(incoming);
         self.restore_attachments(files);
         self.images.sort_by_key(|image| image.n);
-        if self.draft() != existing {
-            // Prior undo snapshots use the old numbers. Start undo at the same editor text
-            // with its newly assigned numbers so it still refers to the same files.
-            self.clear_ghost();
-            self.replace(&existing);
-            self.reset_editing();
+        if self.content.text() != existing.text {
+            self.content = Content::with_text(&existing.text);
+            self.content.move_to(existing.cursor);
         }
         if recovered.is_empty() { return Task::none() }
-        let text = if existing.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{existing}") };
+        let text = if existing.text.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{}", existing.text) };
         self.set_text(&text);
         self.focus()
     }
 
     fn occupied_images(&self, text: &str) -> HashSet<u32> {
+        let drafts = std::iter::once(text).chain(self.history.texts()).chain(self.queue.items.iter().map(|item| item.text.as_str()));
         self.reserved_images.iter().copied().chain(self.images.iter().map(|image| image.n))
-            .chain(highlight::image_tokens(text).map(|(_, n)| n)).collect()
+            .chain(drafts.flat_map(highlight::image_tokens).map(|(_, n)| n)).collect()
     }
 
     fn after_word(&self) -> bool {
@@ -1160,6 +1161,29 @@ fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Styl
 mod tests {
     use super::*;
     use omgui_contracts::harness::Answer;
+
+    #[test]
+    fn pending_submission_reserves_its_image_while_a_redo_restores_the_local_image() {
+        let mut state = State::default();
+        state.restore_attachments(DraftAttachments { images: [(1, "local.png".into())].into(), ..Default::default() });
+        let text = "Edit [Image #1] 中 [Image #1]";
+        state.set_text(text);
+        state.content.move_to(Cursor { position: Position { line: 0, column: text.len() }, selection: Some(Position { line: 0, column: 16 }) });
+        state.step(History::undo);
+
+        // The pending text owns #1 and reserves #2 through #9. Its editor is empty,
+        // leaving the redo branch available when recovery is first shown.
+        let pending = (1..=9).map(highlight::image_token).collect::<Vec<_>>().join(" ");
+        let files = DraftAttachments { images: [(1, "submitted.png".into())].into(), ..Default::default() };
+        let _ = state.restore_rewind("", files, &pending);
+        state.step(History::redo);
+        let restored = state.snapshot();
+        assert_eq!(restored.text, "Edit [Image #10] 中 [Image #10]");
+        assert_eq!(restored.cursor.position.column, restored.text.len());
+        assert_eq!(restored.cursor.selection.unwrap().column, 17);
+        assert_eq!(state.draft_attachments(&restored.text).images, [(10, "local.png".into())].into());
+        assert_eq!(state.draft_attachments(&pending).images, [(1, "submitted.png".into())].into());
+    }
 
     #[test]
     fn queued_followup_promotion_requires_the_current_access_binding() {

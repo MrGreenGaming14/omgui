@@ -2,7 +2,7 @@ use crate::transport::Stream;
 use crate::wire::{self, Body, Challenge as WireChallenge, Frame, Present, PresentedGrant};
 use crate::{NodeId, protocol, refused};
 use omgui_bus::{Authorize, NodeKey, SessionId};
-use omgui_core::{Dom, Draft, NodeId as DomNodeId};
+use omgui_core::{Dom, Draft, NodeId as DomNodeId, schema::is_host_only_attr};
 use omgui_trust::{Action, Challenge, GrantId, GrantStore, NodeIdentity, Proof, PublicKey, Request, Resource, Scope, SessionFacts, VerifiedGrant, prove, turn_of};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
@@ -47,7 +47,7 @@ impl GrantAccess {
     }
 }
 
-pub(crate) fn target(draft: &Draft) -> DomNodeId {
+fn target(draft: &Draft) -> DomNodeId {
     match draft {
         Draft::Insert { parent, .. } => *parent,
         Draft::Set { node, .. } | Draft::Append { node, .. } | Draft::Remove { node } => *node,
@@ -56,6 +56,12 @@ pub(crate) fn target(draft: &Draft) -> DomNodeId {
 
 impl Authorize for GrantAccess {
     fn authorize(&self, session: &SessionId, requester: &NodeKey, draft: &Draft, dom: &Dom) -> Result<()> {
+        let host_only = match draft {
+            Draft::Insert { attrs, .. } => attrs.keys().any(|name| is_host_only_attr(name)),
+            Draft::Set { name, .. } => is_host_only_attr(name),
+            Draft::Append { .. } | Draft::Remove { .. } => false,
+        };
+        if host_only { return fail(Errc::PermissionDenied, "only the host can write local editor metadata"); }
         if self.allows_in(requester, dom, Action::Drive, Some(target(draft))) { Ok(()) } else { fail(Errc::PermissionDenied, format!("no drive grant on {session} for this peer")) }
     }
 }
