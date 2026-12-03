@@ -2,7 +2,7 @@ use crate::account_support::cli::CliLogin;
 use crate::acp::{self, AcpMapper};
 use crate::kit::{Dialect, Inbound, Probe, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Availability, CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState, unsupported};
+use omgui_contracts::harness::{Availability, CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState, unsupported};
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Value as Json, json};
 use std::path::PathBuf;
@@ -14,14 +14,11 @@ pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 const AUTH_REQUIRED: &str = "-32000";
 
-/// Delegated Antigravity children run at the Ask ceiling: agy's ask-first mode, with every
-/// permission request answered by the user. Calling the unmodified agy as a subagent is permitted
-/// by the Antigravity terms (§6); see docs/design/sessions.md.
+/// agy uses the ACP defaults, including no enforceable delegation access level (#216).
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp"), config, start),
     probe: Probe::Handshake,
-    delegation_access: &[AccessLevel::Ask],
     ..acp::DIALECT
 };
 

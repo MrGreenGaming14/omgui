@@ -1478,23 +1478,24 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_becomes_an_ask_target_only_after_the_user_opts_in() {
+    fn antigravity_opt_in_requires_an_enforceable_access_level() {
         let mut test = App::test("omp");
-        let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build())
-            .with_delegation_access(&[AccessLevel::Ask]);
+        let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build());
         test.app.services.harnesses.add_adapter(Arc::new(agy.clone()), "antigravity", true, None, None);
         test.prompt("Parent prompt");
         let parent = test.app.sessions.active.clone().unwrap();
         let agy_target = |targets: Vec<Json>| targets.into_iter().find(|target| target["harness"] == "antigravity");
         assert_eq!(agy_target(targets(&mut test, parent.as_str())), None, "Antigravity is opt-in");
         let args: Delegate = serde_json::from_value(json!({"harness":"antigravity","task":"Summarize the README"})).unwrap();
-        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args));
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
         test.send(message);
         assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_disabled"))));
 
         test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
-        let listed = agy_target(targets(&mut test, parent.as_str())).expect("listed once the user allows it");
-        assert_eq!(listed["access"], json!(["ask"]));
-        assert!(agy.seen().configs.is_empty(), "listing never starts agy");
+        assert_eq!(agy_target(targets(&mut test, parent.as_str())), None);
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_access_unsupported"))));
+        assert!(agy.seen().configs.is_empty());
     }
 }

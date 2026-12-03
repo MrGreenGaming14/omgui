@@ -327,6 +327,9 @@ impl<M: Send + 'static> EngineAdapter<M> {
 
     async fn open(&self, config: &SessionConfig, start: &Start<'_>, sink: Arc<dyn PatchSink>) -> Result<(Engine<M>, Option<String>)> {
         let dialect = self.dialect;
+        if config.delegated_access.is_some_and(|level| !dialect.delegation_access.contains(&level)) {
+            return fail(Errc::Unsupported, "target_access_unsupported");
+        }
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
         (dialect.launch)(&mut cmd, config, start)?;

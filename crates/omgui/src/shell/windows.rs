@@ -954,7 +954,7 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         let allows = |injection| config.interop.allows(&harness.id, injection);
         let control = |title, checked, injection| {
             let id = harness.id.clone();
-            iced::widget::checkbox(checked).label(title).on_toggle_maybe(enabled.then_some(move |enabled| {
+            iced::widget::checkbox(checked).label(title).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
                 own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
             }))
         };
@@ -964,7 +964,7 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
             control("Allow delegation target", allows(false), false),
         ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
         if harness.id == "antigravity" {
-            controls = controls.push(label("Off by default. Delegated tasks run the official agy on your Antigravity plan, and agy's tool approvals wait for you.", TextRole::Caption, Tone::Muted));
+            controls = controls.push(label("Delegation is unavailable pending verification that agy asks before every edit and other mutating action (#216).", TextRole::Caption, Tone::Muted));
         }
     }
     let drafts = &app.shell.windows.interop_limits;

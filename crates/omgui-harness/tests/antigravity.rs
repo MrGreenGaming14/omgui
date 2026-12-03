@@ -77,43 +77,17 @@ async fn account_status_comes_from_session_list() {
     }
 }
 
-const DELEGATED: &str = r#"< initialize init
-> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.22"},"agentCapabilities":{}}}
-< session/new new
-> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"auto","availableModes":MODES}}}
-< session/set_mode mode
-> {"jsonrpc":"2.0","id":{{mode}},"result":{}}
-"#;
-
-async fn delegated_start(modes: &str, access: AccessLevel) -> (tempfile::TempDir, FakeProcess, Result<(), Error>) {
+#[tokio::test]
+async fn delegated_children_are_refused_before_launch() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeProcess::install(dir.path(), &DELEGATED.replace("MODES", modes)).unwrap();
+    let fake = FakeProcess::install(dir.path(), "").unwrap();
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask], "Antigravity children are offered at the Ask ceiling only");
-    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
-    let result = match adapter.start(config, Arc::new(WatchSink::default())).await {
-        Ok(session) => session.shutdown().await,
-        Err(error) => Err(error),
-    };
-    (dir, fake, result)
-}
-
-#[tokio::test]
-async fn delegated_children_switch_to_the_ask_first_mode() {
-    let (_dir, fake, result) = delegated_start(r#"[{"id":"auto","name":"Auto"},{"id":"default","name":"Ask"}]"#, AccessLevel::Ask).await;
-    result.unwrap();
-    let sent = fake.received();
-    let mode = sent.iter().find(|frame| frame["method"] == "session/set_mode").expect("the child leaves agy's auto mode");
-    assert_eq!(mode["params"], serde_json::json!({"sessionId": "native-1", "modeId": "default"}));
-}
-
-#[tokio::test]
-async fn delegated_children_refuse_access_agy_cannot_enforce() {
-    for (modes, access) in [(r#"[{"id":"auto","name":"Auto"}]"#, AccessLevel::Ask), (r#"[{"id":"default","name":"Ask"}]"#, AccessLevel::Edits)] {
-        let (_dir, fake, result) = delegated_start(modes, access).await;
-        let error = result.expect_err("no Ask-enforceable child");
+    assert!(adapter.delegation_access().is_empty());
+    for access in [AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full] {
+        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("unsupported delegated access");
         assert_eq!(error.code, Errc::Unsupported);
-        assert!(error.msg.contains("target_access_unsupported"), "{access:?}: {}", error.msg);
-        assert!(!fake.received().iter().any(|frame| frame["method"] == "session/prompt"));
+        assert_eq!(error.msg, "target_access_unsupported");
+        assert!(fake.args().is_empty());
     }
 }
