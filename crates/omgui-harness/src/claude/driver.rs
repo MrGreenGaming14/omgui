@@ -1004,8 +1004,12 @@ impl ClaudeSession {
                 }
                 mapper.acknowledge_title(revision, title).map_err(Uncertain)
             }),
-            Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") =>
-                Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions"))),
+            Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
+                if recovered {
+                    return Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions")));
+                }
+                self.shared.mapped(|mapper| mapper.acknowledge_title(revision, title).map_err(Uncertain))
+            }
             Ok(Err(error @ RpcError::Command { .. })) => Err(Rejected(control_error(error))),
             Ok(Err(error)) => Err(Uncertain(control_error(error))),
             Err(_) => Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),

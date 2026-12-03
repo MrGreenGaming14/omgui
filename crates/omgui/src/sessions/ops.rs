@@ -219,20 +219,10 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
     }
     let Some(session) = app.sessions.active() else { return Task::none() };
     if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
-    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone());
+    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone().filter(|h| h.state() != SessionState::Closed));
     let name = name.to_owned();
-    if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename() && h.state() != SessionState::Closed).cloned() {
-        return fallible(async move {
-            match native.rename(name.clone()).await {
-                Err(error) if error.code == Errc::Unsupported => {
-                    if let (Some(writer), Some(root)) = (writer, root) {
-                        writer.commit(Draft::set(root, attr::TITLE, name))?;
-                    }
-                    Ok(())
-                }
-                result => result,
-            }
-        });
+    if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename()).cloned() {
+        return fallible(async move { native.rename(name).await });
     }
     if let (Some(writer), Some(root)) = (writer, root) {
         app.report("Can't rename session", writer.commit(Draft::set(root, attr::TITLE, name.clone())).map(drop));
@@ -750,6 +740,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     let mut tasks = vec![retire, presentation];
     if how == How::Resumed
         && let Some((title, h)) = app.sessions.get(id.as_str()).and_then(|s| Some((s.dom.root()?.str_attr(attr::TITLE)?.to_owned(), s.harness.clone()?)))
+        && !h.publishes_rename()
     {
         tasks.push(fallible(async move { match h.rename(title).await { Err(e) if e.code == Errc::Unsupported => Ok(()), other => other } }));
     } else if how != How::Resumed {

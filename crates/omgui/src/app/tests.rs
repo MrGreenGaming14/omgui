@@ -1597,5 +1597,38 @@ fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
     test.run(task);
     assert_eq!(title(), "Unsupported title");
 
+    let task = rename(&mut test.app, "Approved title");
+    test.run(task);
+    assert_eq!(title(), "Approved title");
+
     test.runtime.block_on(session.shutdown()).unwrap();
+    assert_eq!(session.state(), SessionState::Closed);
+    test.app.shell.notice = None;
+    let task = rename(&mut test.app, "Stopped title");
+    test.run(task);
+    assert_eq!(title(), "Stopped title");
+    assert!(test.app.shell.notice.is_none());
+}
+
+#[test]
+fn reopening_a_titled_claude_session_does_not_replay_its_title_during_recovery() {
+    use omgui_core::{Draft, PatchSink, attr};
+
+    let (mut test, id) = live_claude_draft();
+    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::TITLE, "Cached title")).unwrap();
+    drop(writer);
+    let mut test = test.reopen();
+    install_claude_fixture(&mut test);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    chat::replace_recovered_draft(&mut test.app, &id, "/rename Recovered title", Default::default());
+    sessions::rewind::remember_draft(&mut test.app, &id);
+    let send = submit_recovered_draft(&mut test);
+    test.run(send);
+
+    // The fixture confirms its destination only after a user turn.
+    assert_eq!(test.composer(), "/rename Recovered title");
+    let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+    assert!(!frames.lines().any(|frame| frame.contains("rename_session")), "{frames}");
 }
