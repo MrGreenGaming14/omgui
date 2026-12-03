@@ -383,7 +383,7 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     script.push_str(&update(r#"{"type":"text_delta","contentIndex":0,"delta":"Working"}"#));
     script.push_str("> {\"type\":\"tool_execution_start\",\"toolCallId\":\"call-1\",\"toolName\":\"read\",\"args\":{\"path\":\"a.rs\"}}\n");
     script.push_str("> {\"type\":\"tool_execution_end\",\"toolCallId\":\"call-1\",\"toolName\":\"read\",\"result\":\"file text\"}\n");
-    script.push_str("> {\"type\":\"extension_ui_request\",\"id\":\"approval\",\"method\":\"confirm\",\"title\":\"Run?\",\"message\":\"write files\"}\n< extension_ui_response\n");
+    script.push_str("> {\"type\":\"extension_ui_request\",\"id\":\"approval\",\"method\":\"confirm\",\"title\":\"Run?\",\"message\":\"write files\",\"timeout\":1000}\n< extension_ui_response\n");
     script.push_str(&update(r#"{"type":"text_end","contentIndex":0,"content":"Working"}"#));
     script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
     script.push_str("< prompt rename\n> {\"type\":\"response\",\"id\":\"{{rename}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":false}}\n");
@@ -402,6 +402,11 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
     assert_eq!(session.state(), SessionState::Waiting);
     let decision = sink.inner.with_dom(waiting).unwrap();
+    sink.inner.with_dom(|dom| {
+        let card = dom.get(decision).unwrap();
+        assert_eq!(card.int_attr(attr::TIMEOUT_MS), Some(1000));
+        assert!(card.attr(attr::DEFAULT).is_none(), "OMP confirm has no provider-selected timeout answer");
+    });
     session.answer(decision, Answer { values: vec!["allow_once".into()], by: "owner".into(), reason: None }).await.unwrap();
     tokio::time::timeout(Duration::from_secs(20), session.wait_idle()).await.unwrap().unwrap();
     sink.until("the effort", |dom| dom.root().and_then(|r| r.str_attr(attr::EFFORT)) == Some("low")).await;

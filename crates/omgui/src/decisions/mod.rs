@@ -527,8 +527,8 @@ mod tests {
     #[test]
     fn unattended_timeouts_never_grant_a_delegated_childs_approval() {
         let approval = Decision {
-            id: NodeId(1), kind: DecisionKind::Approval, status: omgui_core::DecisionStatus::Waiting, title: None, body: String::new(), options: Vec::new(),
-            multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: None, created: None, tool: None, harness: None,
+            id: NodeId(1), kind: DecisionKind::Approval, status: omgui_core::DecisionStatus::Waiting, title: Some("Run?".into()), body: "write files".into(), options: vec!["yes".into(), "no".into()],
+            multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: Some(1000), created: None, tool: None, harness: Some("omp".into()),
         };
         let policy = |value: &str| UnattendedSettings { approval: Some(DecisionDefault { timeout_secs: 60, answer: value.to_owned(), reason: None }), ..Default::default() };
         let card = Card::new(approval.clone(), 0);
