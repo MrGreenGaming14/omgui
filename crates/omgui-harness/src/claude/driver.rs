@@ -912,19 +912,26 @@ fn web_url(text: &str) -> Option<url::Url> {
 }
 
 fn subagent_path(dir: &Path, id: &str, tool: Option<&str>) -> Result<PathBuf> {
-    let path = dir.join(format!("agent-{id}.jsonl"));
-    if path.is_file() {
+    use super::resume::Artifact::Transcript;
+
+    if let Some(path) = Transcript.resolve(dir.join(format!("agent-{id}.jsonl"))) {
         return Ok(path);
     }
     if let Some(tool) = tool {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let mut matched = None;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
             let name = entry.file_name();
             let Some(stem) = name.to_str().filter(|name| name.starts_with("agent-")).and_then(|name| name.strip_suffix(".meta.json")) else { continue };
-            let Some(meta) = std::fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue };
+            let Some(path) = Transcript.resolve(entry.path()) else { continue };
+            let bytes = std::fs::read(path)?;
+            let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else { continue };
             if meta["toolUseId"] == tool {
-                return Ok(dir.join(format!("{stem}.jsonl")));
+                if matched.is_some() { return fail(Errc::NotFound, "Multiple Claude subagents match this tool use") }
+                matched = Some(dir.join(format!("{stem}.jsonl")));
             }
         }
+        if let Some(path) = matched.and_then(|path| Transcript.resolve(path)) { return Ok(path) }
     }
     fail(Errc::NotFound, "Claude has not written a transcript for this subagent")
 }
@@ -1253,6 +1260,36 @@ mod tests {
     use super::*;
     use crate::claude::activity::Failure;
     use omgui_core::{MemorySink, answer};
+
+    #[test]
+    fn historical_transcript_requires_one_matching_metadata_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let meta = r#"{"toolUseId":"same"}"#;
+        std::fs::create_dir(dir.join("agent-folder.meta.json")).unwrap();
+        std::fs::write(dir.join("agent-one.meta.json"), meta).unwrap();
+        let transcript = dir.join("agent-one.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        assert_eq!(subagent_path(&dir, "historical", Some("same")).unwrap(), transcript);
+        std::fs::write(dir.join("agent-two.meta.json"), meta).unwrap();
+        assert_eq!(subagent_path(&dir, "historical", Some("same")).unwrap_err().code, Errc::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcript_and_metadata_links_are_ineligible() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let target = dir.join("other");
+        std::fs::write(&target, r#"{"toolUseId":"same"}"#).unwrap();
+        symlink(&target, dir.join("agent-direct.jsonl")).unwrap();
+        symlink(&target, dir.join("agent-history.meta.json")).unwrap();
+        std::fs::write(dir.join("agent-history.jsonl"), "").unwrap();
+        assert!(subagent_path(&dir, "direct", Some("same")).is_err());
+        std::fs::write(dir.join("agent-direct.meta.json"), r#"{"toolUseId":"same"}"#).unwrap();
+        assert!(subagent_path(&dir, "missing", Some("same")).is_err());
+    }
 
     fn fixture() -> (Arc<Shared>, Arc<MemorySink>) {
         let config = SessionConfig { session_id: "activity".into(), ..Default::default() };

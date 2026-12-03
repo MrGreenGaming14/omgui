@@ -190,11 +190,7 @@ impl Snapshot {
 
     pub fn transcript_path(&self, subagents: &Path) -> Option<PathBuf> {
         let (run, agent) = self.location.as_ref()?;
-        let base = subagents.canonicalize().ok()?;
-        let directory = base.join("workflows").join(run);
-        let expected = directory.join(format!("agent-{agent}.jsonl"));
-        let actual = expected.canonicalize().ok()?;
-        (actual == expected && actual.starts_with(&base) && actual.is_file()).then_some(actual)
+        super::resume::Artifact::Transcript.resolve(subagents.join("workflows").join(run).join(format!("agent-{agent}.jsonl")))
     }
 
     pub fn preview(self, id: String) -> Result<SubagentTranscript> {
