@@ -997,15 +997,26 @@ mod tests {
         let transport = Interop::default();
         let tools = transport.tools(test.app.services.config.clone());
         let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
-        let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, serde_json::to_value(args).unwrap());
-        assert!(retry.as_mut().now_or_never().is_none());
-        let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
-        test.send(Message::Tools(super::super::Msg::Interop(request)));
-        let output = retry.now_or_never().unwrap().unwrap();
-        assert!(!output.is_error);
-        assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
-        assert!(test.app.tools.interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
-        assert!(transport.recv.try_lock().unwrap().try_recv().is_err());
+        let args = serde_json::to_value(args).unwrap();
+        reserve_turn(&mut test.app, &child).unwrap();
+        assert!(test.app.tools.interop.live[&child].follow_up);
+        let retry_opening = |test: &mut crate::app::tests::TestApp| {
+            let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
+            assert!(retry.as_mut().now_or_never().is_none());
+            let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
+            test.send(Message::Tools(super::super::Msg::Interop(request)));
+            let output = retry.now_or_never().unwrap().unwrap();
+            assert!(!output.is_error);
+            assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
+            assert!(test.app.tools.interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
+            assert!(transport.recv.try_lock().unwrap().try_recv().is_err());
+        };
+        retry_opening(&mut test);
+        assert_eq!(test.app.tools.interop.live[&child].status.borrow()["status"], "working");
+        let completion = finish(&mut test.app, &child, JobStatus::Done, "Follow-up answer".into());
+        test.run(completion);
+        assert_eq!(test.app.tools.interop.idle[&child].status.borrow()["text"], "Follow-up answer");
+        retry_opening(&mut test);
         assert_eq!(target.seen().configs.len(), 1);
     }
 
