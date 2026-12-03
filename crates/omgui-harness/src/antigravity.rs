@@ -17,7 +17,13 @@ const AUTH_REQUIRED: &str = "-32000";
 /// Delegated Antigravity children run at the Ask ceiling: agy's ask-first mode, with every
 /// permission request answered by the user. Calling the unmodified agy as a subagent is permitted
 /// by the Antigravity terms (§6); see docs/design/sessions.md.
-pub static DIALECT: Dialect<AcpMapper> = Dialect { harness: HARNESS, probe: Probe::Session, delegation_access: &[AccessLevel::Ask], ..acp::DIALECT };
+pub static DIALECT: Dialect<AcpMapper> = Dialect {
+    harness: HARNESS,
+    launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp"), config, start),
+    probe: Probe::Handshake,
+    delegation_access: &[AccessLevel::Ask],
+    ..acp::DIALECT
+};
 
 pub(crate) fn check_version(version: Option<&str>) -> Result<()> {
     let mut parts = version.unwrap_or_default().split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse::<u64>().ok());
@@ -51,7 +57,7 @@ impl Antigravity {
         let query = async {
             rpc.request_as(rpc.next_id().into(), "initialize", acp::initialize_params(json!({}))).await?;
             match rpc.request_as(rpc.next_id().into(), "session/list", json!({})).await {
-                Ok(_) => Ok(SignInState::SignedIn { method: SignInMethod::Other("unknown".into()) }),
+                Ok(_) => Ok(SignInState::SignedIn { method: SignInMethod::Other("unknown".into()), account: None }),
                 Err(err) if err.code() == Some(AUTH_REQUIRED) => Ok(SignInState::SignedOut),
                 Err(err) => Err(err),
             }

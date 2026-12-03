@@ -1,4 +1,4 @@
-use super::prose::{self, LINE_HEIGHT, Look, Streamed};
+use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
 use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
 use iced::alignment::Vertical;
@@ -8,8 +8,9 @@ use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, 
 use crate::kit::icons::{self, Icon};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::text::{format_bytes, format_duration};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
 use crate::kit::widgets::{code, label, plain};
+use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
 const MAX_BYTES: usize = 6_000;
@@ -22,6 +23,8 @@ pub(crate) struct RowCtx<'a> {
     pub streamed: Option<&'a Streamed>,
     pub look: Look,
     pub rewind: bool,
+    pub(super) activity: Option<&'a super::ActivityView>,
+    pub expanded_entries: &'a HashSet<NodeId>,
 }
 
 pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
@@ -61,8 +64,7 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
             };
             note(cx, label, false)
         }
-        ItemKind::Calls => calls(item, cx),
-        ItemKind::Job => job(cx),
+        ItemKind::Activity => activity(item, cx),
         ItemKind::Todo => {
             let (mark, done) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
                 TodoState::Pending => ("☐", false),
@@ -80,7 +82,7 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
         ItemKind::Ext => {
             let parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into(), muted(node.str_attr(attr::TYPE).unwrap_or("event")).into()];
             let raw = if node.text.is_empty() { node.str_attr(attr::RAW).unwrap_or_default() } else { node.text.as_str() };
-            foldable(parts, node.id, cx.expanded.then(|| {
+            foldable(parts, Message::Toggle(node.id), cx.expanded.then(|| {
                 let (shown, left_out) = leading(raw);
                 block(shown, left_out, false)
             }))
@@ -100,7 +102,17 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
         ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
         ItemKind::Todo | ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
-        _ if cx.expanded => ROW + item.calls.len().max(1) as f32 * 12.0 * LINE,
+        ItemKind::Activity if cx.expanded => {
+            let range = cx.activity.unwrap().range(item.entries.len());
+            let page_controls = usize::from(range.len() < item.entries.len());
+            if item.mixed || cx.activity.unwrap().individual_folds {
+                let expanded = item.entries[range.clone()].iter().filter(|id| cx.expanded_entries.contains(id)).count();
+                ROW * (1 + page_controls + range.len()) as f32 + expanded as f32 * 12.0 * LINE
+            } else {
+                ROW * (1 + page_controls) as f32 + range.len() as f32 * 12.0 * LINE
+            }
+        }
+        _ if cx.expanded => ROW + item.entries.len().max(1) as f32 * 12.0 * LINE,
         _ => ROW,
     }
 }
@@ -109,7 +121,7 @@ const VERBS: &[(&[&str], &str, &str, &str)] = &[
     (&["read", "read_file", "view"], "Read", "file", "files"),
     (&["edit", "multiedit", "apply_patch", "ast_edit"], "Edited", "file", "files"),
     (&["write", "write_file"], "Wrote", "file", "files"),
-    (&["bash", "shell", "exec", "exec_command"], "Ran", "command", "commands"),
+    (&["bash", "shell", "exec", "exec_command", "remote_bash"], "Ran", "command", "commands"),
     (&["grep", "search"], "Searched", "pattern", "patterns"),
     (&["glob", "find", "ls"], "Listed", "pattern", "patterns"),
     (&["fetch", "webfetch", "web_fetch"], "Fetched", "page", "pages"),
@@ -132,36 +144,136 @@ fn is_failed(dom: &Dom, call: &Node) -> bool {
     call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) || dom.children_of_kind(call.id, ElementKind::Result).any(|r| r.bool_attr(attr::IS_ERROR) == Some(true))
 }
 
-fn summarize(dom: &Dom, calls: &[NodeId]) -> (String, Status, Option<i64>, usize) {
-    let nodes: Vec<&Node> = calls.iter().filter_map(|id| dom.get(*id)).collect();
-    let tool = nodes.first().and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
+fn call_label(dom: &Dom, calls: &[NodeId]) -> String {
+    let first = dom.get(calls[0]);
+    let tool = first.and_then(|n| n.str_attr(attr::TOOL)).unwrap_or("Tool");
     let (verb, one, many) = tool_words(tool);
-    let label = match nodes.first().and_then(|n| n.str_attr(attr::TITLE)) {
-        Some(title) if nodes.len() == 1 => format!("{verb} {title}"),
-        _ if nodes.len() == 1 && verb == tool => tool.to_owned(),
-        _ => format!("{verb} {} {}", nodes.len(), if nodes.len() == 1 { one } else { many }),
-    };
+    match first.and_then(|n| n.str_attr(attr::TITLE)) {
+        Some(title) if calls.len() == 1 => format!("{verb} {title}"),
+        _ if calls.len() == 1 && verb == tool => tool.to_owned(),
+        _ => format!("{verb} {} {}", calls.len(), if calls.len() == 1 { one } else { many }),
+    }
+}
+
+pub(super) fn different_activity(first: &Node, node: &Node) -> bool {
+    first.kind != ElementKind::Call || node.kind != ElementKind::Call || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
+}
+
+// OMP journals predating explicit job references paired shell siblings by native ID.
+fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, Vec<&'a Node>)> {
+    let omp = entries.first().and_then(|id| dom.ancestors(*id).find(|n| n.kind == ElementKind::Session))
+        .and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp");
+    let mut calls = HashMap::new();
+    let mut shell_calls = HashMap::new();
+    for node in entries.iter().filter_map(|id| dom.get(*id)).filter(|n| n.kind == ElementKind::Call) {
+        calls.insert(node.id, node);
+        if omp && matches!(node.str_attr(attr::TOOL), Some("bash" | "shell" | "exec" | "remote_bash"))
+            && let Some(id) = node.str_attr(attr::CALL_ID)
+        {
+            shell_calls.insert((node.parent, id), node);
+        }
+    }
+    let mut groups: Vec<(&Node, Vec<&Node>)> = Vec::new();
+    let mut indices = HashMap::new();
+    for node in entries.iter().filter_map(|id| dom.get(*id)) {
+        let call = if node.kind != ElementKind::Job {
+            None
+        } else if let Some(id) = node.int_attr(attr::CALL) {
+            u64::try_from(id).ok().and_then(|id| calls.get(&NodeId(id))).copied()
+        } else if node.str_attr(attr::KIND) == Some("shell") {
+            node.str_attr(attr::ID).and_then(|id| shell_calls.get(&(node.parent, id))).copied()
+        } else {
+            None
+        };
+        let representative = call.unwrap_or(node);
+        let index = *indices.entry(representative.id).or_insert_with(|| {
+            groups.push((representative, Vec::new()));
+            groups.len() - 1
+        });
+        groups[index].1.push(node);
+    }
+    groups
+}
+
+fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
+    let mut counts = Vec::new();
+    for (node, members) in invocations {
+        let words = if node.kind == ElementKind::Call {
+            let tool = node.str_attr(attr::TOOL).unwrap_or_default();
+            let (verb, one, many) = tool_words(tool);
+            if verb != tool {
+                (verb, one, many)
+            } else {
+                match members.iter().find(|member| member.kind == ElementKind::Job)
+                    .and_then(|job| job.str_attr(attr::KIND)).and_then(JobKind::parse)
+                {
+                    Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
+                    Some(JobKind::Shell) => ("Ran", "command", "commands"),
+                    None => ("Used", "tool", "tools"),
+                }
+            }
+        } else {
+            match node.str_attr(attr::KIND).and_then(JobKind::parse) {
+                Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
+                _ => ("Ran", "shell job", "shell jobs"),
+            }
+        };
+        let quantity = if words.1 == "agent" {
+            members.iter().filter(|member| member.kind == ElementKind::Job
+                && member.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())).count().max(1)
+        } else { 1 };
+        if let Some((_, count)) = counts.iter_mut().find(|(key, _)| *key == words) {
+            *count += quantity;
+        } else {
+            counts.push((words, quantity));
+        }
+    }
+    let mut labels: Vec<_> = counts.iter().take(3).map(|&((verb, one, many), count)| {
+        format!("{verb} {count} {}", if count == 1 { one } else { many })
+    }).collect();
+    let more: usize = counts.iter().skip(3).map(|(_, count)| count).sum();
+    if more > 0 {
+        labels.push(format!("+{more} more"));
+    }
+    labels.join(" · ")
+}
+
+fn activity_status(dom: &Dom, invocations: &[(&Node, Vec<&Node>)]) -> (Status, Option<i64>, usize) {
     let (mut running, mut cancelled, mut failed, mut span, mut timed) = (false, 0, 0, (i64::MAX, i64::MIN), true);
-    for call in &nodes {
-        match call.str_attr(attr::STATUS).and_then(CallStatus::parse) {
-            Some(CallStatus::Pending | CallStatus::Running) | None => running = true,
-            Some(CallStatus::Cancelled) => cancelled += 1,
-            Some(CallStatus::Done | CallStatus::Error) => {}
+    for (_, nodes) in invocations {
+        let mut invocation_failed = false;
+        let mut invocation_cancelled = false;
+        for node in nodes {
+            let status = if node.kind == ElementKind::Job {
+                job_status(node)
+            } else if is_failed(dom, node) {
+                Status::Error
+            } else {
+                match node.str_attr(attr::STATUS).and_then(CallStatus::parse) {
+                    Some(CallStatus::Done) => Status::Done,
+                    Some(CallStatus::Cancelled) => Status::Cancelled,
+                    _ => Status::Running,
+                }
+            };
+            running |= status == Status::Running;
+            invocation_failed |= status == Status::Error;
+            invocation_cancelled |= status == Status::Cancelled;
+            match (node.int_attr(attr::STARTED), node.int_attr(attr::ENDED)) {
+                (Some(s), Some(e)) => span = (span.0.min(s), span.1.max(e)),
+                _ => timed = false,
+            }
         }
-        failed += usize::from(is_failed(dom, call));
-        match (call.int_attr(attr::STARTED), call.int_attr(attr::ENDED)) {
-            (Some(s), Some(e)) => span = (span.0.min(s), span.1.max(e)),
-            _ => timed = false,
-        }
+        failed += usize::from(invocation_failed);
+        cancelled += usize::from(invocation_cancelled);
     }
     let status = match () {
         _ if running => Status::Running,
         _ if failed > 0 => Status::Error,
-        _ if cancelled > 0 && cancelled == nodes.len() => Status::Cancelled,
+        _ if cancelled > 0 && cancelled == invocations.len() => Status::Cancelled,
         _ => Status::Done,
     };
-    let duration_ms = (timed && !running && !nodes.is_empty()).then(|| (span.1 - span.0).max(0));
-    (label, status, duration_ms, failed)
+    let duration_ms = (timed && !running && !invocations.is_empty()).then(|| span.1.saturating_sub(span.0).max(0));
+    (status, duration_ms, failed)
 }
 
 fn leading(text: &str) -> (&str, usize) {
@@ -181,7 +293,7 @@ fn trailing(text: &str) -> (&str, usize) {
 }
 
 pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
-    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding([sp(Sp::Xs), sp(Sp::S)]).on_press_with(move || Message::Copy(value())).into()
+    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)])).on_press_with(move || Message::Copy(value())).into()
 }
 
 fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { label(content, T::Body, Tone::Muted) }
@@ -189,10 +301,11 @@ fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { la
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
 fn inline<'a>(parts: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> { row(parts).spacing(sp(Sp::S)).padding(pad_x(Sp::M)).align_y(Vertical::Center).into() }
 
-fn foldable<'a>(parts: Vec<Element<'a, Message>>, key: NodeId, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
+fn foldable<'a>(parts: Vec<Element<'a, Message>>, toggle: Message, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let chevron = icons::muted(if body.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, ts(T::Caption));
     let line = row(parts).push(chevron).spacing(sp(Sp::S)).align_y(Vertical::Center);
-    let head = button(line).style(kit::button(ButtonKind::Row { selected: false })).padding([sp(Sp::Xs), sp(Sp::M)]).on_press(Message::Toggle(key));
+    let kind = ButtonKind::Row { selected: false };
+    let head = button(line).style(kit::button(kind)).padding(kit::button_padding(kind, [sp(Sp::Xs), sp(Sp::M)])).on_press(toggle);
     let Some(body) = body else { return head.into() };
     let body = row![rule::vertical(1).style(kit::rule), body].spacing(sp(Sp::L)).height(iced::Shrink);
     column![head, container(body).padding(Padding::ZERO.left(sp(Sp::L) + 1.0).bottom(sp(Sp::Xs)))].spacing(sp(Sp::Xs)).into()
@@ -204,13 +317,13 @@ fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
     if left_out > 0 {
         col = col.push(muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
     }
-    container(col).padding([sp(Sp::S), sp(Sp::M)]).width(Fill).style(kit::container(Surface::Well)).into()
+    container(col).padding(kit::surface_padding(Surface::Well, [sp(Sp::S), sp(Sp::M)])).width(Fill).style(kit::container(Surface::Well)).into()
 }
 
 fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
-    let body = selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body));
-    let bubble = container(body).padding([sp(Sp::S), sp(Sp::M)]).style(kit::container(Surface::Raised));
+    let body = selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body));
+    let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
     let actions = row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
@@ -224,7 +337,7 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
         Some(streamed) => prose::view(streamed, value, cx.look),
-        None => selectable(vec![span(value)], ts(T::Body).into(), LINE_HEIGHT.into(), tokens().font(T::Body)),
+        None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
     let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
@@ -233,13 +346,79 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
 
 fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
     let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..tokens().font(T::Label) };
-    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(LINE_HEIGHT).font(font).into());
-    foldable(vec![muted(label).font(font).into()], cx.node.id, body)
+    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into());
+    foldable(vec![muted(label).font(font).into()], Message::Toggle(cx.node.id), body)
 }
 
-fn calls<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
-    let (label, status, duration_ms, failed) = summarize(cx.dom, &item.calls);
-    let mut parts = vec![glyph(Icon::FileText, status == Status::Error), muted(label).into()];
+pub(super) struct ActivitySummary {
+    icon: Icon,
+    label: String,
+    status: (Status, Option<i64>, usize),
+}
+
+impl ActivitySummary {
+    fn new(dom: &Dom, entries: &[NodeId], mixed: bool) -> Self {
+        let invocations = activity_invocations(dom, entries);
+        let (icon, label) = if mixed {
+            (Icon::Wrench, activity_label(&invocations))
+        } else {
+            let tool = dom.get(entries[0]).and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
+            let icon = match tool_words(tool).1 {
+                "command" => Icon::Terminal,
+                "pattern" | "query" => Icon::Search,
+                "agent" => Icon::Cpu,
+                _ => Icon::FileText,
+            };
+            (icon, call_label(dom, entries))
+        };
+        Self { icon, label, status: activity_status(dom, &invocations) }
+    }
+}
+
+fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let toggle = Message::Toggle(item.key);
+    if !item.mixed && cx.node.kind == ElementKind::Job {
+        return job(cx.node, toggle, cx.expanded);
+    }
+    let activity = cx.activity.unwrap();
+    let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, &item.entries, item.mixed));
+    let body = cx.expanded.then(|| {
+        let range = activity.range(item.entries.len());
+        let entries = &item.entries[range.clone()];
+        let mut body = column![].spacing(sp(Sp::Xs));
+        if entries.len() < item.entries.len() {
+            let page = range.start / super::ACTIVITY_PAGE_SIZE;
+            let control = |label, target: Option<usize>| button(plain(label, T::Caption))
+                .style(kit::button(ButtonKind::Ghost)).on_press_maybe(target.map(|page| Message::ActivityPage(item.key, page)));
+            body = body.push(inline([
+                control("Previous", page.checked_sub(1)).into(),
+                muted(format!("{}–{} of {}", range.start + 1, range.end, item.entries.len())).into(),
+                control("Next", (range.end < item.entries.len()).then_some(page + 1)).into(),
+            ]));
+        }
+        for id in entries {
+            let Some(node) = cx.dom.get(*id) else { continue };
+            body = body.push(if !item.mixed && !activity.individual_folds {
+                call_details(cx.dom, node)
+            } else {
+                let toggle = Message::ToggleActivityEntry(*id);
+                let expanded = cx.expanded_entries.contains(id);
+                if node.kind == ElementKind::Job {
+                    job(node, toggle, expanded)
+                } else {
+                    let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
+                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node)))
+                }
+            });
+        }
+        body.into()
+    });
+    activity_row(summary, toggle, body)
+}
+
+fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    let ActivitySummary { icon, ref label, status: (status, duration_ms, failed) } = *summary;
+    let mut parts = vec![glyph(icon, failed > 0), muted(label.clone()).into()];
     match (status, duration_ms) {
         (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
         (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),
@@ -251,8 +430,7 @@ fn calls<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
     if status == Status::Cancelled {
         parts.push(muted("cancelled").into());
     }
-    let body = cx.expanded.then(|| column(item.calls.iter().filter_map(|id| cx.dom.get(*id)).map(|c| call_details(cx.dom, c))).spacing(sp(Sp::S)).into());
-    foldable(parts, item.key, body)
+    foldable(parts, toggle, body)
 }
 
 fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
@@ -273,33 +451,34 @@ fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
     col.push(silent.then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
-fn job<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
-    let node = cx.node;
+fn job_status(node: &Node) -> Status {
+    match crate::panels::agents::job_status(node) {
+        JobStatus::Running => Status::Running,
+        JobStatus::Done => Status::Done,
+        JobStatus::Error => Status::Error,
+        JobStatus::Cancelled => Status::Cancelled,
+    }
+}
+
+fn job<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Message> {
     let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
     };
     let name = crate::panels::agents::job_label(node);
-    let status = match crate::panels::agents::job_status(node) {
-        JobStatus::Running => Status::Running,
-        JobStatus::Done => Status::Done,
-        JobStatus::Error => Status::Error,
-        JobStatus::Cancelled => Status::Cancelled,
-    };
+    let status = job_status(node);
     let failed = status == Status::Error;
-    let state = if status == Status::Running && node.bool_attr(attr::WAITING_FOR_INPUT) == Some(true) {
-        label("Waiting for input", T::Caption, Tone::Warn)
-    } else {
-        muted(status.word())
-    };
-    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), state.into()];
+    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
+    if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
+        parts.push(muted(tool).into());
+    }
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }
-    let body = (cx.expanded && !node.text.is_empty()).then(|| {
+    let body = (expanded && !node.text.is_empty()).then(|| {
         let (shown, left_out) = trailing(&node.text);
         let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
         column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
     });
-    foldable(parts, node.id, body)
+    foldable(parts, toggle, body)
 }

@@ -45,7 +45,7 @@ pub enum Msg {
     Overview(u64, String, Answer<ProjectOverview>),
     Edit(Edit),
     Save,
-    Saved(String, Answer<(ProjectSettings, SavedIdeas)>),
+    Saved(u64, String, Answer<(ProjectSettings, SavedIdeas)>),
     ReloadIdeas,
     SetIncluded { session: String, included: bool },
     Excluded(String, Answer<bool>),
@@ -75,7 +75,7 @@ pub enum Msg {
 #[derive(Clone, Debug)]
 pub enum SavedIdeas {
     Stored(Option<Ideas>),
-    ChangedOnDisk,
+    ChangedOnDisk(Answer<Ideas>),
 }
 
 type Listing = Answer<Option<Vec<ProjectSession>>>;
@@ -89,6 +89,7 @@ pub struct State {
     projects: Vec<ProjectSummary>,
     page: Option<Page>,
     overview_request: u64,
+    save_request: u64,
     creating: Option<NewProject>,
     contexts: HashMap<String, Option<String>>,
     new_chat: Option<(String, Option<PathBuf>)>,
@@ -237,19 +238,21 @@ fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
 fn save(app: &mut App) -> Task<Message> {
     let Some(page) = app.projects.page.as_mut() else { return Task::none() };
     let Some((settings, ideas)) = page.save() else { return Task::none() };
+    app.projects.save_request += 1;
+    let request = app.projects.save_request;
     let (project, name) = (page.project.clone(), page.project.clone());
     call(app, move |s| {
         let (text, seen) = ideas.map_or((None, None), |(text, file)| (Some(text), Some(file)));
         let result = s.save_settings(&name, &settings, seen.zip(text.as_deref()));
         let saved = match (result, text) {
             (Ok(Some(file)), Some(text)) => SavedIdeas::Stored(Some(Ideas { text, file })),
-            (Ok(None), Some(_)) => SavedIdeas::ChangedOnDisk,
-            (Err(error), _) if error.code == Errc::Conflict => SavedIdeas::ChangedOnDisk,
+            (Ok(None), Some(_)) => unreachable!("saving ideas returns their snapshot"),
+            (Err(error), _) if error.code == Errc::Conflict => SavedIdeas::ChangedOnDisk(s.load_ideas(&name).map_err(|e| e.to_string())),
             (Ok(_), None) => SavedIdeas::Stored(None),
             (Err(error), _) => return Err(error),
         };
         Ok((settings, saved))
-    }, move |result| Msg::Saved(project, result))
+    }, move |result| Msg::Saved(request, project, result))
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -354,9 +357,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Edit(edit) => if let Some(page) = &mut app.projects.page { page.edit(edit) },
         Save => return save(app),
-        Saved(project, result) => {
-            if let Some(page) = app.projects.page.as_mut().filter(|p| p.project == project) {
+        Saved(request, project, result) => {
+            if let Some(page) = app.projects.page.as_mut().filter(|p| p.project == project && p.saving && request == app.projects.save_request) {
                 page.saved(result);
+                return Task::batch([reload_page(app), refresh_context(app, project)]);
             }
             return refresh_context(app, project);
         }
@@ -605,7 +609,7 @@ struct Page {
     ideas: text_editor::Content,
     original_ideas: Option<Snapshot>,
     ideas_in_context: bool,
-    ideas_changed: bool,
+    pending_ideas: Option<Snapshot>,
     ideas_reloading: bool,
     pinned: Vec<PinnedFile>,
     digest_model: String,
@@ -620,7 +624,8 @@ impl Page {
     fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
     fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let keep_ideas = !self.ideas_reloading && self.ideas_edit().is_some();
+        let same_ideas = overview.ideas.as_ref().is_ok_and(|ideas| ideas.text == self.ideas.text());
+        let keep_ideas = !self.ideas_reloading && !same_ideas && (self.ideas_edit().is_some() || self.pending_ideas.is_some());
         let keep = keep_ideas || self.settings_edited();
         let old = self.overview.replace(overview);
         if keep_ideas && self.original_ideas.is_none() {
@@ -632,23 +637,46 @@ impl Page {
 
     fn reset_ideas(&mut self) {
         self.ideas = text_editor::Content::with_text(self.stored_ideas().unwrap_or_default());
-        (self.ideas_changed, self.original_ideas) = (false, None);
+        self.original_ideas = None;
     }
 
-    fn set_error(&mut self, error: String) { (self.saving, self.ideas_reloading, self.error) = (false, false, Some(error)) }
+    fn set_error(&mut self, error: String) { (self.ideas_reloading, self.error) = (false, Some(error)) }
 
     fn saved(&mut self, result: Answer<(ProjectSettings, SavedIdeas)>) {
         self.saving = false;
+        let pending = self.pending_ideas.take();
         let (settings, ideas) = match result {
             Ok(saved) => saved,
             Err(error) => return self.error = Some(error),
         };
-        (self.error, self.ideas_changed) = (None, matches!(ideas, SavedIdeas::ChangedOnDisk));
+        self.error = None;
         if let Some(o) = &mut self.overview {
             o.settings = settings;
-            if let SavedIdeas::Stored(Some(ideas)) = ideas {
-                o.ideas = Ok(ideas);
-                self.original_ideas = None;
+            let Some(base) = pending else { return };
+            // A refresh may have already observed an external revision or resolved the draft.
+            let current_matches = |snapshot: &Snapshot| o.ideas.as_ref().is_ok_and(|i| i.file.contents() == snapshot.contents());
+            if !current_matches(&base) {
+                if let SavedIdeas::Stored(Some(stored)) = ideas {
+                    if current_matches(&stored.file) {
+                        self.original_ideas = None;
+                    } else if self.original_ideas.as_ref().is_some_and(|original| original.contents() == base.contents()) {
+                        // The draft still descends from this write. Keep its new baseline
+                        // while the post-save overview verifies what is currently on disk.
+                        self.original_ideas = Some(stored.file);
+                    }
+                }
+                return;
+            }
+            match ideas {
+                SavedIdeas::Stored(Some(stored)) => {
+                    o.ideas = Ok(stored);
+                    self.original_ideas = None;
+                }
+                SavedIdeas::ChangedOnDisk(current) => {
+                    o.ideas = current;
+                    self.original_ideas = (self.stored_ideas() != Some(self.ideas.text().as_str())).then_some(base);
+                }
+                SavedIdeas::Stored(None) => {}
             }
         }
     }
@@ -665,12 +693,17 @@ impl Page {
 
     fn model(&self) -> Option<&str> { Some(self.digest_model.trim()).filter(|m| !m.is_empty()) }
     fn stored_ideas(&self) -> Option<&str> { self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).map(|i| i.text.as_str()) }
+    fn ideas_conflict(&self) -> bool {
+        self.original_ideas.as_ref().is_some_and(|base| {
+            !self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).is_some_and(|current| current.file.contents() == base.contents())
+        })
+    }
     fn ideas_editable(&self) -> bool { self.stored_ideas().is_some() && !self.ideas_reloading }
 
     fn ideas_edit(&self) -> Option<String> {
-        let saved = self.stored_ideas()?;
+        let saved = self.stored_ideas();
         let ideas = self.ideas.text();
-        (saved != ideas).then_some(ideas)
+        (saved.map_or(self.original_ideas.is_some(), |stored| stored != ideas)).then_some(ideas)
     }
 
     fn settings_edited(&self) -> bool {
@@ -695,7 +728,12 @@ impl Page {
     fn edit(&mut self, edit: Edit) {
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
-            Edit::Ideas(action) if self.ideas_editable() => self.ideas.perform(action),
+            Edit::Ideas(action) if self.ideas_editable() => {
+                self.ideas.perform(action);
+                if self.ideas_edit().is_none() {
+                    self.original_ideas = None;
+                }
+            }
             Edit::Ideas(_) => {}
             Edit::ShareIdeas(on) => self.ideas_in_context = on,
             Edit::DigestModel(model) => self.digest_model = model,
@@ -730,6 +768,7 @@ impl Page {
         if notes.is_none() && !self.settings_edited() {
             return None;
         }
+        self.pending_ideas = notes.as_ref().map(|(_, file)| file.clone());
         (self.saving, self.error) = (true, None);
         Some((self.draft(), notes))
     }
@@ -738,7 +777,7 @@ impl Page {
         if self.ideas_reloading {
             return false;
         }
-        (self.ideas_changed, self.ideas_reloading) = (false, true);
+        self.ideas_reloading = true;
         true
     }
 
@@ -815,7 +854,7 @@ impl Page {
         let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(edit(Edit::Instructions)))];
         let share = check(self.ideas_in_context, "Use ideas as agent context", |on| own(Msg::Edit(Edit::ShareIdeas(on))));
         let unreadable = self.overview.as_ref().and_then(|o| o.ideas.as_ref().err()).map(|error| label(error.as_str(), TextRole::Caption, Tone::Danger));
-        let changed = self.ideas_changed.then(|| {
+        let changed = self.ideas_conflict().then(|| {
             let reload = action("Reload", ButtonKind::Secondary, Some(own(Msg::ReloadIdeas)));
             row![label("Changed outside Oh My GUI — reload before saving", TextRole::Caption, Tone::Danger), Space::new().width(Fill), reload].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
         });
@@ -956,11 +995,100 @@ mod tests {
         let (text, mut seen) = notes.unwrap();
         std::fs::write(&file, "changed outside").unwrap();
         assert!(!seen.save(text.as_bytes()).unwrap());
-        page.saved(Ok((settings, SavedIdeas::ChangedOnDisk)));
+        page.saved(Ok((settings, SavedIdeas::ChangedOnDisk(load().ideas))));
         assert!(page.is_dirty());
         assert!(page.reload_ideas() && page.save().is_none());
         page.set_overview(load(), 0);
         assert!(!page.is_dirty());
+    }
+
+    fn replace_notes(page: &mut Page, text: &str) {
+        use iced::widget::text_editor::{Action, Edit as TextEdit};
+        page.edit(Edit::Ideas(Action::SelectAll));
+        page.edit(Edit::Ideas(Action::Edit(TextEdit::Paste(Arc::new(text.into())))));
+    }
+
+    fn notes_overview(path: &std::path::Path, text: &str) -> ProjectOverview {
+        std::fs::write(path, text).unwrap();
+        let file = Snapshot::load(path).unwrap();
+        ProjectOverview { name: "project".into(), cwd: None, settings: ProjectSettings::default(), ideas: Ok(Ideas { text: text.into(), file }), sessions: vec![] }
+    }
+
+    #[test]
+    fn notes_conflict_tracks_disk_through_undo_and_convergence_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project.ideas.md");
+        for refresh_first in [false, true] {
+            let mut page = Page::new("project".into());
+            page.set_overview(notes_overview(&file, "A"), 0);
+            replace_notes(&mut page, "B");
+            let (settings, _) = page.save().unwrap();
+            let external = notes_overview(&file, "C");
+            let conflict = SavedIdeas::ChangedOnDisk(external.ideas.clone());
+            if refresh_first {
+                page.set_overview(external, 0);
+                replace_notes(&mut page, "C");
+                page.saved(Ok((settings, conflict)));
+            } else {
+                page.saved(Ok((settings, conflict)));
+                replace_notes(&mut page, "A");
+                assert!(page.is_dirty() && page.ideas_conflict());
+                assert_eq!(page.ideas.text(), "A");
+                assert!(!page.original_ideas.as_ref().unwrap().is_current().unwrap());
+                page.set_overview(external, 0);
+                assert_eq!(page.ideas.text(), "A");
+                replace_notes(&mut page, "C");
+            }
+            assert!(!page.is_dirty() && !page.ideas_conflict());
+            replace_notes(&mut page, "D");
+            assert!(page.save().unwrap().1.unwrap().1.is_current().unwrap());
+        }
+    }
+
+    #[test]
+    fn successful_notes_save_preserves_later_edits_and_observed_external_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project.ideas.md");
+        for refreshed in [None, Some("B"), Some("C")] {
+            let mut page = Page::new("project".into());
+            page.set_overview(notes_overview(&file, "A"), 0);
+            replace_notes(&mut page, "B");
+            let (settings, notes) = page.save().unwrap();
+            let (text, mut snapshot) = notes.unwrap();
+            assert!(snapshot.save(text.as_bytes()).unwrap());
+            replace_notes(&mut page, "A");
+            if let Some(text) = refreshed { page.set_overview(notes_overview(&file, text), 0); }
+            page.saved(Ok((settings, SavedIdeas::Stored(Some(Ideas { text, file: snapshot })))));
+            assert_eq!(page.ideas.text(), "A");
+            assert!(page.is_dirty());
+            let (_, next) = page.save().unwrap().1.unwrap();
+            assert_eq!(next.is_current().unwrap(), refreshed != Some("C"));
+        }
+    }
+
+    #[test]
+    fn retry_after_disk_reverts_advances_the_baseline_for_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project.ideas.md");
+        for disk_after_save in ["B", "E"] {
+            let mut page = Page::new("project".into());
+            page.set_overview(notes_overview(&file, "A"), 0);
+            replace_notes(&mut page, "B");
+            page.set_overview(notes_overview(&file, "C"), 0);
+            assert!(page.ideas_conflict());
+            std::fs::write(&file, "A").unwrap();
+            let (settings, notes) = page.save().unwrap();
+            let (text, mut snapshot) = notes.unwrap();
+            assert!(snapshot.save(text.as_bytes()).unwrap());
+            replace_notes(&mut page, "D");
+            page.saved(Ok((settings, SavedIdeas::Stored(Some(Ideas { text, file: snapshot })))));
+            page.set_overview(notes_overview(&file, disk_after_save), 0);
+            assert_eq!(page.ideas.text(), "D");
+            assert_eq!(page.ideas_conflict(), disk_after_save != "B");
+            let (draft, mut next) = page.save().unwrap().1.unwrap();
+            assert_eq!(next.save(draft.as_bytes()).unwrap(), disk_after_save == "B");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), if disk_after_save == "B" { "D" } else { "E" });
+        }
     }
 
     #[test]

@@ -76,6 +76,62 @@ async fn tool(env: &Env, caller: &str, name: &str, args: Json) -> Result<String>
 }
 
 #[tokio::test]
+async fn digest_open_items_follow_surviving_todo_versions() {
+    let env = env();
+    let writer = open(&env, "tasks", None, "/work", 0);
+    let a = turn(&writer, "A", "Ready", 1);
+    add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into())], "original");
+    add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into())], "independent");
+    add(&writer, Some(a), K::Todo, vec![], "anonymous");
+    add(&writer, Some(a), K::Decision, vec![(attr::KIND, "question".into()), (attr::STATUS, "waiting".into())], "which?");
+    let open_items = || writer.with_dom(|dom| build_prompt(dom).unwrap().text.lines()
+        .filter(|line| line.starts_with("- ")).map(str::to_owned).collect::<Vec<_>>());
+    let initial = open_items();
+    assert_eq!(initial, ["- todo: original", "- todo: independent", "- todo: anonymous", "- waiting for an answer: which?"]);
+    let b = turn(&writer, "B", "Working", 2);
+    add(&writer, Some(b), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
+        (attr::STATE, "in_progress".into())], "renamed");
+    let current = open_items();
+    assert_eq!(current, ["- todo: independent", "- todo: anonymous", "- todo: renamed", "- waiting for an answer: which?"]);
+    let c = turn(&writer, "C", "List again", 3);
+    let repeated = add(&writer, Some(c), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
+        (attr::STATE, "pending".into())], "renamed");
+    assert_eq!(open_items(), current);
+    for state in ["done", "cancelled"] {
+        writer.commit(Draft::set(repeated, attr::STATE, state)).unwrap();
+        assert_eq!(open_items(), ["- todo: independent", "- todo: anonymous", "- waiting for an answer: which?"]);
+    }
+    writer.commit(Draft::remove(c)).unwrap();
+    assert_eq!(open_items(), current);
+    writer.commit(Draft::remove(b)).unwrap();
+    assert_eq!(open_items(), initial);
+}
+
+#[tokio::test]
+async fn project_tools_only_search_filter_and_render_shared_fields() {
+    let env = env();
+    open(&env, "reader", Some("same"), "/work", 1);
+    let writer = open(&env, "owner", Some("same"), "/private-worktree", 2);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::PENDING_REWIND, "private-recovery")).unwrap();
+    let turn = turn(&writer, "describe [Image #1]", "ok", 3);
+    let msg = writer.with_dom(|dom| dom.children(turn).next().unwrap().id);
+    writer.commit(Draft::set(msg, attr::EDITOR_FILES, "/private-image.png")).unwrap();
+    add(&writer, Some(turn), K::Ext, vec![(attr::HARNESS, "opencode".into()), (attr::TYPE, "part".into())],
+        r#"{"type":"file","url":"file:///private-legacy","filename":"private-legacy"}"#);
+    let rendered = tool(&env, "reader", PROJECT_READ, json!({"session": "owner"})).await.unwrap();
+    assert!(rendered.contains("[Image #1]"));
+    assert!(!rendered.contains("private-") && !rendered.contains(attr::EDITOR_FILES) && !rendered.contains(attr::PENDING_REWIND));
+    for args in [
+        json!({"query": "private-"}), json!({"element":"session", "query":"private-image"}),
+        json!({"attributes":{(attr::EDITOR_FILES):null}}), json!({"attributes":{(attr::PENDING_REWIND):"private"}}),
+    ] {
+        let result = tool(&env, "reader", PROJECT_SEARCH, args).await.unwrap();
+        assert_eq!(serde_json::from_str::<Json>(&result).unwrap()["total"], 0);
+    }
+}
+
+#[tokio::test]
 async fn tools_search_and_read_the_callers_project() {
     let env = env();
     let a = open(&env, "a", Some("omgui"), "/w", 100);

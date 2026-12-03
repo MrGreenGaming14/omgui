@@ -61,7 +61,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some((session, node)) = turn(t, i) { return sessions::branch::fork_at(app, &session, node) }
         }
         Msg::Rewind(i) => {
-            if let Some((session, node)) = turn(t, i) { return sessions::branch::rewind(app, &SessionId::from(session.as_str()), node) }
+            if let Some((session, node)) = turn(t, i) { return sessions::rewind(app, &SessionId::from(session.as_str()), node) }
         }
     }
     Task::none()

@@ -264,9 +264,10 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
     }
 
     async fn set_model(&self, selection: ModelSelection) -> Result<()> {
-        let model = selection.model.clone();
-        self.run(Cmd::SetModel(selection)).await?;
-        self.set_root(attr::MODEL, model)
+        let requested = selection.model.clone();
+        let applied = self.run(Cmd::SetModel(selection)).await?;
+        // A dialect that resolves the request (a name to its id) answers with the value it applied.
+        self.set_root(attr::MODEL, applied.as_str().map_or(requested, str::to_owned))
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
@@ -278,8 +279,8 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
     }
 
     async fn set_effort(&self, effort: String) -> Result<()> {
-        self.run(Cmd::SetEffort(effort.clone())).await?;
-        self.set_root(attr::EFFORT, effort)
+        let applied = self.run(Cmd::SetEffort(effort.clone())).await?;
+        self.set_root(attr::EFFORT, applied.as_str().map_or(effort, str::to_owned))
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
@@ -374,7 +375,7 @@ impl<M: Send + 'static> Adapter for EngineAdapter<M> {
 
     async fn availability(&self) -> Availability {
         let found = match self.dialect.probe {
-            Probe::Handshake => Availability::ready(None, None),
+            Probe::Handshake => Availability::ready(omgui_util::exec::which(&self.program), None),
             Probe::Version | Probe::Session => Availability::probe(&self.program, &["--version"]).await,
         };
         if !found.is_ready() || matches!(self.dialect.probe, Probe::Version) {

@@ -3,17 +3,18 @@ mod input;
 mod working;
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
 use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
-use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
+use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
+use omgui_session::rewind::DraftAttachments;
 use omgui_settings::app::Place;
 use omgui_util::error::{Errc, Error};
 
@@ -21,7 +22,7 @@ use super::Key;
 use crate::app::{App, Message as AppMessage};
 use crate::kit::icons::{Icon, colored, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
+use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{label, plain, popover, tip, width_responsive};
 use crate::sessions;
 use crate::settings::{self, harness};
@@ -38,12 +39,12 @@ pub const STOP_LABEL: &str = "Stop (Esc)";
 pub const REMOVE_QUEUED_LABEL: &str = "Remove queued message";
 pub const SEND_NOW_LABEL: &str = "Send now";
 pub const NOT_QUEUED_LABEL: &str = "That message isn't queued anymore";
-pub const MENTION_LABEL: &str = "Mention a file (@)";
 pub const DICTATION_LABEL: &str = "Dictate";
 pub const DICTATION_STOP_LABEL: &str = "Stop dictation";
 pub const DICTATION_STARTING: &str = "Starting microphone…";
 pub const DICTATION_LISTENING: &str = "Listening…";
 pub const DICTATION_TRANSCRIBING: &str = "Transcribing…";
+const ATTACH_PICKER: &str = "composer.attach";
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -58,6 +59,8 @@ pub enum Message {
     PopupClose,
     Queue(u64, Option<String>),
     MentionPressed,
+    UploadFile,
+    FileChosen(u64, Result<Option<PathBuf>, String>),
     DictationStart,
     DictationStop(String),
     DictationStarted(String, Result<(), Error>),
@@ -70,7 +73,7 @@ pub enum Message {
     GhostAccept,
     GhostDismiss,
     RemoveQueued(QueueKind, String),
-    PromoteQueued(String),
+    PromoteQueued(Weak<dyn HarnessSession>, String),
     QueueCall(Result<bool, String>),
 }
 
@@ -129,13 +132,18 @@ pub struct State {
     content: Content,
     history: History,
     queue: Queue,
+    // Explicit bindings on this editor revision, separate from candidates held for queued prompts.
+    selected_mentions: Vec<String>,
     mentions: Vec<String>,
     popup: Option<Popup>,
     dismissed: Option<Trigger>,
     images: Vec<Image>,
     next_image: u32,
+    // Includes unresolved legacy tokens and tokens in a recovered submission awaiting a receipt.
+    reserved_images: HashSet<u32>,
     ghost: Option<Ghost>,
     ghost_gen: u64,
+    file_picker: Option<u64>,
     pub(super) editor: w::Id,
 }
 
@@ -149,8 +157,8 @@ struct Ghost {
 impl Default for State {
     fn default() -> Self {
         Self {
-            content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, ghost: None, ghost_gen: 0, editor: w::Id::unique(),
+            content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
+            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, file_picker: None, editor: w::Id::unique(),
         }
     }
 }
@@ -158,9 +166,37 @@ impl Default for State {
 impl State {
     pub fn draft(&self) -> String { self.ghost_free() }
 
+    pub(super) fn draft_attachments(&self, text: &str) -> DraftAttachments {
+        let mentions = input::resolve(text, |path| self.selected_mentions.iter().any(|known| known == path))
+            .into_iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
+        let images = self.images.iter().filter(|image| text.contains(&highlight::image_token(image.n)))
+            .map(|image| (image.n, image.path.clone())).collect();
+        DraftAttachments { mentions, images }
+    }
+
+    fn select_mention(&mut self, path: String) {
+        if !self.mentions.contains(&path) { self.mentions.push(path.clone()); }
+        if !self.selected_mentions.contains(&path) { self.selected_mentions.push(path); }
+    }
+
+    pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
+        self.file_picker = None;
+        for mention in files.mentions {
+            self.select_mention(mention);
+        }
+        for (n, path) in files.images {
+            self.next_image = self.next_image.max(n);
+            if !self.images.iter().any(|image| image.n == n) {
+                self.images.push(Image { n, path, size: None });
+            }
+        }
+    }
+
+    pub(crate) fn has_restorable_text(&self) -> bool { self.history.texts().any(|text| !text.is_empty()) }
+
     pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
 
-    fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor() } }
+    fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor(), mentions: self.selected_mentions.clone() } }
 
     fn focus(&self) -> Task<AppMessage> { w::operation::focus(self.editor.clone()) }
 
@@ -173,6 +209,7 @@ impl State {
         } else {
             Draft { text, cursor, images: self.images.clone(), mentions: self.mentions.clone(), next_image: self.next_image }
         };
+        self.selected_mentions.clear();
         self.content = Content::new();
         self.reset_editing();
         draft
@@ -185,11 +222,13 @@ impl State {
         current.prepend(draft);
         self.content = Content::with_text(&current.text);
         self.content.move_to(current.cursor);
+        self.selected_mentions.clone_from(&current.mentions);
         (self.images, self.mentions, self.next_image) = (current.images, current.mentions, current.next_image);
         self.reset_editing();
     }
 
     fn reset_editing(&mut self) {
+        self.file_picker = None;
         self.history.clear();
         (self.popup, self.dismissed) = (None, None);
     }
@@ -202,6 +241,7 @@ impl State {
     }
 
     pub(super) fn set_text(&mut self, text: &str) {
+        self.file_picker = None;
         self.clear_ghost();
         self.history.break_group();
         self.history.begin(EditKind::Other, self.snapshot());
@@ -209,6 +249,7 @@ impl State {
     }
 
     pub(super) fn give_back(&mut self, text: &str) -> Task<AppMessage> {
+        self.file_picker = None;
         self.clear_ghost();
         let typed = self.content.text();
         let text = if typed.trim().is_empty() { text.to_owned() } else { format!("{text}\n\n{}", typed.trim_end()) };
@@ -216,6 +257,65 @@ impl State {
         self.history.begin(EditKind::Other, self.snapshot());
         self.replace(&text);
         self.focus()
+    }
+
+    pub(super) fn restore_draft(&mut self, recovered: &str, files: DraftAttachments, submitted: &str, workspace_files: &[String]) -> Task<AppMessage> {
+        self.clear_ghost();
+        let mut existing = self.snapshot();
+        let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
+            .map(|(_, n)| n).chain(files.images.keys().copied()).collect();
+        let occupied = self.occupied_images(&existing.text);
+        let mut used = occupied.clone();
+        used.extend(&incoming);
+        // Pending submissions use the journal's numbers. Move the editor's conflicting
+        // tokens everywhere they can be restored, including edits no longer on screen.
+        for n in incoming.iter().copied().filter(|n| occupied.contains(n)) {
+            let previous = self.images.iter_mut().find(|image| image.n == n);
+            if previous.as_ref().map(|image| &image.path) == files.images.get(&n) { continue }
+            let free = free_image(self.next_image, &used);
+            used.insert(free);
+            self.next_image = free;
+            if let Some(image) = previous { image.n = free; }
+            let (old, new) = (highlight::image_token(n), highlight::image_token(free));
+            existing.rename_image(&old, &new);
+            self.history.rename_image(&old, &new);
+            for item in &mut self.queue.items { item.text = item.text.replace(&old, &new); }
+        }
+        self.reserved_images.extend(highlight::image_tokens(submitted).map(|(_, n)| n));
+        existing.mentions = input::resolve(&existing.text, |path| self.selected_mentions.iter().chain(workspace_files).any(|m| m == path))
+            .into_iter().map(|a| a.path.to_string_lossy().into_owned()).collect();
+        self.selected_mentions.clone_from(&existing.mentions);
+        self.restore_attachments(files);
+        self.images.sort_by_key(|image| image.n);
+        if self.content.text() != existing.text {
+            self.content = Content::with_text(&existing.text);
+            self.content.move_to(existing.cursor);
+        }
+        if recovered.is_empty() { return Task::none() }
+        let text = if existing.text.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{}", existing.text) };
+        self.history.break_group();
+        self.history.begin(EditKind::Other, existing);
+        self.replace(&text);
+        self.focus()
+    }
+
+    pub(super) fn finish_image_delivery(&mut self) {
+        self.reserved_images.clear();
+        self.prune_images();
+    }
+
+    fn prune_images(&mut self) {
+        let text = self.draft();
+        let drafts = std::iter::once(text.as_str()).chain(self.history.texts()).chain(self.queue.items.iter().map(|item| item.text.as_str()));
+        let retained: HashSet<_> = drafts.flat_map(highlight::image_tokens).map(|(_, n)| n).collect();
+        self.images.retain(|image| retained.contains(&image.n) || self.reserved_images.contains(&image.n));
+        self.next_image = self.images.iter().map(|image| image.n).max().unwrap_or_default();
+    }
+
+    fn occupied_images(&self, text: &str) -> HashSet<u32> {
+        let drafts = std::iter::once(text).chain(self.history.texts()).chain(self.queue.items.iter().map(|item| item.text.as_str()));
+        self.reserved_images.iter().copied().chain(self.images.iter().map(|image| image.n))
+            .chain(drafts.flat_map(highlight::image_tokens).map(|(_, n)| n)).collect()
     }
 
     fn after_word(&self) -> bool {
@@ -268,7 +368,7 @@ impl State {
         self.ghost.as_ref()?;
         let draft = self.ghost_free();
         let cursor = Cursor { position: self.ghost.as_ref()?.at, selection: None };
-        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor });
+        self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor, mentions: self.selected_mentions.clone() });
         let ghost = self.ghost.take()?;
         self.content.perform(Action::Move(text_editor::Motion::DocumentEnd));
         Some((draft, ghost.suffix))
@@ -311,6 +411,7 @@ impl State {
         let Some(target) = step(&mut self.history, current) else { return };
         self.content = Content::with_text(&target.text);
         self.content.move_to(target.cursor);
+        self.selected_mentions = target.mentions;
     }
 
     fn remove_image(&mut self, n: u32) {
@@ -331,6 +432,7 @@ impl State {
             return;
         }
         let before = self.snapshot();
+        self.file_picker = None;
         let text = queued.into_iter().chain((!before.text.trim().is_empty()).then(|| before.text.clone())).collect::<Vec<_>>().join("\n\n");
         self.history.break_group();
         self.history.begin(EditKind::Other, before);
@@ -338,35 +440,43 @@ impl State {
         self.popup = None;
     }
 
-    fn prompt(&mut self, message: &str, files: &[String]) -> Prompt {
-        let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(files).any(|m| m == path));
+    fn prompt(&mut self, message: &str, files: &[String], recovered: bool) -> Prompt {
+        let mut attachments = input::resolve(message, |path| {
+            if recovered { self.selected_mentions.iter().any(|name| name == path) }
+            else { self.mentions.iter().chain(files).any(|name| name == path) }
+        });
+        let mentions = attachments.iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
+        let images = self.images.iter().filter(|image| message.contains(&highlight::image_token(image.n)))
+            .map(|image| (image.n, image.path.clone())).collect();
         for image in &self.images {
             if message.contains(&highlight::image_token(image.n)) && !attachments.iter().any(|a| a.path == image.path) {
                 attachments.push(Attachment { path: image.path.clone(), mime: omgui_util::text::mime_of(&image.path).map(str::to_owned) });
             }
         }
-        if self.queue.items.is_empty() && self.content.is_empty() {
-            (self.mentions, self.images, self.next_image) = (Vec::new(), Vec::new(), 0);
+        if recovered {
+            self.reserved_images.extend(highlight::image_tokens(message).map(|(_, n)| n));
         }
-        Prompt { text: message.to_owned(), attachments, by: String::new() }
+        self.prune_images();
+        if !recovered && self.queue.items.is_empty() && self.content.is_empty() && self.history.texts().next().is_none() {
+            self.mentions.clear();
+        }
+        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images }, by: String::new() }
     }
 
     fn accept(&mut self, row: Option<usize>) {
         let Some(popup) = self.visible_popup() else { return };
         let Some((name, _)) = popup.matches.get(row.unwrap_or(popup.selected)) else { return };
         let trigger = popup.trigger.clone();
+        let before = self.snapshot();
         let replacement = match trigger.kind {
             PopupKind::Command => format!("/{name} "),
             PopupKind::File => {
                 let path = name.clone();
                 let token = input::token(&path);
-                if !self.mentions.contains(&path) {
-                    self.mentions.push(path);
-                }
+                self.select_mention(path);
                 format!("{token} ")
             }
         };
-        let before = self.snapshot();
         self.history.break_group();
         let at = |column| Position { line: trigger.line, column };
         self.content.move_to(Cursor { position: at(trigger.end), selection: Some(at(trigger.start)) });
@@ -505,6 +615,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
 }
 
 pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
+    if sessions::busy(app, key.as_ref()) { return Task::none() }
     let active = key == &app.sessions.active;
     let Some(state) = composer(app, key) else { return Task::none() };
     if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
@@ -513,7 +624,7 @@ pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     let Some(next) = state.queue.pop_sendable() else { return Task::none() };
-    dispatch_text(app, key, next.text.trim(), true)
+    dispatch_text(app, key, next.text.trim(), true, false)
 }
 
 pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
@@ -526,10 +637,10 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 pub(crate) fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
-    dispatch_text(app, key, text, false)
+    dispatch_text(app, key, text, false, false)
 }
 
-fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<AppMessage> {
+fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: bool) -> Task<AppMessage> {
     if crate::panels::btw::blocked_start(app, key.as_ref(), text) {
         if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
         return Task::none();
@@ -537,21 +648,22 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool) -> Task<App
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
-    if let Some((command, args)) = crate::commands::find_slash(app, text) {
+    let native_title = recovered && key.as_ref().and_then(|id| app.sessions.get(id.as_str()))
+        .and_then(|session| session.harness_id()).is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
+    if let Some((command, args)) = crate::commands::find_slash(app, text)
+        && !(native_title && command.id == "sessions.rename")
+    {
+        if recovered && let Some(id) = key { sessions::rewind::remember_draft(app, id); }
         let task = (command.run)(app, args);
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
     let files = crate::panels::files::paths(app);
-    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
+    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, recovered)) else { return Task::none() };
     match key.clone() {
+        Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
-        None => {
-            let before = app.sessions.starting.clone();
-            let task = sessions::start(app, Some(prompt));
-            app.chat.pending = app.sessions.starting.is_some() && app.sessions.starting != before;
-            task
-        }
+        None => sessions::start_from_center(app, Some(prompt)),
     }
 }
 
@@ -559,11 +671,24 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
     if crate::panels::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
+    let recovered = key.as_ref().is_some_and(|id| sessions::rewind::has_draft(app, id));
+    if recovered && let Some(id) = key {
+        if let Err(reason) = sessions::can_send(app, Some(id)) {
+            app.notify(reason);
+            return Task::none();
+        }
+        if sessions::busy(app, Some(id)) {
+            app.notify("Wait for the current turn to finish before sending the recovered draft");
+            return Task::none();
+        }
+    }
     if let Some(state) = composer(app, key) {
         state.content = Content::new();
         state.reset_editing();
     }
-    script_prompt(app, key, &message)
+    let task = if recovered { dispatch_text(app, key, &message, false, true) } else { script_prompt(app, key, &message) };
+    if let Some(state) = composer(app, key) && state.content.is_empty() { state.selected_mentions.clear(); }
+    task
 }
 
 pub(crate) fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
@@ -597,35 +722,53 @@ pub(super) fn drop_ghost(app: &mut App) {
 }
 
 pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {
+    let editor = attach_file(app, key, path);
+    focus_attachment(app, key, editor)
+}
+
+fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
+    let Some(editor) = editor.filter(|_| key == &app.sessions.active) else { return Task::none() };
+    crate::shell::picker::close(app);
+    w::operation::focus(editor)
+}
+
+fn attach_file(app: &mut App, key: &Key, path: PathBuf) -> Option<w::Id> {
     if !local(app, key) {
         app.notify("This conversation takes text only".to_owned());
-        return Task::none();
+        return None;
     }
     if is_image(&path) {
         let size = image::image_dimensions(&path).ok();
         return attach_image(app, key, path, size);
     }
     let path = path.to_string_lossy().into_owned();
-    insert(app, key, &input::token(&path), |state| if !state.mentions.contains(&path) { state.mentions.push(path.clone()) })
+    insert(app, key, &input::token(&path), |state| state.select_mention(path.clone()))
 }
 
-fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
-    let n = composer(app, key).map_or(0, |state| state.next_image + 1);
+fn free_image(last: u32, used: &HashSet<u32>) -> u32 {
+    let mut n = last.wrapping_add(1).max(1);
+    while used.contains(&n) { n = n.wrapping_add(1).max(1); }
+    n
+}
+
+fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Option<w::Id> {
+    let state = composer(app, key)?;
+    let n = free_image(state.next_image, &state.occupied_images(&state.draft()));
     insert(app, key, &highlight::image_token(n), |state| {
         state.next_image = n;
         state.images.push(Image { n, path, size });
     })
 }
 
-fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
-    let Some(state) = composer(app, key) else { return Task::none() };
+fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Option<w::Id> {
+    let state = composer(app, key)?;
     state.clear_ghost();
-    prepare(state);
     state.insert_word(word);
-    let focus = state.focus();
-    crate::shell::picker::close(app);
+    prepare(state);
+    let editor = state.editor.clone();
     refresh_popup(app, key);
-    focus
+    if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
+    Some(editor)
 }
 
 pub fn is_image(path: &Path) -> bool { omgui_util::text::mime_of(path).is_some_and(omgui_contracts::harness::is_inline_image) }
@@ -651,11 +794,14 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
         crate::shell::picker::close(app);
     }
+    let edited = matches!(msg, Message::Edit(Action::Edit(_)) | Message::Undo | Message::Redo | Message::PopupAccept(_)
+        | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
+        | Message::RemoveImage(_));
     let is_local = local(app, &key);
     let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
-    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
     let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
     let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
     let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
@@ -721,12 +867,37 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
         }
         Message::Queue(id, text) => {
             state.queue.edit(id, text);
+            state.prune_images();
             Task::none()
         }
         Message::MentionPressed => {
             let mention = if state.after_word() { " @" } else { "@" };
             state.edit(Action::Edit(Edit::Paste(Arc::new(mention.to_owned()))));
             Task::none()
+        }
+        Message::UploadFile if !is_local => Task::none(),
+        Message::UploadFile => {
+            static NEXT_PICKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let ticket = NEXT_PICKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            state.file_picker = Some(ticket);
+            let cwd = app.shell.workspace.cwd.clone();
+            let key = key.clone();
+            Task::perform(async move { crate::kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(ticket, result)))
+        }
+        Message::FileChosen(ticket, result) => {
+            if state.file_picker != Some(ticket) { return Task::none() }
+            state.file_picker = None;
+            match result {
+                Ok(Some(path)) => {
+                    let _ = attach_file(app, &key, path);
+                    Task::none()
+                }
+                Ok(None) => Task::none(),
+                Err(error) => {
+                    app.notify(format!("Can't upload the file: {error}"));
+                    Task::none()
+                }
+            }
         }
         Message::DictationStart => start_dictation(app, &key),
         Message::DictationStop(capture) => stop_dictation(app, &key, capture),
@@ -745,7 +916,10 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             let key = key.clone();
             Task::perform(read, move |pasted| own(&key, Message::ImagePasted(pasted)))
         }
-        Message::ImagePasted(Ok(Some((path, w, h)))) => attach_image(app, &key, path, Some((w, h))),
+        Message::ImagePasted(Ok(Some((path, w, h)))) => {
+            let editor = attach_image(app, &key, path, Some((w, h)));
+            focus_attachment(app, &key, editor)
+        }
         Message::ImagePasted(Ok(None)) => Task::none(),
         Message::ImagePasted(Err(error)) => {
             app.notify(format!("Can't paste the image: {error}"));
@@ -762,8 +936,11 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
                 move |result| own(&key, Message::QueueCall(result))
             })
         }
-        Message::PromoteQueued(text) => {
-            let Some(harness) = harness(app, &key) else { return Task::none() };
+        Message::PromoteQueued(binding, text) => {
+            let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) else { return Task::none() };
+            let Some(harness) = promotion_binding(session).filter(|current| binding.ptr_eq(&Arc::downgrade(current))).cloned() else {
+                return Task::none();
+            };
             Task::perform(async move { harness.promote_queued(text).await.map_err(|e| e.msg) }, {
                 let key = key.clone();
                 move |result| own(&key, Message::QueueCall(result))
@@ -779,6 +956,9 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             Task::none()
         }
     };
+    if edited && let Some(id) = &key {
+        sessions::rewind::remember_draft(app, id);
+    }
     if refresh {
         refresh_popup(app, &key);
     }
@@ -855,11 +1035,7 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
 pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
     let keyword = app.chat.convs.values().any(|c| c.composer.keyword());
     let working = app.chat.convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
-    let tick = match (!crate::shell::windows::main_blurred(app), keyword) {
-        (true, true) => Some(working::EVERY_STEP),
-        (true, false) => working.then_some(working::FRAME),
-        (false, _) => working.then_some(working::UNFOCUSED),
-    };
+    let tick = working::tick_every(!crate::shell::windows::main_blurred(app), keyword, working);
     Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::Chat(super::Msg::Shimmer(now)))))
 }
 
@@ -871,11 +1047,24 @@ fn activity(app: &App, key: Option<&SessionId>) -> Activity {
 
 fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
     let status = || key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let background = || {
+        use omgui_core::{ElementKind, JobKind, JobStatus, attr};
+        let session = key.and_then(|id| app.sessions.get(id.as_str()))?;
+        session.harness.as_ref()?;
+        let job = session.dom.iter().find(|node| node.kind == ElementKind::Job
+            && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
+            && node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))?;
+        let name = crate::panels::agents::job_label(job);
+        Some(match job.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
+            Some(tool) => format!("{name} · {tool}"),
+            None => format!("{name} working…"),
+        })
+    };
     match (sessions::busy(app, key), activity(app, key)) {
-        (false, _) => status(),
+        (false, _) => background().or_else(status),
         (_, Activity::Waiting) => None,
         (_, Activity::Working { label, .. }) if label != working::WORKING => Some(label),
-        (_, Activity::Working { .. }) => status().or_else(|| Some(working::WORKING.to_owned())),
+        (_, Activity::Working { .. }) => background().or_else(status).or_else(|| Some(working::WORKING.to_owned())),
         (true, Activity::Idle) if sessions::running(app, key) => status().or_else(|| Some(working::WORKING.to_owned())),
         (true, Activity::Idle) => Some(working::STARTING.to_owned()),
     }
@@ -896,15 +1085,15 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
-    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(sp(Sp::S)).size(ts(T::Body)).style(editor_style);
+    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).style(kit::editor_flat);
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
-    let phase = if state.keyword() { chat.shimmer } else { 0 };
+    let phase = if state.keyword() && !crate::kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
-    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(ts(T::Body) - size / 2.0);
-    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost));
+    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
+    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
     let dictation = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
     let mic = dictation_ready.then(|| {
@@ -912,7 +1101,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
             Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
             None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
         };
-        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
+        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
     });
     let dictation_line = dictation.map(|dictation| {
         let mut line = row![muted(Icon::Mic, ts(T::Caption)), label(dictation_phase(&dictation.state), T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)).align_y(Center);
@@ -922,7 +1111,20 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
     });
     let controls = if local {
-        let controls = row![tip(mention.on_press(own(Message::MentionPressed)), MENTION_LABEL, Top)].spacing(sp(Sp::Xs)).align_y(Center);
+        let open = app.shell.picker == Some(ATTACH_PICKER);
+        let anchor = container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
+        let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
+        let menu = open.then(|| {
+            let action = |content, message| {
+                button(content).width(Length::Fill).padding(sp(Sp::S))
+                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(crate::shell::picker::picked(own(message)))
+            };
+            let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
+            let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
+            container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
+        });
+        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(crate::shell::Msg::PickerClosed));
+        let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
         let chips = [harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
         controls.extend(chips.into_iter().flatten())
     } else {
@@ -940,11 +1142,13 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         Activity::Working { started, .. } => started,
         _ => None,
     };
-    let trailer = sessions::running(app, key).then(|| working::trailer(started, chat.now));
+    // Reduce motion stops the shimmer ticks that refresh `chat.now`; the 1 s busy tick still redraws, so read the clock here.
+    let now = if crate::kit::motion::reduced() { omgui_util::time::now_ms() } else { chat.now };
+    let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
-    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
-    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|session| &session.queue).filter(|queue| !queue.is_empty());
+    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
+    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
@@ -974,42 +1178,49 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
         let thumbnail = iced::widget::image(iced::widget::image::Handle::from_path(&image.path)).width(Length::Fill).height(sp(Sp::Xl) * 2.5).content_fit(ContentFit::Contain);
         let size = image.size.map_or_else(String::new, |(w, h)| format!("{w}x{h}"));
         let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
-        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |_: &Theme| container::Style { border: Border { color, width: 1.0, radius: 8.0.into() }, ..container::Style::default() }).into()
+        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: crate::kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
     });
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
-fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Queue>) -> Element<'a, AppMessage> {
+fn promotion_binding(session: &sessions::Session) -> Option<&Arc<dyn HarnessSession>> {
+    if session.binding_send_block().is_some() { return None }
+    session.harness.as_ref().filter(|harness| harness.state() != omgui_contracts::harness::SessionState::Closed)
+}
+
+fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Session>) -> Element<'a, AppMessage> {
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill);
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
+        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
-    let omp_rows = omp.into_iter().flat_map(move |queue| {
-        queued_rows(QueueKind::Steering, &queue.steering, own.clone()).chain(queued_rows(QueueKind::FollowUp, &queue.follow_up, own.clone()))
+    let omp_rows = omp.into_iter().flat_map(move |session| {
+        let binding = promotion_binding(session).map(Arc::downgrade);
+        queued_rows(QueueKind::Steering, &session.queue.steering, None, own.clone())
+            .chain(queued_rows(QueueKind::FollowUp, &session.queue.follow_up, binding, own.clone()))
     });
     let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
-    container(list).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    container(list).padding(kit::surface_padding(Surface::Popup, sp(Sp::S))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
-fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
+fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], binding: Option<Weak<dyn HarnessSession>>, own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
     let mut seen = HashSet::new();
     texts.iter().map(move |text| {
         let first = seen.insert(text.as_str());
-        queued_row(text, kind, first, &own)
+        queued_row(text, kind, first, binding.as_ref(), &own)
     })
 }
 
-fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
+fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, binding: Option<&Weak<dyn HarnessSession>>, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
     let caption = match kind { QueueKind::Steering => "Steering", QueueKind::FollowUp => "Follow-up" };
     let mut line = row![label(caption, T::Caption, Tone::Muted), plain(text, T::Label).width(Length::Fill)].spacing(sp(Sp::S)).align_y(Center);
     if first {
-        if kind == QueueKind::FollowUp {
-            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(text.to_owned()))));
+        if let Some(binding) = binding {
+            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(binding.clone(), text.to_owned()))));
         }
-        let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
+        let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
         line = line.push(tip(remove, REMOVE_QUEUED_LABEL, Top));
     }
     line.into()
@@ -1022,12 +1233,12 @@ fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Ele
             PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
             PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Body)].spacing(sp(Sp::S)),
         };
-        let style = kit::button(ButtonKind::Row { selected: n == popup.selected });
-        button(content.align_y(Center)).padding(sp(Sp::S)).style(style).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
+        let kind = ButtonKind::Row { selected: n == popup.selected };
+        button(content.align_y(Center)).padding(kit::button_padding(kind, sp(Sp::S))).style(kit::button(kind)).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
     });
     let title = if popup.trigger.kind == PopupKind::Command { "Commands" } else { "Files" };
     let header = container(label(title, T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::S)]);
-    container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(kit::surface_padding(Surface::Popup, sp(Sp::Xs))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
 fn edit_kind(edit: &Edit) -> EditKind {
@@ -1045,6 +1256,259 @@ fn edit_kind(edit: &Edit) -> EditKind {
     }
 }
 
-fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
-    text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), ..kit::editor(theme, status) }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_contracts::harness::Answer;
+
+    fn open_upload(app: &mut App, key: &Key) -> u64 {
+        drop(app.update(crate::shell::picker::picked(own(key, Message::UploadFile))));
+        composer(app, key).unwrap().file_picker.unwrap()
+    }
+
+    #[test]
+    fn upload_selection_follows_the_original_draft_across_tabs() {
+        let mut test = App::test("omp");
+        let first = Some(SessionId::from(test.session("first")));
+        let second = Some(SessionId::from(test.session("second")));
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(first.as_ref().unwrap().to_string())));
+        let ticket = open_upload(&mut test.app, &first);
+        test.send(own(&first, Message::Edit(Action::Edit(Edit::Insert('x')))));
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(second.as_ref().unwrap().to_string())));
+        test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+        test.send(own(&first, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
+        let state = composer(&mut test.app, &first).unwrap();
+        assert_eq!(state.draft(), "x @\"my notes.txt\" ");
+        assert_eq!(state.draft_attachments(&state.draft()).mentions, ["my notes.txt"]);
+        assert!(composer(&mut test.app, &second).unwrap().draft().is_empty());
+        assert_eq!(test.app.shell.picker, Some(ATTACH_PICKER));
+    }
+
+    #[test]
+    fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        for picker in ["project", ATTACH_PICKER] {
+            let ticket = open_upload(&mut test.app, &key);
+            test.send(crate::shell::picker::toggle_message(picker));
+            let task = test.app.update(own(&key, Message::FileChosen(ticket, Ok(Some("notes.txt".into())))));
+            assert_eq!(task.units(), 0);
+            assert_eq!(test.app.shell.picker, Some(picker));
+        }
+        assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "@notes.txt @notes.txt ");
+    }
+
+    #[test]
+    fn cancelling_an_upload_preserves_the_prediction_and_the_active_picker() {
+        let mut test = App::test("omp");
+        let first = Some(SessionId::from(test.session("first")));
+        let state = composer(&mut test.app, &first).unwrap();
+        state.set_text("draft");
+        assert!(state.show_ghost(state.ghost_gen, "draft", " prediction".into()));
+        let generation = state.ghost_gen;
+        let ticket = open_upload(&mut test.app, &first);
+        let second = Some(SessionId::from(test.session("second")));
+        test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+        test.send(own(&first, Message::FileChosen(ticket, Ok(None))));
+        let state = composer(&mut test.app, &first).unwrap();
+        assert!(state.file_picker.is_none());
+        assert_eq!(state.ghost_gen, generation);
+        assert_eq!(state.content.text(), "draft prediction");
+        assert_eq!(state.draft(), "draft");
+        assert!(composer(&mut test.app, &second).unwrap().draft().is_empty());
+        assert_eq!(test.app.shell.picker, Some(ATTACH_PICKER));
+    }
+
+    #[test]
+    fn sending_a_center_or_session_draft_invalidates_its_picker() {
+        let mut test = App::test("omp");
+        let center = open_upload(&mut test.app, &None);
+        let key = Some(SessionId::from(test.session("center prompt")));
+        test.send(own(&None, Message::FileChosen(center, Ok(Some("old.png".into())))));
+        assert!(composer(&mut test.app, &None).unwrap().draft().is_empty());
+        let session = open_upload(&mut test.app, &key);
+        test.prompt("session prompt");
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Insert('x')))));
+        test.send(own(&key, Message::FileChosen(session, Ok(Some("old.png".into())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft(), "x");
+        assert!(state.images.is_empty());
+    }
+
+    #[test]
+    fn a_replacement_picker_accepts_only_its_own_image() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        let stale = open_upload(&mut test.app, &key);
+        let image = PathBuf::from("current.png");
+        let current = open_upload(&mut test.app, &key);
+        test.send(own(&key, Message::FileChosen(stale, Ok(None))));
+        test.send(own(&key, Message::FileChosen(current, Ok(Some(image.clone())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(1, image)].into());
+        let stale = open_upload(&mut test.app, &key);
+        let _ = crate::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
+        test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.txt".into())))));
+        assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "restored\n\n[Image #1] ");
+    }
+
+    #[test]
+    fn reopening_the_same_session_does_not_reuse_its_pending_picker() {
+        let mut test = App::test("omp");
+        let id = test.session("first");
+        let key = Some(SessionId::from(id.clone()));
+        let stale = open_upload(&mut test.app, &key);
+        let close = sessions::close(&mut test.app, &id, false);
+        test.run(close);
+        test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(id)));
+        let current = open_upload(&mut test.app, &key);
+        test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.png".into())))));
+        let state = composer(&mut test.app, &key).unwrap();
+        assert!(state.draft().is_empty());
+        assert_eq!(state.file_picker, Some(current));
+    }
+
+    #[test]
+    fn recovered_mentions_require_an_original_binding_or_an_explicit_file_selection() {
+        let mut state = State::default();
+        let visible = vec!["local.png".to_owned(), "original.png".to_owned()];
+        // The peer's text names a visible file that the host used earlier.
+        state.select_mention("local.png".into());
+        let text = "@local.png @original.png";
+        let files = DraftAttachments { mentions: vec!["original.png".into()], ..Default::default() };
+        let _ = state.restore_draft(text, files, "", &visible);
+        let prompt = state.prompt(text, &visible, true);
+        assert_eq!(prompt.editor_files.mentions, ["original.png"]);
+        assert_eq!(prompt.attachments.iter().map(|a| a.path.as_path()).collect::<Vec<_>>(), [Path::new("original.png")]);
+        // Accept the very same filename in the visible file picker.
+        state.popup = Some(Popup { selected: 0, trigger: Trigger { kind: PopupKind::File, line: 0, start: 0, end: 10, query: "local.png".into() },
+            matches: vec![("local.png".into(), String::new())] });
+        state.accept(None);
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["local.png", "original.png"]);
+        state.step(History::undo);
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["original.png"]);
+        state.step(History::redo);
+        let text = state.draft();
+        assert_eq!(state.draft_attachments(&text).mentions, ["local.png", "original.png"]);
+    }
+
+    #[test]
+    fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        composer(&mut test.app, &key).unwrap().queue.push("queued followup".into());
+        let file = PathBuf::from("history.png");
+        let drop = file_dropped(&mut test.app, &key, file.clone());
+        test.run(drop);
+        let undo = update(&mut test.app, key.clone(), Message::Undo);
+        test.run(undo);
+        assert!(composer(&mut test.app, &key).unwrap().draft().is_empty());
+        let send = release(&mut test.app, &key);
+        test.run(send);
+        assert!(test.harness.seen().prompts.iter().any(|text| text == "queued followup"));
+        let redo = update(&mut test.app, key.clone(), Message::Redo);
+        test.run(redo);
+        let state = composer(&mut test.app, &key).unwrap();
+        let text = state.draft();
+        assert_eq!(state.prompt(&text, &[], false).editor_files.images, [(1, file)].into());
+    }
+
+    #[test]
+    fn pending_submission_reserves_its_image_while_a_redo_restores_the_local_image() {
+        let mut state = State::default();
+        state.restore_attachments(DraftAttachments { images: [(1, "local.png".into())].into(), ..Default::default() });
+        let text = "Edit [Image #1] 中 [Image #1]";
+        state.set_text(text);
+        state.content.move_to(Cursor { position: Position { line: 0, column: text.len() }, selection: Some(Position { line: 0, column: 16 }) });
+        state.step(History::undo);
+
+        // The pending text owns #1 and reserves #2 through #9. Its editor is empty,
+        // leaving the redo branch available when recovery is first shown.
+        let pending = (1..=9).map(highlight::image_token).collect::<Vec<_>>().join(" ");
+        let files = DraftAttachments { images: [(1, "submitted.png".into())].into(), ..Default::default() };
+        let _ = state.restore_draft("", files, &pending, &[]);
+        state.step(History::redo);
+        let restored = state.snapshot();
+        assert_eq!(restored.text, "Edit [Image #10] 中 [Image #10]");
+        assert_eq!(restored.cursor.position.column, restored.text.len());
+        assert_eq!(restored.cursor.selection.unwrap().column, 17);
+        assert_eq!(state.draft_attachments(&restored.text).images, [(10, "local.png".into())].into());
+        assert_eq!(state.draft_attachments(&pending).images, [(1, "submitted.png".into())].into());
+    }
+
+    #[test]
+    fn settling_a_delivery_keeps_images_in_the_editor_history_and_queue() {
+        let mut state = State::default();
+        let bindings = (1..=4).map(|n| (n, PathBuf::from(format!("{n}.png")))).collect();
+        let _ = state.restore_draft("", DraftAttachments { images: bindings, ..Default::default() }, "[Image #1]", &[]);
+        state.set_text("[Image #2]");
+        state.set_text("[Image #3]");
+        state.queue.push("[Image #4]".into());
+        state.finish_image_delivery();
+        assert!(state.prompt("literal [Image #1]", &[], false).attachments.is_empty());
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
+        state.step(History::undo);
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(2, "2.png".into())].into());
+        let queued = state.queue.pop_sendable().unwrap();
+        assert_eq!(state.prompt(&queued.text, &[], false).editor_files.images, [(4, "4.png".into())].into());
+        assert!(state.prompt("literal [Image #4]", &[], false).attachments.is_empty());
+        state.step(History::redo);
+        assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
+    }
+
+    #[test]
+    fn queued_followup_promotion_requires_the_current_access_binding() {
+        let mut test = App::test("omp");
+        let access = harness::set_access(&mut test.app, "yolo".into());
+        test.run(access);
+        let id = SessionId::from(test.session("first"));
+        test.prompt("ask");
+        test.until("the turn is waiting", |app| app.sessions.active().unwrap().dom.iter().any(|n| n.is_waiting_decision()));
+        let session = test.app.sessions.active().unwrap();
+        let old = Arc::downgrade(promotion_binding(session).unwrap());
+        let decision = session.dom.iter().find(|n| n.is_waiting_decision()).unwrap().id;
+        let queue = |app: &mut App| app.sessions.get_mut(id.as_str()).unwrap().queue.follow_up.push("follow-up".into());
+        queue(&mut test.app);
+        let action = |binding| own(&Some(id.clone()), Message::PromoteQueued(binding, "follow-up".into()));
+        let stale = action(old.clone());
+        test.send(action(old.clone()));
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+
+        let access = harness::set_access(&mut test.app, "always-ask".into());
+        test.run(access);
+        let session = test.app.sessions.active().unwrap();
+        assert!(session.busy() && session.restart_for_access);
+        assert!(promotion_binding(session).is_none());
+        test.send(stale.clone());
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+        test.send(own(&Some(id.clone()), Message::RemoveQueued(QueueKind::FollowUp, "follow-up".into())));
+        assert_eq!(test.harness.seen().removed, [(QueueKind::FollowUp, "follow-up".into())]);
+
+        let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+        let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+        test.run(complete);
+        test.until("the old process detaches", |app| app.sessions.active().unwrap().harness.is_none());
+        test.prompt("resume");
+        test.until("the resumed turn settles", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && !s.busy()));
+        queue(&mut test.app);
+        let current = Arc::downgrade(promotion_binding(test.app.sessions.active().unwrap()).unwrap());
+        assert!(!old.ptr_eq(&current));
+        test.send(stale);
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+        test.send(action(current));
+        assert_eq!(test.harness.seen().promoted, ["follow-up", "follow-up"]);
+    }
+
+    #[test]
+    fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
+        let mut test = App::test("omp");
+        composer(&mut test.app, &None).unwrap().set_text("ultrathink");
+        crate::kit::motion::set_preference(Some(false));
+        assert_eq!(subscription(&test.app).units(), 1, "the keyword shimmer ticks");
+        crate::kit::motion::set_preference(Some(true));
+        assert_eq!(subscription(&test.app).units(), 0, "Reduce motion schedules no ticks");
+        crate::kit::motion::set_preference(None);
+    }
 }

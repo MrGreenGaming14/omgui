@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use omgui_settings::app::ApprovalPreference;
 use std::path::PathBuf;
 
 use iced::widget::{column, row, scrollable, space, text_input};
@@ -17,11 +18,17 @@ use crate::sessions::{self, Change, Session};
 
 pub const TAB: &str = "harnesses";
 
-pub const ACCESS: [(&str, &str, &str); 4] = [
+pub const ACCESS: [(&str, &str, &str); 10] = [
     ("always-ask", "Ask first", "Reads run; edits and commands ask"),
     ("always-ask-cached", "Ask and remember", "Asks before file reads and writes, remembers answers"),
     ("write", "Auto-edit", "Reads and edits run; commands ask"),
     ("yolo", "Full access", "Everything runs without asking"),
+    ("default", "Ask when needed", "Ask before tools that require approval"),
+    ("plan", "Plan", "Review a plan before edits"),
+    ("dontAsk", "Approved tools only", "Deny tools outside the allow rules"),
+    ("acceptEdits", "Accept edits", "Allow file edits while keeping other permission rules"),
+    ("bypassPermissions", "Bypass permissions", "Run tools without interactive approval"),
+    ("auto", "Automatic", "Let Claude's classifier review tool calls"),
 ];
 pub const ACCESS_DEFAULT: &str = "always-ask";
 
@@ -40,7 +47,7 @@ fn own(msg: Msg) -> Message { Message::Harness(msg) }
 #[derive(Default)]
 pub struct State {
     pub default: Option<String>,
-    pub access: Option<String>,
+    pub access: BTreeMap<String, ApprovalPreference>,
     probes: HashMap<String, u64>,
     probing: Vec<String>,
     next_probe: u64,
@@ -89,12 +96,17 @@ fn probe(app: &mut App, id: String) -> Task<Message> {
 }
 
 pub fn set_access(app: &mut App, id: String) -> Task<Message> {
-    if id == app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT) { return Task::none() }
-    app.edit_config("settings", |config| config.harness.approval_mode = Some(id.clone()));
+    let Some(adapter) = current(app).map(str::to_owned) else { return Task::none() };
+    let modes = app.services.harnesses.traits(&adapter).approval_modes;
+    if !modes.contains(&id.as_str()) { return Task::none() }
+    let saved = configured_access(app, &adapter).map(|p| p.mode.as_str()).or_else(|| modes.first().copied());
+    if saved == Some(id.as_str()) && access_options(app).1 == id { return Task::none() }
+    let preference = ApprovalPreference { mode: id.clone(), selection: omgui_util::text::unique("access") };
+    if app.edit_config("settings", |config| config.harness.approval_modes.insert(adapter.clone(), preference.clone())).is_none() { return Task::none() }
     let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
-    app.harness.access = Some(id);
-    let (now, restart) = sessions::restart_for_access(app);
-    app.notify(if now { format!("{label}: applies from your next message") } else { format!("{label}: applies once this turn ends") });
+    app.harness.access.insert(adapter.clone(), preference);
+    let (now, restart) = sessions::restart_for_access(app, &adapter);
+    app.notify(if now { format!("{label} applies from your next message") } else { format!("{label} is pending and will apply before your next message can run") });
     restart
 }
 
@@ -103,8 +115,8 @@ pub fn access_chip(app: &App) -> Option<Element<'_, Message>> {
     if options.is_empty() {
         return None;
     }
-    let label = options.iter().find(|(id, ..)| *id == current).map_or("Permissions", |(_, label, _)| *label).to_owned();
-    let choices = options.iter().map(|(id, label, detail)| Choice { label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current, on: Some(own(Msg::Access((*id).to_owned()))) }).collect();
+    let label = options.iter().find(|(id, ..)| *id == current.as_str()).map_or("Permissions", |(_, label, _)| *label).to_owned();
+    let choices = options.iter().map(|(id, label, detail)| Choice { label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current.as_str(), on: Some(own(Msg::Access((*id).to_owned()))) }).collect();
     Some(picker(app, "access", Icon::Shield, label, false, true, choices))
 }
 
@@ -114,9 +126,26 @@ pub const OMP_ONLY: &str = "Available with OMP sessions";
 
 pub fn is_omp(app: &App) -> bool { current(app) == Some(omgui_harness::omp::HARNESS) }
 
-pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, &str) {
-    let modes = current(app).map_or(&[][..], |h| app.services.harnesses.traits(h).approval_modes);
-    (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), app.harness.access.as_deref().unwrap_or(ACCESS_DEFAULT))
+pub fn configured_access<'a>(app: &'a App, adapter: &str) -> Option<&'a ApprovalPreference> {
+    let modes = app.services.harnesses.traits(adapter).approval_modes;
+    app.harness.access.get(adapter).filter(|pref| modes.contains(&pref.mode.as_str()))
+}
+
+pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, String) {
+    let adapter = current(app).unwrap_or_default();
+    let modes = app.services.harnesses.traits(adapter).approval_modes;
+    let effective = app.sessions.active().and_then(|s| s.harness.as_ref())
+        .filter(|h| h.state() != omgui_contracts::harness::SessionState::Closed)
+        .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
+    let preference = configured_access(app, adapter);
+    let effective = effective.or_else(|| {
+        let session = app.sessions.active().filter(|s| s.is_local())?;
+        let owner = app.services.harnesses.adapter(adapter)?;
+        session.with_journal(|dom| owner.saved_approval_mode(dom, preference.map(|p| p.mode.as_str()), preference.map(|p| p.selection.as_str())).map(str::to_owned))
+    });
+    let current = effective.unwrap_or_else(|| preference.map(|pref| pref.mode.as_str())
+        .or_else(|| modes.first().copied()).unwrap_or(ACCESS_DEFAULT).to_owned());
+    (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), current)
 }
 
 fn switch(app: &mut App, id: String) -> Task<Message> {
@@ -132,7 +161,7 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
     }
     app.harness.default = Some(id.clone());
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
-    let Some(session) = app.sessions.active() else { return sessions::start(app, None) };
+    let Some(session) = app.sessions.active() else { return sessions::start_from_center(app, None) };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
     }

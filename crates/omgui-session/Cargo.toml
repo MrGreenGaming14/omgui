@@ -11,6 +11,8 @@ omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 omgui-bus = { path = "../omgui-bus" }
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tracing.workspace = true
 

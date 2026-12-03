@@ -68,9 +68,11 @@ impl Source for WriterFeed {
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
         let writer = Arc::clone(session.writer.as_ref()?);
-        let key = PtrKey(session.writer.as_ref()?);
+        // The subscription tracker can retain a finished recipe after the writer is
+        // freed. A reopened journal may receive the same allocation address.
+        let generation = session.feed_generation;
         let open = move || WriterFeed { writer, subscription: None, ended: false };
-        Some(watch(key, open, Some).with(id.clone()).map(|(id, feed)| Message::Sessions(Msg::Feed(id, feed))))
+        Some(watch(generation, open, Some).with((id.clone(), generation)).map(|((id, generation), feed)| Message::Sessions(Msg::Feed(id, generation, feed))))
     }))
 }
 

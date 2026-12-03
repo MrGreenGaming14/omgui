@@ -5,7 +5,7 @@ use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, Node, Node
 use crate::model::{DigestContent, DigestState, FileNote};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::text::clip;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -127,8 +127,11 @@ fn clip_marked(s: &str, max: usize) -> String {
 }
 
 fn render_open_items(dom: &Dom, root: &Node, out: &mut String) {
+    // Resolve explicit todo versions before filtering by state: a closed row retires its predecessor.
+    let latest: HashMap<_, _> = dom.descendants(root.id).filter(|node| node.kind == K::Todo)
+        .filter_map(|node| Some((node.str_attr(attr::TODO_SERIES)?, node.id))).collect();
     let open = |n: &&Node| match n.kind {
-        K::Todo => n.str_attr(attr::STATE).and_then(TodoState::parse).is_none_or(|s| matches!(s, TodoState::Pending | TodoState::InProgress)),
+        K::Todo => n.str_attr(attr::TODO_SERIES).is_none_or(|series| latest.get(series) == Some(&n.id)) && n.str_attr(attr::STATE).and_then(TodoState::parse).is_none_or(|s| matches!(s, TodoState::Pending | TodoState::InProgress)),
         K::Decision => n.is_waiting_decision(),
         _ => false,
     };

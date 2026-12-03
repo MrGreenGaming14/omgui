@@ -269,9 +269,9 @@ pub(super) fn active_work(app: &App) -> (usize, usize) {
     let agents = app
         .sessions
         .open
-        .iter()
-        .filter(|(_, session)| session.is_local() && session.harness.is_some())
-        .map(|(id, _)| crate::sessions::running_subagents(app, id))
+        .values()
+        .filter(|session| session.is_local() && session.harness.is_some())
+        .map(|session| crate::sessions::running_jobs(&session.dom, omgui_core::JobKind::Subagent).count())
         .sum();
     (busy_sessions(app), agents)
 }
@@ -280,6 +280,11 @@ pub(super) fn prepare(app: &App, id: window::Id) -> Task<Message> {
     let count = busy_sessions(app);
     // Tray Win32 messages must be dispatched by the same thread that owns the icon.
     window::run(id, move |_| create_icon(count)).map(move |result| own(Msg::TrayReady(id, result)))
+}
+
+/// Shows the tray icon as soon as the main window exists, so it's there before the first close.
+pub(super) fn show_at_start(id: window::Id) -> Task<Message> {
+    window::run(id, |_| create_icon(0)).map(|result| own(Msg::TrayShown(result)))
 }
 
 pub(super) fn first_close() -> Task<Message> {

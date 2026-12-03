@@ -1,0 +1,37 @@
+use crate::app::Message;
+
+use super::*;
+
+fn shows(app: &App, text: &str) -> bool {
+    iced_test::Simulator::new(view(app)).find(text).is_ok()
+}
+
+#[test]
+fn dismissing_a_notice_hides_it_and_the_next_notice_still_displays() {
+    let mut test = App::test("notice");
+    test.app.notify("first notice");
+    assert!(shows(&test.app, "first notice"));
+    test.send(Message::Shell(Msg::DismissNotice));
+    assert!(!shows(&test.app, "first notice"));
+    test.app.notify("second notice");
+    assert!(shows(&test.app, "second notice"));
+}
+
+#[test]
+fn dismissed_font_notice_stays_hidden_across_identical_refreshes_and_clears_on_change() {
+    use crate::settings::appearance;
+    let mut test = App::test("font-notice");
+    let set_font = |name: &str| Message::Appearance(appearance::Msg::Font("font.ui".into(), name.into()));
+    test.send(set_font("Missing Layout Font A"));
+    let first = test.app.shell.font_notice.clone().expect("missing family is reported");
+    assert!(shows(&test.app, &first));
+
+    test.send(Message::Shell(Msg::DismissFontNotice));
+    test.app.shell.refresh_theme();
+    assert!(!shows(&test.app, &first));
+
+    test.send(set_font("Missing Layout Font B"));
+    let second = test.app.shell.font_notice.as_deref().expect("a different missing family is reported");
+    assert!(second.contains("Missing Layout Font B"));
+    assert!(shows(&test.app, second));
+}

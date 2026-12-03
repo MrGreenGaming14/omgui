@@ -1,6 +1,7 @@
 pub mod hooks;
 pub mod library;
 pub mod plan;
+pub mod rewind;
 
 use library::Library;
 use omgui_contracts::Summarize;
@@ -92,19 +93,12 @@ pub async fn fork(adapter: &dyn Adapter, library: &Library, source: &Dom, config
     if !adapter.capabilities().has(Feature::Fork) {
         return start_linked(adapter, library, config, &translated_history(source)?, old_id, seq).await;
     }
-    let writer = library.fork(old_id, seq, &config.session_id)?.writer;
+    let writer = library.fork_with(old_id, seq, &config.session_id, |dom| adapter.prepare_fork(dom))?.writer;
     if writer.with_dom(|dom| dom.root().is_none()) {
         return Err(no_session());
     }
     let dom = writer.with_dom(Dom::clone);
     adapter.fork(config, &dom, writer).await
-}
-
-pub async fn rewind(adapter: &dyn Adapter, library: &Library, current: &Dom, target: &Dom, config: SessionConfig) -> Result<Box<dyn HarnessSession>> {
-    if target.seq() > current.seq() {
-        return fail(Errc::InvalidArgument, "requested patch sequence is beyond the current session");
-    }
-    fork(adapter, library, target, config).await
 }
 
 pub struct Compaction<'a> {

@@ -58,6 +58,14 @@ Verdict for now: stay on upstream 0.14 and keep the code ready. Switch only if t
 6. Colors come from the theme's extended palette (already an ARCHITECTURE.md rule), so a high contrast theme is one theme away.
 7. Widgets that are focus or scroll targets get a stable `widget::Id`. Both AccessKit node ids and our focus operations key off these.
 8. Text is laid out with iced's text widgets wherever possible, not rasterized into images or drawn on a `canvas`, so it can be exposed later.
+## Reduce motion
+
+**Reduce motion** in the Appearance tile is a three-state preference: **System** (default) follows the operating system, **On** forces reduced motion, **Off** always animates. It is an app setting, not part of a theme or profile.
+
+- **System** reads the OS setting: Windows `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`, macOS `accessibilityDisplayShouldReduceMotion`, GNOME `org.gnome.desktop.interface enable-animations`. The app re-reads it when a window regains focus.
+- When reduced motion is in effect (**On**, or **System** with the OS setting on), the working indicator draws its shimmer in the static `shimmer.peak` colour, the spinner is static, and no shimmer ticks are scheduled — which also cuts idle CPU while a session runs.
+- It is the single switch for all motion: it also disables hover transitions and smooth scrolling added later — hover states apply instantly and scrolling jumps straight to the target position.
+- Reduced motion overrides every `motion.*` theme key.
 
 ## Hand built widgets in this app
 

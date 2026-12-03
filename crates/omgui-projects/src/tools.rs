@@ -1,4 +1,6 @@
 use crate::sessions::{LiveSessions, blocking, is_excluded, not_found, session_project};
+use omgui_contracts::session::shared_text;
+use omgui_core::schema::is_shared_field;
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -120,6 +122,7 @@ fn matches(args: &SearchArgs, kind: Option<ElementKind>, needles: &[String], dom
     }
     let mut prefix = String::new();
     for (name, want) in &args.attributes {
+        if !is_shared_field(node.kind, name, true) { return None }
         let value = node.attr(name)?;
         if want.as_ref().is_some_and(|want| !strings(value).any(|v| v.to_lowercase().contains(&want.to_lowercase()))) {
             return None;
@@ -127,14 +130,15 @@ fn matches(args: &SearchArgs, kind: Option<ElementKind>, needles: &[String], dom
         prefix += &format!("{name}={} ", render_value(value));
     }
     if needles.is_empty() {
-        let text = node.text.trim();
+        let text = shared_text(node.kind, &node.attrs, &node.text).trim();
         let shown = if text.is_empty() { node.str_attr(attr::TITLE).unwrap_or_default() } else { text };
         return Some(format!("{prefix}{}", one_line(clip(shown, BEFORE + AFTER))).trim_end().to_owned());
     }
     let scope: Vec<&Node> = if kind.is_some() { dom.descendants(node.id).collect() } else { vec![node] };
     let mut found = vec![false; needles.len()];
     let mut snippet = None;
-    for field in scope.iter().flat_map(|n| std::iter::once(n.text.as_str()).chain(n.attrs.values().flat_map(strings))) {
+    for field in scope.iter().flat_map(|n| std::iter::once(shared_text(n.kind, &n.attrs, &n.text)).chain(
+        n.attrs.iter().filter(|(name, _)| is_shared_field(n.kind, name, true)).flat_map(|(_, value)| strings(value)))) {
         let (lower, origin) = fold(field);
         for (i, needle) in needles.iter().enumerate() {
             if let Some(at) = lower.find(needle.as_str()) {
@@ -245,11 +249,11 @@ pub(crate) fn render_subtree(dom: &Dom, node: NodeId) -> String {
     for n in dom.descendants(node) {
         let indent = "  ".repeat(dom.ancestors(n.id).count() - base);
         let _ = write!(out, "{indent}{} #{}", n.kind, n.id);
-        for (name, value) in &n.attrs {
+        for (name, value) in n.attrs.iter().filter(|(name, _)| is_shared_field(n.kind, name, true)) {
             let _ = write!(out, " {name}={}", render_value(value));
         }
         out.push('\n');
-        for line in n.text.lines() {
+        for line in shared_text(n.kind, &n.attrs, &n.text).lines() {
             let _ = writeln!(out, "{indent}  {line}");
         }
     }

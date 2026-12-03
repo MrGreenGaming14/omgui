@@ -1,10 +1,10 @@
-use crate::auth::{GrantAccess, Refuse, target};
+use crate::auth::{GrantAccess, Refuse};
 use crate::node::{Node, NodeEvent};
 use crate::projection::Projection;
 use crate::transport::{Connection, RecvHalf, SendHalf, Stream};
 use crate::wire::{self, Ack, Answer, Body, Drive, DriveResult, Envelope, Frame, ListSessions, Prompt, Seed, SessionEntry, SessionList, Subscribe, WireUpdate};
 use crate::{NodeId, protocol, refused};
-use omgui_bus::{Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
+use omgui_bus::{Authorize, Event, NodeKey, Persist, Policy, SessionId, SessionWriter, WriterConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, Patch};
 use omgui_trust::{Action, PublicKey, SessionFacts};
 use omgui_util::LockExt;
@@ -111,7 +111,7 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
     }
     let (dom, mut events) = writer.subscribe(Policy::every_patch(SUBSCRIBER_QUEUE));
     let actions = SessionFacts::from_dom(&dom).map(|facts| access.session_actions(&key, &facts)).unwrap_or_default();
-    let (mut projection, seed) = Projection::seeded(&dom, &allows)?;
+    let (mut projection, seed) = Projection::seeded(&dom, &allows, subscribe.supports_continuations)?;
     send(&mut tx, Body::Seed(Seed::new(dom.seq(), &seed, &actions))).await?;
     drop(dom);
     let (requests_tx, mut requests) = tokio::sync::mpsc::channel(16);
@@ -126,8 +126,13 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
         let answer = tokio::select! {
             event = events.recv() => match event {
                 Some(Event::Patch(patch)) if !access.live_grants(&key, now_ms()).is_empty() => {
-                    let visible = projection.accept(&patch, &allows)?;
-                    Body::Update(WireUpdate { source_seq: patch.seq, patch: visible.as_ref().map(Into::into) })
+                    let mut visible = projection.accept(&patch, &allows)?;
+                    // Send one bounded frame per projected patch. Only the last one advances the peer's base sequence.
+                    let last = visible.pop();
+                    for projected in visible {
+                        send(&mut tx, Body::Update(WireUpdate { source_seq: patch.seq, patch: Some((&projected).into()), more: true })).await?;
+                    }
+                    Body::Update(WireUpdate { source_seq: patch.seq, patch: last.as_ref().map(Into::into), more: false })
                 }
                 Some(Event::Patch(_)) => break Some("the grant ended"),
                 Some(Event::Lagged { .. }) => break Some("fell behind; open the session again"),
@@ -160,8 +165,8 @@ fn driven(writer: &SessionWriter, projection: &Projection, access: &GrantAccess,
         Err(error) => return failed(error.to_string()),
     };
     let Some(draft) = projection.source_draft(draft) else { return failed("the change names a node outside the grant".into()) };
-    if !writer.with_dom(|dom| access.allows_in(&peer, dom, Action::Drive, Some(target(&draft)))) {
-        return failed(format!("no drive grant on {}", writer.session()));
+    if let Err(error) = writer.with_dom(|dom| access.authorize(writer.session(), &peer, &draft, dom)) {
+        return failed(error.to_string());
     }
     match writer.request(&peer, Some(drive.base_seq), draft, now_ms()) {
         Ok(patch) => DriveResult { patch: Some((&patch).into()), conflict_current: None, error: String::new() },
@@ -234,7 +239,7 @@ impl std::fmt::Debug for RemoteView {
 }
 
 pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<RemoteView> {
-    let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0 })).await?;
+    let (conn, stream) = request(node, peer, Body::Subscribe(Subscribe { session: session.to_owned(), after_source_seq: 0, supports_continuations: true })).await?;
     let Stream { send: tx, recv: mut rx } = stream;
     let Some(Body::Seed(seed)) = wire::expect::<Frame>(&mut rx).await?.body else { return Err(protocol("expected the session seed")) };
     let patches = Arc::new(Mutex::new(Vec::new()));
@@ -246,13 +251,18 @@ pub(crate) async fn open(node: &Node, peer: NodeId, session: &str) -> Result<Rem
         persist: Box::new(Recorder(Arc::clone(&patches))),
         authorize: Arc::new(Refuse),
     }));
-    for patch in wire::patches(seed.patches)? {
-        writer.replicate(patch)?;
+    for patch in seed.patches {
+        replicate(&writer, patch)?;
     }
     let (source_seq, pending, ended) = (Arc::new(AtomicU64::new(seed.source_seq)), Pending::default(), Arc::new(Mutex::new(None)));
     let pump = tokio::spawn(pump(rx, Arc::clone(&writer), Arc::clone(&source_seq), Arc::clone(&pending), Arc::clone(&ended)));
     let actions = wire::actions(&seed.actions);
     Ok(RemoteView { peer, session: session.to_owned(), actions, writer, patches, source_seq, send: tokio::sync::Mutex::new(tx), pending, ended, pump, conn })
+}
+
+fn replicate(writer: &SessionWriter, patch: omgui_bus::proto::Patch) -> Result<()> {
+    let patch = writer.with_dom(|dom| wire::replica_patch(dom, patch))?;
+    writer.replicate(patch)
 }
 
 async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU64>, pending: Pending, ended: Arc<Mutex<Option<String>>>) {
@@ -267,11 +277,10 @@ async fn pump(mut rx: RecvHalf, writer: Arc<SessionWriter>, source: Arc<AtomicU6
             if update.source_seq != last + 1 {
                 break format!("patch {} is not next after {last}", update.source_seq);
             }
-            let applied = wire::patches(update.patch.into_iter().collect()).and_then(|patches| patches.into_iter().try_for_each(|patch| writer.replicate(patch)));
-            if let Err(error) = applied {
+            if let Some(patch) = update.patch && let Err(error) = replicate(&writer, patch) {
                 break error.to_string();
             }
-            source.store(update.source_seq, Ordering::Release);
+            if !update.more { source.store(update.source_seq, Ordering::Release); }
             continue;
         }
         let answer = Frame::from(body).into_ack().map(|frame| frame.body.expect("an ack has a body"));
@@ -327,5 +336,73 @@ impl RemoteView {
 
     pub async fn answer(&self, decision: DomNodeId, values: Vec<String>, reason: Option<String>) -> Result<()> {
         self.call(Body::Answer(Answer { session: self.session.clone(), decision: decision.0, values, reason })).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{Attrs, PatchSink, Value, attr};
+    use omgui_trust::{Resource, Scope};
+    use std::time::Duration;
+
+    async fn next(rx: &mut RecvHalf) -> Body {
+        tokio::time::timeout(Duration::from_secs(5), wire::expect::<Frame>(rx)).await.unwrap().unwrap().body.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes() {
+        let (owner, guest) = crate::test_peers::pair("owner", "legacy").await;
+        let session = "legacy-calls";
+        let writer = owner.library.create(session).unwrap().writer;
+        let attrs = [(attr::ID, Value::from(session)), (attr::HARNESS, "omp".into()),
+            (attr::NODE, owner.node.key().to_string().as_str().into()), (attr::CREATED, 1i64.into())];
+        let root = writer.commit(Draft::insert(DomNodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node;
+        let turn = writer.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), "")).unwrap().node;
+        let add_call = || writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "")).unwrap();
+        let initial = add_call().node;
+        let decision = writer.commit(Draft::insert(turn, ElementKind::Decision, [
+            (attr::KIND, Value::from("approval")), (attr::STATUS, "waiting".into()), (attr::CALL, initial.into())
+        ], "allow?")).unwrap().node;
+        let scope = Scope::new(Resource::Session { id: session.into() }, [Action::Drive]).unwrap();
+        owner.node.issue_grant(&guest.node.key().to_string(), vec![scope], None, false).await.unwrap();
+        assert_eq!(owner.grants.issued().unwrap().len(), 1);
+        // Default protobuf fields encode the original two-field Subscribe on the wire.
+        let request_body = Body::Subscribe(Subscribe { session: session.into(), ..Default::default() });
+        let (_conn, mut stream) = request(&guest.node, owner.node.key(), request_body).await.unwrap();
+        let Body::Seed(seed) = next(&mut stream.recv).await else { panic!("expected seed") };
+        let mut replica = Dom::new();
+        for patch in seed.patches {
+            replica.apply(&wire::replica_patch(&replica, patch).unwrap()).unwrap();
+        }
+        let visible = replica.iter().find(|n| n.kind == ElementKind::Decision).unwrap().id;
+        assert!(replica.get(visible).unwrap().attr(attr::CALL).is_none());
+
+        let future = writer.with_dom(Dom::next_id);
+        let retarget = writer.commit(Draft::set(decision, attr::CALL, future)).unwrap();
+        let call = add_call();
+        assert_eq!(call.node, future);
+        let remove = writer.commit(Draft::remove(call.node)).unwrap();
+        let later = writer.commit(Draft::set(decision, attr::TITLE, "Review request")).unwrap();
+        for seq in [retarget.seq, call.seq, remove.seq, later.seq] {
+            let Body::Update(update) = next(&mut stream.recv).await else { panic!("expected a legacy Update") };
+            assert_eq!(update.source_seq, seq);
+            assert!(!update.more);
+            if let Some(patch) = update.patch {
+                replica.apply(&wire::replica_patch(&replica, patch).unwrap()).unwrap();
+            }
+            assert!(replica.get(visible).unwrap().attr(attr::CALL).is_none());
+        }
+        assert_eq!(replica.get(visible).unwrap().str_attr(attr::TITLE), Some("Review request"));
+        let mut events = owner.node.events();
+        send(&mut stream.send, Body::Answer(Answer { session: session.into(), decision: visible.0,
+            values: vec!["allow".into()], reason: None })).await.unwrap();
+        assert!(matches!(next(&mut stream.recv).await, Body::Ack(Ack { error }) if error.is_empty()));
+        let answered = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let NodeEvent::AnswerRequested { decision, .. } = events.recv().await.unwrap() { break decision; }
+            }
+        }).await.unwrap();
+        assert_eq!(answered, decision);
     }
 }

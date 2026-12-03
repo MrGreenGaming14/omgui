@@ -122,8 +122,8 @@ messages! {
         #[prost(string, repeated, tag = "3")] values: Vec<String>,
         #[prost(string, optional, tag = "4")] reason: Option<String>,
     }
-    Subscribe { #[prost(string, tag = "1")] session: String, #[prost(uint64, tag = "2")] after_source_seq: u64 }
-    WireUpdate { #[prost(uint64, tag = "1")] source_seq: u64, #[prost(message, optional, tag = "2")] patch: Option<omgui_bus::proto::Patch> }
+    Subscribe { #[prost(string, tag = "1")] session: String, #[prost(uint64, tag = "2")] after_source_seq: u64, #[prost(bool, tag = "3")] supports_continuations: bool }
+    WireUpdate { #[prost(uint64, tag = "1")] source_seq: u64, #[prost(message, optional, tag = "2")] patch: Option<omgui_bus::proto::Patch>, #[prost(bool, tag = "3")] more: bool }
     Drive {
         #[prost(string, tag = "1")] session: String,
         #[prost(uint64, tag = "2")] base_seq: u64,
@@ -170,8 +170,33 @@ impl Seed {
     }
 }
 
-pub fn patches(wire: Vec<omgui_bus::proto::Patch>) -> Result<Vec<omgui_core::Patch>> {
-    wire.into_iter().map(omgui_core::Patch::try_from).collect::<Result<Vec<_>>>().map_err(|e| protocol(e.to_string()))
+/// Filter older owners' frames before the replica and fork recorder see them.
+/// Preserve their sequence numbers even when an update only clears private state.
+pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
+    use omgui_contracts::session::{is_opencode_record, shared_text};
+    use omgui_core::{Op, Patch, schema::{TEXT, is_host_only_field}};
+    let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
+    let node = dom.get(patch.node);
+    match &mut patch.op {
+        Op::Insert { kind, attrs, text, .. } => {
+            if is_opencode_record(*kind, attrs) { *text = shared_text(*kind, attrs, text).to_owned(); }
+            attrs.retain(|name, _| !is_host_only_field(*kind, name));
+        }
+        Op::Set { name, value } if node.is_some_and(|n| is_host_only_field(n.kind, name)) => *value = None,
+        Op::Set { name, value } if name == TEXT => {
+            if let (Some(n), Some(text)) = (node.filter(|n| is_opencode_record(n.kind, &n.attrs)), value.as_ref().and_then(|v| v.as_str())) {
+                *value = Some(shared_text(n.kind, &n.attrs, text).into());
+            }
+        }
+        Op::Append { text } => {
+            if let Some(n) = node.filter(|n| is_opencode_record(n.kind, &n.attrs)) {
+                let complete = format!("{}{text}", n.text);
+                patch.op = Op::Set { name: TEXT.into(), value: Some(shared_text(n.kind, &n.attrs, &complete).into()) };
+            }
+        }
+        _ => {}
+    }
+    Ok(patch)
 }
 
 pub fn actions(names: &[String]) -> Vec<Action> { names.iter().filter_map(|a| Action::parse(a)).collect() }
