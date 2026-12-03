@@ -265,7 +265,7 @@ pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str) -> Task<Me
     if text.is_empty() { return Task::none() }
     let key = Some(id.clone());
     ensure(app, &key);
-    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| conv.composer.give_back(text));
+    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| conv.composer.restore_rewind(text));
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 

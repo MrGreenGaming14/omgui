@@ -278,8 +278,8 @@ pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Mes
         let (cmd, text) = (cmd.to_owned(), prompt.text);
         return Task::perform(async move { harness.shell(cmd, exclude).await.map_err(|e| e.msg) }, move |r| own(Msg::ShellDone(id.clone(), binding.clone(), text.clone(), r)));
     }
-    super::before_send(app, &id, &mut prompt);
     let text = prompt.text.clone();
+    super::before_send(app, &id, &mut prompt);
     Task::perform(async move { harness.send(prompt).await.map_err(|e| e.msg) }, move |r| own(Msg::Sent(id.clone(), binding.clone(), text.clone(), r)))
 }
 
@@ -535,15 +535,15 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, result))
         }
-        Msg::Sent(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
-            super::rewind::consume(app, &id);
+        Msg::Sent(id, binding, text, Ok(())) if has_binding(app, &id, &binding) => {
+            super::rewind::consume_sent(app, &id, &text);
             Task::none()
         }
         Msg::Sent(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
             super::undelivered(app, &id, &text, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
-        Msg::ShellDone(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
-            super::rewind::consume(app, &id);
+        Msg::ShellDone(id, binding, text, Ok(())) if has_binding(app, &id, &binding) => {
+            super::rewind::consume_sent(app, &id, &text);
             unsend(app, &id);
             super::turn_ended(app, &id)
         }

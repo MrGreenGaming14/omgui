@@ -201,7 +201,18 @@ pub(crate) fn remember_draft(app: &mut App, id: &SessionId) {
     }
 }
 
-pub(super) fn consume(app: &mut App, id: &SessionId) {
+pub(super) fn consume_sent(app: &mut App, id: &SessionId, text: &str) {
+    let Some(operation) = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
+    if !crate::chat::draft_text(app, Some(id)).is_empty() { return }
+    let Some(live) = app.services.library.live(id.as_str()) else { return };
+    if matches!(journal::recover(&live), Ok(Some(journal::Recovery::Completed { operation: saved, draft }))
+        if saved == operation && draft.trim() == text.trim())
+    {
+        consume(app, id);
+    }
+}
+
+fn consume(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
     match journal::consume(&live, operation) {

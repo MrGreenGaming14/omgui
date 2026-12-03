@@ -45,6 +45,13 @@ enum Phase {
     Confirmed(RewindReceipt),
 }
 
+/// A copied prefix owns its conversation history, while its recovery state
+/// and editor belong to the original journal.
+pub(crate) fn detach_for_fork(dom: &Dom) -> Option<Draft> {
+    let root = dom.root()?;
+    root.attr(MARKER).map(|_| Draft::clear(root.id, MARKER))
+}
+
 fn read(dom: &Dom) -> Result<Option<Record>> {
     let Some(root) = dom.root() else { return Ok(None) };
     let Some(value) = root.attr(MARKER) else { return Ok(None) };

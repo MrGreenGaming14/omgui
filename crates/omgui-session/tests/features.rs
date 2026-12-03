@@ -363,6 +363,9 @@ async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
     let live = lib.open("s1").unwrap();
     rewind::stage_draft(&live, "fresh destination").unwrap();
     assert!(rewind::stage_draft(&live, "overwrite").is_err());
+    let fork = lib.fork("s1", live.writer.seq(), "fork").unwrap();
+    assert!(rewind::recover(&fork).unwrap().is_none(), "editor state belongs to the original session");
+    rewind::stage_draft(&fork, "fork draft").unwrap();
     lib.close("s1").unwrap();
     let reopened = lib.open("s1").unwrap();
     let Some(Recovery::Completed { operation, draft }) = rewind::recover(&reopened).unwrap() else { panic!("missing staged draft") };

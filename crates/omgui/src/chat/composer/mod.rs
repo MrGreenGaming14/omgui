@@ -218,6 +218,13 @@ impl State {
         self.focus()
     }
 
+    pub(super) fn restore_rewind(&mut self, recovered: &str) -> Task<AppMessage> {
+        let existing = self.draft();
+        let text = if existing.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{existing}") };
+        self.set_text(&text);
+        self.focus()
+    }
+
     fn after_word(&self) -> bool {
         let cursor = self.content.cursor();
         let line = self.content.line(cursor.position.line);

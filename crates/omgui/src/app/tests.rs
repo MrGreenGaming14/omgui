@@ -502,7 +502,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
     test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
-    test.type_text("existing unsent input");
+    test.type_text("existing unsent input ");
     let session = test.app.sessions.active().unwrap();
     assert!(session.harness.is_none());
     let native = session.dom.root().unwrap().str_attr(attr::NATIVE_ID).unwrap().to_owned();
@@ -514,7 +514,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
         sessions::turns(&session.dom).count() == 2
     }));
     assert_eq!(test.active(), Some(id.as_str()));
-    assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input"));
+    assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input "));
 
     let live = test.app.services.library.live(id.as_str()).unwrap();
     let persisted = live.journal.load().unwrap();
