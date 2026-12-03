@@ -150,6 +150,9 @@ async fn recovered_rename_requires_the_bound_destination_and_distinguishes_denia
     session.send(prompt("native title fixture")).await.unwrap();
     session.wait_idle().await.unwrap();
     assert!(matches!(recover("Rejected title").await, Err(DeliveryError::Rejected(error)) if error.msg == "rename denied"));
+    assert!(matches!(recover("Unsupported title").await, Err(DeliveryError::Rejected(error)) if error.code == Errc::Unsupported));
+    recover("App title before native change").await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Newer native title"));
     recover("Nested title").await.unwrap();
     assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Nested title"));
 
