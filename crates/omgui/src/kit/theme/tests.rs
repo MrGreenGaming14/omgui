@@ -3,6 +3,7 @@ use crate::kit::style::{self, ButtonKind};
 use iced::{Color, Font};
 use iced::widget::button;
 use omgui_settings::app::ThemeRef;
+use omgui_util::fs::canonicalize;
 use std::fs;
 use std::path::Path;
 
@@ -819,7 +820,7 @@ fn ground_alias_normalises_and_canonical_wins_per_key() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].to_string().contains("min_contrast"), "{errors:?}");
     let g = t.active_ground().expect("ground active");
-    assert_eq!(g.image, Some(folder.join("images").join("other.png")), "canonical window.ground.image wins");
+    assert_eq!(g.image, Some(canonicalize(folder.join("images").join("other.png")).unwrap()), "canonical window.ground.image wins");
     assert_eq!(g.fit, GroundFit::Contain, "canonical window.ground.fit applies");
     assert_eq!(g.opacity, 0.5, "alias-only key combines");
     assert_eq!(g.min_contrast, 4.5, "bad alias key skipped, default kept");
@@ -878,7 +879,7 @@ fn every_new_key_parses_and_applies() {
     assert_eq!(t.window.caption_bg, ChromePaint::Paint(Paint::Role(ColorRole::Side)));
     assert_eq!(t.window.caption_fg, ChromePaint::Paint(Paint::Role(ColorRole::Text)));
     let g = t.active_ground().expect("ground active");
-    assert_eq!(g.image, Some(folder.join("images").join("starfield.png")));
+    assert_eq!(g.image, Some(canonicalize(folder.join("images").join("starfield.png")).unwrap()));
     assert_eq!((g.fit, g.align, g.opacity, g.attach, g.min_contrast), (GroundFit::Tile, GroundAlign::TopLeft, 0.7, GroundAttach::Tile, 0.0));
     assert_eq!(g.tint, Some(Paint::Scaled(ColorRole::Text, 0.3)));
     let grad = g.gradient.as_ref().expect("gradient");
@@ -891,7 +892,7 @@ fn every_new_key_parses_and_applies() {
     assert_eq!((pat.spacing, pat.size, pat.seed), (24.0, 1.5, 7));
     assert_eq!(t.icon.stroke, Some(1.5));
     assert_eq!(t.icon.scale, 1.1);
-    assert_eq!(t.icon.dir, Some(folder.join("icons")));
+    assert_eq!(t.icon.dir, Some(canonicalize(folder.join("icons")).unwrap()));
     assert_eq!((t.motion.shimmer_cycle_ms, t.motion.shimmer_band, t.motion.spinner_turns, t.motion.frame_ms), (1800, 3.0, 2.0, 90));
     assert_eq!(t.color(ColorRole::ShimmerBase), t.color(ColorRole::Text2));
     assert_eq!(t.color(ColorRole::ShimmerPeak), t.color(ColorRole::Accent));
@@ -1111,8 +1112,8 @@ fn save_and_export_copy_images_and_icons() {
     let (again, errors) = resolve(&appearance(&xid, ""), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_equivalent_tokens(&again, &set_before);
-    assert_eq!(again.ground.as_ref().unwrap().image, Some(std::path::absolute(xfolder.join("images").join("starfield.png")).unwrap()));
-    assert_eq!(again.icon.dir, Some(std::path::absolute(xfolder.join("icons")).unwrap()));
+    assert_eq!(again.ground.as_ref().unwrap().image, Some(canonicalize(xfolder.join("images").join("starfield.png")).unwrap()));
+    assert_eq!(again.icon.dir, Some(canonicalize(xfolder.join("icons")).unwrap()));
 
     let (sid, after) = save_as_theme(dir.path(), "Src Save", &before, Variant::Dark, false, false).unwrap();
     let sfolder = dir.path().join(&sid);
