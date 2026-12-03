@@ -52,17 +52,10 @@ impl Library {
     }
 
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
-        let fork = self.journal(source_id)?.fork(seq, new_id)?;
-        let mut dom = fork.load()?;
-        if let Some(clear) = crate::rewind::detach_for_fork(&dom) {
-            let detached = dom.commit(clear, now_ms()).and_then(|patch| fork.append_applied(&patch, &dom)).and_then(|()| fork.sync());
-            if let Err(error) = detached {
-                drop(fork);
-                self.store.delete(new_id)?;
-                return Err(error);
-            }
-        }
-        self.attach(new_id, fork, dom)
+        self.journal(source_id)?.fork_initialized(seq, new_id, |dom| {
+            Ok((crate::rewind::detach_for_fork(dom).into_iter().collect(), ()))
+        })?;
+        self.open(new_id)
     }
 
     pub fn fork_rewind(&self, source_id: &str, seq: u64, config: &SessionConfig,
