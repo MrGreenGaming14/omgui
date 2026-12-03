@@ -28,3 +28,9 @@ flowchart LR
 On `omp/session/1`, a subscriber can advertise `supports_continuations`. The owner can then send several projected patches for one source revision, each in its own Update frame. Every frame carries the same source sequence. The subscriber applies each patch in order and advances its drive base sequence when the final frame arrives. This lets a late Call acquire references from existing Jobs and Decisions, and lets the owner clear those references before removing the Call.
 
 An owner serving a subscriber that omits this capability sends exactly one Update per source revision. Its seed and live updates omit the optional numeric `call` attribute on Jobs and Decisions. The records and their stable IDs still reach the subscriber under its view grants. A shell Job can still group by matching harness IDs, and a Decision can still show an ancestor Call's tool. Other Jobs appear independently and Decisions without an ancestor Call omit the tool label. Answers target the Decision's own ID and require a current drive grant.
+
+## Grant evaluation limits
+
+Production Biscuit rule evaluation uses 250 ms, 1,000 facts and 100 iterations. Scope extraction evaluates token rules under those same limits, then performs fixed single-predicate scans with unchanged trusted origins. It does not use Biscuit 6's cumulative query clock: scheduling delays between scans must not hide valid scopes. Upstream ignores scan-specific query limits; these scans stay linear rather than accepting arbitrary joins.
+
+Only `omgui-trust`'s own unit-test target allows 10 seconds to tolerate slow CI scheduling. Normal library builds, the GUI and dependent crates' tests retain 250 ms; fact and iteration caps never change.
