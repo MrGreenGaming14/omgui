@@ -205,7 +205,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
 
 pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
     let open = app.sessions.get(parent.as_str())?;
-    if open.harness.is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
+    if open.live_harness().is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok()?;
     let (id, decision) = app.tools.interop.live.iter()
@@ -225,7 +225,7 @@ pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>
     super::reserve_turn(app, parent.as_str()).ok()?;
     app.tools.interop.live.get_mut(&id)?.announced.insert(decision.id);
     let text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
-    Some(sessions::send(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }))
+    Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }))
 }
 
 pub(super) fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {

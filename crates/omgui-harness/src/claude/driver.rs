@@ -1198,7 +1198,6 @@ impl ClaudeSession {
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
@@ -1400,6 +1399,17 @@ impl HarnessSession for ClaudeSession {
             let _change = self.changes.lock().await;
             return self.rename(title.to_owned()).await;
         }
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_notice(&self, prompt: Prompt) -> Result<()> {
+        let mut state = self.shared.state.subscribe();
+        let _gate = tokio::select! {
+            biased;
+            _ = state.wait_for(|state| *state == SessionState::Closed) => return fail(Errc::Closed, "The session is closed"),
+            gate = self.shared.app_gate.lock() => gate,
+        };
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
@@ -1413,7 +1423,10 @@ impl HarnessSession for ClaudeSession {
         }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
-        self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
+        {
+            let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+            self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
+        }
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
         self.shared.mapped(|mapper| {
             let mut pending = self.shared.delivery.locked();

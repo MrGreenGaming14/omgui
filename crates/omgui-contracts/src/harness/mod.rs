@@ -416,6 +416,8 @@ pub enum RecoveredInput {
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
+    /// Deliver an app-generated parent notice after any exclusive app operation settles.
+    async fn send_notice(&self, prompt: Prompt) -> Result<()> { self.send(prompt).await }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         let sent = match input {

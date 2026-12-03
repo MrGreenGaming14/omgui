@@ -705,7 +705,7 @@ fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Deliv
 pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
     if let Some(task) = child_decisions::release(app, parent) { return task; }
     let Some(session) = app.sessions.get(parent.as_str()) else { return Task::none() };
-    let Some(writer) = session.writer.clone().filter(|_| session.harness.is_some()) else { return Task::none() };
+    let Some(writer) = session.writer.clone().filter(|_| session.live_harness().is_some()) else { return Task::none() };
     if session.busy() || session.with_journal(sessions::dom_busy) { return Task::none(); }
     let Some(mut pending) = app.tools.interop.pending.remove(parent.as_str()) else { return Task::none() };
     while let Some(PendingResult { id, delivery }) = pending.pop_front() {
@@ -725,7 +725,7 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
         *state = Delivery::Acknowledged;
         if !pending.is_empty() { app.tools.interop.pending.insert(parent.as_str().to_owned(), pending); }
         let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
-        return sessions::send(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() });
+        return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() });
     }
     Task::none()
 }

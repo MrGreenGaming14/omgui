@@ -322,6 +322,19 @@ pub(super) fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message
     send_prompt(app, id, prompt, None)
 }
 
+/// The interop queue has already reserved this parent's turn. Keep notice failures out of the editor.
+pub(crate) fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
+    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(harness) = session.live_harness().cloned() else { return Task::none() };
+    session.sent = true;
+    if !session.is_delegated() { super::before_send(app, &id, &mut prompt); }
+    let binding = Arc::downgrade(&harness);
+    let delegated = crate::tools::DelegatedSend::begin(app, id.as_str());
+    Task::future(async move {
+        harness.send_notice(prompt).await.err().map(|error| own(Msg::NoticeFailed(id, binding, delegated, error.msg)))
+    }).and_then(Task::done)
+}
+
 pub(crate) fn send_recovered(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     match super::rewind::prepare_delivery(app, &id, &prompt.text) {
         Ok(delivery) => send_prompt(app, id, prompt, Some(delivery)),
@@ -695,6 +708,13 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             delivery.finished(app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
+        Msg::NoticeFailed(id, binding, send, error) if has_binding(app, &id, &binding) => {
+            let finish = send.is_some_and(|send| send.opens_current_turn(app, id.as_str()));
+            unsend(app, &id);
+            app.notify(error.clone());
+            let delegation = if finish { crate::tools::finish_delegation(app, id.as_str(), JobStatus::Error, error) } else { Task::none() };
+            Task::batch([delegation, super::turn_ended(app, &id)])
+        }
         Msg::Sent(_, _, _, Ok(())) => Task::none(),
         Msg::Sent(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) => super::undelivered(app, &id, prompt, error),
         Msg::DelegatedSendFailed(id, binding, send, prompt, error) if has_binding(app, &id, &binding) => {

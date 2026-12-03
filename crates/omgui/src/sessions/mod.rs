@@ -28,7 +28,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::{chat, decisions, panels, sandbox, settings, surfaces, tools};
 pub use feed::Feed;
-pub(crate) use ops::{resume, send_recovered};
+pub(crate) use ops::{resume, send_notice, send_recovered};
 pub(crate) use ops::start_from_center;
 pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
 pub(crate) use ops::interrupt_and_close;
@@ -62,6 +62,7 @@ pub enum Msg {
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
+    NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<crate::tools::DelegatedSend>, String),
     DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, crate::tools::DelegatedSend, Prompt, String),
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
