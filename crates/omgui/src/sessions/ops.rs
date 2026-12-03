@@ -328,7 +328,8 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     let shell = app.services.harnesses.has(harness.harness(), Feature::Shell)
         .then(|| parse_shell_command(text.trim()).map(|(command, exclude)| (command.to_owned(), exclude)))
         .flatten();
-    if shell.is_none() { super::before_send(app, &id, &mut prompt); }
+    let recovered_rename = delivery.is_some() && harness.is_recovered_rename(&prompt);
+    if shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
     let shell_command = shell.is_some();
     match delivery {
         Some(delivery) => {
@@ -337,9 +338,7 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
                 Some((command, exclude)) => RecoveredInput::Shell { command, exclude },
                 None => RecoveredInput::Prompt(prompt),
             };
-            let rename = matches!(&input, RecoveredInput::Prompt(prompt) if prompt.attachments.is_empty()
-                && prompt.text.split_whitespace().next() == Some("/rename") && harness.publishes_rename());
-            let rename = rename.then(|| super::title::Operation::begin(app.sessions.get_mut(id.as_str()).expect("the open session"), &harness));
+            let rename = recovered_rename.then(|| super::title::Operation::begin(app.sessions.get_mut(id.as_str()).expect("the open session"), &harness));
             let attempt = delivery.clone();
             let pending = rename.clone();
             Task::perform(async move {

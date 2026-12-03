@@ -1633,6 +1633,8 @@ impl HarnessSession for ClaudeSession {
 
     fn publishes_rename(&self) -> bool { true }
 
+    fn is_recovered_rename(&self, prompt: &Prompt) -> bool { Self::prompt_title(prompt).is_some() }
+
     async fn restore_offline_title(&self, destination: &str, title: &str) -> Result<()> {
         self.rename_title(title, Rename::Offline(destination)).await.map_err(DeliveryError::into_error)
     }
