@@ -943,7 +943,7 @@ impl Mapper {
             Some(text) => (text, false),
             None => (content.to_string(), true),
         };
-        let is_error = block["is_error"] == true || (task.is_some() && structured["success"] == false);
+        let is_error = block["is_error"] == true || task.as_ref().is_some_and(|task| !task.succeeded(structured, &text));
         if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
             self.apply_task_result(turn, task, structured, &text)?;
         }

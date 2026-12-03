@@ -22,6 +22,17 @@ impl TaskProjection {
             _ => None,
         }
     }
+
+    pub(super) fn succeeded(&self, structured: &Value, text: &str) -> bool {
+        let Self::Update { id, .. } = self else { return structured["success"] != false };
+        if structured.is_null() {
+            let text = text.trim();
+            text == "Task updated" || text.strip_prefix("Updated task #")
+                .and_then(|suffix| suffix.split_whitespace().next()) == Some(id.as_str())
+        } else {
+            structured["success"] == true && structured["taskId"].as_str() == Some(id.as_str())
+        }
+    }
 }
 
 fn task_status(status: &str) -> Option<TodoState> {
@@ -116,14 +127,6 @@ impl Mapper {
             }
             TaskProjection::Update { id, status, subject } => {
                 let Some(&node) = self.native.tasks.get(&id) else { return Ok(()) };
-                // A text-only native rejection can also arrive as a successful tool_result.
-                let confirmed = if structured.is_null() {
-                    text == "Task updated" || text.strip_prefix("Updated task #")
-                        .and_then(|suffix| suffix.split_whitespace().next()) == Some(id.as_str())
-                } else {
-                    structured["success"] == true && structured["taskId"].as_str() == Some(id.as_str())
-                };
-                if !confirmed { return Ok(()); }
                 let state = structured["statusChange"]["to"].as_str().and_then(task_status).or(status);
                 if let Some(state) = state {
                     self.w().set(node, attr::STATE, state)?;
@@ -151,6 +154,49 @@ mod tests {
         mapper.handle(json!({"type":"user","message":{"content":[
             {"type":"tool_result","tool_use_id":id,"content":text}
         ]},"tool_use_result":output})).unwrap();
+    }
+
+    #[test]
+    fn claude_task_update_journals_text_only_and_batched_results_per_call() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "batched-task-results".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&Prompt { text: "work".into(), ..Default::default() }, "turn").unwrap();
+        tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
+            {"id":"1","subject":"First","status":"pending"}, {"id":"2","subject":"Second","status":"pending"}
+        ]}));
+        let first = mapper.native.tasks["1"];
+        let second = mapper.native.tasks["2"];
+        tool(&mut mapper, "single", "TaskUpdate", json!({"taskId":"1","status":"completed"}),
+            "Task not found", Value::Null);
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+
+        mapper.handle(json!({"type":"assistant","message":{"id":"batch","content":[
+            {"type":"tool_use","id":"rejected","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},
+            {"type":"tool_use","id":"accepted","name":"TaskUpdate","input":{"taskId":"2","status":"completed"}},
+            {"type":"tool_use","id":"read","name":"Read","input":{"file_path":"README.md"}}
+        ]}})).unwrap();
+        mapper.handle(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"accepted","content":"Updated task #2 status"},
+            {"type":"tool_result","tool_use_id":"read","content":"File contents"},
+            {"type":"tool_result","tool_use_id":"rejected","content":[{"type":"text","text":"Task not found"}]}
+        ]},"tool_use_result":{"success":true,"taskId":"1"}})).unwrap();
+
+        let dom = sink.dom();
+        assert_eq!(dom.get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        assert_eq!(dom.get(second).unwrap().str_attr(attr::STATE), Some("done"));
+        for (id, status, text) in [
+            ("single", CallStatus::Error, "Task not found"),
+            ("rejected", CallStatus::Error, "Task not found"),
+            ("accepted", CallStatus::Done, "Updated task #2 status"),
+            ("read", CallStatus::Done, "File contents"),
+        ] {
+            let call = dom.iter().find(|node| node.str_attr(attr::CALL_ID) == Some(id)).unwrap();
+            assert_eq!(call.str_attr(attr::STATUS), Some(status.as_str()), "{id}");
+            let result = dom.children_of_kind(call.id, E::Result).next().unwrap();
+            assert_eq!(result.bool_attr(attr::IS_ERROR), Some(status == CallStatus::Error), "{id}");
+            assert_eq!(result.text, text, "{id}");
+        }
     }
 
     #[test]
