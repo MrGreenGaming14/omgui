@@ -1242,7 +1242,7 @@ impl Mapper {
             if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
         if self.session.resume_at.is_some() && !self.native.assistant_cursors.values().any(|&owner| owner == turn)
-            && let Some(prompt) = self.prompt_uuid.clone().filter(|uuid| uuid::Uuid::parse_str(uuid).is_ok())
+            && let Some(prompt) = self.prompt_uuid.as_ref().filter(|uuid| self.prompt_confirmed(uuid) && uuid::Uuid::parse_str(uuid).is_ok()).cloned()
         {
             self.record_resume_at(Some(&prompt))?;
         }

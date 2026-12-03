@@ -1224,6 +1224,41 @@ mod tests {
     }
 
     #[test]
+    fn durable_resume_cursor_only_advances_to_a_confirmed_opening() {
+        let (shared, sink) = fixture();
+        let [session, previous] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        let terminal = |uuid: &str| json!({"type":"result","subtype":"success","session_id":session,"user_message_uuid":uuid});
+        let mut initial = shared.mapper.locked();
+        initial.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        initial.open_turn(&prompt, &previous).unwrap();
+        initial.handle(terminal(&previous)).unwrap();
+        let root = sink.dom().root().unwrap().id;
+        DomWriter::new(&*sink).set(root, RESUME_AT_ATTR, previous.as_str()).unwrap();
+        let mut mapper = Mapper::attach(sink.clone(), &sink.dom()).unwrap();
+
+        for case in ["uncorrelated", "expired", "acknowledged"] {
+            let id = Uuid::new_v4().to_string();
+            mapper.submit_opening_prompt(&prompt, &id, OpeningEvidence::Recovered, || Ok(())).unwrap();
+            match case {
+                "uncorrelated" => { mapper.handle(json!({"type":"result","subtype":"success","session_id":session})).unwrap(); }
+                "expired" => {
+                    mapper.abandon_receipt(&id);
+                    mapper.handle(terminal(&id)).unwrap();
+                }
+                _ => { mapper.handle(terminal(&id)).unwrap(); }
+            }
+            let dom = sink.dom();
+            let expected = if case == "acknowledged" { &id } else { &previous };
+            assert_eq!(dom.root().unwrap().str_attr(RESUME_AT_ATTR), Some(expected.as_str()));
+            let reopened = Arc::new(MemorySink::from_dom(dom.clone()));
+            let attached = Mapper::attach(reopened.clone(), &dom).unwrap();
+            assert_eq!(attached.prompt_confirmed(&id), case == "acknowledged");
+            assert!(resume_args(&reopened.dom(), false).unwrap().contains(&format!("--resume-session-at={expected}")));
+        }
+    }
+
+    #[test]
     fn opening_requires_matching_native_evidence_even_when_the_visible_turn_finishes() {
         let (shared, sink) = fixture();
         let mut mapper = shared.mapper.locked();
