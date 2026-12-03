@@ -55,12 +55,8 @@ fn send(app: &mut App, question: &str, target: Option<String>, clear: bool) -> T
     if question.is_empty() { return Task::none() }
     let Some(id) = app.sessions.active.clone().filter(|_| available(app)) else { return Task::none() };
     let session = app.sessions.active().unwrap();
-    if let Some(reason) = session.rewind_block() {
+    if let Some(reason) = session.binding_send_block() {
         app.notify(reason);
-        return Task::none();
-    }
-    if session.restart_for_access {
-        app.notify("Wait for the session to apply the new access mode");
         return Task::none();
     }
     if session.btw_running() {

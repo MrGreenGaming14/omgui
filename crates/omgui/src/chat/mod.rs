@@ -266,11 +266,20 @@ pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
     }
 }
 
-pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str) -> Task<Message> {
-    if text.is_empty() { return Task::none() }
+pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
+    let editor = &app.chat.convs.get(&Some(id.clone()))?.composer;
+    let text = editor.draft();
+    let files = editor.draft_attachments(&text);
+    Some((text, files))
+}
+
+pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
-    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| conv.composer.restore_rewind(text));
+    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
+        conv.composer.restore_attachments(files);
+        if text.is_empty() { Task::none() } else { conv.composer.restore_rewind(text) }
+    });
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 

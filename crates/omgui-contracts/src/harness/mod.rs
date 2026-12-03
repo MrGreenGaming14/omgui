@@ -342,9 +342,32 @@ pub enum SessionOption {
     Interrupt(InterruptMode),
 }
 
+/// A recovered draft can be discarded only after the adapter observes native acceptance.
+#[derive(Debug)]
+pub enum DeliveryError { Rejected(Error), Uncertain(Error) }
+
+impl DeliveryError {
+    pub fn into_error(self) -> Error {
+        match self { Self::Rejected(error) | Self::Uncertain(error) => error }
+    }
+}
+
+pub enum RecoveredInput {
+    Prompt(Prompt),
+    Shell { command: String, exclude: bool },
+}
+
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
+
+    async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
+        let sent = match input {
+            RecoveredInput::Prompt(prompt) => self.send(prompt).await,
+            RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await,
+        };
+        Err(DeliveryError::Uncertain(sent.err().unwrap_or_else(|| unsupported(self.harness(), "confirming prompt delivery"))))
+    }
 
     async fn interrupt(&self) -> Result<()>;
 

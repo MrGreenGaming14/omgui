@@ -4,8 +4,8 @@ use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
+    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
@@ -226,7 +226,7 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
 
 fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<String, Value>) -> Vec<String> {
     let fixed = ["--print", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--forward-subagent-text"];
-    let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
+    let mut args: Vec<String> = fixed.into_iter().chain(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]).map(str::to_owned).collect();
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
     let plan = (config.mode == Some(SessionMode::Plan)).then_some("plan");
     let context = config.context.as_deref().filter(|c| !c.is_empty());
@@ -327,13 +327,21 @@ impl Adapter for ClaudeAdapter {
             let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
             return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
         }
+        // A fresh recovery destination can close before its first prompt assigns a native ID.
+        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "the session DOM has no root"))?;
+        if fork.is_none() && root.str_attr(attr::NATIVE_ID).is_none()
+            && root.attr(RESUME_AT_ATTR).is_none() && root.attr(REWIND_RESET_ATTR).is_none()
+            && dom.children_of_kind(root.id, ElementKind::Turn).next().is_none()
+        {
+            return self.launch(config, Mapper::attach(sink, dom)?, &[]).await;
+        }
         let resume = resume_args(dom, false)?;
         let cursor = resume_cursor(dom);
         let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
         let recovery = if fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
         let audit = resume::audit(&config, dom, cursor).await;
         let mapper = Mapper::attach(sink, dom)?;
-        let mapper = if fork.is_some() { mapper.preserve_native_id() } else { mapper };
+        let mapper = if matches!(recovery, LaunchRecovery::PreserveLineage) { mapper.preserve_native_id() } else { mapper };
         if audit.unseen {
             mapper.resume_notice("Claude’s transcript contains messages this app did not receive before reconnecting.")?;
         }
@@ -497,10 +505,31 @@ struct Shared {
     state: watch::Sender<SessionState>,
     writer: OnceLock<Writer<ClaudeControl>>,
     reset: Mutex<Option<Reset>>,
+    delivery: Mutex<Option<PromptReceipt>>,
     config: SessionConfig,
     pdf_bytes: Mutex<usize>,
     activity: Mutex<Activity>,
     deadline: watch::Sender<Option<Deadline>>,
+}
+
+struct PromptReceipt {
+    uuid: String,
+    destination: Option<String>,
+    completion: oneshot::Sender<()>,
+}
+
+impl PromptReceipt {
+    fn acknowledges(&self, kind: &str, msg: &Value) -> bool {
+        if self.destination.as_deref().is_none_or(|id| msg["session_id"] != id) || !msg["parent_tool_use_id"].is_null() {
+            return false;
+        }
+        match kind {
+            "user" => msg["isReplay"] == true && msg["uuid"] == self.uuid && msg["message"]["role"] == "user",
+            "result" => msg["user_message_uuid"] == self.uuid
+                || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == &self.uuid)),
+            _ => false,
+        }
+    }
 }
 
 struct Reset {
@@ -514,7 +543,7 @@ impl Shared {
         let state = watch::Sender::new(mapper.state());
         Arc::new_cyclic(|me| Self {
             me: me.clone(), mapper: Mutex::new(mapper), state, writer: OnceLock::new(), config,
-            reset: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
+            reset: Mutex::default(), delivery: Mutex::default(), pdf_bytes: Mutex::default(), activity: Mutex::default(), deadline: watch::Sender::new(None),
         })
     }
 
@@ -591,8 +620,26 @@ impl Inbound for Shared {
         }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
+            let mut delivery = self.delivery.locked();
+            if kind == "system" && msg["subtype"] == "init"
+                && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
+            {
+                if receipt.destination.as_deref().is_some_and(|expected| expected != id) {
+                    delivery.take();
+                    return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
+                }
+                receipt.destination = Some(id.to_owned());
+            }
+            if !mapper.fork_pending() && delivery.as_ref().is_some_and(|receipt| receipt.acknowledges(kind, &msg))
+                && let Some(receipt) = delivery.take()
+            {
+                let _ = receipt.completion.send(());
+            }
             let progress = mapper.is_turn_progress(kind, &msg);
             let result = mapper.handle(msg);
+            if mapper.state() == SessionState::Closed || (kind == "result" && !mapper.turn_open()) {
+                delivery.take();
+            }
             let progress = progress && result.is_ok();
             (result, progress)
         }) {
@@ -623,6 +670,7 @@ impl Inbound for Shared {
     }
 
     async fn on_closed(&self, status: Option<ExitStatus>, _stderr: &str) {
+        self.delivery.locked().take();
         tracing::debug!(target: "claude", ?status, "Claude Code exited");
         if let Err(err) = self.mapped(Mapper::exited) {
             tracing::warn!(%err, "recording the claude exit failed");
@@ -693,6 +741,45 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
+    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<()> {
+        let _change = self.changes.lock().await;
+        if self.state() == SessionState::Closed {
+            return fail(Errc::Closed, "the session is closed");
+        }
+        let mut pdf_bytes = *self.shared.pdf_bytes.locked();
+        let previous_bytes = pdf_bytes;
+        let mut content = Value::String(prompt.text.clone());
+        if !prompt.attachments.is_empty() {
+            let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
+            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await?);
+            content = Value::Array(blocks);
+        }
+        let message = json!({"role": "user", "content": content});
+        let mut sent = self.shared.pdf_bytes.locked();
+        let added = pdf_bytes - previous_bytes;
+        if *sent + added > attachments::PDF_SESSION_LIMIT {
+            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
+        }
+        self.shared.mapped(|m| {
+            m.open_turn(&prompt.text, &prompt.by, uuid)?;
+            if let Some(completion) = completion {
+                let destination = m.input_session_id();
+                *self.shared.delivery.locked() = Some(PromptReceipt {
+                    uuid: uuid.to_owned(), destination: (destination != "default").then_some(destination), completion,
+                });
+            }
+            let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": m.input_session_id(), "uuid": uuid});
+            if let Err(error) = self.shared.write(&line) {
+                self.shared.delivery.locked().take();
+                m.exited()?;
+                return Err(error);
+            }
+            Ok(())
+        })?;
+        *sent += added;
+        Ok(())
+    }
+
     async fn reset_conversation(&self) -> Result<String> {
         let command = uuid::Uuid::new_v4().to_string();
         let native_id = self.shared.mapper.locked().native_id().unwrap_or("default").to_owned();
@@ -752,36 +839,23 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        let _change = self.changes.lock().await;
-        if self.state() == SessionState::Closed {
-            return fail(Errc::Closed, "the session is closed");
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await
+    }
+
+    async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
+        let RecoveredInput::Prompt(prompt) = input else {
+            return Err(DeliveryError::Rejected(omgui_contracts::harness::unsupported(HARNESS, "shell commands")));
+        };
+        let uuid = Uuid::new_v4().to_string();
+        let (completion, response) = oneshot::channel();
+        self.enqueue_prompt(prompt, &uuid, Some(completion)).await.map_err(DeliveryError::Rejected)?;
+        let result = tokio::time::timeout(EXIT_GRACE, response).await;
+        let mut pending = self.shared.delivery.locked();
+        if pending.as_ref().is_some_and(|receipt| receipt.uuid == uuid) { pending.take(); }
+        match result {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(DeliveryError::Uncertain(Error::new(Errc::Protocol, "Claude did not confirm receiving the recovered prompt in this session"))),
         }
-        let mut pdf_bytes = *self.shared.pdf_bytes.locked();
-        let previous_bytes = pdf_bytes;
-        let mut content = Value::String(prompt.text.clone());
-        if !prompt.attachments.is_empty() {
-            let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
-            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await?);
-            content = Value::Array(blocks);
-        }
-        let uuid = uuid::Uuid::new_v4().to_string();
-        let message = json!({"role": "user", "content": content});
-        let mut sent = self.shared.pdf_bytes.locked();
-        let added = pdf_bytes - previous_bytes;
-        if *sent + added > attachments::PDF_SESSION_LIMIT {
-            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
-        }
-        self.shared.mapped(|m| {
-            m.open_turn(&prompt.text, &prompt.by, &uuid)?;
-            let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": m.input_session_id(), "uuid": uuid});
-            if let Err(error) = self.shared.write(&line) {
-                m.exited()?;
-                return Err(error);
-            }
-            Ok(())
-        })?;
-        *sent += added;
-        Ok(())
     }
 
     async fn interrupt(&self) -> Result<()> {

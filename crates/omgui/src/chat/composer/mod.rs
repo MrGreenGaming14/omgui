@@ -14,6 +14,7 @@ use iced::widget::{self as w, button, column, container, row, scrollable, space,
 use iced::{Background, Border, Color, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
+use omgui_session::rewind::DraftAttachments;
 use omgui_settings::app::Place;
 use omgui_util::error::{Errc, Error};
 
@@ -157,6 +158,26 @@ impl Default for State {
 
 impl State {
     pub fn draft(&self) -> String { self.ghost_free() }
+
+    pub(super) fn draft_attachments(&self, text: &str) -> DraftAttachments {
+        let mentions = input::resolve(text, |path| self.mentions.iter().any(|known| known == path))
+            .into_iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
+        let images = self.images.iter().filter(|image| text.contains(&highlight::image_token(image.n)))
+            .map(|image| (image.n, image.path.clone())).collect();
+        DraftAttachments { mentions, images }
+    }
+
+    pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
+        for mention in files.mentions {
+            if !self.mentions.contains(&mention) { self.mentions.push(mention); }
+        }
+        for (n, path) in files.images {
+            self.next_image = self.next_image.max(n);
+            if !self.images.iter().any(|image| image.n == n) {
+                self.images.push(Image { n, path, size: None });
+            }
+        }
+    }
 
     pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
 
@@ -345,14 +366,14 @@ impl State {
         self.popup = None;
     }
 
-    fn prompt(&mut self, message: &str, files: &[String]) -> Prompt {
+    fn prompt(&mut self, message: &str, files: &[String], recovered: bool) -> Prompt {
         let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(files).any(|m| m == path));
         for image in &self.images {
             if message.contains(&highlight::image_token(image.n)) && !attachments.iter().any(|a| a.path == image.path) {
                 attachments.push(Attachment { path: image.path.clone(), mime: omgui_util::text::mime_of(&image.path).map(str::to_owned) });
             }
         }
-        if self.queue.items.is_empty() && self.content.is_empty() {
+        if !recovered && self.queue.items.is_empty() && self.content.is_empty() {
             (self.mentions, self.images, self.next_image) = (Vec::new(), Vec::new(), 0);
         }
         Prompt { text: message.to_owned(), attachments, by: String::new() }
@@ -551,7 +572,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
     let files = crate::panels::files::paths(app);
-    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files)) else { return Task::none() };
+    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, recovered)) else { return Task::none() };
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
@@ -646,6 +667,7 @@ fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)
     let focus = state.focus();
     crate::shell::picker::close(app);
     refresh_popup(app, key);
+    if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
     focus
 }
 
@@ -674,7 +696,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
     }
     let edited = matches!(msg, Message::Edit(Action::Edit(_)) | Message::Undo | Message::Redo | Message::PopupAccept(_)
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
-        | Message::RemoveImage(_) | Message::ImagePasted(Ok(Some(_))));
+        | Message::RemoveImage(_));
     let is_local = local(app, &key);
     let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };

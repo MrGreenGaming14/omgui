@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use omgui_contracts::harness::{Adapter, Answer, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts::harness::{Adapter, Answer, DeliveryError, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
@@ -539,7 +539,8 @@ async fn first_claude_recovery_fork_launch_requires_its_own_native_identity() {
         let args = files.args();
         let destination = args.iter().find_map(|arg| arg.strip_prefix("--session-id=")).unwrap();
         assert_ne!(destination, source);
-        forked.send(prompt("rollback fixture recovered draft")).await.unwrap();
+        let delivery = forked.deliver_recovered(RecoveredInput::Prompt(prompt("rollback fixture recovered draft"))).await;
+        if reports_source { assert!(matches!(delivery, Err(DeliveryError::Uncertain(_)))); } else { delivery.unwrap(); }
         forked.wait_idle().await.unwrap();
         if reports_source {
             assert_eq!(forked.state(), SessionState::Closed);

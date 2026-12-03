@@ -3,7 +3,7 @@ use std::sync::Arc;
 use iced::widget::{column, container, row};
 use iced::{Element, Fill, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{Feature, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
+use omgui_contracts::harness::{DeliveryError, Feature, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, MemorySink, NodeId, PatchSink};
 use omgui_session::{library::Live, rewind as journal};
 
@@ -174,10 +174,10 @@ pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
             }
             Task::none()
         }
-        Ok(Some(journal::Recovery::Completed { operation, draft })) => show_draft(app, id, operation, &draft),
+        Ok(Some(journal::Recovery::Completed { operation, draft })) => show_draft(app, id, live, operation, &draft),
         Ok(Some(journal::Recovery::DeliveryUncertain { operation, delivery, draft, submitted })) => {
             show_uncertain(app, id, UncertainDelivery { operation, id: delivery, text: submitted });
-            show_draft(app, id, operation, &draft)
+            show_draft(app, id, live, operation, &draft)
         }
         Ok(Some(journal::Recovery::Unconfirmed { checkpoint, draft, .. })) => {
             let reason = reason.unwrap_or_else(|| "The harness did not confirm this rewind".into());
@@ -224,10 +224,14 @@ fn show_uncertain(app: &mut App, id: &SessionId, delivery: UncertainDelivery) {
     });
 }
 
-fn show_draft(app: &mut App, id: &SessionId, operation: NodeId, draft: &str) -> Task<Message> {
+fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, draft: &str) -> Task<Message> {
     let Some(open) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
-    if open.rewind_draft.replace(operation) == Some(operation) || draft.is_empty() { return Task::none() }
-    let task = crate::chat::rewind_draft(app, id, draft);
+    if open.rewind_draft.replace(operation) == Some(operation) { return Task::none() }
+    let files = match journal::draft_attachments(live, operation) {
+        Ok(files) => files,
+        Err(error) => return notify(app, format!("Can't read the recovered attachments: {error}")),
+    };
+    let task = crate::chat::rewind_draft(app, id, draft, files);
     remember_draft(app, id);
     task
 }
@@ -239,8 +243,8 @@ pub(crate) fn has_draft(app: &App, id: &SessionId) -> bool {
 pub(crate) fn remember_draft(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
-    let draft = crate::chat::draft_text(app, Some(id));
-    match journal::update_draft(&live, operation, &draft) {
+    let Some((draft, files)) = crate::chat::recovered_editor(app, id) else { return };
+    match journal::update_editor(&live, operation, &draft, Some(files)) {
         Ok(true) => {}
         Ok(false) => {
             if let Some(open) = app.sessions.get_mut(id.as_str()) { open.rewind_draft = None; }
@@ -260,18 +264,16 @@ pub(super) fn prepare_delivery(app: &App, id: &SessionId, text: &str) -> omgui_u
 }
 
 impl Delivery {
-    pub(super) async fn send(&self, send: impl Future<Output = omgui_util::error::Result<()>>) -> Result<(), String> {
+    pub(super) async fn send(&self, send: impl Future<Output = Result<(), DeliveryError>>) -> Result<(), String> {
         if let Err(error) = journal::dispatch_draft(&self.live, self.operation, self.id) {
             let _ = journal::record_delivery(&self.live, self.operation, self.id, false);
             return Err(format!("Can't prepare the recovered draft for delivery: {error}"));
         }
-        let result = send.await;
-        use omgui_util::error::Errc;
-        if result.as_ref().err().is_some_and(|error| {
-            !matches!(error.code, Errc::Rejected | Errc::Busy | Errc::InvalidArgument | Errc::Unsupported | Errc::PermissionDenied)
-        }) {
-            return result.map_err(|error| error.msg);
-        }
+        let result = match send.await {
+            Ok(()) => Ok(()),
+            Err(DeliveryError::Rejected(error)) => Err(error),
+            Err(DeliveryError::Uncertain(error)) => return Err(error.msg),
+        };
         journal::record_delivery(&self.live, self.operation, self.id, result.is_ok())
             .map_err(|error| format!("Can't save the recovered draft delivery result: {error}"))?;
         result.map_err(|error| error.msg)

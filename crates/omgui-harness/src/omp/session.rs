@@ -7,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -554,6 +554,42 @@ impl OmpSession {
         RewindOutcome::Unknown(error)
     }
 
+    async fn send_prompt(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+        let _change = self.changes.lock().await;
+        self.open().map_err(DeliveryError::Rejected)?;
+        let mut images = Vec::new();
+        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
+        let mut remaining_image_bytes = 20 * 1024 * 1024;
+        for attachment in &prompt.attachments {
+            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await.map_err(DeliveryError::Rejected)? {
+                images.push(ImageContent { data, mime_type: mime.into() });
+            }
+        }
+        let id = self.client.reserve_id();
+        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
+        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
+        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
+            Ok(ack) => ack,
+            Err(error) => {
+                self.shared.update(|mapper, _| {
+                    mapper.withdraw(&id);
+                    Ok(())
+                }).map_err(DeliveryError::Uncertain)?;
+                self.shared.rename_if_due();
+                return Err(match error {
+                    RpcError::Command { .. } => DeliveryError::Rejected(error.into()),
+                    _ => DeliveryError::Uncertain(error.into()),
+                });
+            }
+        };
+        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
+        if ack.agent_invoked == Some(false) {
+            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
+            self.shared.feed(Input::Frame(Incoming::Event(settled))).map_err(DeliveryError::Uncertain)?;
+        }
+        Ok(())
+    }
+
     fn open(&self) -> Result<()> {
         match self.state() {
             SessionState::Closed => Err(self.shared.closed()),
@@ -565,36 +601,17 @@ impl OmpSession {
 #[async_trait]
 impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        let _change = self.changes.lock().await;
-        self.open()?;
-        let mut images = Vec::new();
-        // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
-        let mut remaining_image_bytes = 20 * 1024 * 1024;
-        for attachment in &prompt.attachments {
-            if let Some((mime, data)) = crate::kit::attachment::image_base64(attachment, &mut remaining_image_bytes).await? {
-                images.push(ImageContent { data, mime_type: mime.into() });
-            }
+        self.send_prompt(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
+        match input {
+            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt).await,
+            RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await.map_err(|error| match error.code {
+                Errc::Rejected | Errc::Busy | Errc::Unsupported => DeliveryError::Rejected(error),
+                _ => DeliveryError::Uncertain(error),
+            }),
         }
-        let id = self.client.reserve_id();
-        self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() })?;
-        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
-        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
-            Ok(ack) => ack,
-            Err(error) => {
-                self.shared.update(|mapper, _| {
-                    mapper.withdraw(&id);
-                    Ok(())
-                })?;
-                self.shared.rename_if_due();
-                return Err(error.into());
-            }
-        };
-        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
-        if ack.agent_invoked == Some(false) {
-            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
-            self.shared.feed(Input::Frame(Incoming::Event(settled)))?;
-        }
-        Ok(())
     }
 
     async fn interrupt(&self) -> Result<()> {

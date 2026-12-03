@@ -52,7 +52,7 @@ pub type Turns = Vec<(NodeId, u64, String)>;
 
 #[derive(Clone)]
 pub enum Msg {
-    Feed(SessionId, Feed),
+    Feed(SessionId, u64, Feed),
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
@@ -136,6 +136,7 @@ impl Queue {
 pub struct Session {
     pub source: Source,
     pub writer: Option<Arc<SessionWriter>>,
+    pub(crate) feed_generation: u64,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
     mcp_auth: mcp_auth::State,
@@ -168,9 +169,11 @@ pub struct Session {
 
 impl Session {
     fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
+        static NEXT_FEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let feed_generation = NEXT_FEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
+            source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
             sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
@@ -192,6 +195,10 @@ impl Session {
     pub(crate) fn rewind_block(&self) -> Option<&'static str> {
         if self.rewinding { Some("Wait for the rewind to finish") }
         else { self.rewind_recovery.as_ref().and_then(rewind::Recovery::block_reason) }
+    }
+    /// Gate every prompt routed through this live process, including its child conversations.
+    pub(crate) fn binding_send_block(&self) -> Option<&'static str> {
+        self.rewind_block().or(self.restart_for_access.then_some("Wait for the session to apply the new access mode"))
     }
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
     pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }

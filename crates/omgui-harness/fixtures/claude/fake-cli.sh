@@ -120,7 +120,9 @@ while IFS= read -r line; do
             stopped_result
           else
             ok "$(rid "$line")"
-            if [ -z "$stopped_uuid" ]; then
+            if [ "$stop_mode" = rollback ]; then
+              printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"%s","user_message_uuid":"%s"}\n' "$native_id" "$stopped_uuid"
+            elif [ -z "$stopped_uuid" ]; then
               printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake"}'
             fi
           fi
@@ -149,7 +151,24 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-4333-8444-555555555555","model":"reset-init-model","permissionMode":"plan"}'
           printf '{"type":"result","subtype":"success","is_error":false,"local_command":"clear","session_id":"99999999-2222-4333-8444-555555555555","user_message_uuid":"%s"}\n' "$prompt_id"
           ;;
-        *'rollback fixture hang'*) ;;
+        *'rollback fixture hang'*)
+          stop_mode=rollback
+          stopped_uuid=$(uid "$line")
+          printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
+          ;;
+        *'delivery fixture'*)
+          prompt_id=$(uid "$line")
+          case "$line" in
+            *'lost'*) exit 0 ;;
+            *'wrong session'*) dest=another-session ;;
+            *) dest=$native_id ;;
+          esac
+          case "$line" in
+            *'wrong prompt'*) prompt_id=another-prompt ;;
+          esac
+          printf '{"type":"user","isReplay":true,"session_id":"%s","uuid":"%s","parent_tool_use_id":null,"message":{"role":"user","content":"delivery fixture"}}\n' "$dest" "$prompt_id"
+          printf '{"type":"result","subtype":"success","session_id":"%s"}\n' "$dest"
+          ;;
         *'rollback fixture'*)
           case "$line" in
             *'rollback fixture first'*) assistant=11111111-2222-4333-8444-555555555555 ;;
@@ -164,7 +183,7 @@ while IFS= read -r line; do
           fi
           printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
           printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"
-          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s"}\n' "$native_id"
+          printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","user_message_uuid":"%s"}\n' "$native_id" "$(uid "$line")"
           ;;
         *'use the tool'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Bash"]}'

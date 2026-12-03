@@ -23,11 +23,30 @@ enum Record {
     EditorDraft(EditorDraft),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftAttachments {
+    pub mentions: Vec<String>,
+    pub images: std::collections::BTreeMap<u32, std::path::PathBuf>,
+}
+
+impl DraftAttachments {
+    fn is_empty(&self) -> bool { self.mentions.is_empty() && self.images.is_empty() }
+
+    fn include(&mut self, other: Self) {
+        self.images.extend(other.images);
+        for mention in other.mentions {
+            if !self.mentions.contains(&mention) { self.mentions.push(mention); }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct EditorDraft {
     operation: NodeId,
     session_id: String,
     text: String,
+    #[serde(default, skip_serializing_if = "DraftAttachments::is_empty")]
+    attachments: DraftAttachments,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submission: Option<Submission>,
 }
@@ -37,6 +56,8 @@ struct Submission {
     id: NodeId,
     text: String,
     state: DeliveryState,
+    #[serde(default, skip_serializing_if = "DraftAttachments::is_empty")]
+    attachments: DraftAttachments,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +77,11 @@ struct Operation {
 enum Phase {
     Pending,
     Confirmed(RewindReceipt),
+}
+
+/// Even an unreadable recovery marker must survive empty-session cleanup for inspection.
+pub fn has_recovery_state(dom: &Dom) -> bool {
+    dom.root().is_some_and(|root| root.attr(MARKER).is_some())
 }
 
 /// A copied prefix owns its conversation history, while its recovery state
@@ -251,7 +277,7 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
                 drafts.extend(removals.into_iter().filter(|id| dom.contains(*id)).map(Draft::remove));
             });
             let text = if op.draft.is_empty() { receipt.editor_text.clone() } else { op.draft };
-            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), submission: None };
+            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), attachments: DraftAttachments::default(), submission: None };
             drafts.push(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?));
             live.writer.commit_batch_if_revision(revision, drafts)?;
             live.journal.sync()?;
@@ -267,7 +293,7 @@ pub(crate) fn fork_draft(dom: &Dom, text: &str) -> Result<Draft> {
         operation: NodeId(dom.seq() + 1),
         session_id: crate::session_id(dom)?.to_owned(),
         text: text.to_owned(),
-        submission: None,
+        attachments: DraftAttachments::default(), submission: None,
     };
     Ok(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?))
 }
@@ -279,22 +305,34 @@ pub fn stage_draft(live: &Live, draft: &str) -> Result<()> {
         if read(dom)?.is_some() { return fail(Errc::Conflict, "the destination already has a recovery draft"); }
         Ok((dom.seq(), crate::session_id(dom)?.to_owned()))
     })?;
-    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned(), submission: None };
+    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned(), attachments: DraftAttachments::default(), submission: None };
     write(live, Some(Record::EditorDraft(draft)), Some(revision))
 }
 
 /// Keep edits to the composer separate from a prompt already submitted to the harness.
 pub fn update_draft(live: &Live, operation: NodeId, text: &str) -> Result<bool> {
+    update_editor(live, operation, text, None)
+}
+
+pub fn draft_attachments(live: &Live, operation: NodeId) -> Result<DraftAttachments> {
+    let draft = editor_draft(live, operation)?;
+    let mut attachments = draft.attachments;
+    if let Some(submission) = draft.submission { attachments.include(submission.attachments); }
+    Ok(attachments)
+}
+
+pub fn update_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
     if text.is_empty() && saved.submission.is_none() {
         write(live, None, None)?;
         return Ok(false);
     }
-    if saved.text == text {
+    if saved.text == text && attachments.as_ref().is_none_or(|files| files == &saved.attachments) {
         live.journal.sync()?;
     } else {
         saved.text = text.to_owned();
+        if let Some(files) = attachments { saved.attachments = files; }
         write(live, Some(Record::EditorDraft(saved)), None)?;
     }
     Ok(true)
@@ -311,7 +349,8 @@ pub fn submit_draft(live: &Live, operation: NodeId, text: &str) -> Result<NodeId
     let revision = live.writer.seq();
     let id = NodeId(revision + 1);
     saved.text.clear();
-    saved.submission = Some(Submission { id, text: text.to_owned(), state: DeliveryState::Prepared });
+    let attachments = std::mem::take(&mut saved.attachments);
+    saved.submission = Some(Submission { id, text: text.to_owned(), state: DeliveryState::Prepared, attachments });
     write(live, Some(Record::EditorDraft(saved)), Some(revision))?;
     Ok(id)
 }
@@ -344,6 +383,7 @@ fn advance_delivery(live: &Live, operation: NodeId, id: NodeId, state: DeliveryS
 
 fn settle_draft(live: &Live, mut saved: EditorDraft, restore: bool) -> Result<Option<String>> {
     if let Some(submission) = saved.submission.take().filter(|_| restore) {
+        saved.attachments.include(submission.attachments);
         saved.text = if saved.text.is_empty() { submission.text } else { format!("{}\n\n{}", submission.text, saved.text) };
     }
     if saved.text.is_empty() {

@@ -185,7 +185,9 @@ fn split(app: &App, key: &SessionId) -> Option<(String, String)> {
 
 pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
     let Some((parent, id)) = split(app, key) else { return Err(String::new()) };
-    let tab = app.sessions.get(&parent).and_then(|p| p.subagents.tabs.iter().find(|t| t.id == id));
+    let parent_session = app.sessions.get(&parent).ok_or_else(String::new)?;
+    if let Some(reason) = parent_session.binding_send_block() { return Err(reason.to_owned()); }
+    let tab = parent_session.subagents.tabs.iter().find(|tab| tab.id == id);
     match tab {
         Some(_) if capability(app, &parent, Feature::SubagentMessages).is_none() => Err(String::new()),
         Some(c) if c.addressable => Ok(()),

@@ -471,18 +471,24 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
 }
 
 fn claude_rewind_fixture(ack: &str) -> TestApp {
-    use omgui_harness::claude::{ClaudeAdapter, HARNESS};
+    use omgui_harness::claude::HARNESS;
 
     let mut test = App::test(HARNESS);
     let executable = test.dir.path().join("claude");
     let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
         "#!/bin/sh\n",
-        &format!("#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=/dev/null\nREWIND_ACK={ack}\n"),
+        &format!("#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=\"$(dirname \"$0\")/claude-frames\"\nREWIND_ACK={ack}\n"),
         1,
     );
     omgui_util::exec::write_executable(&executable, &fixture).unwrap();
-    test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
+    install_claude_fixture(&mut test);
     test
+}
+
+fn install_claude_fixture(test: &mut TestApp) {
+    use omgui_harness::claude::{ClaudeAdapter, HARNESS};
+    let executable = omgui_util::exec::resolve(&test.dir.path().join("claude"));
+    test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
 }
 
 #[test]
@@ -501,6 +507,8 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
         sessions::turns(&session.dom).count() == 3 && !session.busy()
     }));
 
+    let old = test.app.sessions.active().unwrap();
+    let stale = Message::Sessions(sessions::Msg::Feed(id.clone(), old.feed_generation, sessions::Feed::Synced(Arc::new(old.dom.clone()))));
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
     test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
@@ -512,9 +520,13 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     let rewind = sessions::rewind(&mut test.app, &id, target_turn);
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
     test.run(rewind);
+    let live = test.app.services.library.live(id.as_str()).unwrap();
+    assert_eq!(sessions::turns(&live.journal.load().unwrap()).count(), 2, "native rewind did not commit: {}, {:?}", test.notice(), omgui_session::rewind::recover(&live));
     test.until("the acknowledged rewind reaches the feed", |app| app.sessions.active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 2
     }));
+    test.send(stale);
+    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 2);
     assert_eq!(test.active(), Some(id.as_str()));
     assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input "));
 
@@ -530,6 +542,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     assert!(edited.contains("edited"));
     let saved = omgui_session::rewind::recover(&test.app.services.library.live(id.as_str()).unwrap()).unwrap();
     assert!(matches!(saved, Some(omgui_session::rewind::Recovery::Completed { draft, .. }) if draft == edited));
+    drop(live);
     let mut restarted = test.reopen();
     restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
@@ -588,6 +601,19 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
     assert_eq!(test.composer(), "rollback fixture target");
     assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 0);
     assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
+    let destination = test.active().unwrap().to_owned();
+    drop(live);
+    let mut restarted = test.reopen();
+    restarted.send(Message::Shell(shell::Msg::OpenRecent(destination.clone())));
+    assert_eq!(restarted.active(), Some(destination.as_str()));
+    assert_eq!(restarted.composer(), "rollback fixture target");
+    install_claude_fixture(&mut restarted);
+    restarted.send(Message::Chat(chat::Msg::Composer(Some(destination.as_str().into()), composer::Message::Submit)));
+    restarted.until("the recovered prompt completes in the destination", |app| app.sessions.active().is_some_and(|s| {
+        sessions::turns(&s.dom).count() == 1 && !s.busy()
+    }));
+    assert!(sessions::can_send(&restarted.app, Some(&destination.as_str().into())).is_ok());
+    assert_eq!(restarted.composer(), "");
 }
 
 #[test]
@@ -939,7 +965,7 @@ fn draft_send_result(test: &TestApp, send: Task<Message>) -> Message {
                     match message {
                         Message::Sessions(sessions::Msg::DraftSent { .. }) => return message,
                         Message::Sessions(sessions::Msg::Started { result, .. }) => {
-                            panic!("the open OMP harness did not receive the draft: {:?}", result.err());
+                            panic!("the open harness did not receive the draft: {:?}", result.err());
                         }
                         _ => {}
                     }
@@ -1011,4 +1037,112 @@ fn lost_prompt_reply_keeps_uncertain_text_separate_until_the_user_resolves_it() 
     assert_eq!(restarted.composer(), "recovered prompt\n\nnewer draft");
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
+}
+
+fn live_claude_draft() -> (TestApp, omgui_bus::SessionId) {
+    let mut test = claude_rewind_fixture("");
+    let (id, target) = settled_rewind_target(&mut test);
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    test.run(rewind);
+    assert_eq!(test.composer(), "rollback fixture target", "{}", test.notice());
+    (test, id)
+}
+
+#[test]
+fn claude_recovered_delivery_requires_a_native_receipt_for_this_prompt_and_destination() {
+    for evidence in ["replay", "wrong prompt", "wrong session", "lost"] {
+        let (mut test, id) = live_claude_draft();
+        test.type_text(&format!(" delivery fixture {evidence}"));
+        let submitted = test.composer();
+        let send = submit_recovered_draft(&mut test);
+        edit_draft_during_send(&mut test);
+        let completion = draft_send_result(&test, send);
+        let accepted = evidence == "replay";
+        assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { ref result, .. }) if result.is_ok() == accepted), "{evidence}");
+        drop(completion);
+        let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+        assert_eq!(frames.lines().filter(|line| line.contains(&submitted)).count(), 1);
+        let mut restarted = test.reopen();
+        restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        assert_eq!(restarted.composer(), "newer draft");
+        assert_eq!(sessions::can_send(&restarted.app, Some(&id)).is_ok(), accepted);
+        if !accepted {
+            restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+            assert_eq!(restarted.composer(), format!("{submitted}\n\nnewer draft"));
+        }
+    }
+}
+
+#[test]
+fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_restart() {
+    use std::io::Write;
+    let (mut test, id) = live_claude_draft();
+    let pdf = test.dir.path().join("large report.pdf");
+    let mut file = std::fs::File::create(&pdf).unwrap();
+    file.write_all(b"%PDF-1.7").unwrap();
+    file.set_len(20_000_001).unwrap();
+    drop(file);
+    let png = test.dir.path().join("first.png");
+    let task = chat::file_dropped(&mut test.app, pdf.clone());
+    test.run(task);
+    let task = chat::file_dropped(&mut test.app, png.clone());
+    test.run(task);
+    let submitted = test.composer().trim().to_owned();
+    assert!(submitted.contains("large report.pdf") && submitted.contains("[Image #1]"));
+    let send = submit_recovered_draft(&mut test);
+    edit_draft_during_send(&mut test);
+    let newer = test.dir.path().join("second.png");
+    let task = chat::file_dropped(&mut test.app, newer.clone());
+    test.run(task);
+    let draft = test.composer();
+    assert!(draft.contains("newer draft") && draft.contains("[Image #2]"));
+    let completion = draft_send_result(&test, send);
+    assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(ref error), .. }) if error.contains("20 MB")));
+    drop(completion);
+    let mut restarted = test.reopen();
+    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
+    let (text, files) = chat::recovered_editor(&restarted.app, &id).unwrap();
+    assert_eq!(text, format!("{submitted}\n\n{draft}"));
+    assert_eq!(files.mentions, [pdf.to_string_lossy()]);
+    assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, png), (2, newer)]);
+}
+
+#[test]
+fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
+    use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, Value, attr};
+    use omgui_session::rewind as journal;
+
+    let mut test = claude_rewind_fixture("");
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).next().unwrap().id;
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    test.run(rewind);
+    test.type_text(" edited");
+    let text = test.composer();
+    assert_eq!(text, "rollback fixture first edited");
+    let empty = test.app.services.library.create("empty").unwrap();
+    let attrs = [(attr::ID, Value::from("empty")), (attr::HARNESS, "claude-code".into()), (attr::NODE, "testhost".into()), (attr::CREATED, Value::Int(1))];
+    empty.writer.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+    test.app.services.library.close("empty").unwrap();
+    drop(empty);
+
+    let mut test = test.reopen();
+    assert!(test.app.services.library.open("empty").is_err());
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(test.composer(), text);
+    let live = test.app.services.library.live(id.as_str()).unwrap();
+    assert_eq!(sessions::turns(&live.writer.with_dom(Dom::clone)).count(), 0);
+    let Some(journal::Recovery::Completed { operation, .. }) = journal::recover(&live).unwrap() else { panic!("missing editor") };
+    let attempt = journal::submit_draft(&live, operation, &text).unwrap();
+    journal::dispatch_draft(&live, operation, attempt).unwrap();
+    drop(live);
+
+    let mut test = test.reopen();
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(test.active(), Some(id.as_str()));
+    assert!(sessions::can_send(&test.app, Some(&id)).is_err());
+    assert_eq!(test.composer(), "");
+    test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+    assert_eq!(test.composer(), text);
 }

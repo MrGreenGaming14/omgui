@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, unsupported,
+    Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, SessionConfig, SessionState, SubagentTranscript, unsupported,
 };
 use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
@@ -14,6 +14,7 @@ use omgui_util::error::{Errc, Error, Result, fail};
 pub struct Seen {
     pub configs: Vec<SessionConfig>,
     pub prompts: Vec<String>,
+    pub child_messages: Vec<(String, String)>,
     pub interrupts: usize,
 }
 
@@ -131,6 +132,15 @@ impl HarnessSession for ScriptedSession {
         self.sink.commit(Draft::insert(turn, ElementKind::Decision, attrs, "ls"))?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting))?;
         *self.waiting.locked() = Some(turn);
+        Ok(())
+    }
+
+    async fn subagent_transcript(&self, _: &str) -> Result<SubagentTranscript> {
+        Ok(SubagentTranscript { dom: Dom::new(), addressable: true })
+    }
+
+    async fn message_subagent(&self, id: &str, text: String) -> Result<()> {
+        self.adapter.seen.locked().child_messages.push((id.to_owned(), text));
         Ok(())
     }
 
