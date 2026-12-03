@@ -28,7 +28,7 @@ async fn grouped_processes_do_not_survive_their_desktop() {
         Ok("desktop") => {
             let mut cli = Command::new(&exe);
             cli.args(["--exact", CASE]).env(ROLE, "cli");
-            let _session = spawn_piped(cli, true).unwrap();
+            let _session = spawn_piped(cli).unwrap();
             sleep(Duration::from_secs(45)).await;
         }
         _ => {
@@ -73,7 +73,7 @@ async fn grouped_child_cleanup_closes_inherited_pipes_after_leader_exit_or_stop(
         // The worker holds stdout open after the leader exits. Its timeout also
         // bounds the fixture lifetime if cleanup fails.
         cmd.args(["-c", "(printf 'ready\\n'; exec sleep 10) & read -r finish; exit 7"]);
-        let Piped { mut child, mut stdin, stdout, .. } = spawn_piped(cmd, true).unwrap();
+        let Piped { mut child, mut stdin, stdout, .. } = spawn_piped(cmd).unwrap();
         let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
         let limit = Duration::from_secs(3);

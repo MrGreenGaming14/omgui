@@ -34,37 +34,31 @@ pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
     retry_busy(|| cmd.spawn())
 }
 
-pub fn spawn_piped(mut cmd: Command, grouped: bool) -> Result<Piped, RpcError> {
+pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => RpcError::NotFound(program.clone()),
         _ => RpcError::Io(err),
     };
     #[cfg(unix)]
-    let guardian = if grouped {
+    let guardian = {
         let (guardian, pgid) = group_guardian().map_err(RpcError::Io)?;
         cmd.process_group(pgid);
         Some(guardian)
-    } else {
-        None
     };
     #[cfg(not(windows))]
     let inner = spawn(&mut cmd).map_err(error)?;
     #[cfg(windows)]
-    let inner: Box<dyn ChildWrapper> = if grouped {
+    let inner: Box<dyn ChildWrapper> = {
         pipe_stdio(&mut cmd);
         let mut cmd = CommandWrap::from(cmd);
         omgui_util::exec::job_tree(&mut cmd);
         retry_busy(|| cmd.spawn()).map_err(error)?
-    } else {
-        Box::new(spawn(&mut cmd).map_err(error)?)
     };
     let mut child = RpcChild {
         inner,
         #[cfg(unix)]
         guardian,
-        #[cfg(windows)]
-        grouped,
     };
     #[cfg(not(windows))]
     let pipes = (child.inner.stdin.take(), child.inner.stdout.take(), child.inner.stderr.take());
@@ -83,8 +77,6 @@ pub struct RpcChild {
     inner: Box<dyn ChildWrapper>,
     #[cfg(unix)]
     guardian: Option<Child>,
-    #[cfg(windows)]
-    grouped: bool,
 }
 
 impl RpcChild {
@@ -97,11 +89,12 @@ impl RpcChild {
             return Ok(status);
         }
         #[cfg(windows)]
-        if self.grouped {
+        {
             let status = self.inner.inner_mut().wait().await;
             let _ = self.inner.start_kill();
             return status;
         }
+        #[cfg(not(windows))]
         self.inner.wait().await
     }
 

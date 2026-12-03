@@ -340,7 +340,7 @@ impl<M: Send + 'static> EngineAdapter<M> {
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
         let (writer, next, closing) = (OnceLock::new(), AtomicU64::new(1), AtomicBool::new(false));
         let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing });
-        let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone())?;
+        let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone()).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
         let _ = shared.writer.set(link.writer());
         let engine = Engine { shared, link: Arc::new(link) };
         match (dialect.setup)(engine.clone(), config, start).await {

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
-const AUTH_REQUIRED: &str = "-32000";
+pub(crate) const AUTH_REQUIRED: &str = "-32000";
 
 /// agy uses the ACP defaults, including no enforceable delegation access level (#216).
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
@@ -30,12 +30,8 @@ pub(crate) fn check_version(version: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn session_error(err: RpcError) -> Error {
-    if err.code() == Some(AUTH_REQUIRED) {
-        Error::new(Errc::Rejected, "Sign in to Antigravity through Models → Sign in or run `agy acp --login`")
-    } else {
-        err.into()
-    }
+pub(crate) fn sign_in_error() -> Error {
+    Error::new(Errc::Rejected, "Sign in to Antigravity through Models → Sign in or run `agy acp --login`")
 }
 
 #[derive(Clone, Debug)]

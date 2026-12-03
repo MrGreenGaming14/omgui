@@ -1,4 +1,4 @@
-use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, StdioRpc};
+use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, STARTUP_TIMEOUT, StdioRpc};
 use omgui_contracts::harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -656,29 +656,45 @@ pub struct RpcClient {
     inner: Arc<Inner>,
 }
 
+/// The launch stage that failed, kept so the adapter can name it.
+pub struct StartFailure {
+    pub stage: &'static str,
+    pub error: RpcError,
+}
+
 impl RpcClient {
     pub async fn spawn(opts: SpawnOptions) -> Result<(RpcClient, Events)> {
+        Self::start(opts).await.map_err(|failure| failure.error)
+    }
+
+    pub async fn start(opts: SpawnOptions) -> Result<(RpcClient, Events), StartFailure> {
+        let fail = |stage, error| StartFailure { stage, error };
         let (events, rx) = mpsc::channel(EVENT_CAPACITY);
         let (ready_tx, ready_rx) = oneshot::channel();
         let audio = broadcast::Sender::new(AUDIO_CAPACITY);
         let inbound = OmpInbound { audio: audio.clone(), events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools.clone(), ctx: opts.ctx.clone() };
-        let rpc = StdioRpc::spawn(opts.command(), OmpFrames::default(), Arc::new(inbound))?;
+        let rpc = StdioRpc::spawn(opts.command(), OmpFrames::default(), Arc::new(inbound)).map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
             Ok(Ok(ready)) => ready,
-            Ok(Err(_)) => return Err(rpc.closed().await),
+            Ok(Err(_)) => return Err(fail("ready", rpc.closed().await)),
             Err(_) => {
                 rpc.kill();
-                return Err(RpcError::StartTimeout(opts.ready_timeout));
+                return Err(fail("ready", RpcError::StartTimeout(opts.ready_timeout)));
             }
         };
         let offered = ready.offered_versions();
         let Some(chosen) = offered.iter().copied().filter(|v| (MIN_PROTOCOL..=MAX_PROTOCOL).contains(v)).max() else {
             rpc.kill();
-            return Err(RpcError::Version { offered, min: MIN_PROTOCOL, max: MAX_PROTOCOL });
+            return Err(fail("negotiate", RpcError::Version { offered, min: MIN_PROTOCOL, max: MAX_PROTOCOL }));
         };
         let client = RpcClient { inner: Arc::new(Inner { rpc, ready, audio }) };
         if chosen >= 2 && opts.negotiate {
-            client.request::<Value>(Command::NegotiateProtocol { protocol_version: chosen }).await?;
+            let request = client.request::<Value>(Command::NegotiateProtocol { protocol_version: chosen });
+            match tokio::time::timeout(STARTUP_TIMEOUT, request).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => return Err(fail("negotiate", error)),
+                Err(_) => return Err(fail("negotiate", RpcError::StartTimeout(STARTUP_TIMEOUT))),
+            }
         }
         Ok((client, rx))
     }
