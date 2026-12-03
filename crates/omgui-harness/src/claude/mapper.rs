@@ -68,23 +68,42 @@ struct PendingStop {
     phase: StopPhase,
 }
 
-pub struct Mapper {
-    sink: Arc<dyn PatchSink>,
-    ledger: TurnLedger<Key>,
-    native_id: Option<String>,
+#[derive(Clone, Copy)]
+pub(super) enum StartupRetry {
+    FreshSession,
+    LegacyMcp,
+}
+
+// The desktop session survives either retry. Native history belongs to one Claude conversation.
+#[derive(Clone, Default)]
+struct SessionProjection {
     model: Option<String>,
     mode: Option<SessionMode>,
+}
+
+#[derive(Clone, Default)]
+struct NativeHistory {
+    native_id: Option<String>,
+    uncompacted: Vec<NodeId>,
+}
+
+pub struct Mapper {
+    session: SessionProjection,
+    native: NativeHistory,
+    sink: Arc<dyn PatchSink>,
+    ledger: TurnLedger<Key>,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
     pending: Vec<Pending>,
-    uncompacted: Vec<NodeId>,
     open_compaction: Option<NodeId>,
     prompt_uuid: Option<String>,
     retry: Option<NodeId>,
     stopping: Option<PendingStop>,
     mcp_auth_required: BTreeSet<String>,
     mcp_announced: BTreeSet<String>,
+    endpoint: Option<String>,
+    version_warning: bool,
 }
 
 fn foreground_response(kind: &str, raw: &Value) -> bool {
@@ -149,8 +168,8 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         for child in dom.children(root.id) {
             match child.kind {
-                E::Turn => mapper.uncompacted.push(child.id),
-                E::Compaction => mapper.uncompacted.clear(),
+                E::Turn => mapper.native.uncompacted.push(child.id),
+                E::Compaction => mapper.native.uncompacted.clear(),
                 _ => {}
             }
         }
@@ -159,17 +178,45 @@ impl Mapper {
     }
 
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
-        let (ledger, calls, jobs) = (TurnLedger::new(session), HashMap::new(), HashMap::new());
-        Self { sink, ledger, native_id, model, mode, stream: None, calls, jobs, pending: Vec::new(), uncompacted: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new() }
+        let session_state = SessionProjection { model, mode };
+        let native = NativeHistory { native_id, ..Default::default() };
+        Self::new_attempt(sink, session, session_state, native)
+    }
+
+    // Every other field is process-local and starts empty on each attempt.
+    fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
+        let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
+        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false }
+    }
+
+    pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
+        self.endpoint = super::version::custom_endpoint(config).await;
+        self
+    }
+
+    pub(super) fn endpoint(&self) -> Option<&str> {
+        self.endpoint.as_deref()
+    }
+
+    pub(super) fn version_guidance(&self, error: &str) -> Option<String> {
+        super::version::guidance(Some(self.endpoint()?), error)
     }
 
     fn w(&self) -> DomWriter<'_> {
         DomWriter::new(&*self.sink)
     }
 
+    pub(super) fn for_retry(&self, reason: StartupRetry) -> Self {
+        let native = match reason {
+            StartupRetry::FreshSession => NativeHistory::default(),
+            StartupRetry::LegacyMcp => self.native.clone(),
+        };
+        Self::new_attempt(self.sink.clone(), self.ledger.session, self.session.clone(), native)
+    }
+
     pub fn native_id(&self) -> Option<&str> {
-        self.native_id.as_deref()
+        self.native.native_id.as_deref()
     }
 
     pub fn state(&self) -> SessionState {
@@ -205,8 +252,9 @@ impl Mapper {
             self.w().set(node, attr::ID, id)?;
         }
         self.prompt_uuid = (!id.is_empty()).then(|| id.to_owned());
-        self.uncompacted.push(node);
+        self.native.uncompacted.push(node);
         self.mcp_announced.clear();
+        self.version_warning = false;
         Ok(node)
     }
 
@@ -263,18 +311,18 @@ impl Mapper {
     }
 
     pub fn record_model(&mut self, model: &str) -> Result<()> {
-        if self.model.as_deref() == Some(model) {
+        if self.session.model.as_deref() == Some(model) {
             return Ok(());
         }
-        self.model = Some(model.to_owned());
+        self.session.model = Some(model.to_owned());
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
-        if self.mode == Some(mode) {
+        if self.session.mode == Some(mode) {
             return Ok(());
         }
-        self.mode = Some(mode);
+        self.session.mode = Some(mode);
         self.w().set(self.ledger.session, attr::MODE, mode)
     }
 
@@ -351,7 +399,7 @@ impl Mapper {
                 && (raw["message"]["content"].is_array() || raw["message"]["content"].is_string()),
             "tool_progress" => active_call(&raw["tool_use_id"]) || active_call(&raw["parent_tool_use_id"]),
             "system" => match raw["subtype"].as_str() {
-                Some("init") => self.native_id.is_none() && raw["session_id"].is_string(),
+                Some("init") => self.native.native_id.is_none() && raw["session_id"].is_string(),
                 Some("api_retry" | "compact_boundary") => true,
                 Some("task_started" | "task_progress" | "task_updated" | "task_notification") => active_call(&raw["tool_use_id"]),
                 _ => false,
@@ -390,8 +438,8 @@ impl Mapper {
         let task = raw["task_id"].as_str();
         match raw["subtype"].as_str().unwrap_or_default() {
             "init" => {
-                if let Some(id) = raw["session_id"].as_str().filter(|id| self.native_id.as_deref() != Some(id)) {
-                    self.native_id = Some(id.to_owned());
+                if let Some(id) = raw["session_id"].as_str().filter(|id| self.native.native_id.as_deref() != Some(id)) {
+                    self.native.native_id = Some(id.to_owned());
                     self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
                 }
                 if let Some(model) = raw["model"].as_str() {
@@ -403,11 +451,11 @@ impl Mapper {
             "status" => mode.map_or(Ok(()), |m| self.record_mode(m)),
             "compact_boundary" => {
                 let open = self.turn();
-                let covers = self.uncompacted.iter().filter(|t| Some(**t) != open).map(|t| V::from(*t)).collect();
+                let covers = self.native.uncompacted.iter().filter(|t| Some(**t) != open).map(|t| V::from(*t)).collect();
                 let mut attrs = vec![(attr::COVERS, V::List(covers)), (attr::CREATED, V::Int(now_ms()))];
                 attrs.extend(raw["compact_metadata"]["pre_tokens"].as_i64().map(|t| (attr::TOKENS_BEFORE, V::Int(t))));
                 self.open_compaction = Some(self.w().insert(self.ledger.session, E::Compaction, attrs, "")?);
-                self.uncompacted.retain(|t| Some(*t) == open);
+                self.native.uncompacted.retain(|t| Some(*t) == open);
                 Ok(())
             }
             "task_started" if task.is_some() => self.on_task_started(task.unwrap_or_default(), raw),
@@ -593,9 +641,15 @@ impl Mapper {
                 continue;
             }
             let text = if kind == "tool_use" { block["input"].to_string() } else { block[kind].as_str().unwrap_or_default().to_owned() };
+            let guidance = (kind == "text" && (raw["error"].is_string() || body["model"] == "<synthetic>"))
+                .then(|| self.version_guidance(&text))
+                .flatten();
+            let rewritten = guidance.is_some();
+            let text = guidance.unwrap_or(text);
+            self.version_warning |= rewritten;
             let node = match self.next_streamed(message_id, kind) {
                 Some(streamed) => {
-                    if !streamed.streamed && !text.is_empty() {
+                    if rewritten || (!streamed.streamed && !text.is_empty()) {
                         self.w().set_text(streamed.target, text)?;
                     }
                     streamed.node
@@ -689,16 +743,25 @@ impl Mapper {
         let tokens = USAGE.iter().map(|&(name, key)| (name, raw["usage"][key].as_i64())).chain([(attr::DURATION_MS, raw["duration_ms"].as_i64())]);
         let mut attrs: Vec<(&str, V)> = tokens.filter_map(|(name, n)| Some((name, V::Int(n?)))).collect();
         attrs.extend(raw["total_cost_usd"].as_f64().map(|cost| (attr::COST, V::Float(cost))));
-        attrs.extend(self.model.as_deref().map(|model| (attr::MODEL, model.into())));
+        attrs.extend(self.session.model.as_deref().map(|model| (attr::MODEL, model.into())));
         if !attrs.is_empty() {
             self.w().insert(turn, E::Usage, attrs, "")?;
         }
+        let failed = raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success");
         let status = if raw["terminal_reason"].as_str().is_some_and(|r| r.starts_with("aborted")) {
             TurnStatus::Cancelled
-        } else if raw["is_error"] == true || raw["subtype"].as_str().is_some_and(|s| s != "success") {
-            TurnStatus::Error
         } else {
-            TurnStatus::Done
+            let mut version_warning = self.version_warning;
+            if !version_warning && (failed || raw["terminal_reason"] == "api_error") {
+                let errors = raw["errors"].as_array().into_iter().flatten();
+                let guidance = std::iter::once(&raw["result"]).chain(errors).filter_map(Value::as_str).find_map(|error| self.version_guidance(error));
+                if let Some(guidance) = guidance {
+                    let attrs = [(attr::ROLE, V::from(Role::System)), (attr::KIND, MessageKind::Warning.into())];
+                    self.w().insert(turn, E::Message, attrs, guidance)?;
+                    version_warning = true;
+                }
+            }
+            if failed || version_warning { TurnStatus::Error } else { TurnStatus::Done }
         };
         if let Some(stop) = self.stopping.as_mut().filter(|stop| matches!(stop.phase, StopPhase::AwaitingAck)) {
             stop.phase = StopPhase::Result(status);
@@ -860,6 +923,38 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_retries_preserve_session_state_and_scope_native_history() {
+        use super::*;
+        let sink = Arc::new(omgui_core::MemorySink::new());
+        let config = SessionConfig { session_id: "retry-state".into(), model: Some("chosen".into()), ..Default::default() };
+        let mut mapper = Mapper::create(sink, &config).unwrap();
+        let root = mapper.ledger.session;
+        mapper.native.native_id = Some("original".into());
+        mapper.native.uncompacted.push(root);
+        mapper.prompt_uuid = Some("failed-attempt".into());
+        mapper.mcp_auth_required.insert("pending".into());
+        for reason in [StartupRetry::FreshSession, StartupRetry::LegacyMcp] {
+            let next = mapper.for_retry(reason);
+            assert_eq!(next.ledger.session, root);
+            assert!(Arc::ptr_eq(&next.sink, &mapper.sink));
+            assert_eq!(next.session.model.as_deref(), Some("chosen"));
+            assert!(next.prompt_uuid.is_none());
+            assert!(next.mcp_auth_required.is_empty());
+            match reason {
+                StartupRetry::FreshSession => {
+                    assert!(next.native_id().is_none());
+                    assert!(next.native.uncompacted.is_empty());
+                }
+                StartupRetry::LegacyMcp => {
+                    assert_eq!(next.native_id(), Some("original"));
+                    assert_eq!(next.native.uncompacted, [root]);
+                }
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]

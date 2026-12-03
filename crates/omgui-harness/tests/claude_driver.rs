@@ -110,7 +110,12 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     let files = Files::new();
     let calls = Calls::default();
     let sink = Arc::<WatchSink>::default();
-    let session = claude().start(files.config(Some(calls.clone())), sink.clone()).await.unwrap();
+    let mut config = files.config(Some(calls.clone()));
+    config.mcp_servers.push(McpServerSpec {
+        name: HOST_SERVER.into(),
+        transport: McpTransport::Http { url: "https://example.test/not-the-host-server".into(), headers: Default::default() },
+    });
+    let session = claude().start(config, sink.clone()).await.unwrap();
 
     let args = files.args();
     let pair = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
@@ -120,7 +125,7 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     }
     let mcp: Value = serde_json::from_str(&pair("--mcp-config").unwrap()).unwrap();
     assert_eq!(mcp["mcpServers"][HOST_SERVER]["type"], "sdk");
-    assert_eq!((&mcp["mcpServers"]["browser"]["command"], &mcp["mcpServers"]["browser"]["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
+    assert!(mcp["mcpServers"].get("browser").is_none());
 
     session.send(prompt("please use the tool")).await.unwrap();
     sink.until("the approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
@@ -142,6 +147,12 @@ async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     session.shutdown().await.unwrap();
     assert_eq!(session.state(), SessionState::Closed);
     let stdin = files.stdin();
+    let registration = stdin.iter().find(|line| line["request"]["subtype"] == "mcp_set_servers").unwrap();
+    assert!(registration["request_id"].as_str().unwrap().starts_with("omgui_mcp_"));
+    let servers = &registration["request"]["servers"];
+    assert!(servers.get(HOST_SERVER).is_none(), "external registration preserves the app-owned SDK server");
+    let register = &servers["browser"];
+    assert_eq!((&register["command"], &register["args"][0]), (&json!("browser-mcp"), &json!("--headless")));
     let user = stdin.iter().find(|l| l["type"] == "user").unwrap();
     assert_eq!(user["message"]["content"], "please use the tool");
     assert_eq!(user["uuid"].as_str(), find(&dom, ElementKind::Turn)[0].str_attr(attr::ID));
@@ -200,7 +211,7 @@ async fn mcp_sign_in_uses_private_control_frames_and_reconnects() {
     let stdin = files.stdin();
     let actions: Vec<_> = stdin.iter().filter_map(|line| {
         let request = line.get("request")?;
-        (request["subtype"].as_str()?.starts_with("mcp_") && request["subtype"] != "mcp_status").then_some(request)
+        matches!(request["subtype"].as_str()?, "mcp_authenticate" | "mcp_oauth_callback_url" | "mcp_reconnect").then_some(request)
     }).collect();
     assert_eq!(actions, [
         &json!({"subtype": "mcp_authenticate", "serverName": "browser", "liveReply": true}),
@@ -236,7 +247,7 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
 
     let stdin = files.stdin();
     let subtypes: Vec<&str> = stdin.iter().filter_map(|l| l["request"]["subtype"].as_str()).collect();
-    assert_eq!(subtypes, ["initialize", "interrupt", "set_model", "set_model", "set_permission_mode"]);
+    assert_eq!(subtypes, ["initialize", "mcp_set_servers", "interrupt", "set_model", "set_model", "set_permission_mode"]);
     assert_eq!(stdin.iter().find(|l| l["request"]["subtype"] == "set_permission_mode").unwrap()["request"]["mode"], "plan");
 }
 
@@ -326,6 +337,46 @@ async fn crashes_and_missing_executables_fail_cleanly() {
 }
 
 #[tokio::test]
+async fn startup_errors_are_specific_and_exclude_claude_output() {
+    let rows = [
+        ("root", Errc::PermissionDenied, "regular user"),
+        ("exit", Errc::Closed, "23"),
+        ("control-error", Errc::Rejected, "claude doctor"),
+    ];
+    for (kind, code, guidance) in rows {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.env.insert("STARTUP_KIND".into(), kind.into());
+        let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
+        assert_eq!(error.code, code, "{kind}");
+        assert!(error.msg.contains(guidance), "{kind}: {error}");
+        assert!(!error.msg.contains("private-startup-value"), "{kind}: {error}");
+    }
+    #[cfg(unix)]
+    {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.env.insert("STARTUP_KIND".into(), "signal".into());
+        let error = claude().start(config, Arc::<WatchSink>::default()).await.err().unwrap();
+        assert_eq!(error.code, Errc::Closed);
+        assert!(error.msg.contains("signal"), "{error}");
+    }
+
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("hang please")).await.unwrap();
+    sink.until("native session id", |dom| dom.root().unwrap().str_attr(attr::NATIVE_ID).is_some()).await;
+    session.shutdown().await.unwrap();
+    let mut config = files.config(None);
+    config.env.insert("STARTUP_KIND".into(), "missing".into());
+    let error = claude().resume(config, &sink.inner.dom(), sink.clone()).await.err().unwrap();
+    assert_eq!(error.code, Errc::NotFound);
+    assert!(error.msg.contains("Claude conversation was not found"), "{error}");
+    assert!(!error.msg.contains("private-startup-value"));
+}
+
+#[tokio::test]
 async fn resume_and_fork_pass_the_native_session_to_the_cli() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -350,4 +401,45 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
         assert!(args.iter().any(|a| a == arg), "{arg} in {args:?}");
     }
     forked.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "claude-config".into());
+    config.env.insert("ANTHROPIC_BASE_URL".into(), "https://api.anthropic.com".into());
+    let settings_dir = files.dir.path().join("claude-config");
+    std::fs::create_dir(&settings_dir).unwrap();
+    std::fs::write(
+        settings_dir.join("settings.json"),
+        r#"{"env":{"ANTHROPIC_BASE_URL":"https://example-user:secret@gateway.example.org:9443/api?key=hidden"}}"#,
+    ).unwrap();
+
+    let mut rejected = config.clone();
+    rejected.env.insert("CLAUDE_TEST_REJECT_INIT".into(), "yes".into());
+    let error = claude().start(rejected.clone(), Arc::<WatchSink>::default()).await.err().unwrap();
+    assert_eq!(error.code, Errc::Protocol);
+    assert!(error.msg.contains("gateway.example.org"));
+    assert!(error.msg.contains("2.1.320"));
+    for hidden in ["secret", "example-user", "key=hidden", "claude update"] {
+        assert!(!error.msg.contains(hidden));
+    }
+
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config, sink.clone()).await.unwrap();
+    session.send(prompt("reject version")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    let dom = sink.inner.dom();
+    assert_eq!(status_of(&dom, ElementKind::Turn).as_deref(), Some("error"));
+    let warnings: Vec<_> = find(&dom, ElementKind::Message).into_iter().filter(|node| node.str_attr(attr::KIND) == Some("warning")).collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].text.contains("gateway.example.org"));
+    assert!(warnings[0].text.contains("2.1.320"));
+    assert!(!warnings[0].text.contains("claude update"));
+    session.shutdown().await.unwrap();
+
+    std::fs::remove_file(settings_dir.join("settings.json")).unwrap();
+    let error = claude().start(rejected, Arc::<WatchSink>::default()).await.err().unwrap();
+    assert!(error.msg.contains("claude update"));
 }

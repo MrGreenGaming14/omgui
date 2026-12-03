@@ -260,8 +260,16 @@ pub struct StdioRpc<F: Framing> {
 }
 
 impl<F: Framing> StdioRpc<F> {
-    pub fn spawn(mut cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        let proc::Piped { child, mut stdin, stdout, stderr } = proc::spawn_piped(&mut cmd)?;
+    pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
+        Self::spawn_inner(cmd, framing, inbound, false)
+    }
+
+    pub fn spawn_grouped(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
+        Self::spawn_inner(cmd, framing, inbound, true)
+    }
+
+    fn spawn_inner(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, grouped: bool) -> Result<Self> {
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd, grouped)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(line) = lines.recv().await {
@@ -278,18 +286,38 @@ impl<F: Framing> StdioRpc<F> {
             let mut stdout = BufReader::new(stdout);
             let mut line = Vec::with_capacity(4096);
             let mut kill_rx = kill_rx;
-            let mut killed = false;
-            loop {
-                line.clear();
+            let status = loop {
                 tokio::select! {
                     read = stdout.read_until(b'\n', &mut line) => match read {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => reader.dispatch(&line, &inbound).await,
+                        Ok(0) | Err(_) => {
+                            break tokio::select! {
+                                status = child.wait() => status,
+                                _ = &mut kill_rx => {
+                                    child.stop();
+                                    child.wait().await
+                                }
+                            };
+                        }
+                        Ok(_) => {
+                            reader.dispatch(&line, &inbound).await;
+                            line.clear();
+                        }
                     },
-                    _ = &mut kill_rx => { killed = true; break }
+                    status = child.wait(), if grouped => {
+                        let _ = tokio::time::timeout(Duration::from_millis(150), async {
+                            while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
+                                reader.dispatch(&line, &inbound).await;
+                                line.clear();
+                            }
+                        }).await;
+                        break status;
+                    }
+                    _ = &mut kill_rx => {
+                        child.stop();
+                        break child.wait().await;
+                    }
                 }
-            }
-            let status = proc::reap(child, (!killed).then_some(kill_rx)).await;
+            }.ok();
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
             let stderr = reader.framing.exit_stderr(stderr.joined().trim().to_owned());
             let exit = Exit { status, stderr };

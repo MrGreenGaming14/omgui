@@ -489,7 +489,6 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     surfaces::contribute(app, &mut c, target);
     settings::models::contribute(app, &mut c, target);
     settings::projects::contribute(app, &mut c, target);
-    settings::updates::contribute(app, &mut c, target);
     settings::workflows::contribute(app, &mut c, target);
     let host: [Vec<ToolSpec>; 4] = [tools::host_tools(app, &base, target), surfaces::host_tools(app, &base, target), settings::projects::host_tools(app, &base, target), sandbox::host_tools(app, &base, target)];
     c.host_tools.extend(host.into_iter().flatten());

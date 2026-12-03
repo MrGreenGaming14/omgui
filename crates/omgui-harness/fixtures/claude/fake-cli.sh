@@ -1,5 +1,21 @@
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGS_FILE"
+if [ -n "$STARTUP_ATTEMPTS" ]; then
+  if [ -f "$STARTUP_ATTEMPTS" ]; then first=no; else first=yes; fi
+  printf '%s\n' "$*" >> "$STARTUP_ATTEMPTS"
+fi
+case "$STARTUP_KIND" in
+  root)
+    echo 'Cannot use --dangerously-skip-permissions as root; private-startup-value' >&2
+    exit 1 ;;
+  missing)
+    echo 'No conversation found with session ID: private-startup-value' >&2
+    exit 1 ;;
+  exit)
+    echo 'Configured tool failed: private-startup-value' >&2
+    exit 23 ;;
+  signal) kill -TERM "$$" ;;
+esac
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
@@ -23,7 +39,28 @@ while IFS= read -r line; do
     *'"type":"control_request"'*)
       case "$line" in
         *'"subtype":"initialize"'*)
-          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+          if [ "$CLAUDE_TEST_REJECT_INIT" = yes ]; then
+            printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"This endpoint requires version 2.1.320. Run claude update."}}\n' "$(rid "$line")"
+            continue
+          fi
+          case "$STARTUP_KIND" in
+            boot-timeout) ;;
+            control-error)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"private-startup-value"}}\n' "$(rid "$line")"
+              ;;
+            *)
+              printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus"},{"value":"haiku","displayName":"Haiku","description":"Fast","supportedEffortLevels":["low","medium","high"]}]}}}\n' "$(rid "$line")"
+              ;;
+          esac
+          ;;
+        *'"subtype":"mcp_set_servers"'*)
+          case "$STARTUP_KIND:$first" in
+            mcp-timeout:yes|mcp-repeat:*) ;;
+            mcp-legacy:*)
+              printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Unsupported control request subtype: mcp_set_servers"}}\n' "$(rid "$line")"
+              ;;
+            *) ok "$(rid "$line")" ;;
+          esac
           ;;
         *'"subtype":"mcp_status"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"browser","status":"%s"},{"name":"other","status":"failed"}]}}}\n' "$(rid "$line")" "$mcp_status"
@@ -97,6 +134,9 @@ while IFS= read -r line; do
           if [ -n "$stopped_uuid" ]; then stopped_result; fi
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","message":{"id":"after-stop","role":"assistant","content":[{"type":"text","text":"Next turn completed."}]}}'
           printf '{"type":"result","subtype":"success","session_id":"cc-fake","user_message_uuid":"%s"}\n' "$(uid "$line")"
+          ;;
+        *'reject version'*)
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"terminal_reason":"api_error","result":"Claude Code version 2.1.320 is required. Run claude update.","session_id":"cc-fake"}'
           ;;
         *'hang'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":[]}'
