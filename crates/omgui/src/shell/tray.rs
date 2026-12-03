@@ -269,9 +269,9 @@ pub(super) fn active_work(app: &App) -> (usize, usize) {
     let agents = app
         .sessions
         .open
-        .iter()
-        .filter(|(_, session)| session.is_local() && session.harness.is_some())
-        .map(|(id, _)| crate::sessions::running_subagents(app, id))
+        .values()
+        .filter(|session| session.is_local() && session.harness.is_some())
+        .map(|session| crate::sessions::running_jobs(&session.dom, omgui_core::JobKind::Subagent).count())
         .sum();
     (busy_sessions(app), agents)
 }

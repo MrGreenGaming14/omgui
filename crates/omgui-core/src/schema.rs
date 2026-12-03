@@ -101,6 +101,7 @@ schema! {
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
+        CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -133,6 +134,7 @@ schema! {
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
+        opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
     Surface = "surface" under [Turn, Call, Session] {

@@ -3,6 +3,8 @@ mod activity;
 mod attachments;
 mod driver;
 mod mapper;
+mod task_output;
+mod workflow;
 pub mod native;
 mod resume;
 mod version;

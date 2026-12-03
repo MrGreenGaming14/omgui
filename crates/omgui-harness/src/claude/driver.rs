@@ -1,14 +1,14 @@
-use crate::claude::mapper::{confirmed_message, OpeningEvidence, Mapper, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, control_response};
-use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume};
+use crate::claude::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
+use crate::claude::{HARNESS, activity::{Activity, Deadline}, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::Writer;
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{
     Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, VerifiedRewindCheckpoint,
+    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
 };
 use omgui_contracts::tools::{self, CallCtx, ToolSpec};
-use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
+use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};
@@ -186,6 +186,7 @@ impl ClaudeAdapter {
         }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
+        tokio::spawn(tail_shell_tasks(Arc::downgrade(&session.shared)));
         Ok(Box::new(session))
     }
 }
@@ -268,7 +269,7 @@ fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
                 _ => None,
             }
         }
-        let at = dom.iter().filter(|node| confirmed_message(node)).filter_map(|n| Some((n.id, uuid(n)?))).max_by_key(|(id, _)| *id);
+        let at = dom.iter().filter(|n| confirmed_message(n)).filter_map(|n| Some((cursor_order(n), uuid(n)?))).max_by_key(|(id, _)| *id);
         args.push("--fork-session".to_owned());
         args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
     } else if let Some(cursor) = resume_cursor(dom) {
@@ -292,7 +293,7 @@ fn rewind_checkpoint(prefix: &Dom) -> Option<(Uuid, Uuid)> {
         ElementKind::Message => matches!(node.str_attr(attr::ROLE), Some("user" | "assistant")),
         ElementKind::Call | ElementKind::Result => true,
         _ => false,
-    }).last()?;
+    }).max_by_key(|node| cursor_order(node))?;
     let cursor = match node.kind {
         ElementKind::Message => node.str_attr(attr::ID)?,
         _ => node.str_attr(UUID_ATTR)?,
@@ -312,9 +313,9 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::PlanMode, Feature::McpAuth]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
-        caps.host_tools().mcp_servers().effort().import().export().build()
+        caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -369,6 +370,19 @@ impl Adapter for ClaudeAdapter {
             DomWriter::new(&*sink).clear(root.id, RECOVERY_FORK_ATTR)?;
         }
         self.launch(config, Mapper::attach(sink, dom)?, &resume).await
+    }
+
+    fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
+        let Some(user) = dom.get(target).filter(|node| node.is_user_message() && confirmed_message(node)) else { return false };
+        if !user.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok())
+            || dom.children(user.parent).find(|node| node.is_user_message()).is_none_or(|first| first.id != target)
+        { return false }
+        // Resetting the native conversation is valid only for the first desktop prompt.
+        // A later target needs a confirmed user cursor in the retained prefix.
+        let Some(root) = dom.root() else { return false };
+        let mut earlier = dom.descendants(root.id).take_while(|node| node.id != target).filter(|node| node.is_user_message()).peekable();
+        earlier.peek().is_none() || earlier.any(|node| confirmed_message(node)
+            && node.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok()))
     }
 
     fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
@@ -542,7 +556,7 @@ impl Shared {
         let mut mapper = self.mapper.locked();
         let (out, progress) = f(&mut mapper);
         let state = mapper.state();
-        let deadline = self.activity.locked().observe(mapper.turn(), mapper.retry(), state, mapper.stopping(), progress);
+        let deadline = self.activity.locked().observe(mapper.activity_node(), mapper.retry(), state, mapper.stopping(), progress && mapper.turn_open());
         self.deadline.send_if_modified(|current| {
             if *current == deadline { return false }
             *current = deadline;
@@ -554,7 +568,7 @@ impl Shared {
 
     fn expire(&self, deadline: Deadline) -> bool {
         self.mapped(|mapper| {
-            if mapper.turn() != Some(deadline.turn) || mapper.stopping() || mapper.state() != SessionState::Running
+            if mapper.activity_node() != Some(deadline.turn) || mapper.stopping() || mapper.state() != SessionState::Running
                 || *self.deadline.borrow() != Some(deadline) || Instant::now() < deadline.at
             {
                 return false;
@@ -659,10 +673,58 @@ impl Inbound for Shared {
 
     async fn on_closed(&self, status: Option<ExitStatus>, _stderr: &str) {
         self.delivery.locked().take();
+        let _ = tokio::time::timeout(Duration::from_secs(2), read_shell_tasks(self, true)).await;
         tracing::debug!(target: "claude", ?status, "Claude Code exited");
         if let Err(err) = self.mapped(Mapper::exited) {
             tracing::warn!(%err, "recording the claude exit failed");
         }
+    }
+}
+
+async fn read_shell_tasks(shared: &Shared, final_read: bool) {
+    let (session, tasks) = {
+        let mapper = shared.mapper.locked();
+        (mapper.native_id().map(str::to_owned), mapper.shell_tasks(final_read))
+    };
+    if tasks.is_empty() { return }
+    let root = task_output::Root::discover(&shared.config);
+    let reads = tokio::task::spawn_blocking(move || {
+        tasks.into_iter().map(|poll| {
+            let text = root.as_ref().zip(session.as_deref()).and_then(|(root, session)| {
+                let read = || root.read(session, &poll.task, poll.final_read, poll.cursor.as_ref());
+                match read() {
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && poll.final_read => read().ok(),
+                    result => result.ok(),
+                }
+            });
+            (poll, text)
+        }).collect::<Vec<_>>()
+    }).await;
+    if let Ok(reads) = reads {
+        let mut mapper = shared.mapper.locked();
+        for (poll, chunk) in reads {
+            let result = if poll.final_read {
+                mapper.shell_output(poll, chunk.map(|chunk| chunk.text))
+            } else if let Some(chunk) = chunk {
+                mapper.shell_live_output(poll, chunk)
+            } else {
+                continue;
+            };
+            if let Err(err) = result {
+                tracing::warn!(%err, "could not record Claude background output");
+            }
+        }
+    }
+}
+
+async fn tail_shell_tasks(shared: Weak<Shared>) {
+    let mut ticks = tokio::time::interval(Duration::from_millis(250));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticks.tick().await;
+        let Some(shared) = shared.upgrade() else { return };
+        if *shared.state.borrow() == SessionState::Closed { return }
+        read_shell_tasks(&shared, false).await;
     }
 }
 
@@ -707,6 +769,19 @@ impl ClaudeSession {
         self.rpc.request_as(id, subtype, request).await
     }
 
+    async fn background_agents(&self) {
+        let agents = self.shared.mapper.locked().foreground_agents();
+        if agents.is_empty() { return }
+        let moves = agents.into_iter().map(|tool| async move {
+            if let Ok(response) = self.control("background_tasks", json!({"tool_use_id": tool})).await
+                && response["backgrounded"] == true
+            {
+                self.shared.mapper.locked().agent_backgrounded(&tool);
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(moves)).await;
+    }
+
     async fn control(&self, subtype: &str, request: Value) -> Result<Value> {
         self.request(subtype, request).await.map_err(|error| {
             let mut error = match error {
@@ -729,39 +804,69 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
-    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<()> {
+    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
-            return fail(Errc::Closed, "the session is closed");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
         }
         let mut pdf_bytes = *self.shared.pdf_bytes.locked();
         let previous_bytes = pdf_bytes;
         let mut content = Value::String(prompt.text.clone());
         if !prompt.attachments.is_empty() {
             let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
-            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await?);
+            blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await.map_err(DeliveryError::Rejected)?);
             content = Value::Array(blocks);
         }
         let message = json!({"role": "user", "content": content});
+        if completion.is_some() && self.shared.mapper.locked().turn_open() {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));
+        }
+        if self.shared.mapper.locked().stopping() {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "the current turn is stopping")));
+        }
+        self.background_agents().await;
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
-            return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session")));
         }
-        self.shared.mapped(|m| -> Result<()> {
-            let session_id = m.input_session_id();
-            let line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
+        let mut submitted = false;
+        let mut write = |line: &Value| -> Result<()> {
+            self.shared.write(line)?;
+            *sent += added;
+            submitted = true;
+            Ok(())
+        };
+        self.shared.mapped(|mapper| -> Result<()> {
+            if mapper.state() == SessionState::Closed {
+                return fail(Errc::Closed, "the session is closed");
+            }
+            if mapper.stopping() {
+                return fail(Errc::Busy, "the current turn is stopping");
+            }
+            let session_id = mapper.input_session_id();
+            let mut line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
+            if mapper.turn_open() || mapper.has_pending_steers() {
+                if completion.is_some() {
+                    return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
+                }
+                line["priority"] = "next".into();
+                mapper.steer(prompt, uuid)?;
+                if let Err(error) = write(&line) {
+                    mapper.finish_steer(uuid, MessageStatus::Error)?;
+                    return Err(error);
+                }
+                return Ok(());
+            }
             let evidence = if completion.is_some() { OpeningEvidence::Recovered } else { OpeningEvidence::Ordinary };
-            m.submit_opening_prompt(&prompt, uuid, evidence, || self.shared.write(&line))?;
+            mapper.submit_opening_prompt(&prompt, uuid, evidence, || write(&line))?;
             if let Some(completion) = completion {
                 *self.shared.delivery.locked() = Some(PromptReceipt {
                     uuid: uuid.to_owned(), destination: (session_id != "default").then_some(session_id), completion,
                 });
             }
             Ok(())
-        })?;
-        *sent += added;
-        Ok(())
+        }).map_err(|error| if submitted { DeliveryError::Uncertain(error) } else { DeliveryError::Rejected(error) })
     }
 
     async fn reset_conversation(&self) -> Result<String> {
@@ -813,6 +918,31 @@ fn web_url(text: &str) -> Option<url::Url> {
     (url.host().is_some() && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
+fn subagent_path(dir: &Path, id: &str, tool: Option<&str>) -> Result<PathBuf> {
+    use super::resume::Artifact::Transcript;
+
+    if let Some(path) = Transcript.resolve(dir.join(format!("agent-{id}.jsonl"))) {
+        return Ok(path);
+    }
+    if let Some(tool) = tool {
+        let mut matched = None;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().filter(|name| name.starts_with("agent-")).and_then(|name| name.strip_suffix(".meta.json")) else { continue };
+            let Some(path) = Transcript.resolve(entry.path()) else { continue };
+            let bytes = std::fs::read(path)?;
+            let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else { continue };
+            if meta["toolUseId"] == tool {
+                if matched.is_some() { return fail(Errc::NotFound, "Multiple Claude subagents match this tool use") }
+                matched = Some(dir.join(format!("{stem}.jsonl")));
+            }
+        }
+        if let Some(path) = matched.and_then(|path| Transcript.resolve(path)) { return Ok(path) }
+    }
+    fail(Errc::NotFound, "Claude has not written a transcript for this subagent")
+}
+
 fn model(model: &Value) -> Option<HarnessModel> {
     let id = model["value"].as_str()?.to_owned();
     let efforts = model["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|level| level.as_str().map(str::to_owned)).collect();
@@ -823,7 +953,7 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
@@ -832,7 +962,7 @@ impl HarnessSession for ClaudeSession {
         };
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
-        self.enqueue_prompt(prompt, &uuid, Some(completion)).await.map_err(DeliveryError::Rejected)?;
+        self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
         self.shared.mapped(|mapper| {
             let mut pending = self.shared.delivery.locked();
@@ -847,7 +977,15 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn interrupt(&self) -> Result<()> {
-        let Some(turn) = self.shared.mapped(Mapper::begin_stop) else { return Ok(()) };
+        let (turn, closed) = self.shared.mapped(|mapper| {
+            if !mapper.stopping() && !mapper.turn_open() && mapper.has_pending_steers() {
+                mapper.timeout("Stopped Claude while queued prompt delivery was unconfirmed")?;
+                return Ok::<_, Error>((None, true));
+            }
+            Ok((mapper.begin_stop(), false))
+        })?;
+        if closed { self.rpc.kill(); }
+        let Some(turn) = turn else { return Ok(()) };
         let shared = self.shared.clone();
         let rpc = self.rpc.clone();
         // Continue processing an issued Stop even if the UI drops its reply task.
@@ -958,10 +1096,13 @@ impl HarnessSession for ClaudeSession {
         if !binding.matches_session(source, &self.shared.config.session_id) {
             return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
-        match self.state() {
-            SessionState::Idle => {}
-            SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
-            _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
+        {
+            let mapper = self.shared.mapper.locked();
+            match mapper.state() {
+                SessionState::Idle if !mapper.has_pending_steers() => {}
+                SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
+                _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
+            }
         }
         if self.shared.mapper.locked().fork_pending() {
             return RewindOutcome::Unchanged(Error::new(Errc::Busy, "The Claude recovery fork has no distinct destination session yet"));
@@ -1007,7 +1148,7 @@ impl HarnessSession for ClaudeSession {
             *self.shared.pdf_bytes.locked() = 0;
             return RewindOutcome::Confirmed(receipt);
         }
-        let Some((earlier_user, earlier_turn)) = self.shared.mapper.locked().before_rewind(entry) else {
+        let Some(earlier_user) = self.shared.mapper.locked().before_rewind(entry) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "No native Claude cursor was recorded before this turn"));
         };
         let request = self.control("rewind_conversation", json!({"target_message_uuid": entry}));
@@ -1022,7 +1163,7 @@ impl HarnessSession for ClaudeSession {
         if response["rewound"] == false {
             return RewindOutcome::Unchanged(Error::new(Errc::Rejected, "Claude declined the requested rewind"));
         }
-        let cursor = self.shared.mapper.locked().rewind_cursor(turn, (&earlier_user, earlier_turn), response["precedingAssistantUuid"].as_str());
+        let cursor = self.shared.mapper.locked().rewind_cursor(turn, &earlier_user, response["precedingAssistantUuid"].as_str());
         let receipt = RewindReceipt {
             binding: binding.clone(), editor_text: text.to_owned(),
             root_attrs: vec![(RESUME_AT_ATTR.to_owned(), Some(cursor.clone()))],
@@ -1032,6 +1173,68 @@ impl HarnessSession for ClaudeSession {
         }
         self.shared.mapped(|mapper| mapper.after_rewind(turn, cursor));
         RewindOutcome::Confirmed(receipt)
+    }
+
+    async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
+        let (session, tool, member) = {
+            let mapper = self.shared.mapper.locked();
+            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.transcript_tool(id).map(str::to_owned), mapper.workflow_member(id))
+        };
+        if member.is_none() && !workflow::safe_id(id) {
+            return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
+        }
+        let dir = match session {
+            Some(session) => super::resume::native_path(&self.shared.config, session, super::resume::Artifact::Subagents).await,
+            None => None,
+        };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let path = match member {
+                Some(member) => match dir.as_deref().and_then(|dir| member.transcript_path(dir)) {
+                    Some(path) => path,
+                    None => return member.preview(id),
+                },
+                None => {
+                    let dir = dir.ok_or_else(|| Error::new(Errc::NotFound, "Claude did not identify the native transcript folder"))?;
+                    subagent_path(&dir, &id, tool.as_deref())?
+                }
+            };
+            let sink = MemorySink::new();
+            ClaudeNative::import(&path, &sink)?;
+            Ok(SubagentTranscript { dom: sink.dom(), addressable: false })
+        }).await.map_err(|err| Error::new(Errc::Io, err.to_string()))?
+    }
+
+    async fn cancel_subagent(&self, id: &str) -> Result<bool> {
+        let mut changes = self.shared.state.subscribe();
+        let execution = {
+            let mapper = self.shared.mapper.locked();
+            if mapper.subagent_status(id) != Some(JobStatus::Running) { return Ok(false) }
+            mapper.subagent_tool(id).map(str::to_owned)
+        };
+        let stop = async {
+            self.control("stop_task", json!({"task_id": id})).await?;
+            loop {
+                let (state, status) = {
+                    let mapper = self.shared.mapper.locked();
+                    if mapper.subagent_tool(id) != execution.as_deref() { return Ok(false) }
+                    (mapper.state(), mapper.subagent_status(id))
+                };
+                if state == SessionState::Closed {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+                match status {
+                    Some(JobStatus::Cancelled) => return Ok(true),
+                    Some(JobStatus::Running) => {},
+                    _ => return Ok(false),
+                }
+                if changes.changed().await.is_err() {
+                    return fail(Errc::Closed, "Claude closed before confirming the task stop");
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), stop).await
+            .map_err(|_| Error::new(Errc::Timeout, "Claude did not confirm the task stop within two seconds"))?
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
@@ -1044,7 +1247,14 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn state(&self) -> SessionState {
-        *self.shared.state.borrow()
+        // A DOM subscriber can receive the final patch before map_progress updates the watch.
+        // Read under the mapper lock so the subscriber observes the completed transition.
+        self.shared.mapper.locked().state()
+    }
+
+    fn has_pending_input(&self) -> bool {
+        // A consumed steer may already have opened its next turn ahead of desktop feed delivery.
+        matches!(self.state(), SessionState::Running | SessionState::Waiting)
     }
 
     async fn wait_idle(&self) -> Result<()> {
@@ -1065,11 +1275,67 @@ mod tests {
     use crate::claude::activity::Failure;
     use omgui_core::{MemorySink, answer};
 
+    #[test]
+    fn historical_transcript_requires_one_matching_metadata_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let meta = r#"{"toolUseId":"same"}"#;
+        std::fs::create_dir(dir.join("agent-folder.meta.json")).unwrap();
+        std::fs::write(dir.join("agent-one.meta.json"), meta).unwrap();
+        let transcript = dir.join("agent-one.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        assert_eq!(subagent_path(&dir, "historical", Some("same")).unwrap(), transcript);
+        std::fs::write(dir.join("agent-two.meta.json"), meta).unwrap();
+        assert_eq!(subagent_path(&dir, "historical", Some("same")).unwrap_err().code, Errc::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcript_and_metadata_links_are_ineligible() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let target = dir.join("other");
+        std::fs::write(&target, r#"{"toolUseId":"same"}"#).unwrap();
+        symlink(&target, dir.join("agent-direct.jsonl")).unwrap();
+        symlink(&target, dir.join("agent-history.meta.json")).unwrap();
+        std::fs::write(dir.join("agent-history.jsonl"), "").unwrap();
+        assert!(subagent_path(&dir, "direct", Some("same")).is_err());
+        std::fs::write(dir.join("agent-direct.meta.json"), r#"{"toolUseId":"same"}"#).unwrap();
+        assert!(subagent_path(&dir, "missing", Some("same")).is_err());
+    }
+
     fn fixture() -> (Arc<Shared>, Arc<MemorySink>) {
         let config = SessionConfig { session_id: "activity".into(), ..Default::default() };
         let sink = Arc::new(MemorySink::new());
         let mapper = Mapper::create(sink.clone(), &config).unwrap();
         (Shared::new(config, mapper), sink)
+    }
+
+    #[test]
+    fn a_rewind_after_an_unconfirmed_opening_requires_a_retained_native_user() {
+        let (shared, sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [session, missing, first_native, later] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        mapper.open_turn(&prompt, &missing).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","session_id":session})).unwrap();
+        for id in [&first_native, &later] {
+            mapper.open_turn(&prompt, id).unwrap();
+            mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":id})).unwrap();
+        }
+        let dom = sink.dom();
+        let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        let adapter = ClaudeAdapter::with_executable("claude");
+        for (index, id) in [&missing, &first_native, &later].into_iter().enumerate() {
+            let node = dom.iter().find(|n| n.is_user_message() && n.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+            let eligible = index == 2;
+            assert_eq!(adapter.can_rewind_message(&dom, node.id), eligible);
+            for state in [&*mapper, &attached] {
+                assert_eq!(state.rewind_target(id, node.id, index).is_some(), eligible);
+            }
+        }
     }
 
     #[test]
@@ -1287,6 +1553,202 @@ mod tests {
             assert_eq!(user.str_attr(attr::STATUS), Some("done"));
             assert_eq!(rewind_checkpoint(&dom).map(|(_, id)| id.to_string()), (evidence != "uncorrelated").then_some(uuid));
         }
+    }
+
+    #[test]
+    fn interrupt_preserves_result_receipts_in_both_orders_even_when_rejected() {
+        for accepted in [true, false] {
+            for result_first in [true, false] {
+                let (shared, sink) = fixture();
+                let mut mapper = shared.mapper.locked();
+                let [native, prior, opening, consumed, omitted] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+                let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+                mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+                mapper.open_turn(&prompt, &prior).unwrap();
+                mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":prior})).unwrap();
+                let turn = mapper.open_turn(&prompt, &opening).unwrap();
+                mapper.steer(prompt.clone(), &consumed).unwrap();
+                mapper.steer(prompt.clone(), &omitted).unwrap();
+                assert_eq!(mapper.begin_stop(), Some(turn));
+                let result = json!({"type":"result","subtype":"success","user_message_uuids":[opening, consumed]});
+                let mut stale = result.clone();
+                stale["user_message_uuids"] = json!([prior, opening, omitted]);
+                mapper.handle(stale).unwrap();
+                assert!(!mapper.prompt_confirmed(&opening));
+                assert!(!mapper.prompt_confirmed(&omitted));
+                if result_first { mapper.handle(result.clone()).unwrap(); }
+                if accepted {
+                    mapper.acknowledge_stop(turn).unwrap();
+                } else {
+                    assert_eq!(mapper.reject_stop(turn).unwrap(), !result_first);
+                }
+                if !result_first { mapper.handle(result).unwrap(); }
+                assert!(!mapper.turn_open());
+                assert_eq!(mapper.has_pending_steers(), !accepted);
+                let dom = sink.dom();
+                let status = |uuid: &str| dom.children(turn).find(|node| node.str_attr(attr::ID) == Some(uuid)).unwrap().str_attr(attr::STATUS);
+                assert_eq!(status(&consumed), Some("done"));
+                assert_eq!(status(&omitted), Some(if accepted { "cancelled" } else { "streaming" }));
+                assert_eq!(rewind_checkpoint(&dom).unwrap().1.to_string(), consumed);
+                let restored = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+                assert!(restored.prompt_confirmed(&consumed));
+                assert!(!restored.prompt_confirmed(&omitted));
+            }
+        }
+    }
+
+    #[test]
+    fn queued_turn_owns_its_payload_and_result_before_parent_interrupt_reply() {
+        for accepted in [true, false] {
+            for result_only in [true, false] {
+                let (shared, sink) = fixture();
+                let mut mapper = shared.mapper.locked();
+                let [native, opening, queued, assistant] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+                let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+                mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+                let parent = mapper.open_turn(&prompt, &opening).unwrap();
+                mapper.steer(prompt.clone(), &queued).unwrap();
+                assert_eq!(mapper.begin_stop(), Some(parent));
+                let parent_result = json!({"type":"result","subtype":"success","user_message_uuid":opening});
+                mapper.handle(parent_result.clone()).unwrap();
+                let next_result = json!({"type":"result","subtype":"success","user_message_uuid":queued});
+                if result_only {
+                    mapper.handle(next_result.clone()).unwrap();
+                } else {
+                    mapper.handle(json!({"type":"command_lifecycle","command_uuid":queued,"state":"started"})).unwrap();
+                    mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Next turn output."}]}})).unwrap();
+                }
+                mapper.handle(parent_result).unwrap();
+                assert!(mapper.stop_pending(parent));
+                assert_eq!(mapper.state(), SessionState::Running);
+                if accepted {
+                    mapper.acknowledge_stop(parent).unwrap();
+                } else {
+                    assert!(!mapper.reject_stop(parent).unwrap());
+                }
+                if !result_only {
+                    assert_eq!(mapper.state(), SessionState::Running);
+                    mapper.handle(next_result).unwrap();
+                }
+                assert_eq!(mapper.state(), SessionState::Idle);
+                assert!(!mapper.has_pending_steers());
+                let dom = sink.dom();
+                let turns: Vec<_> = dom.children_of_kind(dom.root().unwrap().id, ElementKind::Turn).collect();
+                assert_eq!(turns.len(), 2);
+                assert!(turns.iter().all(|turn| turn.str_attr(attr::STATUS) == Some("done")));
+                let next = turns[1].id;
+                assert!(dom.children(next).any(|node| node.is_user_message() && node.str_attr(attr::ID) == Some(queued.as_str()) && confirmed_message(node)));
+                if !result_only { assert!(dom.descendants(next).any(|node| node.text == "Next turn output.")); }
+            }
+        }
+    }
+
+    #[test]
+    fn successor_output_before_interrupt_ack_can_report_its_prompt_in_the_result() {
+        let (shared, sink) = fixture();
+        let mut mapper = shared.mapper.locked();
+        let [native, opening, consumed, omitted, assistant, later] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":native})).unwrap();
+        let parent = mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.steer(prompt.clone(), &consumed).unwrap();
+        mapper.steer(prompt.clone(), &omitted).unwrap();
+        assert_eq!(mapper.begin_stop(), Some(parent));
+        let result = |id: &str| json!({"type":"result","subtype":"success","user_message_uuid":id});
+        mapper.handle(result(&opening)).unwrap();
+        mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Successor output."}]}})).unwrap();
+        let successor = mapper.turn().unwrap();
+        assert_ne!(parent, successor);
+        mapper.acknowledge_stop(parent).unwrap();
+        mapper.steer(prompt.clone(), &later).unwrap();
+        mapper.handle(result(&opening)).unwrap();
+        assert_eq!(mapper.turn(), Some(successor));
+        mapper.handle(result(&consumed)).unwrap();
+        let dom = sink.dom();
+        let first = dom.children(successor).next().unwrap();
+        assert_eq!(first.str_attr(attr::ID), Some(consumed.as_str()));
+        assert!(confirmed_message(first));
+        assert!(dom.descendants(successor).any(|node| node.text == "Successor output."));
+        assert!(dom.children(parent).any(|node| node.str_attr(attr::ID) == Some(omitted.as_str()) && node.str_attr(attr::STATUS) == Some("cancelled")));
+        assert!(mapper.prompt_confirmed(&consumed));
+        assert!(!mapper.prompt_confirmed(&omitted));
+        assert_eq!(rewind_checkpoint(&dom).unwrap().1.to_string(), assistant);
+        assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={assistant}")));
+        assert_eq!(mapper.state(), SessionState::Running);
+        mapper.handle(result(&later)).unwrap();
+        assert!(mapper.prompt_confirmed(&later));
+        assert_eq!(mapper.state(), SessionState::Idle);
+    }
+
+    #[test]
+    fn only_consumed_steers_are_ordered_native_checkpoints_live_and_after_attach() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "ordered".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        let [session, opening, first, second, assistant, discarded, unconsumed, failed, target] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
+        mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.handle(json!({"type":"user","isReplay":true,"uuid":opening,"message":{"role":"user","content":"fixture"}})).unwrap();
+        mapper.steer(prompt.clone(), &first).unwrap();
+        mapper.steer(prompt.clone(), &second).unwrap();
+        mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Before steering"}]}})).unwrap();
+        // Acknowledgements arrive in a different order from the original submissions.
+        for id in [&second, &first] {
+            mapper.handle(json!({"type":"command_lifecycle","state":"started","command_uuid":id})).unwrap();
+        }
+        for id in [&discarded, &unconsumed, &failed] { mapper.steer(prompt.clone(), id).unwrap(); }
+        mapper.handle(json!({"type":"command_lifecycle","state":"discarded","command_uuid":discarded})).unwrap();
+        mapper.finish_steer(&failed, MessageStatus::Error).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuids":[first]})).unwrap();
+        assert_eq!(mapper.state(), SessionState::Running);
+
+        let prefix = sink.dom();
+        let (_, checkpoint) = rewind_checkpoint(&prefix).unwrap();
+        assert_eq!(checkpoint.to_string(), first);
+        assert!(resume_args(&prefix, true).unwrap().contains(&format!("--resume-session-at={first}")));
+        mapper.handle(json!({"type":"command_lifecycle","state":"refused","command_uuid":unconsumed})).unwrap();
+        let turn = mapper.open_turn(&prompt, &target).unwrap();
+        mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":second})).unwrap();
+        assert_eq!(mapper.state(), SessionState::Running);
+        mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":target})).unwrap();
+        let dom = sink.dom();
+        let reattached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        let adapter = ClaudeAdapter::with_executable("claude");
+        for (id, eligible) in [(&opening, true), (&first, false), (&second, false), (&target, true), (&failed, false)] {
+            let node = dom.iter().find(|node| node.is_user_message() && node.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+            assert_eq!(adapter.can_rewind_message(&dom, node.id), eligible);
+        }
+        for state in [&mapper, &reattached] {
+            assert_eq!(state.before_rewind(&target).as_deref(), Some(first.as_str()));
+            assert_eq!(state.rewind_cursor(turn, &first, Some(&assistant)), first);
+            for id in [&discarded, &unconsumed, &failed] {
+                let node = dom.iter().find(|node| node.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+                assert!(state.rewind_target(id, node.id, 1).is_none());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_queue_drain_expires_without_confirming_delivery_or_accepting_late_frames() {
+        let (shared, sink) = fixture();
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        shared.mapped(|mapper| {
+            mapper.open_turn(&prompt, "parent")?;
+            mapper.steer(prompt.clone(), "queued")
+        }).unwrap();
+        shared.on_notification("command_lifecycle", json!({"type":"command_lifecycle","command_uuid":"queued","state":"queued"})).await;
+        shared.on_notification("result", json!({"type":"result","subtype":"success","user_message_uuid":"parent"})).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Running);
+        let deadline = (*shared.deadline.borrow()).unwrap();
+        tokio::time::sleep_until(deadline.at).await;
+        assert!(shared.expire(deadline));
+        shared.on_notification("command_lifecycle", json!({"type":"command_lifecycle","command_uuid":"queued","state":"started"})).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Closed);
+        let dom = sink.dom();
+        let queued = dom.iter().find(|node| node.is_user_message() && node.str_attr(attr::ID) == Some("queued")).unwrap();
+        assert_eq!(queued.str_attr(attr::STATUS), Some("error"));
+        assert!(!confirmed_message(queued));
     }
 
     async fn retry(shared: &Shared) {
