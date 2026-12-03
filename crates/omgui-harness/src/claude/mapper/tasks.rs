@@ -127,7 +127,8 @@ impl Mapper {
             row.subject = subject.to_owned();
             row.state = state;
         } else {
-            let attrs = [(attr::ID, V::from(id)), (attr::STATE, state.into())];
+            let mut attrs = vec![(attr::ID, V::from(id)), (attr::STATE, state.into())];
+            attrs.extend(rows.last().map(|previous| (attr::SUPERSEDES, previous.node.into())));
             let node = writer.insert(turn, E::Todo, attrs, subject)?;
             rows.push(TaskRow { turn, node, subject: subject.to_owned(), state });
         }
@@ -198,15 +199,18 @@ impl Mapper {
                 let Some(id) = input["taskId"].as_str() else { return Ok(TaskOutcome::Unrecognized) };
                 let outcome = update_outcome(id, &input, structured, text);
                 if outcome != TaskOutcome::Accepted { return Ok(outcome); }
+                let confirmed = |field| structured.get("updatedFields").is_none_or(|fields|
+                    fields.as_array().is_some_and(|fields| fields.iter().any(|value| value.as_str() == Some(field))));
+                let subject = input["subject"].as_str().filter(|_| confirmed("subject"));
                 let state = if let Some(change) = structured.get("statusChange") {
                     let Some(state) = change["to"].as_str().and_then(task_status) else { return Ok(TaskOutcome::Unrecognized) };
                     Some(state)
                 } else {
-                    input["status"].as_str().and_then(task_status)
+                    input["status"].as_str().filter(|_| confirmed("status")).and_then(task_status)
                 };
                 if let Some(row) = self.native.tasks.get(id).and_then(|rows| rows.last()).filter(|row| row.state != TodoState::Cancelled)
-                    && (input["subject"].is_string() || state.is_some()) {
-                    let subject = input["subject"].as_str().unwrap_or(&row.subject).to_owned();
+                    && (subject.is_some() || state.is_some()) {
+                    let subject = subject.unwrap_or(&row.subject).to_owned();
                     self.store_task(turn, id, &subject, state.unwrap_or(row.state))?;
                 }
             }
@@ -308,13 +312,19 @@ mod tests {
             assert_eq!(result.bool_attr(attr::IS_ERROR), Some(false));
             assert_eq!(result.text, reply);
         }
+        for (call, fields, expected) in [("nothing", json!([]), "First"), ("subject-only", json!(["subject"]), "Partial")] {
+            tool(&mut mapper, call, "TaskUpdate", json!({"taskId":"1","status":"completed","subject":"Partial"}), "Updated",
+                json!({"success":true,"taskId":"1","updatedFields":fields}));
+            assert_eq!(sink.dom().get(first).unwrap().text, expected);
+            assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        }
         tool(&mut mapper, "partial-text", "TaskList", json!({}),
             "#1 [completed] Changed\n#2 [waiting] Second", Value::Null);
         tool(&mut mapper, "partial-data", "TaskList", json!({}), "No tasks found", json!({"tasks":[
             {"id":"1","subject":"Changed","status":"completed"}, {"id":"2","subject":"Second"}
         ]}));
         assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
-        assert_eq!(sink.dom().get(first).unwrap().text, "First");
+        assert_eq!(sink.dom().get(first).unwrap().text, "Partial");
         assert_eq!(sink.dom().get(second).unwrap().str_attr(attr::STATE), Some("pending"));
 
         tool(&mut mapper, "refresh", "TaskList", json!({}), "État des tâches", json!({"tasks":[
@@ -360,7 +370,9 @@ mod tests {
         tool(&mut mapper, "start", "TaskUpdate", json!({"taskId":"1","status":"in_progress"}), "Started",
             json!({"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"pending","to":"in_progress"}}));
         assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        let earlier = first;
         let first = mapper.native.tasks["1"].last().unwrap().node;
+        assert_eq!(sink.dom().get(first).unwrap().int_attr(attr::SUPERSEDES), Some(earlier.0 as i64));
         tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
             {"id":"1","subject":"Renamed","status":"in_progress"}, {"id":"2","subject":"External","status":"pending"}
         ]}));

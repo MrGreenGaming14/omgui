@@ -1060,8 +1060,6 @@ impl Mapper {
                     self.context_usage["iteration_index"] = index.into();
                 }
                 merge_counts(&mut self.context_usage["iteration"], sample);
-            } else {
-                self.context_usage["iteration_index"] = Value::Null;
             }
         }
         for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
@@ -1454,10 +1452,18 @@ mod tests {
         stream(json!({"type":"message_delta","usage":{"iterations":[{"type":"message"},{"type":"advisor"},
             {"type":"message","input_tokens":null,"cache_read_input_tokens":0,"output_tokens":9}]}}));
         stream(json!({"type":"message_delta","usage":{"output_tokens":800}}));
+        for iterations in [json!([]), json!([{"type":"advisor","input_tokens":600}])] {
+            stream(json!({"type":"message_delta","usage":{"output_tokens":800,"iterations":iterations}}));
+        }
+        let context = || sink.dom().iter().find(|n| n.str_attr(attr::TYPE) == Some("Context usage")).unwrap().text.clone();
+        assert_eq!(context(), "109 context tokens, 12 1-hour cache tokens");
+        stream(json!({"type":"message_delta","usage":{"iterations":[{"type":"message"},{"type":"advisor"},
+            {"type":"message"},{"type":"advisor"},{"type":"message","input_tokens":88}]}}));
+        assert_eq!(context(), "88 context tokens, 12 1-hour cache tokens");
+        stream(json!({"type":"message_start","message":{"id":"two","usage":{"input_tokens":49}}}));
         mapper.handle(json!({"type":"result","subtype":"success","usage":{"input_tokens":900,"output_tokens":800}})).unwrap();
         let dom = sink.dom();
-        assert_eq!(dom.iter().find(|n| n.str_attr(attr::TYPE) == Some("Context usage")).unwrap().text,
-            "109 context tokens, 12 1-hour cache tokens");
+        assert_eq!(context(), "49 context tokens");
         let billed = dom.iter().find(|n| n.kind == E::Usage).unwrap();
         assert_eq!(billed.int_attr(attr::INPUT_TOKENS), Some(900));
         assert_eq!(billed.int_attr(attr::OUTPUT_TOKENS), Some(800));
