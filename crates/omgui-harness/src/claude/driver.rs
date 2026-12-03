@@ -1240,7 +1240,9 @@ impl HarnessSession for ClaudeSession {
     }
 
     fn state(&self) -> SessionState {
-        *self.shared.state.borrow()
+        // A DOM subscriber can receive the final patch before map_progress updates the watch.
+        // Read under the mapper lock so the subscriber observes the completed transition.
+        self.shared.mapper.locked().state()
     }
 
     async fn wait_idle(&self) -> Result<()> {
