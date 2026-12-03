@@ -40,9 +40,10 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     else {
         return Audit::default();
     };
-    let Some(path) = transcript_path(config, id).await else {
+    let Some(project) = native_project(config, id).await else {
         return Audit::default();
     };
+    let path = project.join(format!("{id}.jsonl"));
     let known = dom
         .iter()
         .filter(|node| confirmed_message(node))
@@ -69,7 +70,7 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     audit
 }
 
-async fn transcript_path(config: &SessionConfig, id: Uuid) -> Option<PathBuf> {
+pub(super) async fn native_project(config: &SessionConfig, id: Uuid) -> Option<PathBuf> {
     let env = |key| {
         config
             .env
@@ -93,20 +94,18 @@ async fn transcript_path(config: &SessionConfig, id: Uuid) -> Option<PathBuf> {
         .map(|ch| u8::try_from(ch).ok().filter(u8::is_ascii_alphanumeric).map_or('-', char::from))
         .collect();
     let name = format!("{id}.jsonl");
-    let path = projects.join(project).join(&name);
-    if is_file(&path).await {
-        return Some(path);
+    async fn contains_session(project: &Path, name: &str, id: Uuid) -> bool {
+        is_file(&project.join(name)).await || tokio::fs::metadata(project.join(id.to_string())).await.is_ok_and(|m| m.is_dir())
     }
-    // Claude may hash a long project path or locate a session in another project.
-    // A UUID match in multiple locations cannot confirm which transcript it will use.
+    let direct = projects.join(project);
+    if contains_session(&direct, &name, id).await { return Some(direct); }
     let mut dirs = tokio::fs::read_dir(projects).await.ok()?;
     let mut found = None;
     while let Some(dir) = dirs.next_entry().await.ok()? {
-        if dir.file_type().await.ok()?.is_dir() {
-            let candidate = dir.path().join(&name);
-            if is_file(&candidate).await && found.replace(candidate).is_some() {
-                return None;
-            }
+        if contains_session(&dir.path(), &name, id).await {
+            let candidate = tokio::fs::canonicalize(dir.path()).await.ok()?;
+            if found.as_ref().is_some_and(|previous| previous != &candidate) { return None; }
+            found = Some(candidate);
         }
     }
     found

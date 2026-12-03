@@ -549,7 +549,7 @@ impl Shared {
         let mut mapper = self.mapper.locked();
         let (out, progress) = f(&mut mapper);
         let state = mapper.state();
-        let deadline = self.activity.locked().observe(mapper.turn(), mapper.retry(), state, mapper.stopping(), progress);
+        let deadline = self.activity.locked().observe(mapper.activity_node(), mapper.retry(), state, mapper.stopping(), progress && mapper.turn_open());
         self.deadline.send_if_modified(|current| {
             if *current == deadline { return false }
             *current = deadline;
@@ -561,7 +561,7 @@ impl Shared {
 
     fn expire(&self, deadline: Deadline) -> bool {
         self.mapped(|mapper| {
-            if mapper.turn() != Some(deadline.turn) || mapper.stopping() || mapper.state() != SessionState::Running
+            if mapper.activity_node() != Some(deadline.turn) || mapper.stopping() || mapper.state() != SessionState::Running
                 || *self.deadline.borrow() != Some(deadline) || Instant::now() < deadline.at
             {
                 return false;
@@ -594,7 +594,7 @@ impl Inbound for Shared {
     }
 
     async fn on_notification(&self, kind: &str, msg: Value) {
-        if msg["type"] == "result"
+        if msg["parent_tool_use_id"].is_null() && msg["type"] == "result"
             && let Some(reset) = self.reset.locked().as_mut().filter(|reset| msg["user_message_uuid"] == reset.command.as_str())
         {
             if let Some(completion) = reset.completion.take() {
@@ -614,6 +614,7 @@ impl Inbound for Shared {
         }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
+            if !mapper.accepts_frame(kind, &msg) { return (Ok(None), false); }
             let mut delivery = self.delivery.locked();
             if kind == "system" && msg["subtype"] == "init"
                 && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
@@ -950,7 +951,15 @@ impl HarnessSession for ClaudeSession {
     }
 
     async fn interrupt(&self) -> Result<()> {
-        let Some(turn) = self.shared.mapped(Mapper::begin_stop) else { return Ok(()) };
+        let (turn, closed) = self.shared.mapped(|mapper| {
+            if !mapper.turn_open() && mapper.has_pending_steers() {
+                mapper.timeout("Stopped Claude while queued prompt delivery was unconfirmed")?;
+                return Ok::<_, Error>((None, true));
+            }
+            Ok((mapper.begin_stop(), false))
+        })?;
+        if closed { self.rpc.kill(); }
+        let Some(turn) = turn else { return Ok(()) };
         let shared = self.shared.clone();
         let rpc = self.rpc.clone();
         // Continue processing an issued Stop even if the UI drops its reply task.
@@ -1143,18 +1152,16 @@ impl HarnessSession for ClaudeSession {
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
         let (session, tool, member) = {
             let mapper = self.shared.mapper.locked();
-            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.subagent_tool(id).map(str::to_owned), mapper.workflow_member(id))
+            (mapper.native_id().and_then(|id| uuid::Uuid::parse_str(id).ok()), mapper.transcript_tool(id).map(str::to_owned), mapper.workflow_member(id))
         };
         if member.is_none() && !workflow::safe_id(id) {
             return fail(Errc::InvalidArgument, "Invalid Claude subagent id");
         }
-        let config = &self.shared.config;
-        let home = config.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
-            .or_else(|| omgui_util::fs::home().map(|home| super::home(&home)));
-        let dir = home.zip(session).map(|(home, session)| {
-            let project: String = config.cwd.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
-            home.join("projects").join(project).join(session.to_string()).join("subagents")
-        });
+        let dir = match session {
+            Some(session) => super::resume::native_project(&self.shared.config, session).await
+                .map(|project| project.join(session.to_string()).join("subagents")),
+            None => None,
+        };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let path = match member {
@@ -1370,7 +1377,7 @@ mod tests {
         mapper.handle(json!({"type":"command_lifecycle","state":"discarded","command_uuid":discarded})).unwrap();
         mapper.finish_steer(&failed, MessageStatus::Error).unwrap();
         mapper.handle(json!({"type":"result","subtype":"success","user_message_uuids":[first]})).unwrap();
-        assert_eq!(mapper.state(), SessionState::Idle);
+        assert_eq!(mapper.state(), SessionState::Running);
 
         let prefix = sink.dom();
         let (_, checkpoint) = rewind_checkpoint(&prefix).unwrap();
@@ -1391,6 +1398,28 @@ mod tests {
                 assert!(state.rewind_target(id, node.id, 1).is_none());
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_queue_drain_expires_without_confirming_delivery_or_accepting_late_frames() {
+        let (shared, sink) = fixture();
+        let prompt = Prompt { text: "fixture".into(), ..Default::default() };
+        shared.mapped(|mapper| {
+            mapper.open_turn(&prompt, "parent")?;
+            mapper.steer(prompt.clone(), "queued")
+        }).unwrap();
+        shared.on_notification("command_lifecycle", json!({"type":"command_lifecycle","command_uuid":"queued","state":"queued"})).await;
+        shared.on_notification("result", json!({"type":"result","subtype":"success","user_message_uuid":"parent"})).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Running);
+        let deadline = (*shared.deadline.borrow()).unwrap();
+        tokio::time::sleep_until(deadline.at).await;
+        assert!(shared.expire(deadline));
+        shared.on_notification("command_lifecycle", json!({"type":"command_lifecycle","command_uuid":"queued","state":"started"})).await;
+        assert_eq!(*shared.state.borrow(), SessionState::Closed);
+        let dom = sink.dom();
+        let queued = dom.iter().find(|node| node.is_user_message() && node.str_attr(attr::ID) == Some("queued")).unwrap();
+        assert_eq!(queued.str_attr(attr::STATUS), Some("error"));
+        assert!(!confirmed_message(queued));
     }
 
     async fn retry(shared: &Shared) {

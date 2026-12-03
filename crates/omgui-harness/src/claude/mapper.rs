@@ -31,6 +31,7 @@ pub(super) fn acknowledged_prompt(kind: &str, msg: &Value, uuid: &str) -> bool {
     if !msg["parent_tool_use_id"].is_null() { return false; }
     match kind {
         "user" => msg["isReplay"] == true && msg["uuid"] == uuid && msg["message"]["role"] == "user",
+        "command_lifecycle" => msg["command_uuid"] == uuid && matches!(msg["state"].as_str(), Some("started" | "completed")),
         "result" => msg["user_message_uuid"] == uuid || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == uuid)),
         _ => false,
     }
@@ -44,6 +45,8 @@ pub(super) fn confirmed_message(node: &Node) -> bool {
 pub(super) fn cursor_order(node: &Node) -> u64 {
     node.int_attr(CURSOR_ORDER).and_then(|order| order.try_into().ok()).unwrap_or(node.id.0)
 }
+
+const AGENT_TOOL_ID: &str = "x-omgui-host-claude-agent-tool-id";
 
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
@@ -189,6 +192,7 @@ struct NativeHistory {
     cursors: HashMap<String, Cursor>,
     assistant_cursors: HashMap<String, Cursor>,
     last_order: u64,
+    agent_tools: HashMap<String, (NodeId, String)>,
     workflow_members: HashMap<String, (NodeId, workflow::Snapshot)>,
 }
 
@@ -344,6 +348,14 @@ impl Mapper {
         }
         for node in dom.iter() {
             mapper.native.last_order = mapper.native.last_order.max(cursor_order(node));
+            if node.kind == E::Job && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
+                && let Some(id) = node.str_attr(attr::ID)
+                && let Some(tool) = node.str_attr(AGENT_TOOL_ID).or_else(|| dom.get(node.parent)
+                    .filter(|call| call.kind == E::Call).and_then(|call| call.str_attr(attr::CALL_ID)))
+                && mapper.native.agent_tools.get(id).is_none_or(|(previous, _)| *previous < node.id)
+            {
+                mapper.native.agent_tools.insert(id.to_owned(), (node.id, tool.to_owned()));
+            }
             if let Some((id, member)) = workflow::Snapshot::from_job(node) {
                 mapper.native.workflow_members.insert(id.to_owned(), (node.id, member));
             }
@@ -421,7 +433,10 @@ impl Mapper {
     }
 
     pub fn state(&self) -> SessionState {
-        self.ledger.state()
+        match self.ledger.state() {
+            SessionState::Idle if self.has_pending_steers() => SessionState::Running,
+            state => state,
+        }
     }
 
     pub fn turn_open(&self) -> bool {
@@ -430,6 +445,10 @@ impl Mapper {
 
     pub(super) fn turn(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
+    }
+
+    pub(super) fn activity_node(&self) -> Option<NodeId> {
+        self.turn().or_else(|| self.steers.values().map(|steer| steer.node).min())
     }
 
     // A streamed message or queued steer can be confirmed after newer journal nodes.
@@ -471,12 +490,7 @@ impl Mapper {
 
     fn observe_opening(&mut self, kind: &str, raw: &Value) -> Result<()> {
         let Some((uuid, cursor)) = &self.pending_opening else { return Ok(()) };
-        if raw["session_id"].as_str().zip(self.native_id()).is_some_and(|(observed, expected)| observed != expected) {
-            return Ok(());
-        }
-        let started = kind == "command_lifecycle" && raw["parent_tool_use_id"].is_null() && raw["command_uuid"] == uuid.as_str()
-            && matches!(raw["state"].as_str(), Some("started" | "completed"));
-        if started || acknowledged_prompt(kind, raw, uuid) {
+        if acknowledged_prompt(kind, raw, uuid) {
             self.w().set(cursor.node, attr::STATUS, MessageStatus::Done)?;
             self.w().clear(cursor.node, OPENING_UNCONFIRMED)?;
             self.native.cursors.insert(uuid.clone(), *cursor);
@@ -527,7 +541,7 @@ impl Mapper {
     fn command_lifecycle(&mut self, raw: &Value) -> Result<()> {
         let Some(uuid) = raw["command_uuid"].as_str() else { return Ok(()) };
         match raw["state"].as_str() {
-            Some("started" | "completed") => self.finish_steer(uuid, MessageStatus::Done),
+            Some(_) if acknowledged_prompt("command_lifecycle", raw, uuid) => self.finish_steer(uuid, MessageStatus::Done),
             Some("cancelled" | "discarded" | "refused") => self.finish_steer(uuid, MessageStatus::Cancelled),
             _ => Ok(()),
         }
@@ -614,7 +628,7 @@ impl Mapper {
         // Only an interrupt, shutdown or explicit command disposition settles that command.
         if !retain_steers {
             for steer in std::mem::take(&mut self.steers).into_values() {
-                self.w().set(steer.node, attr::STATUS, MessageStatus::Cancelled)?;
+                self.w().set(steer.node, attr::STATUS, if status == TurnStatus::Error { MessageStatus::Error } else { MessageStatus::Cancelled })?;
             }
         }
         self.pending.clear();
@@ -669,6 +683,7 @@ impl Mapper {
         }
         self.subagents.retain(|id, _| self.jobs.contains_key(id));
         self.shell_tasks.retain(|id, _| self.jobs.contains_key(id));
+        self.native.agent_tools.retain(|_, (node, _)| *node < turn);
         self.native.workflow_members.retain(|_, (node, _)| *node < turn);
         self.workflows.retain(|id, _| self.jobs.contains_key(id));
         self.foreground_agents.clear();
@@ -759,7 +774,7 @@ impl Mapper {
     pub(super) fn retry(&self) -> Option<NodeId> { self.retry }
 
     pub(super) fn timeout(&mut self, message: &str) -> Result<()> {
-        let note = self.turn().map_or(Ok(()), |turn| self.w().ext(turn, HARNESS, "error", message).map(drop));
+        let note = self.turn().or_else(|| self.steers.values().map(|s| s.turn).max()).map_or(Ok(()), |turn| self.w().ext(turn, HARNESS, "error", message).map(drop));
         note.and(self.exited())
     }
 
@@ -805,10 +820,20 @@ impl Mapper {
         }
     }
 
+    pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
+        match kind {
+            "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
+            "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
+                raw["session_id"].is_null() || self.native_id().is_none_or(|id| raw["session_id"] == id),
+            _ => true,
+        }
+    }
+
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
         if self.state() == SessionState::Closed {
             return Ok(None);
         }
+        if !self.accepts_frame(raw["type"].as_str().unwrap_or_default(), &raw) { return Ok(None); }
         if self.fork_pending() {
             match raw["type"].as_str() {
                 Some("system") if raw["subtype"] == "init" => {}
@@ -987,6 +1012,7 @@ impl Mapper {
             });
             if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
                 self.w().set(job, attr::ID, task)?;
+                if let Some(tool) = tool_use_id { self.w().set(job, AGENT_TOOL_ID, tool)?; }
                 self.jobs.insert(task.to_owned(), job);
                 return Ok(());
             }
@@ -995,6 +1021,7 @@ impl Mapper {
         let mut attrs = vec![(attr::KIND, V::from(kind)), (attr::STATUS, JobStatus::Running.into()), (attr::ID, task.into()), (attr::STARTED, V::Int(now_ms()))];
         attrs.extend(raw["description"].as_str().map(|d| (attr::TITLE, d.into())));
         attrs.extend(call.map(|call| (attr::CALL, V::from(call))));
+        if kind == JobKind::Subagent { attrs.extend(tool_use_id.map(|tool| (AGENT_TOOL_ID, tool.into()))); }
         if kind == JobKind::Shell {
             attrs.push((attr::CANCELLABLE, false.into()));
         }
@@ -1060,6 +1087,13 @@ impl Mapper {
             workflow.set_run(&DomWriter::new(&*self.sink), run)?;
         }
         Ok(())
+    }
+
+    pub fn transcript_tool(&self, id: &str) -> Option<&str> {
+        match self.subagents.get(id) {
+            Some(runs) => runs.last()?.tool.as_deref(),
+            None => self.native.agent_tools.get(id).map(|(_, tool)| tool.as_str()),
+        }
     }
 
     pub fn subagent_tool(&self, id: &str) -> Option<&str> {
@@ -1266,7 +1300,7 @@ impl Mapper {
 
     fn on_user(&mut self, raw: &Value) -> Result<()> {
         if raw["parent_tool_use_id"].is_null()
-            && let Some(uuid) = raw["uuid"].as_str().filter(|uuid| self.steers.contains_key(*uuid))
+            && let Some(uuid) = raw["uuid"].as_str().filter(|uuid| self.steers.contains_key(*uuid) && acknowledged_prompt("user", raw, uuid))
         {
             return self.finish_steer(uuid, MessageStatus::Done);
         }

@@ -248,6 +248,12 @@ while IFS= read -r line; do
           ;;
         *'hold queued command'*)
           held=$(uid "$line")
+          printf '{"type":"user","uuid":"%s","message":{"role":"user"}}\n' "$held"
+          printf '{"type":"user","isReplay":true,"uuid":"%s","session_id":"foreign","message":{"role":"user"}}\n' "$held"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","parent_tool_use_id":"child","state":"completed"}\n' "$held"
+          printf '{"type":"command_lifecycle","command_uuid":"%s","session_id":"foreign","state":"refused"}\n' "$held"
+          printf '{"type":"result","subtype":"error","parent_tool_use_id":"child","user_message_uuid":"%s"}\n' "$opening"
+          printf '{"type":"result","subtype":"error","session_id":"foreign","user_message_uuid":"%s"}\n' "$held"
           printf '{"type":"result","subtype":"success","user_message_uuid":"%s"}\n' "$opening"
           printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$held"
           ;;
@@ -320,7 +326,7 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"wf-demo","task_type":"local_workflow","description":"Review work","workflow_name":"Review","tool_use_id":"wf-call"}'
           printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"status":"async_launched","taskId":"wf-demo","taskType":"local_workflow","runId":"run-demo","transcriptDir":"/ignored/outside"},"message":{"content":[{"type":"tool_result","tool_use_id":"wf-call","content":"Workflow launched"}]}}'
           printf '%s\n' '{"type":"system","subtype":"task_progress","task_id":"wf-demo","workflow_progress":[{"type":"workflow_phase","index":1,"title":"Review"},{"type":"workflow_agent","index":1,"label":"Reader","state":"start","agentId":"agent_read","startedAt":1780000000000,"promptPreview":"Read the guide"},{"type":"workflow_agent","index":2,"label":"Writer","state":"done","agentId":"writer","promptPreview":"Summarize findings","resultPreview":"Summary ready"}]}'
-          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"agent-other","task_type":"local_agent","description":"Separate agent"}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"agent-other","task_type":"local_agent","description":"Separate agent","tool_use_id":"other-tool"}'
           printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-2222-4333-8444-555555555555"}'
           ;;
         *'hang'*)

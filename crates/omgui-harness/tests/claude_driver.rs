@@ -878,6 +878,24 @@ async fn result_before_queue_ack_preserves_the_next_command_and_concurrent_sends
 }
 
 #[tokio::test]
+async fn stop_during_silent_queue_drain_closes_the_child_with_delivery_unconfirmed() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    session.send(prompt("open queue boundary")).await.unwrap();
+    session.send(prompt("hold queued command")).await.unwrap();
+    sink.until("parent completed", |dom| status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
+    assert_eq!(session.state(), SessionState::Running);
+    session.interrupt().await.unwrap();
+    assert_eq!(session.state(), SessionState::Closed);
+    let dom = sink.inner.dom();
+    let queued = dom.iter().find(|node| node.is_user_message() && node.text == "hold queued command").unwrap();
+    assert_eq!(queued.str_attr(attr::STATUS), Some("error"));
+    assert!(matches!(session.deliver_recovered(RecoveredInput::Prompt(prompt("retry"))).await, Err(DeliveryError::Rejected(_))));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_resumed_agent_ignores_delayed_terminals_and_confirms_its_own_completion_or_stop() {
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -932,15 +950,14 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
     let mut config = files.config(None);
-    let home = files.dir.path().join("claude-config");
-    config.env.insert("CLAUDE_CONFIG_DIR".into(), home.to_string_lossy().into_owned());
-    let project: String = config.cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let subagents = home.join("projects").join(project).join("11111111-2222-4333-8444-555555555555").join("subagents");
+    config.env.insert("CLAUDE_CONFIG_DIR".into(), "claude-config".into());
+    let subagents = config.cwd.join("claude-config/projects/hashed-project/11111111-2222-4333-8444-555555555555/subagents");
     let members = subagents.join("workflows").join("run-demo");
     std::fs::create_dir_all(&members).unwrap();
     let fixture = include_str!("../fixtures/claude/native/11111111-2222-4333-8444-555555555555/subagents/agent-sub-7.jsonl");
     std::fs::write(members.join("agent-agent_read.jsonl"), fixture).unwrap();
-    std::fs::write(subagents.join("agent-agent-other.jsonl"), fixture).unwrap();
+    std::fs::write(subagents.join("agent-record.meta.json"), r#"{"toolUseId":"other-tool"}"#).unwrap();
+    std::fs::write(subagents.join("agent-record.jsonl"), fixture).unwrap();
 
     assert!(claude().capabilities().has(Feature::SubagentTranscripts));
     assert!(!claude().capabilities().has(Feature::SubagentMessages));
@@ -976,6 +993,8 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
 
     let dom = sink.inner.dom();
     let reopened = claude().resume(config, &dom, sink_from(&dom)).await.unwrap();
+    assert!(!reopened.subagent_transcript("agent-other").await.unwrap().addressable);
+    assert!(!reopened.cancel_subagent("agent-other").await.unwrap());
     let member = reopened.subagent_transcript("wf-demo#1").await.unwrap();
     assert_eq!(find(&member.dom, ElementKind::Message).iter().map(|n| &n.text).collect::<Vec<_>>(),
         find(&read.dom, ElementKind::Message).iter().map(|n| &n.text).collect::<Vec<_>>());
