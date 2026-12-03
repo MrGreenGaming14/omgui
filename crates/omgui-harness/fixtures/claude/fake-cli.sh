@@ -35,6 +35,7 @@ fi
 
 mode=default
 applied_effort=null
+if [ -n "$FAKE_NATIVE_EFFORT" ]; then applied_effort=\"$FAKE_NATIVE_EFFORT\"; fi
 previous=
 for arg do
   if [ "$previous" = --permission-mode ]; then mode=$arg; fi
@@ -158,6 +159,7 @@ while IFS= read -r line; do
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
+            *'"model":"low-effort"'*) applied_effort='"low"'; ok "$(rid "$line")" ;;
             *'"model":"no-effort"'*) applied_effort=null; ok "$(rid "$line")" ;;
             *'"model":"release-stop-result"'*)
               stopped_result

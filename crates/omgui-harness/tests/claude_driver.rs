@@ -317,7 +317,7 @@ async fn interrupt_model_and_mode_go_through_control_requests() {
 
     let stdin = files.stdin();
     let subtypes: Vec<&str> = stdin.iter().filter_map(|l| l["request"]["subtype"].as_str()).collect();
-    assert_eq!(subtypes, ["initialize", "mcp_set_servers", "interrupt", "set_model", "set_model", "set_permission_mode"]);
+    assert_eq!(subtypes, ["initialize", "mcp_set_servers", "get_settings", "interrupt", "set_model", "get_settings", "set_model", "set_permission_mode"]);
     assert_eq!(stdin.iter().find(|l| l["request"]["subtype"] == "set_permission_mode").unwrap()["request"]["mode"], "plan");
 }
 
@@ -1127,6 +1127,28 @@ async fn effort_and_fast_mode_update_on_the_same_claude_process() {
     let flags: Vec<_> = requests.iter().filter(|request| request["subtype"] == "apply_flag_settings").map(|request| request["settings"].clone()).collect();
     assert_eq!(flags, [json!({"effortLevel": "medium"}), json!({"effortLevel": "xhigh"}), json!({"fastMode": true}), json!({"fastMode": false})]);
     assert!(find(&sink.inner.dom(), ElementKind::Turn).is_empty());
+}
+
+#[tokio::test]
+async fn native_effort_tracks_the_model_and_remains_inherited_after_reopening() {
+    let files = Files::new();
+    let mut config = files.config(None);
+    config.env.insert("FAKE_NATIVE_EFFORT".into(), "medium".into());
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config.clone(), sink.clone()).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("medium"));
+    session.set_model(ModelSelection { model: "low-effort".into(), role: None }).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("low"));
+    session.shutdown().await.unwrap();
+
+    let dom = sink.inner.dom();
+    let sink = sink_from(&dom);
+    config.model = None;
+    config.env.insert("FAKE_NATIVE_EFFORT".into(), "high".into());
+    let reopened = claude().resume(config, &dom, sink.clone()).await.unwrap();
+    assert!(!files.args().iter().any(|arg| arg == "--effort"));
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("high"));
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]

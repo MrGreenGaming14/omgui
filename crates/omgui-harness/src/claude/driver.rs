@@ -186,24 +186,17 @@ impl ClaudeAdapter {
             session.abort_startup().await;
             return Err((Error::new(Errc::Protocol, "Claude did not confirm the recovery fork's destination session"), None));
         }
-        if let Some(effective) = native_mode(&init["current_permission_mode"]) {
-            let permission = async {
-                if session.shared.mapped(|mapper| mapper.acknowledge_permission(revision.at_reply(), effective))?
-                    && let Some(requested) = requested.as_deref().filter(|requested| *requested != effective)
-                {
-                    session.notify_permission_fallback(requested, effective, None).await?;
-                }
-                Ok(())
-            };
-            if let Err(error) = permission.await {
-                session.abort_startup().await;
-                return Err((error, None));
+        let settings = session.settings().await;
+        let finished = (|| {
+            if let Some(effective) = native_mode(&init["current_permission_mode"])
+                && session.shared.mapped(|mapper| mapper.acknowledge_permission(revision.at_reply(), effective))?
+                && let Some(requested) = requested.as_deref().filter(|requested| *requested != effective)
+            {
+                session.notify_permission_fallback(requested, effective, None, &settings)?;
             }
-        }
-        let finished = async {
             session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))?;
-            session.refresh_effort(session.shared.config.effort.as_deref()).await
-        }.await;
+            session.record_effort(session.shared.config.effort.as_deref(), &settings)
+        })();
         if let Err(error) = finished {
             session.abort_startup().await;
             return Err((error, None));
@@ -887,14 +880,15 @@ impl ClaudeSession {
         }
     }
 
-    async fn refresh_effort(&self, preference: Option<&str>) -> Result<()> {
+    async fn settings(&self) -> Value {
+        tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+            .await.ok().and_then(|reply| reply.ok()).unwrap_or(Value::Null)
+    }
+
+    fn record_effort(&self, preference: Option<&str>, settings: &Value) -> Result<()> {
         // The flag acknowledgement confirms storage. Only applied.effort accounts for
         // the active model and policy. Older CLIs may omit it or reject get_settings.
-        let applied = if preference.is_some() {
-            tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
-                .await.ok().and_then(|reply| reply.ok()).and_then(|settings| settings["applied"]["effort"].as_str().map(str::to_owned))
-        } else { None };
-        self.shared.mapped(|mapper| mapper.record_effort(preference, applied.as_deref()))
+        self.shared.mapped(|mapper| mapper.record_effort(preference, settings["applied"]["effort"].as_str()))
     }
 
     async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
@@ -927,15 +921,8 @@ impl ClaudeSession {
         })
     }
 
-    async fn notify_permission_fallback(&self, requested: &str, effective: &str, code: Option<&str>) -> Result<()> {
-        let source = if matches!(requested, "auto" | "bypassPermissions")
-            && matches!(code, None | Some("auto_mode_settings" | "bypass_disabled"))
-        {
-            tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
-                .await.ok().and_then(|result| result.ok()).and_then(|settings| policy_source(&settings, requested))
-        } else {
-            None
-        };
+    fn notify_permission_fallback(&self, requested: &str, effective: &str, code: Option<&str>, settings: &Value) -> Result<()> {
+        let source = policy_source(settings, requested);
         let reason = source.map(|source| format!("{source} disable {} mode.", mode_name(requested)))
             .or_else(|| permission_unavailable(code).map(str::to_owned))
             .unwrap_or_else(|| format!("Claude reports that {} mode is unavailable.", mode_name(requested)));
@@ -970,7 +957,10 @@ impl ClaudeSession {
             .map_or((fallback, revision.sent), |mode| (mode, revision.at_reply()));
         let current = self.shared.mapped(|mapper| mapper.acknowledge_permission(revision, applied))?;
         if current && applied != requested {
-            self.notify_permission_fallback(requested, applied, rejected.as_deref()).await?;
+            let settings = if matches!(requested, "auto" | "bypassPermissions")
+                && matches!(rejected.as_deref(), None | Some("auto_mode_settings" | "bypass_disabled"))
+            { self.settings().await } else { Value::Null };
+            self.notify_permission_fallback(requested, applied, rejected.as_deref(), &settings)?;
         }
         Ok(())
     }
@@ -1331,7 +1321,7 @@ impl HarnessSession for ClaudeSession {
             mapper.record_model(&selection.model)?;
             Ok::<_, Error>(mapper.effort_preference().map(str::to_owned))
         })?;
-        self.refresh_effort(preference.as_deref()).await
+        self.record_effort(preference.as_deref(), &self.settings().await)
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
@@ -1499,7 +1489,7 @@ impl HarnessSession for ClaudeSession {
         }
         let _flags = self.flags.lock().await;
         self.apply_flags(json!({"effortLevel": effort})).await?;
-        self.refresh_effort(Some(&effort)).await
+        self.record_effort(Some(&effort), &self.settings().await)
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {

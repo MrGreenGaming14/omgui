@@ -856,8 +856,7 @@ impl Mapper {
     }
 
     pub(super) fn effort_preference(&self) -> Option<&str> {
-        // Older journals stored the user's selection in the displayed effort attribute.
-        self.session.effort_preference.as_deref().or(self.session.effort.as_deref())
+        self.session.effort_preference.as_deref()
     }
 
     pub(super) fn record_effort(&mut self, preference: Option<&str>, effort: Option<&str>) -> Result<()> {
