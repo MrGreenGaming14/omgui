@@ -372,6 +372,12 @@ impl Adapter for ClaudeAdapter {
         self.launch(config, Mapper::attach(sink, dom)?, &resume).await
     }
 
+    fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
+        let Some(user) = dom.get(target).filter(|node| node.is_user_message() && confirmed_message(node)) else { return false };
+        user.str_attr(attr::ID).is_some_and(|id| Uuid::parse_str(id).is_ok())
+            && dom.children(user.parent).find(|node| node.is_user_message()).is_some_and(|first| first.id == target)
+    }
+
     fn verify_rewind_checkpoint(&self, prefix: &Dom) -> Option<VerifiedRewindCheckpoint> {
         let (source, checkpoint) = rewind_checkpoint(prefix)?;
         let adapter = self.clone();
@@ -1523,6 +1529,7 @@ mod tests {
         let prompt = Prompt { text: "fixture".into(), ..Default::default() };
         mapper.handle(json!({"type":"system","subtype":"init","session_id":session})).unwrap();
         mapper.open_turn(&prompt, &opening).unwrap();
+        mapper.handle(json!({"type":"user","isReplay":true,"uuid":opening,"message":{"role":"user","content":"fixture"}})).unwrap();
         mapper.steer(prompt.clone(), &first).unwrap();
         mapper.steer(prompt.clone(), &second).unwrap();
         mapper.handle(json!({"type":"assistant","uuid":assistant,"message":{"content":[{"type":"text","text":"Before steering"}]}})).unwrap();
@@ -1547,6 +1554,11 @@ mod tests {
         mapper.handle(json!({"type":"result","subtype":"success","user_message_uuid":target})).unwrap();
         let dom = sink.dom();
         let reattached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
+        let adapter = ClaudeAdapter::with_executable("claude");
+        for (id, eligible) in [(&opening, true), (&first, false), (&second, false), (&target, true), (&failed, false)] {
+            let node = dom.iter().find(|node| node.is_user_message() && node.str_attr(attr::ID) == Some(id.as_str())).unwrap();
+            assert_eq!(adapter.can_rewind_message(&dom, node.id), eligible);
+        }
         for state in [&mapper, &reattached] {
             assert_eq!(state.before_rewind(&target).as_deref(), Some(first.as_str()));
             assert_eq!(state.rewind_cursor(turn, &first, Some(&assistant)), first);

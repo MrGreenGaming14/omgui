@@ -36,6 +36,11 @@ pub fn job_label(node: &Node) -> &str {
     [attr::TITLE, attr::AGENT, attr::COMMAND].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_else(|| job_kind(node).map_or("job", JobKind::as_str))
 }
 fn jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> { dom.iter().filter(move |n| job_kind(n) == Some(kind)) }
+pub(super) fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != Some(false) }
+fn can_stop_job(job: &Node) -> bool { job_status(job) == JobStatus::Running && allows_cancel(job) }
+pub(crate) fn cancellable_subagents(dom: &Dom) -> impl Iterator<Item = &str> {
+    jobs(dom, JobKind::Subagent).filter(|job| can_stop_job(job)).filter_map(|job| attr_of(job, attr::ID))
+}
 fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
@@ -60,7 +65,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Cancel(n) => {
-            let Some(job) = node(app, n).filter(|job| job_status(job) == JobStatus::Running && job.bool_attr(attr::CANCELLABLE) != Some(false)) else { return Task::none() };
+            let Some(job) = node(app, n).filter(|job| can_stop_job(job)) else { return Task::none() };
             if job_kind(job) == Some(JobKind::Subagent)
                 && let Some(id) = attr_of(job, attr::ID)
             {
@@ -118,7 +123,6 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Message> {
     let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
     let running = status == JobStatus::Running;
-    let cancellable = job.bool_attr(attr::CANCELLABLE) != Some(false);
     let tone = [Tone::Muted, Tone::Ok, Tone::Danger, Tone::Muted][status as usize];
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
     let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
@@ -136,7 +140,7 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool) -> Element<'a, Mess
         space().width(Fill),
         can_open.then(|| action("Open", Msg::Open(n))),
         (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Detach(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
-        (running && cancellable).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
+        can_stop_job(job).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
     let output = job.text.as_str();

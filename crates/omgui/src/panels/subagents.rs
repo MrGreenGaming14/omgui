@@ -8,7 +8,7 @@ use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscri
 use omgui_core::{ElementKind, JobKind, JobStatus, NodeId, attr};
 use omgui_util::error::Errc;
 
-use super::agents::{job_label, job_status, subagent};
+use super::agents::{allows_cancel, job_label, job_status, subagent};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
@@ -136,6 +136,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Cancel(id) => {
             let Some(parent) = active(app) else { return Task::none() };
             let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
+            if subagent(app, |job| job.str_attr(attr::ID) == Some(id.as_str())).is_some_and(|job| !allows_cancel(job)) { return Task::none() }
             let child = id.clone();
             Task::perform(async move { harness.cancel_subagent(&id).await.map_err(|e| e.msg) }, move |result| {
                 own(Msg::Cancelled { parent: parent.clone(), child: child.clone(), result })
@@ -282,7 +283,7 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
 
 fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a Child) -> Element<'a, Message> {
     let readable = transcript_harness(app, parent_id).is_some();
-    let cancellable = c.job.and_then(|node| parent.dom.get(node)).and_then(|job| job.bool_attr(attr::CANCELLABLE)) != Some(false);
+    let cancellable = c.job.and_then(|node| parent.dom.get(node)).is_none_or(allows_cancel);
     let tone = match c.status {
         Some(JobStatus::Done) => Tone::Ok,
         Some(JobStatus::Error) => Tone::Danger,
