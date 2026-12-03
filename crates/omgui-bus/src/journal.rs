@@ -350,7 +350,7 @@ impl Journal {
 
     fn create(dir: &Path, header: Header, options: JournalOptions) -> Result<Self> {
         validate_session_id(&header.session_id)?;
-        let namespace = publication_gate(dir, true)?;
+        let namespace = publication_gate(dir.parent().unwrap_or(Path::new(".")), NamespaceLock::Shared)?;
         if let Err(e) = fs::create_dir(dir) {
             return match e.kind() {
                 io::ErrorKind::AlreadyExists => fail(Errc::AlreadyExists, format!("session {} already exists", header.session_id)),
@@ -738,26 +738,25 @@ fn validate_session_id(id: &str) -> Result<()> {
 
 // This stable lock lives outside the directory being renamed. Windows requires all
 // handles inside the staged directory to close before it can be published.
-fn publication_gate(dir: &Path, create: bool) -> Result<Option<File>> {
-    let path = dir.with_file_name(PUBLICATION_LOCK);
-    let gate = match OpenOptions::new().read(true).write(create).create(create).truncate(false).open(&path) {
-        Ok(file) => file,
-        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| path.display()),
-    };
-    gate.lock_shared().with_context(|| path.display())?;
-    Ok(Some(gate))
+enum NamespaceLock { Shared, Exclusive }
+
+fn publication_gate(root: &Path, mode: NamespaceLock) -> Result<File> {
+    let path = root.join(PUBLICATION_LOCK);
+    let gate = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).with_context(|| path.display())?;
+    match mode {
+        NamespaceLock::Shared => gate.lock_shared(),
+        NamespaceLock::Exclusive => gate.lock(),
+    }.with_context(|| path.display())?;
+    Ok(gate)
 }
 
 fn publish_directory(staged: &Path, dir: &Path, take_ownership: impl FnOnce() -> Result<Journal>) -> Result<Journal> {
-    let path = dir.with_file_name(PUBLICATION_LOCK);
-    let gate = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).with_context(|| path.display())?;
-    gate.lock().with_context(|| path.display())?;
+    let root = dir.parent().unwrap_or(Path::new("."));
+    let _gate = publication_gate(root, NamespaceLock::Exclusive)?;
     if dir.exists() {
         return fail(Errc::AlreadyExists, format!("session at {} already exists", dir.display()));
     }
     fs::rename(staged, dir).with_context(|| dir.display())?;
-    let root = dir.parent().unwrap_or(Path::new("."));
     let owned = take_ownership().and_then(|journal| {
         sync_dir(root).with_context(|| root.display())?;
         Ok(journal)
@@ -858,8 +857,8 @@ impl Store {
     }
 
     pub fn open(&self, id: &str) -> Result<Journal> {
+        let gate = publication_gate(&self.root, NamespaceLock::Shared)?;
         let dir = self.dir(id)?;
-        let gate = publication_gate(&dir, false)?;
         let writer = lock(&dir)?;
         drop(gate);
         Journal::open(&dir, self.options.clone(), writer)
@@ -869,8 +868,9 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        // Keep the name reserved while closing the child lock for Windows removal.
+        let _gate = publication_gate(&self.root, NamespaceLock::Exclusive)?;
         let dir = self.dir(id)?;
-        let _gate = publication_gate(&dir, false)?;
         drop(lock(&dir)?);
         fs::remove_dir_all(&dir).with_context(|| dir.display())
     }
@@ -879,6 +879,34 @@ impl Store {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn legacy_store_reserves_a_name_on_its_first_writer_operation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = Store::new(fixture.path(), JournalOptions::default()).unwrap();
+        for delete_first in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let store = source.with_root(root.path()).unwrap();
+            source.create("child").unwrap().close().unwrap();
+            fs::rename(fixture.path().join("child"), root.path().join("child")).unwrap();
+            store.inspect("child").unwrap();
+            assert!(!root.path().join(PUBLICATION_LOCK).exists());
+
+            if delete_first {
+                store.delete("child").unwrap();
+            } else {
+                let writer = store.open("child").unwrap();
+                assert!(root.path().join(PUBLICATION_LOCK).is_file());
+                assert_eq!(store.delete("child").unwrap_err().code, Errc::Locked);
+                writer.close().unwrap();
+                store.delete("child").unwrap();
+            }
+            assert!(root.path().join(PUBLICATION_LOCK).is_file());
+            let replacement = store.create("child").unwrap();
+            assert_eq!(store.delete("child").unwrap_err().code, Errc::Locked);
+            assert_eq!(replacement.load().unwrap().seq(), 0);
+        }
+    }
 
     #[test]
     fn reservation_covers_visible_child_until_its_writer_owns_the_journal() {
