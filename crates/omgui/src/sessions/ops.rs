@@ -791,7 +791,7 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
             app.notify(format!("{}{}", error.msg, closed.unwrap_or_default()));
             app.harness.default = app.sessions.active().and_then(Session::harness_id).map(str::to_owned).or(app.harness.default.take());
             chat::start_failed(app);
-            Task::none()
+            prompt.map_or_else(Task::none, |prompt| chat::unsent(app, None, &prompt.text))
         }
         How::Spawned => {
             let _ = app.services.library.delete(id.as_str());

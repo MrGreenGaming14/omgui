@@ -96,7 +96,7 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             }
             Ok(m.host.root().to_string_lossy().into_owned())
         })?;
-        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
+        let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent) });
         let session_error: fn(RpcError) -> Error = if agy { antigravity::session_error } else { Error::from };
         let (offered, native) = match start.native() {
             Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
@@ -311,16 +311,18 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     })
 }
 
-fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
+fn mcp_servers(config: &SessionConfig, agent: &Json) -> Vec<Json> {
     let pairs = |map: &BTreeMap<String, String>| map.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
+    let http = agent["mcpCapabilities"]["http"] == true;
     let server = |server: &omgui_contracts::harness::McpServerSpec| match &server.transport {
-        McpTransport::Stdio { command, args, env } => Ok(json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) })),
-        McpTransport::Http { url, headers } if agent["mcpCapabilities"]["http"] == true => {
-            Ok(json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }))
+        McpTransport::Stdio { command, args, env } => Some(json!({ "name": server.name, "command": command, "args": args, "env": pairs(env) })),
+        McpTransport::Http { url, headers } if http => Some(json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) })),
+        McpTransport::Http { .. } => {
+            tracing::warn!(server = %server.name, "the agent doesn't support HTTP MCP servers; starting without it");
+            None
         }
-        McpTransport::Http { .. } => Err(unsupported(HARNESS, "HTTP MCP servers")),
     };
-    config.mcp_servers.iter().map(server).collect()
+    config.mcp_servers.iter().filter_map(server).collect()
 }
 
 fn file_uri(path: &Path) -> String {
