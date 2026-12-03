@@ -76,6 +76,38 @@ async fn tool(env: &Env, caller: &str, name: &str, args: Json) -> Result<String>
 }
 
 #[tokio::test]
+async fn digest_open_items_follow_surviving_todo_versions() {
+    let env = env();
+    let writer = open(&env, "tasks", None, "/work", 0);
+    let a = turn(&writer, "A", "Ready", 1);
+    add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into())], "original");
+    add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into())], "independent");
+    add(&writer, Some(a), K::Todo, vec![], "anonymous");
+    add(&writer, Some(a), K::Decision, vec![(attr::KIND, "question".into()), (attr::STATUS, "waiting".into())], "which?");
+    let open_items = || writer.with_dom(|dom| build_prompt(dom).unwrap().text.lines()
+        .filter(|line| line.starts_with("- ")).map(str::to_owned).collect::<Vec<_>>());
+    let initial = open_items();
+    assert_eq!(initial, ["- todo: original", "- todo: independent", "- todo: anonymous", "- waiting for an answer: which?"]);
+    let b = turn(&writer, "B", "Working", 2);
+    add(&writer, Some(b), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
+        (attr::STATE, "in_progress".into())], "renamed");
+    let current = open_items();
+    assert_eq!(current, ["- todo: independent", "- todo: anonymous", "- todo: renamed", "- waiting for an answer: which?"]);
+    let c = turn(&writer, "C", "List again", 3);
+    let repeated = add(&writer, Some(c), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
+        (attr::STATE, "pending".into())], "renamed");
+    assert_eq!(open_items(), current);
+    for state in ["done", "cancelled"] {
+        writer.commit(Draft::set(repeated, attr::STATE, state)).unwrap();
+        assert_eq!(open_items(), ["- todo: independent", "- todo: anonymous", "- waiting for an answer: which?"]);
+    }
+    writer.commit(Draft::remove(c)).unwrap();
+    assert_eq!(open_items(), current);
+    writer.commit(Draft::remove(b)).unwrap();
+    assert_eq!(open_items(), initial);
+}
+
+#[tokio::test]
 async fn project_tools_only_search_filter_and_render_shared_fields() {
     let env = env();
     open(&env, "reader", Some("same"), "/work", 1);
