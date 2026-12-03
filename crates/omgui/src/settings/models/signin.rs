@@ -64,7 +64,11 @@ impl State {
         let present = |key: &ProviderKey| providers.iter().any(|e| &e.key == key);
         self.logins.retain(|key, _| present(key));
         self.sign_outs.retain(|key, flow| {
-            if !flow.open() { return present(key) }
+            match flow {
+                SignOut::Removing(_) => return true,
+                SignOut::Done { .. } => return present(key),
+                SignOut::Reading(_) | SignOut::Confirm(_, _) => {}
+            }
             let old = self.providers.iter().find(|entry| &entry.key == key);
             let new = providers.iter().find(|entry| &entry.key == key);
             old.zip(new).is_some_and(|(old, new)| old.auth == new.auth && old.removal == new.removal && removal_action(new).is_some())
@@ -305,7 +309,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::SignOut(key) => {
             let request = state.next_request;
-            let provider = key.clone();
+            let Some(provider) = state.providers.iter().find(|e| e.key == key).cloned() else { return Task::none() };
             Task::perform(async move { backend.credentials(&provider).await }, move |r| own(ModelsMsg::Credentials(key.clone(), request, r)))
         }
         Msg::Remove(key, request, credential) => {
@@ -344,11 +348,16 @@ mod tests {
         let unrelated = ProviderEntry { key: ProviderKey::new("codex", "codex"), ..provider() };
         dispatch(ModelsMsg::Providers(0, vec![unrelated, provider()]));
         dispatch(ModelsMsg::SignIn(Msg::Remove(key(), 1, saved())));
+        let residual = ProviderEntry {
+            auth: Auth::ApiKey { configured_via: Some("ANTHROPIC_API_KEY".into()), instructions: String::new() },
+            removal: Removal::Unsupported, ..provider()
+        };
+        dispatch(ModelsMsg::Providers(0, vec![residual.clone()]));
         dispatch(ModelsMsg::SignedOut(key(), 1, Ok(Some("ANTHROPIC_API_KEY".into()))));
-        dispatch(ModelsMsg::Providers(1, vec![provider()]));
+        dispatch(ModelsMsg::Providers(1, vec![residual.clone()]));
         dispatch(ModelsMsg::Providers(0, Vec::new()));
         let Load::Ready(state) = &test.app.models.signin else { panic!("missing sign in rows") };
-        assert_eq!(state.providers, [provider()]);
+        assert_eq!(state.providers, [residual]);
         assert_eq!(state.sign_outs.get(&key()), Some(&SignOut::Done {
             message: "Sign in removed; still signed in through ANTHROPIC_API_KEY".into(), tone: Tone::Warn,
         }));
@@ -391,7 +400,7 @@ mod tests {
         state.signed_out(&key(), 1, &Ok(None));
         assert_eq!(state.sign_outs[&key()], SignOut::Removing(2));
         state.set_providers(vec![ProviderEntry { auth: Auth::Login { signed_in: false, account: None }, ..bob }]);
-        assert!(!state.sign_outs.contains_key(&key()));
+        assert_eq!(state.sign_outs[&key()], SignOut::Removing(2));
     }
 
     #[test]

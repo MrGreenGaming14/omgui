@@ -240,20 +240,22 @@ impl Backend {
         }
     }
 
-    pub async fn credentials(&self, key: &ProviderKey) -> Result<Vec<Credential>> {
+    pub async fn credentials(&self, entry: &ProviderEntry) -> Result<Vec<Credential>> {
+        let key = &entry.key;
         if key.harness == OMP {
             let accounts = self.0.parts.rpc.get_logout_accounts(&key.provider).await?;
             return Ok(accounts.into_iter().filter(|a| a.provider == key.provider).map(|a| Credential { id: Some(a.credential_id), label: a.label, detail: a.detail, active: a.active }).collect());
         }
-        let (harness, command) = self.logout_command(key)?;
-        Ok(vec![Credential { id: None, label: harness.name().to_owned(), detail: format!("Runs `{}`", command_line(&command)), active: true }])
+        let (_, command) = self.logout_command(key)?;
+        let Auth::Login { signed_in: true, account } = &entry.auth else { return Ok(Vec::new()) };
+        Ok(vec![command_credential(account.as_deref(), &command)])
     }
 
     pub async fn sign_out(&self, entry: &ProviderEntry, credential: &Credential) -> Result<Option<String>> {
         let key = &entry.key;
         match (key.harness == OMP, credential.id) {
             (true, Some(id)) => {
-                let current = self.credentials(key).await?;
+                let current = self.credentials(entry).await?;
                 if !current.iter().any(|c| c.id == Some(id) && c.label == credential.label && c.detail == credential.detail) {
                     return fail(Errc::InvalidArgument, "The stored sign in changed. Check the account again");
                 }
@@ -388,6 +390,15 @@ fn write_harness_model(harness: &dyn HarnessAccount, before: &HarnessModel, afte
     harness.write_model(&settings).map_err(|e| e.to_string())
 }
 
+fn command_credential(account: Option<&str>, command: &CommandSpec) -> Credential {
+    let command = command_line(command);
+    let detail = match account {
+        Some(_) => format!("The account is checked again before running `{command}`."),
+        None => format!("`{command}` signs out whichever account is active when it runs."),
+    };
+    Credential { id: None, label: account.unwrap_or("Current CLI account").into(), detail, active: true }
+}
+
 fn command_line(command: &CommandSpec) -> String {
     let program = command.program.file_stem().map_or_else(|| command.program_name(), |name| name.to_string_lossy().into_owned());
     std::iter::once(program).chain(command.args.iter().cloned()).collect::<Vec<_>>().join(" ")
@@ -430,6 +441,17 @@ fn catalog(available: &[rpc::ModelInfo], config: &OmpConfig, names: &HashMap<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_confirmation_identifies_the_target_when_the_cli_reports_it() {
+        let command = CommandSpec::new("tool", ["logout"]);
+        let identified = command_credential(Some("alice@example.org"), &command);
+        assert_eq!(identified.label, "alice@example.org");
+        assert_eq!(identified.detail, "The account is checked again before running `tool logout`.");
+        let current = command_credential(None, &command);
+        assert_eq!(current.label, "Current CLI account");
+        assert_eq!(current.detail, "`tool logout` signs out whichever account is active when it runs.");
+    }
 
     #[test]
     fn roles_resolve_through_aliases_and_fallbacks_to_available_models() {
