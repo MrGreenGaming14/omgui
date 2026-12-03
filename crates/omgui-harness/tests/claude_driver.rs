@@ -1130,6 +1130,39 @@ async fn effort_and_fast_mode_update_on_the_same_claude_process() {
 }
 
 #[tokio::test]
+async fn acknowledged_effort_survives_reopening_before_the_first_turn() {
+    let files = Files::new();
+    let config = files.config(None);
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(config.clone(), sink.clone()).await.unwrap();
+    session.set_effort("high".into()).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), Some("medium"));
+    session.set_model(ModelSelection { model: "no-effort".into(), role: None }).await.unwrap();
+    assert_eq!(root_attr(&sink, attr::EFFORT), None);
+    session.shutdown().await.unwrap();
+    let dom = sink.inner.dom();
+
+    for (model, effort, launched, applied, legacy) in [
+        (None, None, Some("high"), Some("high"), false),
+        (None, None, Some("high"), None, true),
+        (Some("fake-model"), Some("low"), Some("low"), Some("low"), false),
+        (Some("different-model"), None, None, None, false),
+    ] {
+        let mut config = config.clone();
+        config.model = model.map(str::to_owned);
+        config.effort = effort.map(str::to_owned);
+        if legacy { config.env.insert("FAKE_CLAUDE_LEGACY_SETTINGS".into(), "yes".into()); }
+        config.approval_mode = Some("acceptEdits".into());
+        let sink = sink_from(&dom);
+        let reopened = claude().resume(config, &dom, sink.clone()).await.unwrap();
+        let args = files.args();
+        assert_eq!(args.windows(2).find(|pair| pair[0] == "--effort").map(|pair| pair[1].as_str()), launched);
+        assert_eq!(root_attr(&sink, attr::EFFORT).as_deref(), applied);
+        reopened.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn permission_modes_follow_claude_startup_and_runtime_policy() {
     const NATIVE_MODE: &str = "x-claude-permission-mode";
     for mode in ["default", "plan", "dontAsk", "acceptEdits", "bypassPermissions", "auto"] {

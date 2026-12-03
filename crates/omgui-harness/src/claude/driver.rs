@@ -99,7 +99,8 @@ impl ClaudeAdapter {
         self.launch_with_retry(config, mapper, resume, LaunchRecovery::AllowFreshSession).await
     }
 
-    async fn launch_with_retry(&self, config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
+    async fn launch_with_retry(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
+        mapper.restore_effort(&mut config);
         let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
         let (error, retry) = match self.launch_once(config, mapper, resume, false).await {
             Ok(session) => return Ok(session),
@@ -199,8 +200,11 @@ impl ClaudeAdapter {
                 return Err((error, None));
             }
         }
-        if let Err(error) = session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))
-        {
+        let finished = async {
+            session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))?;
+            session.refresh_effort(session.shared.config.effort.as_deref()).await
+        }.await;
+        if let Err(error) = finished {
             session.abort_startup().await;
             return Err((error, None));
         }
@@ -883,6 +887,16 @@ impl ClaudeSession {
         }
     }
 
+    async fn refresh_effort(&self, preference: Option<&str>) -> Result<()> {
+        // The flag acknowledgement confirms storage. Only applied.effort accounts for
+        // the active model and policy. Older CLIs may omit it or reject get_settings.
+        let applied = if preference.is_some() {
+            tokio::time::timeout(Duration::from_secs(1), self.request_control("get_settings", json!({})))
+                .await.ok().and_then(|reply| reply.ok()).and_then(|settings| settings["applied"]["effort"].as_str().map(str::to_owned))
+        } else { None };
+        self.shared.mapped(|mapper| mapper.record_effort(preference, applied.as_deref()))
+    }
+
     async fn request_control(&self, subtype: &str, request: Value) -> std::result::Result<Value, RpcError> {
         // These controls may carry credentials in requests or replies.
         let prefix = if subtype.starts_with("mcp_") || subtype == "get_settings" { PRIVATE_REQUEST } else { "omgui_" };
@@ -1311,8 +1325,13 @@ impl HarnessSession for ClaudeSession {
         if selection.role.is_some() {
             return fail(Errc::Unsupported, "claude-code doesn't support model roles");
         }
+        let _flags = self.flags.lock().await;
         self.control("set_model", json!({"model": selection.model})).await?;
-        self.shared.mapper.locked().record_model(&selection.model)
+        let preference = self.shared.mapped(|mapper| {
+            mapper.record_model(&selection.model)?;
+            Ok::<_, Error>(mapper.effort_preference().map(str::to_owned))
+        })?;
+        self.refresh_effort(preference.as_deref()).await
     }
 
     async fn set_mode(&self, mode: SessionMode) -> Result<()> {
@@ -1480,7 +1499,7 @@ impl HarnessSession for ClaudeSession {
         }
         let _flags = self.flags.lock().await;
         self.apply_flags(json!({"effortLevel": effort})).await?;
-        self.shared.mapped(|mapper| mapper.record_effort(&effort))
+        self.refresh_effort(Some(&effort)).await
     }
 
     async fn set_option(&self, option: SessionOption) -> Result<()> {

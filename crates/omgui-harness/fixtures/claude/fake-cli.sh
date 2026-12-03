@@ -34,9 +34,11 @@ if [ -n "$RECOVERY_TRANSCRIPTS" ]; then
 fi
 
 mode=default
+applied_effort=null
 previous=
 for arg do
   if [ "$previous" = --permission-mode ]; then mode=$arg; fi
+  if [ "$previous" = --effort ]; then applied_effort=\"$arg\"; fi
   previous=$arg
 done
 denied_mode() {
@@ -104,8 +106,9 @@ while IFS= read -r line; do
           esac
           ;;
         *'"subtype":"get_settings"'*)
+          if [ "$FAKE_CLAUDE_LEGACY_SETTINGS" = yes ]; then ok "$(rid "$line")"; continue; fi
           policies='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable"}}'
-          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"effective":%s,"sources":[{"source":"%s","settings":%s}]}}}\n' "$(rid "$line")" "$policies" "$FAKE_CLAUDE_POLICY_SOURCE" "$policies"
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"applied":{"effort":%s},"effective":%s,"sources":[{"source":"%s","settings":%s}]}}}\n' "$(rid "$line")" "$applied_effort" "$policies" "$FAKE_CLAUDE_POLICY_SOURCE" "$policies"
           ;;
         *'"subtype":"set_permission_mode"'*)
           requested=$(printf '%s' "$line" | sed 's/.*"mode":"\([^"]*\)".*/\1/')
@@ -149,11 +152,13 @@ while IFS= read -r line; do
             *'"effortLevel":"xhigh"'*)
               printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"effort is unavailable"}}\n' "$(rid "$line")"
               ;;
+            *'"effortLevel":"high"'*|*'"effortLevel":"medium"'*) applied_effort='"medium"'; ok "$(rid "$line")" ;;
             *) printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$(rid "$line")" ;;
           esac
           ;;
         *'"subtype":"set_model"'*)
           case "$line" in
+            *'"model":"no-effort"'*) applied_effort=null; ok "$(rid "$line")" ;;
             *'"model":"release-stop-result"'*)
               stopped_result
               ok "$(rid "$line")"

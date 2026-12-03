@@ -23,6 +23,7 @@ pub enum Output {
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+const EFFORT_PREFERENCE: &str = "x-omgui-host-claude-effort-preference";
 const CURSOR_ORDER: &str = "x-omgui-host-claude-cursor-order";
 
 // Older journals have no marker and retain their original checkpoint semantics.
@@ -194,6 +195,8 @@ pub(super) enum StartupRetry {
 // The desktop session survives either retry. Native history belongs to one Claude conversation.
 #[derive(Clone, Default)]
 struct SessionProjection {
+    effort_preference: Option<String>,
+    effort: Option<String>,
     model: Option<String>,
     mode: Option<SessionMode>,
     title: Option<String>,
@@ -364,7 +367,9 @@ fn job_status(status: Option<&str>) -> Option<JobStatus> {
 impl Mapper {
     pub fn create(sink: Arc<dyn PatchSink>, config: &SessionConfig) -> Result<Self> {
         let session = insert_root(&DomWriter::new(&*sink), HARNESS, config)?;
-        Ok(Self::new(sink, session, None, config.model.clone(), config.mode))
+        let mut mapper = Self::new(sink, session, None, config.model.clone(), config.mode);
+        mapper.session.effort = config.effort.clone();
+        Ok(mapper)
     }
 
     pub fn attach(sink: Arc<dyn PatchSink>, dom: &Dom) -> Result<Self> {
@@ -373,6 +378,8 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         mapper.session.title = text(attr::TITLE);
+        mapper.session.effort = text(attr::EFFORT);
+        mapper.session.effort_preference = text(EFFORT_PREFERENCE);
         mapper.session.launch_permission = LaunchPermission::read(dom);
         for child in dom.children(root.id) {
             match child.kind {
@@ -841,8 +848,36 @@ impl Mapper {
         self.session.resume_at = None;
     }
 
-    pub fn record_effort(&self, effort: &str) -> Result<()> {
-        self.w().set(self.ledger.session, attr::EFFORT, effort)
+    pub(super) fn restore_effort(&self, config: &mut SessionConfig) {
+        // A pending model switch may select a model with different supported efforts.
+        if config.effort.is_none() && (config.model.is_none() || config.model == self.session.model) {
+            config.effort = self.effort_preference().map(str::to_owned);
+        }
+    }
+
+    pub(super) fn effort_preference(&self) -> Option<&str> {
+        // Older journals stored the user's selection in the displayed effort attribute.
+        self.session.effort_preference.as_deref().or(self.session.effort.as_deref())
+    }
+
+    pub(super) fn record_effort(&mut self, preference: Option<&str>, effort: Option<&str>) -> Result<()> {
+        if preference != self.session.effort_preference.as_deref() {
+            if let Some(preference) = preference {
+                self.w().set(self.ledger.session, EFFORT_PREFERENCE, preference)?;
+            } else {
+                self.w().clear(self.ledger.session, EFFORT_PREFERENCE)?;
+            }
+            self.session.effort_preference = preference.map(str::to_owned);
+        }
+        if effort != self.session.effort.as_deref() {
+            if let Some(effort) = effort {
+                self.w().set(self.ledger.session, attr::EFFORT, effort)?;
+            } else {
+                self.w().clear(self.ledger.session, attr::EFFORT)?;
+            }
+            self.session.effort = effort.map(str::to_owned);
+        }
+        Ok(())
     }
 
     pub fn title_revision(&self) -> u64 { self.title_revision }
