@@ -1327,7 +1327,7 @@ async fn allowing_exit_plan_tracks_the_effective_and_saved_permission() {
         assert_eq!(session.effective_approval_mode().as_deref(), Some(expected));
         assert_eq!(root_attr(&sink, attr::MODE).as_deref(), Some("normal"));
         assert_eq!(root_attr(&sink, "x-claude-permission-mode").as_deref(), Some(expected));
-        assert_eq!(omgui_harness::claude::saved_approval_mode(&sink.inner.dom(), None), Some(expected));
+        assert_eq!(claude().saved_approval_mode(&sink.inner.dom(), Some("plan"), None), Some(expected));
         session.shutdown().await.unwrap();
     }
 }
