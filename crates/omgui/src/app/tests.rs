@@ -516,8 +516,8 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     assert_eq!(test.active(), Some(id.as_str()));
     assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input "));
 
-    let live = test.app.services.library.live(id.as_str()).unwrap();
-    let persisted = live.journal.load().unwrap();
+    // Release the test's journal handle before simulating process exit.
+    let persisted = test.app.services.library.live(id.as_str()).unwrap().journal.load().unwrap();
     assert_eq!(persisted.root().unwrap().str_attr(attr::NATIVE_ID), Some(native.as_str()));
     assert!(persisted.get(target_turn).is_none());
     let retained = sessions::turns(&persisted).nth(1).unwrap();
@@ -527,8 +527,11 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     test.type_text(" edited");
     let edited = test.composer();
     assert!(edited.contains("edited"));
+    let saved = omgui_session::rewind::recover(&test.app.services.library.live(id.as_str()).unwrap()).unwrap();
+    assert!(matches!(saved, Some(omgui_session::rewind::Recovery::Completed { draft, .. }) if draft == edited));
     let mut restarted = test.reopen();
     restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
     assert_eq!(restarted.composer(), edited);
 }
 
