@@ -722,9 +722,20 @@ pub(super) fn drop_ghost(app: &mut App) {
 }
 
 pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage> {
+    let editor = attach_file(app, key, path);
+    focus_attachment(app, key, editor)
+}
+
+fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
+    let Some(editor) = editor.filter(|_| key == &app.sessions.active) else { return Task::none() };
+    crate::shell::picker::close(app);
+    w::operation::focus(editor)
+}
+
+fn attach_file(app: &mut App, key: &Key, path: PathBuf) -> Option<w::Id> {
     if !local(app, key) {
         app.notify("This conversation takes text only".to_owned());
-        return Task::none();
+        return None;
     }
     if is_image(&path) {
         let size = image::image_dimensions(&path).ok();
@@ -740,8 +751,8 @@ fn free_image(last: u32, used: &HashSet<u32>) -> u32 {
     n
 }
 
-fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
-    let Some(state) = composer(app, key) else { return Task::none() };
+fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Option<w::Id> {
+    let state = composer(app, key)?;
     let n = free_image(state.next_image, &state.occupied_images(&state.draft()));
     insert(app, key, &highlight::image_token(n), |state| {
         state.next_image = n;
@@ -749,17 +760,15 @@ fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)
     })
 }
 
-fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Task<AppMessage> {
-    let active = &app.sessions.active == key;
-    let Some(state) = composer(app, key) else { return Task::none() };
+fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)) -> Option<w::Id> {
+    let state = composer(app, key)?;
     state.clear_ghost();
     state.insert_word(word);
     prepare(state);
-    let focus = if active { state.focus() } else { Task::none() };
-    if active { crate::shell::picker::close(app); }
+    let editor = state.editor.clone();
     refresh_popup(app, key);
     if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
-    focus
+    Some(editor)
 }
 
 pub fn is_image(path: &Path) -> bool { omgui_util::text::mime_of(path).is_some_and(omgui_contracts::harness::is_inline_image) }
@@ -879,7 +888,10 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             if state.file_picker != Some(ticket) { return Task::none() }
             state.file_picker = None;
             match result {
-                Ok(Some(path)) => file_dropped(app, &key, path),
+                Ok(Some(path)) => {
+                    let _ = attach_file(app, &key, path);
+                    Task::none()
+                }
                 Ok(None) => Task::none(),
                 Err(error) => {
                     app.notify(format!("Can't upload the file: {error}"));
@@ -904,7 +916,10 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             let key = key.clone();
             Task::perform(read, move |pasted| own(&key, Message::ImagePasted(pasted)))
         }
-        Message::ImagePasted(Ok(Some((path, w, h)))) => attach_image(app, &key, path, Some((w, h))),
+        Message::ImagePasted(Ok(Some((path, w, h)))) => {
+            let editor = attach_image(app, &key, path, Some((w, h)));
+            focus_attachment(app, &key, editor)
+        }
         Message::ImagePasted(Ok(None)) => Task::none(),
         Message::ImagePasted(Err(error)) => {
             app.notify(format!("Can't paste the image: {error}"));
@@ -1096,8 +1111,9 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
     });
     let controls = if local {
-        let anchor = tip(container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER), "Add an attachment", Top);
         let open = app.shell.picker == Some(ATTACH_PICKER);
+        let anchor = container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
+        let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
         let menu = open.then(|| {
             let action = |content, message| {
                 button(content).width(Length::Fill).padding(sp(Sp::S))
@@ -1269,6 +1285,20 @@ mod tests {
     }
 
     #[test]
+    fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
+        let mut test = App::test("omp");
+        let key = Some(SessionId::from(test.session("first")));
+        for picker in ["project", ATTACH_PICKER] {
+            let ticket = open_upload(&mut test.app, &key);
+            test.send(crate::shell::picker::toggle_message(picker));
+            let task = test.app.update(own(&key, Message::FileChosen(ticket, Ok(Some("notes.txt".into())))));
+            assert_eq!(task.units(), 0);
+            assert_eq!(test.app.shell.picker, Some(picker));
+        }
+        assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "@notes.txt @notes.txt ");
+    }
+
+    #[test]
     fn cancelling_an_upload_preserves_the_prediction_and_the_active_picker() {
         let mut test = App::test("omp");
         let first = Some(SessionId::from(test.session("first")));
@@ -1370,7 +1400,7 @@ mod tests {
         let key = Some(SessionId::from(test.session("first")));
         composer(&mut test.app, &key).unwrap().queue.push("queued followup".into());
         let file = PathBuf::from("history.png");
-        let drop = attach_image(&mut test.app, &key, file.clone(), None);
+        let drop = file_dropped(&mut test.app, &key, file.clone());
         test.run(drop);
         let undo = update(&mut test.app, key.clone(), Message::Undo);
         test.run(undo);
