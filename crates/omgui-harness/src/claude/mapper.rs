@@ -234,7 +234,7 @@ pub struct Mapper {
     permission_revision: u64,
     confirmed_init: bool,
     confirmed_permission: bool,
-    launch_selection: Option<String>,
+    launch_preference: Option<(String, String)>,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
@@ -437,7 +437,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_selection: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
+        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -852,7 +852,7 @@ impl Mapper {
     }
 
     pub(super) fn finish_permission_startup(&mut self, config: &SessionConfig, requested: Option<&str>) -> Result<()> {
-        self.launch_selection = Some(config.approval_selection.clone().unwrap_or_default());
+        self.launch_preference = Some((config.approval_selection.clone().unwrap_or_default(), config.approval_mode.clone().unwrap_or_default()));
         if let Some(mode) = self.effective_approval_mode() {
             self.save_permission(&mode)?;
         } else if let Some(mode) = requested {
@@ -864,10 +864,10 @@ impl Mapper {
     }
 
     fn save_permission(&mut self, mode: &str) -> Result<()> {
-        let Some(selection) = self.launch_selection.as_deref() else { return Ok(()) };
-        if self.session.launch_permission.as_ref().is_none_or(|p| p.selection != selection || p.mode != mode) {
-            self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.into(), mode.into()]))?;
-            self.session.launch_permission = Some(LaunchPermission { selection: selection.into(), mode: mode.into() });
+        let Some((selection, configured)) = self.launch_preference.as_ref() else { return Ok(()) };
+        if self.session.launch_permission.as_ref().is_none_or(|p| !p.persisted || &p.selection != selection || &p.configured != configured || p.mode != mode) {
+            self.w().set(self.ledger.session, permission::LAUNCH_PERMISSION, V::List(vec![selection.as_str().into(), configured.as_str().into(), mode.into()]))?;
+            self.session.launch_permission = Some(LaunchPermission { selection: selection.clone(), configured: configured.clone(), mode: mode.into(), persisted: true });
         }
         Ok(())
     }

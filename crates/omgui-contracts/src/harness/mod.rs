@@ -251,6 +251,15 @@ pub enum SessionState {
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> &'static str;
 
+    /// Initial conversation mode for a desktop launch. Adapters with native permission
+    /// state can defer this decision until they attach to the host journal.
+    fn launch_session_mode(&self, projected: Option<SessionMode>) -> Option<SessionMode> {
+        Some(projected.unwrap_or(SessionMode::Normal))
+    }
+
+    /// Display the persisted effective permission for the current host preference.
+    fn saved_approval_mode<'a>(&self, _journal: &'a Dom, _configured: Option<&str>, _selection: Option<&str>) -> Option<&'a str> { None }
+
     async fn availability(&self) -> Availability {
         Availability::unavailable(AvailabilityStatus::Unknown, format!("{} doesn't report availability", self.harness()))
     }

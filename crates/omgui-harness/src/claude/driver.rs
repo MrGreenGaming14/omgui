@@ -382,6 +382,12 @@ impl Adapter for ClaudeAdapter {
         HARNESS
     }
 
+    fn launch_session_mode(&self, _projected: Option<SessionMode>) -> Option<SessionMode> { None }
+
+    fn saved_approval_mode<'a>(&self, journal: &'a Dom, configured: Option<&str>, selection: Option<&str>) -> Option<&'a str> {
+        super::permission::saved_approval_mode(journal, configured, selection)
+    }
+
     async fn availability(&self) -> Availability {
         Availability::probe(&self.executable, &["--version"]).await
     }

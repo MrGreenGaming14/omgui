@@ -1197,6 +1197,14 @@ async fn fork_and_resume_scope_native_plan_changes_to_the_host_selection() {
     assert_eq!(forked.effective_approval_mode().as_deref(), Some("plan"));
     forked.shutdown().await.unwrap();
 
+    // Editing the settings file can preserve the selection token.
+    let mut edited = config.clone();
+    edited.approval_mode = Some("dontAsk".into());
+    assert_eq!(claude().saved_approval_mode(&dom, Some("dontAsk"), edited.approval_selection.as_deref()), None);
+    let resumed = claude().resume(edited, &dom, sink_from(&dom)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("dontAsk"));
+    resumed.shutdown().await.unwrap();
+
     session.set_mode(SessionMode::Normal).await.unwrap();
     session.shutdown().await.unwrap();
     writer.set(root, attr::MODE, SessionMode::Plan).unwrap();
@@ -1215,8 +1223,14 @@ async fn fork_and_resume_scope_native_plan_changes_to_the_host_selection() {
     writer.set(root, "x-omgui-host-claude-approval-selection", "reselected-plan").unwrap();
     config.approval_mode = Some("dontAsk".into());
     let legacy = sink.inner.dom();
-    let resumed = claude().resume(config, &legacy, sink_from(&legacy)).await.unwrap();
+    let resumed = claude().resume(config.clone(), &legacy, sink_from(&legacy)).await.unwrap();
     assert_eq!(resumed.effective_approval_mode().as_deref(), Some("dontAsk"));
+    resumed.shutdown().await.unwrap();
+
+    config.approval_mode = None;
+    config.approval_selection = None;
+    let resumed = claude().resume(config, &legacy, sink_from(&legacy)).await.unwrap();
+    assert_eq!(resumed.effective_approval_mode().as_deref(), Some("plan"));
     resumed.shutdown().await.unwrap();
 }
 
