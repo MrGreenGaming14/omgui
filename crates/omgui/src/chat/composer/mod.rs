@@ -252,7 +252,7 @@ impl State {
         self.focus()
     }
 
-    pub(super) fn restore_rewind(&mut self, recovered: &str, files: DraftAttachments, submitted: &str, workspace_files: &[String]) -> Task<AppMessage> {
+    pub(super) fn restore_draft(&mut self, recovered: &str, files: DraftAttachments, submitted: &str, workspace_files: &[String]) -> Task<AppMessage> {
         self.clear_ghost();
         let mut existing = self.snapshot();
         let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
@@ -655,12 +655,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
-        None => {
-            let before = app.sessions.starting.clone();
-            let task = sessions::start(app, Some(prompt));
-            app.chat.pending = app.sessions.starting.is_some() && app.sessions.starting != before;
-            task
-        }
+        None => sessions::start(app, Some(prompt)),
     }
 }
 
@@ -1216,7 +1211,7 @@ mod tests {
         state.select_mention("local.png".into());
         let text = "@local.png @original.png";
         let files = DraftAttachments { mentions: vec!["original.png".into()], ..Default::default() };
-        let _ = state.restore_rewind(text, files, "", &visible);
+        let _ = state.restore_draft(text, files, "", &visible);
         let prompt = state.prompt(text, &visible, true);
         assert_eq!(prompt.editor_files.mentions, ["original.png"]);
         assert_eq!(prompt.attachments.iter().map(|a| a.path.as_path()).collect::<Vec<_>>(), [Path::new("original.png")]);
@@ -1268,7 +1263,7 @@ mod tests {
         // leaving the redo branch available when recovery is first shown.
         let pending = (1..=9).map(highlight::image_token).collect::<Vec<_>>().join(" ");
         let files = DraftAttachments { images: [(1, "submitted.png".into())].into(), ..Default::default() };
-        let _ = state.restore_rewind("", files, &pending, &[]);
+        let _ = state.restore_draft("", files, &pending, &[]);
         state.step(History::redo);
         let restored = state.snapshot();
         assert_eq!(restored.text, "Edit [Image #10] 中 [Image #10]");
@@ -1282,7 +1277,7 @@ mod tests {
     fn settling_a_delivery_keeps_images_in_the_editor_history_and_queue() {
         let mut state = State::default();
         let bindings = (1..=4).map(|n| (n, PathBuf::from(format!("{n}.png")))).collect();
-        let _ = state.restore_rewind("", DraftAttachments { images: bindings, ..Default::default() }, "[Image #1]", &[]);
+        let _ = state.restore_draft("", DraftAttachments { images: bindings, ..Default::default() }, "[Image #1]", &[]);
         state.set_text("[Image #2]");
         state.set_text("[Image #3]");
         state.queue.push("[Image #4]".into());

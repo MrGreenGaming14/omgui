@@ -306,7 +306,7 @@ fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
     test.send(Message::Sessions(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
         steering: vec!["stale".into()], follow_up: Vec::new(),
     })));
-    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), "old draft".into(), Err("old send failed".into()))));
+    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), Prompt { text: "old draft".into(), ..Default::default() }, Err("old send failed".into()))));
     assert!(test.app.sessions.get(id.as_str()).unwrap().queue.is_empty());
     assert!(test.composer().is_empty());
     assert_ne!(test.notice(), "old send failed");
@@ -1853,4 +1853,80 @@ fn locked_layout_keeps_navigation_but_refuses_mutations() {
 
     test.send(tile_message(tiles::Msg::Reset));
     assert_eq!(test.app.shell.tiles.to_layout(), locked, "resetting is ignored while locked");
+}
+
+#[test]
+fn failed_harness_switch_and_center_retry_preserve_draft_files() {
+    use crate::settings::harness::Msg::Pick;
+    use omgui_contracts::harness::DraftAttachments;
+
+    let mut test = App::test("first");
+    let other = ScriptedAdapter::new("second");
+    test.app.services.harnesses.add_adapter(Arc::new(other.clone()), "Second", true, None, None);
+    test.send(Message::Harness(Pick("first".into())));
+    test.until("first session is open", |app| app.sessions.active().is_some_and(|s| s.dom.root().is_some()));
+    let image = test.dir.path().join("submitted.png");
+    let outside = tempfile::tempdir().unwrap();
+    let mention = outside.path().join("notes.md");
+    for path in [&image, &mention] {
+        let task = chat::file_dropped(&mut test.app, path.clone());
+        test.run(task);
+    }
+    let draft = test.composer();
+    let root = test.app.services.library.store().root().to_owned();
+    let saved = test.dir.path().join("saved-store");
+    std::fs::rename(&root, &saved).unwrap();
+    std::fs::write(&root, "block session creation").unwrap();
+    test.send(Message::Harness(Pick("second".into())));
+    assert!(test.app.sessions.active.is_none());
+    assert_eq!(test.composer(), draft);
+    test.prompt("");
+    assert_eq!(test.composer().trim(), draft.trim());
+    std::fs::remove_file(&root).unwrap();
+    std::fs::rename(&saved, &root).unwrap();
+
+    test.send(Message::Harness(Pick("second".into())));
+    let id = test.app.sessions.active.clone().unwrap();
+    let (restored, bindings) = chat::recovered_editor(&test.app, &id).unwrap();
+    assert_eq!(restored.trim(), draft.trim());
+    assert_eq!(bindings.images.get(&1), Some(&image));
+    assert_eq!(bindings.mentions, [mention.to_string_lossy().into_owned()]);
+    test.prompt("");
+    test.until("retry is recorded", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text == draft.trim()))));
+    let dom = &test.app.sessions.active().unwrap().dom;
+    let turn = sessions::turns(dom).next().unwrap();
+    let message = dom.children(turn.id).find(|m| m.text == draft.trim()).unwrap();
+    assert_eq!(DraftAttachments::from_message(message).unwrap(), bindings);
+}
+
+#[test]
+fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
+    let mut test = App::test("first");
+    let submitted = test.dir.path().join("submitted.png");
+    let queued = test.dir.path().join("queued.png");
+    let task = chat::file_dropped(&mut test.app, submitted.clone());
+    test.run(task);
+    let launch = {
+        let _entered = test.runtime.enter();
+        test.app.update(Message::Chat(chat::Msg::Composer(None, composer::Message::Submit)))
+    };
+    assert!(test.app.sessions.starting.is_some());
+    let task = chat::file_dropped(&mut test.app, queued.clone());
+    test.run(task);
+    test.prompt("");
+    test.type_text("still editing");
+    test.run(launch.map(|mut message| {
+        if let Message::Sessions(sessions::Msg::Started { result, .. }) = &mut message {
+            *result = fail(Errc::Io, "launch failed");
+        }
+        message
+    }));
+    assert_eq!(test.composer().split_whitespace().collect::<Vec<_>>().join(" "), "[Image #1] [Image #2] still editing");
+    test.prompt("");
+    test.until("merged draft sent", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text.contains("still editing")))));
+    let dom = &test.app.sessions.active().unwrap().dom;
+    let turn = sessions::turns(dom).next().unwrap();
+    let message = dom.children(turn.id).find(|m| m.text.contains("still editing")).unwrap();
+    let files = omgui_contracts::harness::DraftAttachments::from_message(message).unwrap();
+    assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, submitted), (2, queued)]);
 }

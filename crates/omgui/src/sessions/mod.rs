@@ -59,8 +59,8 @@ pub enum Msg {
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
-    Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
-    ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
+    Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
+    ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
@@ -611,10 +611,10 @@ fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
     Task::batch([retire, chat::release(app, id)])
 }
 
-fn undelivered(app: &mut App, id: &SessionId, text: &str, notice: String) -> Task<Message> {
+fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false }
     app.notify(notice);
-    let restored = chat::unsent(app, Some(id), text);
+    let restored = chat::unsent_prompt(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
 }
 

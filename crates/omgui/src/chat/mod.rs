@@ -11,6 +11,7 @@ use iced::keyboard::key::Named;
 use iced::widget::{column, container, operation, space, stack};
 use iced::{Element, Fill, Padding, Subscription, Task};
 use omgui_bus::SessionId;
+use omgui_contracts::harness::Prompt;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
@@ -234,6 +235,10 @@ fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
     if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
 }
 
+pub fn starting(app: &mut App, has_prompt: bool) {
+    app.chat.pending = app.sessions.active.is_none() && (has_prompt || app.chat.convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
+}
+
 pub fn pending_center_send(app: &App) -> bool { app.chat.pending }
 
 pub fn started(app: &mut App, id: &SessionId) {
@@ -283,7 +288,7 @@ pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omg
     ensure(app, &key);
     let workspace_files = crate::panels::files::paths(app);
     let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
-        conv.composer.restore_rewind(text, files, submitted, &workspace_files)
+        conv.composer.restore_draft(text, files, submitted, &workspace_files)
     });
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
@@ -300,11 +305,16 @@ pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str,
 }
 
 pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {
+    unsent_prompt(app, key, Prompt { text: text.to_owned(), ..Default::default() })
+}
+
+pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> {
     let key = key.cloned().filter(|k| app.chat.convs.contains_key(&Some(k.clone())));
+    let files = crate::panels::files::paths(app);
     ensure(app, &key);
     let task = app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
-        c.composer.give_back(text)
+        c.composer.restore_draft(&prompt.text, prompt.editor_files, "", &files)
     });
     if let Some(id) = key { sessions::rewind::remember_draft(app, &id); }
     task
