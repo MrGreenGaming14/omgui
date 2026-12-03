@@ -488,7 +488,7 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct DelegatedSend(Option<Arc<Mutex<Delivery>>>);
+pub struct DelegatedSend(Option<Arc<Mutex<Delivery>>>);
 
 impl DelegatedSend {
     pub(crate) fn begin(app: &mut App, id: &str) -> Option<Self> {

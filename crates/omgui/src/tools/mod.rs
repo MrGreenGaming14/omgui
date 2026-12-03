@@ -1,5 +1,5 @@
 mod interop;
-pub(crate) use interop::DelegatedSend;
+pub use interop::DelegatedSend;
 mod page;
 mod remote;
 

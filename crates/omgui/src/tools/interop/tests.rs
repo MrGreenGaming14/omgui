@@ -642,7 +642,8 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let binding = Arc::downgrade(test.app.sessions.get(first).unwrap().harness.as_ref().unwrap());
     let failed_steer = DelegatedSend::begin(&mut test.app, first).unwrap();
     test.send(Message::Sessions(sessions::Msg::DelegatedSendFailed(
-        SessionId::from(first.as_str()), binding, failed_steer, "Rejected steer".into(), "Queue is full".into(),
+        SessionId::from(first.as_str()), binding, failed_steer,
+        Prompt { text: "Rejected steer".into(), ..Default::default() }, "Queue is full".into(),
     )));
     assert!(test.app.tools.interop.live.contains_key(first));
     let ask = serde_json::from_value(json!({"question":"Follow-up format?"})).unwrap();
