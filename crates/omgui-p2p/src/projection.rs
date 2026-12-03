@@ -148,6 +148,40 @@ mod tests {
     use omgui_core::{Value, schema::is_host_only_field};
 
     #[test]
+    fn peer_forks_keep_todo_series_through_seed_live_updates_and_rewind() {
+        use omgui_core::ElementKind as K;
+        let mut source = Dom::new();
+        let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "claude-code".into()), (attr::CREATED, Value::Int(1))];
+        let root = source.commit(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), 1).unwrap().node;
+        let hidden = source.commit(Draft::insert(root, K::Todo, [(attr::ID, "private-task")], "private"), 2).unwrap().node;
+        let a = source.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "done")], ""), 3).unwrap().node;
+        let first = source.commit(Draft::insert(a, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "pending")], "First"), 4).unwrap().node;
+        source.commit(Draft::insert(a, K::Todo, [(attr::STATE, "pending")], "Unrelated"), 5).unwrap();
+        let access = |_: &Dom, _: Action, node: Option<NodeId>| node != Some(hidden);
+        let (mut live, mut patches) = Projection::seeded(&source, &access).unwrap();
+        let b = source.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "done")], ""), 6).unwrap();
+        patches.push(live.accept(&b, &access).unwrap().unwrap());
+        let revision = source.commit(Draft::insert(b.node, K::Todo, [(attr::TODO_SERIES, "series"), (attr::STATE, "done")], "Renamed"), 7).unwrap();
+        patches.push(live.accept(&revision, &access).unwrap().unwrap());
+        let (_, seed) = Projection::seeded(&source, &access).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
+        for (name, history) in [("live", patches), ("seed", seed)] {
+            let journal = fork(&store, &history, name, "peer").unwrap();
+            let mut view = journal.load().unwrap();
+            assert!(view.iter().all(|node| node.str_attr(attr::ID) != Some("private-task")));
+            assert_eq!(view.get(first).unwrap().text, "Unrelated"); // Node numbers changed in the peer fork.
+            let series = |view: &Dom| view.iter().filter(|n| n.str_attr(attr::TODO_SERIES) == Some("series"))
+                .map(|n| (n.text.clone(), n.str_attr(attr::STATE).unwrap().to_owned())).collect::<Vec<_>>();
+            assert_eq!(series(&view), [("First".into(), "pending".into()), ("Renamed".into(), "done".into())]);
+            let last_turn = view.children_of_kind(view.root().unwrap().id, K::Turn).last().unwrap().id;
+            view.commit(Draft::remove(last_turn), 8).unwrap();
+            assert_eq!(series(&view), [("First".into(), "pending".into())]);
+            assert!(view.get(first).unwrap().str_attr(attr::TODO_SERIES).is_none());
+        }
+    }
+
+    #[test]
     fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_receipt() {
         use omgui_core::schema::native_attr;
         let mut source = Dom::new();

@@ -80,7 +80,7 @@ async fn digest_open_items_follow_surviving_todo_versions() {
     let env = env();
     let writer = open(&env, "tasks", None, "/work", 0);
     let a = turn(&writer, "A", "Ready", 1);
-    let old = add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into())], "original");
+    add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into())], "original");
     add(&writer, Some(a), K::Todo, vec![(attr::ID, "1".into())], "independent");
     add(&writer, Some(a), K::Todo, vec![], "anonymous");
     add(&writer, Some(a), K::Decision, vec![(attr::KIND, "question".into()), (attr::STATUS, "waiting".into())], "which?");
@@ -89,12 +89,12 @@ async fn digest_open_items_follow_surviving_todo_versions() {
     let initial = open_items();
     assert_eq!(initial, ["- todo: original", "- todo: independent", "- todo: anonymous", "- waiting for an answer: which?"]);
     let b = turn(&writer, "B", "Working", 2);
-    let renamed = add(&writer, Some(b), K::Todo, vec![(attr::ID, "1".into()), (attr::SUPERSEDES, old.into()),
+    add(&writer, Some(b), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
         (attr::STATE, "in_progress".into())], "renamed");
     let current = open_items();
     assert_eq!(current, ["- todo: independent", "- todo: anonymous", "- todo: renamed", "- waiting for an answer: which?"]);
     let c = turn(&writer, "C", "List again", 3);
-    let repeated = add(&writer, Some(c), K::Todo, vec![(attr::ID, "1".into()), (attr::SUPERSEDES, renamed.into()),
+    let repeated = add(&writer, Some(c), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
         (attr::STATE, "pending".into())], "renamed");
     assert_eq!(open_items(), current);
     for state in ["done", "cancelled"] {

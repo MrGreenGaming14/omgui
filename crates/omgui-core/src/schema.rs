@@ -99,7 +99,7 @@ schema! {
         WIDTH = "width", HEIGHT = "height", SERVER = "server", COVERS = "covers",
         TOKENS_BEFORE = "tokens_before", SOURCE_SEQ = "source_seq", STALE = "stale",
         DECISIONS = "decisions", FILES = "files", OPEN_ITEMS = "open_items", POINTERS = "pointers",
-        TYPE = "type", RAW = "raw", SUPERSEDES = "x-omgui-supersedes",
+        TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
     }
     Session = "session" under [] {
@@ -134,7 +134,7 @@ schema! {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
     }
-    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt SUPERSEDES: Int }
+    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
     Surface = "surface" under [Turn, Call, Session] {
         req URI: Str, req MODE: Str(SurfaceMode), opt NAME: Str, opt WIDTH: Int, opt HEIGHT: Int,
         opt SERVER: Str, opt STATUS: Str(SurfaceStatus),

@@ -7,6 +7,7 @@ pub(super) struct TaskRow {
     pub(super) turn: NodeId,
     pub(super) node: NodeId,
     pub(super) subject: String,
+    pub(super) series: Option<String>,
     pub(super) state: TodoState,
 }
 
@@ -127,10 +128,21 @@ impl Mapper {
             row.subject = subject.to_owned();
             row.state = state;
         } else {
-            let mut attrs = vec![(attr::ID, V::from(id)), (attr::STATE, state.into())];
-            attrs.extend(rows.last().map(|previous| (attr::SUPERSEDES, previous.node.into())));
+            let series = match rows.last_mut() {
+                Some(row) if row.series.is_some() => row.series.clone().unwrap(),
+                previous => {
+                    let series = uuid::Uuid::new_v4().to_string();
+                    if let Some(row) = previous {
+                        // Rows from older journals acquire a series when first revised.
+                        writer.set(row.node, attr::TODO_SERIES, series.as_str())?;
+                        row.series = Some(series.clone());
+                    }
+                    series
+                }
+            };
+            let attrs = [(attr::ID, V::from(id)), (attr::STATE, state.into()), (attr::TODO_SERIES, series.as_str().into())];
             let node = writer.insert(turn, E::Todo, attrs, subject)?;
-            rows.push(TaskRow { turn, node, subject: subject.to_owned(), state });
+            rows.push(TaskRow { turn, node, subject: subject.to_owned(), state, series: Some(series) });
         }
         Ok(())
     }
@@ -372,7 +384,9 @@ mod tests {
         assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
         let earlier = first;
         let first = mapper.native.tasks["1"].last().unwrap().node;
-        assert_eq!(sink.dom().get(first).unwrap().int_attr(attr::SUPERSEDES), Some(earlier.0 as i64));
+        let dom = sink.dom();
+        let series = dom.get(earlier).unwrap().str_attr(attr::TODO_SERIES).unwrap();
+        assert_eq!(dom.get(first).unwrap().str_attr(attr::TODO_SERIES), Some(series));
         tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
             {"id":"1","subject":"Renamed","status":"in_progress"}, {"id":"2","subject":"External","status":"pending"}
         ]}));
@@ -402,6 +416,28 @@ mod tests {
         assert_eq!(mapper.native.tasks["1"].last().unwrap().subject, "First");
         assert_eq!(mapper.native.tasks["1"].last().unwrap().state, TodoState::Pending);
         assert!(!mapper.native.tasks.contains_key("2"));
+    }
+
+    #[test]
+    fn claude_links_legacy_rows_when_they_are_first_revised() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "legacy".into(), ..Default::default() };
+        let prompt = Prompt { text: "work".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        let a = mapper.open_turn(&prompt, "A").unwrap();
+        let old = mapper.w().insert(a, E::Todo, [(attr::ID, "1"), (attr::STATE, "pending")], "Old").unwrap();
+        mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+        let mut resumed = Mapper::attach(sink.clone(), &sink.dom()).unwrap();
+        let b = resumed.open_turn(&prompt, "B").unwrap();
+        tool(&mut resumed, "update", "TaskUpdate", json!({"taskId":"1","subject":"Renamed"}), "Task updated", Value::Null);
+        let dom = sink.dom();
+        let earlier = dom.get(old).unwrap();
+        assert_eq!(earlier.text, "Old");
+        let series = earlier.str_attr(attr::TODO_SERIES).unwrap();
+        assert!(uuid::Uuid::parse_str(series).is_ok());
+        let latest = dom.children_of_kind(b, E::Todo).next().unwrap();
+        assert_eq!(latest.str_attr(attr::TODO_SERIES), Some(series));
+        assert_eq!(latest.text, "Renamed");
     }
 
     #[test]

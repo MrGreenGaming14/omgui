@@ -260,6 +260,7 @@ impl Mapper {
                                 if let (Some(id), Some(state)) = (node.str_attr(attr::ID), node.str_attr(attr::STATE).and_then(TodoState::parse)) {
                                     mapper.native.tasks.entry(id.to_owned()).or_default().push(tasks::TaskRow {
                                         turn: child.id, node: node.id, subject: node.text.clone(), state,
+                                        series: node.str_attr(attr::TODO_SERIES).map(str::to_owned),
                                     });
                                 }
                             }
