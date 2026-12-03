@@ -30,6 +30,8 @@ const MCP_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 use omgui_core::schema::native_attr::CLAUDE_RESET as REWIND_RESET_ATTR;
 use omgui_core::schema::native_attr::CLAUDE_FORK as RECOVERY_FORK_ATTR;
 
+const ORDINARY_FORK_ATTR: &str = "x-omgui-host-claude-fork-source";
+
 struct RecoveryFork {
     source: Uuid,
     checkpoint: Uuid,
@@ -113,7 +115,7 @@ impl ClaudeAdapter {
             Some((StartupRetry::LegacyMcp, mapper)) => (mapper, resume, true),
             None => return Err(error),
         };
-        let confirmed_fork = resume.iter().any(|arg| arg.starts_with("--session-id="))
+        let confirmed_fork = resume.iter().any(|arg| arg == "--fork-session")
             .then(|| mapper.native_id().map(|id| [format!("--resume={id}")])).flatten();
         let resume = confirmed_fork.as_ref().map_or(resume, |args| args.as_slice());
         self.launch_once(config, mapper, resume, legacy).await.map_err(|(error, _)| error)
@@ -324,25 +326,80 @@ fn mcp_servers(config: &SessionConfig) -> Map<String, Value> {
     }).collect()
 }
 
+struct OrdinaryFork<'a> {
+    source: &'a str,
+    cursor: Option<&'a str>,
+}
+
+impl<'a> OrdinaryFork<'a> {
+    fn read(dom: &'a Dom) -> Result<Option<Self>> {
+        let Some(value) = dom.root().and_then(|root| root.attr(ORDINARY_FORK_ATTR)) else { return Ok(None) };
+        if let Some([source, cursor]) = value.as_list()
+            && let (Some(source), Some(cursor)) = (source.as_str(), cursor.as_str())
+            && !source.is_empty()
+        {
+            return Ok(Some(Self { source, cursor: (!cursor.is_empty()).then_some(cursor) }));
+        }
+        fail(Errc::Parse, "Invalid Claude fork lineage")
+    }
+
+    fn pending(&self, dom: &Dom) -> Result<bool> {
+        match dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) {
+            None => Ok(true),
+            Some(id) if id != self.source => Ok(false),
+            _ => fail(Errc::Parse, "The Claude fork destination aliases its source"),
+        }
+    }
+
+    fn record(&self, root: NodeId) -> Draft {
+        Draft::set(root, ORDINARY_FORK_ATTR, V::List(vec![V::from(self.source), V::from(self.cursor.unwrap_or_default())]))
+    }
+
+    fn launch_args(&self) -> Vec<String> {
+        let mut args = vec![format!("--resume={}", self.source), "--fork-session".to_owned()];
+        args.extend(self.cursor.map(|cursor| format!("--resume-session-at={cursor}")));
+        args
+    }
+
+    fn from_prefix(dom: &'a Dom) -> Result<Self> {
+        if let Some(fork) = Self::read(dom)? && fork.pending(dom)? { return Ok(fork) }
+        let source = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID))
+            .ok_or_else(|| Error::new(Errc::Parse, "the session has no Claude Code session id"))?;
+        let cursor = dom.iter().filter(|node| confirmed_message(node)).filter_map(|node| {
+            let id = match node.kind {
+                ElementKind::Message => node.str_attr(attr::ID),
+                ElementKind::Call | ElementKind::Result => node.str_attr(UUID_ATTR),
+                _ => None,
+            }?;
+            Some((cursor_order(node), id))
+        }).max_by_key(|(order, _)| *order).map(|(_, id)| id);
+        Ok(Self { source, cursor })
+    }
+}
+
+/// Older ordinary fork journals copied the source identity until the first foreground init.
+pub fn legacy_fork_lineage(dom: &Dom, prefix: impl FnOnce() -> Result<Dom>) -> Result<Vec<Draft>> {
+    let Some(root) = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(HARNESS)
+        && root.attr(ORDINARY_FORK_ATTR).is_none() && root.attr(RECOVERY_FORK_ATTR).is_none())
+        else { return Ok(Vec::new()) };
+    let prefix = prefix()?;
+    if prefix.root().and_then(|root| root.str_attr(attr::NATIVE_ID)).is_none() { return Ok(Vec::new()) }
+    let fork = OrdinaryFork::from_prefix(&prefix)?;
+    let mut drafts = vec![fork.record(root.id)];
+    if root.str_attr(attr::NATIVE_ID) == Some(fork.source) {
+        drafts.extend([attr::NATIVE_ID, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
+            .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+    }
+    Ok(drafts)
+}
+
 fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
+    if fork { return Ok(OrdinaryFork::from_prefix(dom)?.launch_args()) }
     let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) else {
         return fail(Errc::Parse, "the session has no Claude Code session id");
     };
     let mut args = vec![format!("--resume={id}")];
-    if fork {
-        fn uuid(n: &omgui_core::Node) -> Option<&str> {
-            match n.kind {
-                ElementKind::Message => n.str_attr(attr::ID),
-                ElementKind::Call | ElementKind::Result => n.str_attr(UUID_ATTR),
-                _ => None,
-            }
-        }
-        let at = dom.iter().filter(|n| confirmed_message(n)).filter_map(|n| Some((cursor_order(n), uuid(n)?))).max_by_key(|(id, _)| *id);
-        args.push("--fork-session".to_owned());
-        args.extend(at.map(|(_, at)| format!("--resume-session-at={at}")));
-    } else if let Some(cursor) = resume_cursor(dom) {
-        args.push(format!("--resume-session-at={cursor}"));
-    }
+    args.extend(resume_cursor(dom).map(|cursor| format!("--resume-session-at={cursor}")));
     Ok(args)
 }
 
@@ -398,6 +455,10 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        if let Some(fork) = OrdinaryFork::read(dom)? && fork.pending(dom)? {
+            let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+            return self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await;
+        }
         let fork = RecoveryFork::read(dom)?;
         if let Some(fork) = &fork && !fork.confirmed(dom)? {
             let mapper = Mapper::attach(sink, dom)?.expect_fork(fork.destination);
@@ -414,7 +475,7 @@ impl Adapter for ClaudeAdapter {
         let resume = resume_args(dom, false)?;
         let cursor = resume_cursor(dom);
         let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
-        let recovery = if fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
+        let recovery = if root.attr(ORDINARY_FORK_ATTR).is_some() || fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
         let audit = resume::audit(&config, dom, cursor).await;
         let mapper = Mapper::attach(sink, dom)?;
         let mapper = if matches!(recovery, LaunchRecovery::PreserveLineage) { mapper.preserve_native_id() } else { mapper };
@@ -430,6 +491,9 @@ impl Adapter for ClaudeAdapter {
     }
 
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        if let Some(fork) = OrdinaryFork::read(dom)? && fork.pending(dom)? {
+            return fail(Errc::Busy, "The Claude fork has no destination session yet");
+        }
         if let Some(fork) = RecoveryFork::read(dom)? && !fork.confirmed(dom)? {
             return fail(Errc::Busy, "The Claude recovery fork has no distinct destination session yet");
         }
@@ -438,12 +502,23 @@ impl Adapter for ClaudeAdapter {
         self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
     }
 
+    fn prepare_fork(&self, dom: &Dom) -> Result<Vec<Draft>> {
+        let root = dom.root().ok_or_else(|| Error::new(Errc::Parse, "Missing Claude fork root"))?;
+        let fork = OrdinaryFork::from_prefix(dom)?;
+        let mut drafts = vec![fork.record(root.id)];
+        drafts.extend([attr::NATIVE_ID, RECOVERY_FORK_ATTR, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
+            .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+        Ok(drafts)
+    }
+
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
-        let resume = resume_args(dom, true)?;
-        if let Some(root) = dom.root().filter(|root| root.attr(RECOVERY_FORK_ATTR).is_some()) {
-            DomWriter::new(&*sink).clear(root.id, RECOVERY_FORK_ATTR)?;
+        // Session journals stage these drafts atomically. Direct adapter callers supply an unprepared copy.
+        let fork = OrdinaryFork::from_prefix(dom)?;
+        if dom.root().is_some_and(|root| root.attr(attr::NATIVE_ID).is_some()) {
+            for draft in self.prepare_fork(dom)? { DomWriter::new(&*sink).commit(draft)?; }
         }
-        self.launch(config, Mapper::attach(sink, dom)?.expect_fork_init(), &resume).await
+        let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+        self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await
     }
 
     fn can_rewind_message(&self, dom: &Dom, target: NodeId) -> bool {
@@ -468,8 +543,9 @@ impl Adapter for ClaudeAdapter {
                 return fail(Errc::Parse, "The Claude recovery checkpoint does not match the retained session history");
             }
             let fork = RecoveryFork { source, checkpoint, destination: Uuid::new_v4() };
-            let initial = vec![fork.record(root.id), Draft::clear(root.id, attr::NATIVE_ID),
+            let mut initial = vec![fork.record(root.id), Draft::clear(root.id, attr::NATIVE_ID),
                 Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
+            if root.attr(ORDINARY_FORK_ATTR).is_some() { initial.push(Draft::clear(root.id, ORDINARY_FORK_ATTR)); }
             let adapter = adapter.clone();
             Ok(PreparedRewindFork::new(initial, move |config, dom, sink| Box::pin(async move {
                 let mapper = Mapper::attach(sink, &dom)?.expect_fork(fork.destination);
@@ -1368,7 +1444,9 @@ impl HarnessSession for ClaudeSession {
                 Ok(id) => id,
                 Err(error) => return self.unknown_rewind(error).await,
             };
-            if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source)) {
+            if fork.is_some_and(|fork| Uuid::parse_str(&id).ok() == Some(fork.source))
+                || source.root().and_then(|r| r.attr(ORDINARY_FORK_ATTR)).and_then(V::as_list)
+                    .and_then(|record| record.first()).and_then(V::as_str) == Some(id.as_str()) {
                 let error = Error::new(Errc::Protocol, "Claude returned the source session ID when resetting the recovery fork");
                 return self.unknown_rewind(error).await;
             }

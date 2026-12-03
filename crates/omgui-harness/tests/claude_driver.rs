@@ -776,6 +776,78 @@ async fn resume_and_fork_pass_the_native_session_to_the_cli() {
 }
 
 #[tokio::test]
+async fn ordinary_fork_reopens_before_its_first_native_receipt() {
+    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_core::Draft;
+    use omgui_session::library::Library;
+    use omgui_util::error::Result;
+
+    struct LocalOnly;
+    impl Authorize for LocalOnly {
+        fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
+            omgui_util::error::fail(Errc::PermissionDenied, "local only")
+        }
+    }
+    let files = Files::new();
+    let transcripts = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let library = Library::new(Store::new(store.path(), JournalOptions::default()).unwrap(), NodeKey([1; 32]), Arc::new(LocalOnly));
+    let adapter = claude();
+    let mut config = files.config(None);
+    config.env.insert("RECOVERY_TRANSCRIPTS".into(), transcripts.path().display().to_string());
+    let source = library.create(&config.session_id).unwrap();
+    let session = adapter.start(config.clone(), source.writer.clone()).await.unwrap();
+    session.send(prompt("rollback fixture first")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    session.shutdown().await.unwrap();
+    let original = source.writer.with_dom(Dom::clone);
+    let native = original.root().unwrap().str_attr(attr::NATIVE_ID).unwrap();
+    let transcript = std::fs::read(transcripts.path().join(native)).unwrap();
+
+    // Reconstruct the published journal format from before forks staged their native lineage.
+    let legacy = library.fork(&config.session_id, original.seq(), "legacy").unwrap();
+    let before = legacy.writer.with_dom(Dom::clone);
+    let repair = omgui_harness::claude::legacy_fork_lineage(&before, || legacy.journal.load_at(original.seq())).unwrap();
+    legacy.writer.commit_batch_if_revision(before.seq(), repair).unwrap();
+    let migrated = legacy.writer.with_dom(Dom::clone);
+    assert!(migrated.root().unwrap().str_attr(attr::NATIVE_ID).is_none());
+    let mut legacy_config = config.clone();
+    legacy_config.session_id = "legacy".into();
+    let legacy_session = adapter.resume(legacy_config, &migrated, legacy.writer.clone()).await.unwrap();
+    assert!(files.args().iter().any(|arg| arg == "--fork-session"));
+    legacy_session.shutdown().await.unwrap();
+
+    config.session_id = "branch".into();
+    let fork = omgui_session::fork(&adapter, &library, &original, config.clone()).await.unwrap();
+    let args = files.args();
+    assert!(args.contains(&format!("--resume={native}")) && args.iter().any(|arg| arg == "--fork-session"));
+    fork.shutdown().await.unwrap();
+    library.close("branch").unwrap();
+    let branch = library.open("branch").unwrap();
+    let pending = branch.writer.with_dom(Dom::clone);
+    assert!(pending.root().unwrap().str_attr(attr::NATIVE_ID).is_none());
+    let mut child_config = config.clone();
+    child_config.session_id = "child".into();
+    let child = omgui_session::fork(&adapter, &library, &pending, child_config).await.unwrap();
+    assert_eq!(files.args(), args);
+    child.shutdown().await.unwrap();
+    let reopened = adapter.resume(config.clone(), &pending, branch.writer.clone()).await.unwrap();
+    assert_eq!(files.args(), args);
+    reopened.send(prompt("rollback fixture branch")).await.unwrap();
+    reopened.wait_idle().await.unwrap();
+    reopened.shutdown().await.unwrap();
+    let confirmed = branch.writer.with_dom(Dom::clone);
+    let destination = confirmed.root().unwrap().str_attr(attr::NATIVE_ID).unwrap();
+    assert_ne!(destination, native);
+    let resumed = adapter.resume(config, &confirmed, branch.writer.clone()).await.unwrap();
+    assert!(files.args().contains(&format!("--resume={destination}")));
+    assert!(!files.args().iter().any(|arg| arg == "--fork-session"));
+    resumed.shutdown().await.unwrap();
+    assert_eq!(source.writer.with_dom(Dom::seq), original.seq());
+    assert_eq!(std::fs::read(transcripts.path().join(native)).unwrap(), transcript);
+}
+
+#[tokio::test]
 async fn gateway_version_requirement_names_the_endpoint_during_startup_and_turns() {
     let files = Files::new();
     let mut config = files.config(None);

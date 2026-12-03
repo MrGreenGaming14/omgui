@@ -274,6 +274,9 @@ pub trait Adapter: Send + Sync {
         Err(unsupported(self.harness(), "reconnecting to rewind"))
     }
 
+    /// Initialize adapter lineage before publishing a new fork journal.
+    fn prepare_fork(&self, _dom: &Dom) -> Result<Vec<Draft>> { Ok(Vec::new()) }
+
     async fn fork(&self, _config: SessionConfig, _dom: &Dom, _sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(unsupported(self.harness(), "fork"))
     }

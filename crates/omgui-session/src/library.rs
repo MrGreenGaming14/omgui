@@ -52,8 +52,14 @@ impl Library {
     }
 
     pub fn fork(&self, source_id: &str, seq: u64, new_id: &str) -> Result<Live> {
+        self.fork_with(source_id, seq, new_id, |_| Ok(Vec::new()))
+    }
+
+    pub(crate) fn fork_with(&self, source_id: &str, seq: u64, new_id: &str, initialize: impl FnOnce(&Dom) -> Result<Vec<Draft>>) -> Result<Live> {
         let (journal, dom, ()) = self.journal(source_id)?.fork_initialized_owned(seq, new_id, |dom| {
-            Ok((crate::rewind::detach_for_fork(dom).into_iter().collect(), ()))
+            let mut drafts = initialize(dom)?;
+            drafts.extend(crate::rewind::detach_for_fork(dom));
+            Ok((drafts, ()))
         })?;
         self.attach(new_id, journal, dom)
     }

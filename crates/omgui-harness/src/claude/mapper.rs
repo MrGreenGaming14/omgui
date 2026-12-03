@@ -220,7 +220,7 @@ struct NativeHistory {
     tasks: HashMap<String, Vec<tasks::TaskRow>>,
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
-    awaiting_fork_init: bool,
+    fork_source: Option<String>,
     cursors: HashMap<String, Cursor>,
     assistant_cursors: HashMap<String, Cursor>,
     last_order: u64,
@@ -430,8 +430,9 @@ impl Mapper {
         Ok(mapper)
     }
 
-    pub fn expect_fork_init(mut self) -> Self {
-        self.native.awaiting_fork_init = true;
+    pub fn expect_fork_init(mut self, source: &str) -> Self {
+        self.native.native_id = None;
+        self.native.fork_source = Some(source.to_owned());
         self
     }
 
@@ -470,7 +471,6 @@ impl Mapper {
     pub(super) fn input_session_id(&self) -> String {
         match self.session.pending_fork {
             Some(destination) => destination.to_string(),
-            None if self.native.awaiting_fork_init => "default".to_owned(),
             None => self.native_id().unwrap_or("default").to_owned(),
         }
     }
@@ -777,7 +777,7 @@ impl Mapper {
     }
 
     pub(super) fn rewind_target(&self, entry: &str, target: NodeId, user_index: usize) -> Option<NodeId> {
-        if self.native.awaiting_fork_init { return None }
+        if self.native.fork_source.is_some() { return None }
         let user = self.native.cursors.get(entry)?;
         let matches_target = target == user.turn || target == user.node;
         let mut earlier = self.native.cursors.values().filter(|cursor| cursor.order < user.order);
@@ -921,7 +921,7 @@ impl Mapper {
     }
 
     pub(super) fn confirmed_destination(&self) -> Option<&str> {
-        if self.confirmed_init && !self.native.awaiting_fork_init && !self.fork_pending() && self.state() != SessionState::Closed {
+        if self.confirmed_init && self.native.fork_source.is_none() && !self.fork_pending() && self.state() != SessionState::Closed {
             self.native_id()
         } else {
             None
@@ -1093,6 +1093,7 @@ impl Mapper {
     }
 
     pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
+        if self.native.fork_source.as_deref().is_some_and(|source| raw["session_id"] == source) { return false }
         match kind {
             "result" if result_prompts(raw).any(|id| self.native.cursors.get(id).is_some_and(|cursor| Some(cursor.turn) != self.turn())) => false,
             "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
@@ -1148,6 +1149,12 @@ impl Mapper {
         let id = raw["session_id"].as_str();
         let foreground = raw["parent_tool_use_id"].is_null();
         let different_session = self.native.native_id.as_deref().zip(id).is_some_and(|(active, id)| active != id);
+        if self.native.fork_source.is_some()
+            && matches!(subtype, "init" | "status" | "session_title_changed")
+            && !(foreground && subtype == "init" && id.is_some_and(|id| !id.is_empty()))
+        {
+            return Ok(());
+        }
         if foreground && subtype == "init"
             && let Some(destination) = self.session.pending_fork
             && id.and_then(|id| uuid::Uuid::parse_str(id).ok()) != Some(destination)
@@ -1158,7 +1165,7 @@ impl Mapper {
             return self.exited();
         }
         if matches!(subtype, "init" | "status" | "session_title_changed")
-            && (!foreground || (different_session && !(subtype == "init" && self.native.awaiting_fork_init)))
+            && (!foreground || different_session)
         {
             return Ok(());
         }
@@ -1189,7 +1196,7 @@ impl Mapper {
                         self.w().set(self.ledger.session, attr::NATIVE_ID, id)?;
                         self.native.native_id = Some(id.to_owned());
                         self.record_resume_at(None)?;
-                        self.native.awaiting_fork_init = false;
+                        self.native.fork_source = None;
                     }
                 }
                 self.confirmed_init |= id.is_some();
@@ -2253,8 +2260,12 @@ mod tests {
         DomWriter::new(&*sink).set(root, attr::NATIVE_ID, "source").unwrap();
         let source = sink.dom();
         let init = |id, parent| json!({"type":"system", "subtype":"init", "session_id":id, "parent_tool_use_id":parent});
-        let mut fork = Mapper::attach(sink.clone(), &source).unwrap().expect_fork_init();
-        fork.handle(init("source", Value::Null)).unwrap();
+        let mut fork = Mapper::attach(sink.clone(), &source).unwrap().expect_fork_init("source");
+        fork.handle(json!({"type":"system","subtype":"init","session_id":"source","permissionMode":"plan"})).unwrap();
+        fork.handle(json!({"type":"system","subtype":"status","session_id":"source","permissionMode":"plan"})).unwrap();
+        fork.handle(json!({"type":"system","subtype":"session_title_changed","session_id":"source","title":"source title"})).unwrap();
+        assert_eq!((fork.title_revision(), fork.permission_revision()), (0, 0));
+        assert!(fork.confirmed_destination().is_none());
         assert_eq!(fork.input_session_id(), "default");
         fork.handle(init("nested", json!("subagent"))).unwrap();
         assert_eq!(fork.input_session_id(), "default");

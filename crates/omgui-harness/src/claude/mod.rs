@@ -9,7 +9,7 @@ mod workflow;
 pub mod native;
 mod resume;
 mod version;
-pub use driver::{ClaudeAdapter, HOST_SERVER};
+pub use driver::{ClaudeAdapter, HOST_SERVER, legacy_fork_lineage};
 use omgui_core::attr;
 use serde_json::Value;
 use std::collections::BTreeSet;

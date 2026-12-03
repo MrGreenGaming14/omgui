@@ -302,7 +302,7 @@ while IFS= read -r line; do
           esac
           native_id=${resume_id:-11111111-aaaa-4333-8444-555555555555}
           if [ "$fork_session" = yes ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
-            native_id=$destination_id
+            native_id=${destination_id:-99999999-bbbb-4333-8444-555555555555}
           fi
           if [ -n "$RECOVERY_TRANSCRIPTS" ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
             printf '%s\n' "$line" >> "$RECOVERY_TRANSCRIPTS/$native_id"
