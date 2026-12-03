@@ -958,7 +958,8 @@ mod tests {
         let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
         assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
-        test.send(Message::Sessions(sessions::Msg::Feed(parent.clone(), sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+        let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
+        test.send(Message::Sessions(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
         {
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
             assert!(ui.find("omp · test-model").is_ok(), "the parent shows the delegated tab and target");
@@ -1321,7 +1322,8 @@ mod tests {
         let (grandchild, _, _) = launch(&mut test, &child, "keep subtree");
         let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
         let job = writer.with_dom(|dom| task_job(dom, &child).unwrap().id);
-        test.send(Message::Sessions(sessions::Msg::Feed(SessionId::from(parent.as_str()), sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+        let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
+        test.send(Message::Sessions(sessions::Msg::Feed(SessionId::from(parent.as_str()), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
         {
             let panel = agents::view_tab(&test.app, "agents").unwrap();
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), panel);
