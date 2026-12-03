@@ -1,5 +1,5 @@
 mod tasks;
-use tasks::TaskProjection;
+use tasks::{TaskOutcome, TaskProjection};
 
 use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
@@ -943,9 +943,9 @@ impl Mapper {
             Some(text) => (text, false),
             None => (content.to_string(), true),
         };
-        let is_error = block["is_error"] == true || task.as_ref().is_some_and(|task| !task.succeeded(structured, &text));
+        let mut is_error = block["is_error"] == true;
         if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
-            self.apply_task_result(turn, task, structured, &text)?;
+            is_error = self.apply_task_result(turn, task, structured, &text)? == TaskOutcome::Rejected;
         }
         let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));

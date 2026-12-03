@@ -4,7 +4,7 @@ use std::collections::HashSet;
 pub(super) enum TaskProjection {
     Create,
     List,
-    Update { id: String, status: Option<TodoState>, subject: Option<String> },
+    Update(Value),
     ReplaceTodos(Value),
 }
 
@@ -14,23 +14,46 @@ impl TaskProjection {
             "TodoWrite" => Some(Self::ReplaceTodos(input.clone())),
             "TaskCreate" => Some(Self::Create),
             "TaskList" => Some(Self::List),
-            "TaskUpdate" => Some(Self::Update {
-                id: input["taskId"].as_str()?.to_owned(),
-                status: input["status"].as_str().and_then(task_status),
-                subject: input["subject"].as_str().map(str::to_owned),
-            }),
+            "TaskUpdate" => Some(Self::Update(input.clone())),
             _ => None,
         }
     }
+}
 
-    pub(super) fn succeeded(&self, structured: &Value, text: &str) -> bool {
-        let Self::Update { id, .. } = self else { return structured["success"] != false };
-        if structured.is_null() {
-            let text = text.trim();
-            text == "Task updated" || text.strip_prefix("Updated task #")
-                .and_then(|suffix| suffix.split_whitespace().next()) == Some(id.as_str())
-        } else {
-            structured["success"] == true && structured["taskId"].as_str() == Some(id.as_str())
+#[derive(PartialEq, Eq)]
+pub(super) enum TaskOutcome {
+    Accepted,
+    Rejected,
+    Unrecognized,
+}
+
+fn update_outcome(id: &str, input: &Value, structured: &Value, text: &str) -> TaskOutcome {
+    if !structured.is_null() {
+        if let Some(result_id) = structured.get("taskId") && result_id.as_str() != Some(id) {
+            return TaskOutcome::Unrecognized;
+        }
+        return match structured["success"].as_bool() {
+            Some(false) => TaskOutcome::Rejected,
+            Some(true) if structured["taskId"] == id => TaskOutcome::Accepted,
+            _ => TaskOutcome::Unrecognized,
+        };
+    }
+    let text = text.trim();
+    match text {
+        "Task not found" => TaskOutcome::Rejected,
+        "Task updated" => TaskOutcome::Accepted,
+        _ => {
+            let Some(rest) = text.strip_prefix("Updated task #") else { return TaskOutcome::Unrecognized };
+            if rest == id { return TaskOutcome::Accepted; }
+            let Some((task_id, fields)) = rest.split_once(' ') else { return TaskOutcome::Unrecognized };
+            let fields = fields.split(", ");
+            // The legacy reply names the changed fields. Only project fields it confirms.
+            if task_id == id && fields.clone().all(|field| field != "taskId" && input.get(field).is_some())
+                && ["status", "subject"].iter().all(|key| input.get(*key).is_none() || fields.clone().any(|f| f == *key)) {
+                TaskOutcome::Accepted
+            } else {
+                TaskOutcome::Unrecognized
+            }
         }
     }
 }
@@ -69,11 +92,8 @@ fn listed_tasks<'a>(structured: &'a Value, text: &'a str) -> Option<Vec<ListedTa
 }
 
 impl Mapper {
-    fn write_todos(&mut self, turn: NodeId, input: &Value) -> Result<()> {
-        let Some(todos) = input["todos"].as_array() else { return Ok(()) };
-        for (index, item) in todos.iter().enumerate() {
-            let text = item["content"].as_str().unwrap_or_default();
-            let state = item["status"].as_str().and_then(task_status).unwrap_or(TodoState::Pending);
+    fn write_todos(&mut self, turn: NodeId, todos: &[(&str, TodoState)]) -> Result<()> {
+        for (index, &(text, state)) in todos.iter().enumerate() {
             if let Some(node) = self.todos.get(index).copied() {
                 self.w().set_text(node, text)?;
                 self.w().set(node, attr::STATE, state)?;
@@ -101,20 +121,55 @@ impl Mapper {
         Ok(())
     }
 
-    pub(super) fn apply_task_result(&mut self, turn: NodeId, task: TaskProjection, structured: &Value, text: &str) -> Result<()> {
+    pub(super) fn apply_task_result(&mut self, turn: NodeId, task: TaskProjection, structured: &Value, text: &str) -> Result<TaskOutcome> {
+        if !matches!(task, TaskProjection::Update(_)) && let Some(success) = structured.get("success") {
+            match success.as_bool() {
+                Some(true) => {}
+                Some(false) => return Ok(TaskOutcome::Rejected),
+                None => return Ok(TaskOutcome::Unrecognized),
+            }
+        }
         match task {
-            TaskProjection::ReplaceTodos(input) => self.write_todos(turn, &input)?,
+            TaskProjection::ReplaceTodos(input) => {
+                let todos = if let Some(todos) = structured.get("newTodos") {
+                    todos
+                } else if structured["success"] == true || (structured.is_null() && matches!(text.trim(),
+                    "Todos have been modified successfully." | concat!("Todos have been modified successfully. ",
+                        "Ensure that you continue to use the todo list to track your progress. ",
+                        "Please proceed with the current tasks if applicable"))) {
+                    &input["todos"]
+                } else {
+                    return Ok(TaskOutcome::Unrecognized);
+                };
+                let Some(todos) = todos.as_array() else { return Ok(TaskOutcome::Unrecognized) };
+                let rows: Option<Vec<_>> = todos.iter().map(|todo| {
+                    Some((todo["content"].as_str()?, task_status(todo["status"].as_str()?)?))
+                }).collect();
+                let Some(rows) = rows else { return Ok(TaskOutcome::Unrecognized) };
+                self.write_todos(turn, &rows)?;
+            }
             TaskProjection::Create => {
-                let task = &structured["task"];
-                let created = task["id"].as_str().zip(task["subject"].as_str())
-                    .or_else(|| text.strip_prefix("Task #")?.split_once(" created successfully: "));
-                if let Some((id, subject)) = created {
-                    self.store_task(turn, id, subject, TodoState::Pending)?;
-                }
+                let created = if structured.is_null() {
+                    text.strip_prefix("Task #").and_then(|s| s.split_once(" created successfully: "))
+                } else {
+                    let task = &structured["task"];
+                    task["id"].as_str().zip(task["subject"].as_str())
+                };
+                let Some((id, subject)) = created.filter(|(id, subject)| {
+                    !id.is_empty() && !id.contains(char::is_whitespace) && !subject.trim().is_empty()
+                }) else {
+                    return Ok(TaskOutcome::Unrecognized);
+                };
+                self.store_task(turn, id, subject, TodoState::Pending)?;
             }
             TaskProjection::List => {
-                let Some(tasks) = listed_tasks(structured, text) else { return Ok(()) };
+                let Some(tasks) = listed_tasks(structured, text) else { return Ok(TaskOutcome::Unrecognized) };
                 let listed: HashSet<_> = tasks.iter().map(|task| task.id).collect();
+                if listed.len() != tasks.len() || tasks.iter().any(|task| {
+                    task.id.is_empty() || task.id.contains(char::is_whitespace) || task.subject.trim().is_empty()
+                }) {
+                    return Ok(TaskOutcome::Unrecognized);
+                }
                 for (id, &node) in &self.native.tasks {
                     if !listed.contains(id.as_str()) {
                         self.w().set(node, attr::STATE, TodoState::Cancelled)?;
@@ -125,17 +180,26 @@ impl Mapper {
                     self.store_task(turn, task.id, task.subject, task.state)?;
                 }
             }
-            TaskProjection::Update { id, status, subject } => {
-                let Some(&node) = self.native.tasks.get(&id) else { return Ok(()) };
-                let state = structured["statusChange"]["to"].as_str().and_then(task_status).or(status);
-                if let Some(state) = state {
-                    self.w().set(node, attr::STATE, state)?;
-                    if state == TodoState::Cancelled { self.native.tasks.remove(&id); }
+            TaskProjection::Update(input) => {
+                let Some(id) = input["taskId"].as_str() else { return Ok(TaskOutcome::Unrecognized) };
+                let outcome = update_outcome(id, &input, structured, text);
+                if outcome != TaskOutcome::Accepted { return Ok(outcome); }
+                let state = if let Some(change) = structured.get("statusChange") {
+                    let Some(state) = change["to"].as_str().and_then(task_status) else { return Ok(TaskOutcome::Unrecognized) };
+                    Some(state)
+                } else {
+                    input["status"].as_str().and_then(task_status)
+                };
+                if let Some(&node) = self.native.tasks.get(id) {
+                    if let Some(state) = state {
+                        self.w().set(node, attr::STATE, state)?;
+                        if state == TodoState::Cancelled { self.native.tasks.remove(id); }
+                    }
+                    if let Some(subject) = input["subject"].as_str() { self.w().set_text(node, subject)?; }
                 }
-                if let Some(subject) = subject { self.w().set_text(node, subject)?; }
             }
         }
-        Ok(())
+        Ok(TaskOutcome::Accepted)
     }
 }
 
@@ -174,21 +238,28 @@ mod tests {
         mapper.handle(json!({"type":"assistant","message":{"id":"batch","content":[
             {"type":"tool_use","id":"rejected","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},
             {"type":"tool_use","id":"accepted","name":"TaskUpdate","input":{"taskId":"2","status":"completed"}},
+            {"type":"tool_use","id":"unknown","name":"TaskUpdate","input":{"taskId":"1","subject":"Unconfirmed"}},
+            {"type":"tool_use","id":"outer-error","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},
             {"type":"tool_use","id":"read","name":"Read","input":{"file_path":"README.md"}}
         ]}})).unwrap();
         mapper.handle(json!({"type":"user","message":{"content":[
             {"type":"tool_result","tool_use_id":"accepted","content":"Updated task #2 status"},
             {"type":"tool_result","tool_use_id":"read","content":"File contents"},
+            {"type":"tool_result","tool_use_id":"unknown","content":"Updated task #1 after review"},
+            {"type":"tool_result","tool_use_id":"outer-error","content":"Task updated","is_error":true},
             {"type":"tool_result","tool_use_id":"rejected","content":[{"type":"text","text":"Task not found"}]}
         ]},"tool_use_result":{"success":true,"taskId":"1"}})).unwrap();
 
         let dom = sink.dom();
         assert_eq!(dom.get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        assert_eq!(dom.get(first).unwrap().text, "First");
         assert_eq!(dom.get(second).unwrap().str_attr(attr::STATE), Some("done"));
         for (id, status, text) in [
             ("single", CallStatus::Error, "Task not found"),
             ("rejected", CallStatus::Error, "Task not found"),
             ("accepted", CallStatus::Done, "Updated task #2 status"),
+            ("unknown", CallStatus::Done, "Updated task #1 after review"),
+            ("outer-error", CallStatus::Error, "Task updated"),
             ("read", CallStatus::Done, "File contents"),
         ] {
             let call = dom.iter().find(|node| node.str_attr(attr::CALL_ID) == Some(id)).unwrap();
@@ -197,6 +268,68 @@ mod tests {
             assert_eq!(result.bool_attr(attr::IS_ERROR), Some(status == CallStatus::Error), "{id}");
             assert_eq!(result.text, text, "{id}");
         }
+    }
+
+    #[test]
+    fn claude_task_plan_waits_for_a_recognized_result_before_reconciling() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "task-result-fallback".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&Prompt { text: "work".into(), ..Default::default() }, "turn").unwrap();
+        tool(&mut mapper, "list", "TaskList", json!({}), "Listed", json!({"tasks":[
+            {"id":"1","subject":"First","status":"pending"}, {"id":"2","subject":"Second","status":"pending"}
+        ]}));
+        let first = mapper.native.tasks["1"];
+        let second = mapper.native.tasks["2"];
+
+        for (call, reply, structured) in [
+            ("translated", "Tâche mise à jour", Value::Null),
+            ("malformed", "Task updated", json!({"success":"true","taskId":"1"})),
+            ("wrong-id", "Task not found", json!({"success":false,"taskId":"2"})),
+            ("unknown-state", "Task updated", json!({"success":true,"taskId":"1","statusChange":{"to":"waiting"}})),
+        ] {
+            tool(&mut mapper, call, "TaskUpdate", json!({"taskId":"1","status":"completed"}), reply, structured);
+            let dom = sink.dom();
+            let node = dom.iter().find(|node| node.str_attr(attr::CALL_ID) == Some(call)).unwrap();
+            assert_eq!(node.str_attr(attr::STATUS), Some(CallStatus::Done.as_str()));
+            let result = dom.children_of_kind(node.id, E::Result).next().unwrap();
+            assert_eq!(result.bool_attr(attr::IS_ERROR), Some(false));
+            assert_eq!(result.text, reply);
+        }
+        tool(&mut mapper, "partial-text", "TaskList", json!({}),
+            "#1 [completed] Changed\n#2 [waiting] Second", Value::Null);
+        tool(&mut mapper, "partial-data", "TaskList", json!({}), "No tasks found", json!({"tasks":[
+            {"id":"1","subject":"Changed","status":"completed"}, {"id":"2","subject":"Second"}
+        ]}));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        assert_eq!(sink.dom().get(first).unwrap().text, "First");
+        assert_eq!(sink.dom().get(second).unwrap().str_attr(attr::STATE), Some("pending"));
+
+        tool(&mut mapper, "refresh", "TaskList", json!({}), "État des tâches", json!({"tasks":[
+            {"id":"1","subject":"Renamed","status":"completed"}
+        ]}));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("done"));
+        assert_eq!(sink.dom().get(first).unwrap().text, "Renamed");
+        assert_eq!(sink.dom().get(second).unwrap().str_attr(attr::STATE), Some("cancelled"));
+    }
+
+    #[test]
+    fn claude_todo_write_requires_a_recognized_reply_before_replacing_rows() {
+        let sink = Arc::new(MemorySink::new());
+        let config = SessionConfig { session_id: "todo-write-fallback".into(), ..Default::default() };
+        let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+        mapper.open_turn(&Prompt { text: "work".into(), ..Default::default() }, "turn").unwrap();
+        let todos = json!([{"content":"First","status":"pending"}]);
+        tool(&mut mapper, "initial", "TodoWrite", json!({"todos":todos}),
+            "Todos have been modified successfully.", Value::Null);
+        let first = mapper.todos[0];
+        tool(&mut mapper, "unknown", "TodoWrite", json!({"todos":[]}), "New acknowledgment", Value::Null);
+        tool(&mut mapper, "partial", "TodoWrite", json!({"todos":[]}), "Result",
+            json!({"newTodos":[{"content":"Changed","status":"completed"},{}]}));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("pending"));
+        assert_eq!(sink.dom().get(first).unwrap().text, "First");
+        tool(&mut mapper, "confirmed", "TodoWrite", json!({"todos":[]}), "Result", json!({"newTodos":[]}));
+        assert_eq!(sink.dom().get(first).unwrap().str_attr(attr::STATE), Some("cancelled"));
     }
 
     #[test]
