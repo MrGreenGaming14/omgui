@@ -656,8 +656,14 @@ impl Page {
             // A refresh may have already observed an external revision or resolved the draft.
             let current_matches = |snapshot: &Snapshot| o.ideas.as_ref().is_ok_and(|i| i.file.contents() == snapshot.contents());
             if !current_matches(&base) {
-                if let SavedIdeas::Stored(Some(stored)) = ideas && current_matches(&stored.file) {
-                    self.original_ideas = None;
+                if let SavedIdeas::Stored(Some(stored)) = ideas {
+                    if current_matches(&stored.file) {
+                        self.original_ideas = None;
+                    } else if self.original_ideas.as_ref().is_some_and(|original| original.contents() == base.contents()) {
+                        // The draft still descends from this write. Keep its new baseline
+                        // while the post-save overview verifies what is currently on disk.
+                        self.original_ideas = Some(stored.file);
+                    }
                 }
                 return;
             }
@@ -1057,6 +1063,31 @@ mod tests {
             assert!(page.is_dirty());
             let (_, next) = page.save().unwrap().1.unwrap();
             assert_eq!(next.is_current().unwrap(), refreshed != Some("C"));
+        }
+    }
+
+    #[test]
+    fn retry_after_disk_reverts_advances_the_baseline_for_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("project.ideas.md");
+        for disk_after_save in ["B", "E"] {
+            let mut page = Page::new("project".into());
+            page.set_overview(notes_overview(&file, "A"), 0);
+            replace_notes(&mut page, "B");
+            page.set_overview(notes_overview(&file, "C"), 0);
+            assert!(page.ideas_conflict());
+            std::fs::write(&file, "A").unwrap();
+            let (settings, notes) = page.save().unwrap();
+            let (text, mut snapshot) = notes.unwrap();
+            assert!(snapshot.save(text.as_bytes()).unwrap());
+            replace_notes(&mut page, "D");
+            page.saved(Ok((settings, SavedIdeas::Stored(Some(Ideas { text, file: snapshot })))));
+            page.set_overview(notes_overview(&file, disk_after_save), 0);
+            assert_eq!(page.ideas.text(), "D");
+            assert_eq!(page.ideas_conflict(), disk_after_save != "B");
+            let (draft, mut next) = page.save().unwrap().1.unwrap();
+            assert_eq!(next.save(draft.as_bytes()).unwrap(), disk_after_save == "B");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), if disk_after_save == "B" { "D" } else { "E" });
         }
     }
 
