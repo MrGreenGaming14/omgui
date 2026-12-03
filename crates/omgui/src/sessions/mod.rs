@@ -186,7 +186,13 @@ impl Session {
     fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
         self.harness.as_ref().filter(|harness| harness.state() != SessionState::Closed)
     }
-    pub fn running(&self) -> bool { (self.live_harness().is_some() || !self.is_local()) && self.turn_busy() }
+    pub fn running(&self) -> bool {
+        match self.live_harness() {
+            // Claude can be draining an already submitted prompt after the previous DOM turn finished.
+            Some(harness) => self.turn_busy() || (harness.harness() == omgui_harness::claude::HARNESS && harness.state() == SessionState::Running),
+            None => !self.is_local() && self.turn_busy(),
+        }
+    }
     pub fn busy(&self) -> bool {
         // A send can outlive a process that crashed before publishing its first turn event.
         let send_pending = self.sent && self.harness.as_ref().is_none_or(|harness| harness.state() != SessionState::Closed);
