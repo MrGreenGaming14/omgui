@@ -61,6 +61,7 @@ struct Item {
 struct ActivityView {
     summary: OnceCell<rows::ActivitySummary>,
     page: usize,
+    individual_folds: bool,
 }
 
 impl ActivityView {
@@ -401,9 +402,10 @@ impl State {
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
-            self.activities.get_mut(&item.key).unwrap().summary.take();
-            if self.expanded.contains(&item.key) && !was_mixed && item.mixed {
-                self.expanded_entries.extend(item.entries[..last_entries].iter().copied());
+            let activity = self.activities.get_mut(&item.key).unwrap();
+            activity.summary.take();
+            if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
+                self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
             }
             self.reestimate(dom, item.key);
         }
@@ -438,11 +440,14 @@ impl State {
         let mut fresh = Vec::new();
         self.emit(dom, top, top, &mut fresh);
         let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
+        let mut visible = HashSet::new();
         for old in &self.items[range.clone()] {
-            if old.kind == ItemKind::Activity && self.expanded.contains(&old.key) && !old.mixed
-                && fresh.iter().any(|item| item.key == old.key && item.mixed)
+            if let Some(activity) = self.activities.get(&old.key)
+                && self.expanded.contains(&old.key)
             {
-                self.expanded_entries.extend(old.entries.iter().copied());
+                visible.extend(old.entries[activity.range(old.entries.len())].iter().copied().filter(|id| {
+                    !(old.mixed || activity.individual_folds) || self.expanded_entries.contains(id)
+                }));
             }
             for id in &old.entries {
                 if !dom.contains(*id) {
@@ -455,6 +460,25 @@ impl State {
                 self.measured.remove(&old.key);
                 self.streamed.remove(&old.key);
                 self.expanded.remove(&old.key);
+            }
+        }
+        for item in fresh.iter().filter(|item| item.kind == ItemKind::Activity) {
+            let old = self.pos.get(&item.key).map(|&i| &self.items[i]);
+            if old.is_some_and(|old| old.entries == item.entries && old.mixed == item.mixed) { continue }
+            let Some(index) = item.entries.iter().position(|id| visible.contains(id)) else {
+                if !item.mixed { self.expanded.remove(&item.key); }
+                else if self.expanded.contains(&item.key) {
+                    for id in &item.entries { self.expanded_entries.remove(id); }
+                }
+                continue;
+            };
+            let activity = self.activities.entry(item.key).or_default();
+            activity.page = index / ACTIVITY_PAGE_SIZE;
+            self.expanded.insert(item.key);
+            activity.individual_folds = !item.mixed && item.entries.iter().any(|id| !visible.contains(id));
+            for id in &item.entries {
+                if visible.contains(id) { self.expanded_entries.insert(*id); }
+                else { self.expanded_entries.remove(id); }
             }
         }
         let (start, added) = (range.start, fresh.len());
@@ -499,8 +523,8 @@ impl State {
                 let item = &mut self.items[self.pos[key]];
                 let first = dom.get(item.key).unwrap();
                 let mixed = item.entries.iter().skip(1).filter_map(|id| dom.get(*id)).any(|node| rows::different_activity(first, node));
-                if mixed && !item.mixed && self.expanded.contains(key) {
-                    self.expanded_entries.extend(item.entries.iter().copied());
+                if mixed && !item.mixed && !activity.individual_folds && self.expanded.contains(key) {
+                    self.expanded_entries.extend(item.entries[activity.range(item.entries.len())].iter().copied());
                 }
                 item.mixed = mixed;
             }

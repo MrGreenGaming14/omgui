@@ -105,7 +105,7 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
         ItemKind::Activity if cx.expanded => {
             let range = cx.activity.unwrap().range(item.entries.len());
             let page_controls = usize::from(range.len() < item.entries.len());
-            if item.mixed {
+            if item.mixed || cx.activity.unwrap().individual_folds {
                 let expanded = item.entries[range.clone()].iter().filter(|id| cx.expanded_entries.contains(id)).count();
                 ROW * (1 + page_controls + range.len()) as f32 + expanded as f32 * 12.0 * LINE
             } else {
@@ -394,7 +394,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
         }
         for id in entries {
             let Some(node) = cx.dom.get(*id) else { continue };
-            body = body.push(if !item.mixed {
+            body = body.push(if !item.mixed && !activity.individual_folds {
                 call_details(cx.dom, node)
             } else {
                 let toggle = Message::ToggleActivityEntry(*id);

@@ -304,3 +304,41 @@ fn paging_from_the_tail_scrolls_to_the_activity_header() {
     assert_eq!(state.saved_scroll(), Some(160.0));
     assert!(state.restoring.is_none());
 }
+
+#[test]
+fn regrouping_keeps_inspected_details_on_the_visible_page() {
+    for tool in ["read", "bash"] {
+        let mut dom = Dom::new();
+        let mut state = State::default();
+        let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+        ], ""));
+        let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+        let call = |tool: &'static str| Draft::insert(turn, ElementKind::Call, [(attr::TOOL, tool)], "");
+        for _ in 0..=super::ACTIVITY_PAGE_SIZE {
+            let read = apply(&mut dom, &mut state, call("read"));
+            apply(&mut dom, &mut state, Draft::insert(read, ElementKind::Result, Attrs::new(), "closed result"));
+        }
+        let boundary = || Draft::Insert {
+            parent: turn, index: Some((super::ACTIVITY_PAGE_SIZE + 1) as u32), kind: ElementKind::Decision,
+            attrs: [(attr::KIND, DecisionKind::Approval)].into_attrs(), text: String::new(),
+        };
+        let decision = apply(&mut dom, &mut state, boundary());
+        let inspected = apply(&mut dom, &mut state, call(tool));
+        apply(&mut dom, &mut state, Draft::insert(inspected, ElementKind::Input, Attrs::new(), "inspected input"));
+        let _ = state.update(Message::Toggle(inspected));
+
+        apply(&mut dom, &mut state, Draft::remove(decision));
+        let mut ui = iced_test::simulator(render(&state, &dom));
+        assert!(ui.find("inspected input").is_ok());
+        assert!(ui.find("closed result").is_err());
+        drop(ui);
+
+        apply(&mut dom, &mut state, boundary());
+        assert!(!state.expanded.contains(&state.items[0].key));
+        let item = &state.items[2];
+        let mut ui = iced_test::simulator(rows::view(item, &state.cx(&dom, item, false, false).unwrap()));
+        assert!(ui.find("inspected input").is_ok());
+    }
+}
