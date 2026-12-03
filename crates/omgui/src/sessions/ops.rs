@@ -74,7 +74,7 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> {
     let attempt = crate::script::session_starting(app);
     app.shell.notice = None;
     let (config, events) = session_config(app, &id, &harness, false, None);
-    let access = config.approval_mode.clone();
+    let access = crate::settings::harness::configured_access(app, &harness).cloned();
     let updater = crate::settings::updates::installation(app, &harness);
     Task::perform(launch_session(updater, config, async move |config| {
         adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from)
@@ -100,7 +100,7 @@ fn spawn_with(app: &mut App, spawn: Spawn, how: How) -> Task<Message> {
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     let (config, events) = session_config(app, &id, &harness, false, None);
-    let access = config.approval_mode.clone();
+    let access = crate::settings::harness::configured_access(app, &harness).cloned();
     let updater = crate::settings::updates::installation(app, &harness);
     Task::perform(launch_session(updater, config, async move |config| {
         start(config).await.map_err(|e| Error::new(Errc::Io, e))
@@ -221,9 +221,9 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
     if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
     let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone());
     let name = name.to_owned();
-    if let Some(claude) = harness.as_ref().filter(|h| h.harness() == omgui_harness::claude::HARNESS && h.state() != SessionState::Closed).cloned() {
+    if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename() && h.state() != SessionState::Closed).cloned() {
         return fallible(async move {
-            match claude.rename(name.clone()).await {
+            match native.rename(name.clone()).await {
                 Err(error) if error.code == Errc::Unsupported => {
                     if let (Some(writer), Some(root)) = (writer, root) {
                         writer.commit(Draft::set(root, attr::TITLE, name))?;
@@ -393,7 +393,7 @@ pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Ta
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     let (config, events) = session_config(app, &id, &harness, true, Some(&dom));
-    let access = config.approval_mode.clone();
+    let access = crate::settings::harness::configured_access(app, &harness).cloned();
     let updater = crate::settings::updates::installation(app, &harness);
     let resumed = Task::perform(launch_session(updater, config, async move |config| {
         adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from)
@@ -506,8 +506,8 @@ fn release_closed(harness: Arc<dyn HarnessSession>) -> Task<Message> {
     Task::perform(async move { harness.shutdown().await }, move |result| chat::audio::released(instance, result.err().map(|error| error.msg)))
 }
 
-pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
-    for session in app.sessions.open.values_mut().filter(|s| s.is_local() && s.harness.is_some()) {
+pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>) {
+    for session in app.sessions.open.values_mut().filter(|s| s.is_local() && s.harness.as_ref().is_some_and(|h| h.harness() == adapter)) {
         session.restart_for_access = true;
     }
     let restart = app.sessions.active.clone().and_then(|id| retire_for_access(app, &id)).unwrap_or_else(Task::none);
@@ -703,7 +703,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
     Task::batch(tasks)
 }
 
-fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, access: Option<String>, result: Started) -> (Task<Message>, Result<(), String>) {
+fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions.starting = None;
     let hooks = app.sessions.starting_hooks.take();
     let harness = match result {
@@ -719,11 +719,11 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         app.notify(&error);
         return (release(harness), Err(error));
     }
+    // A permission change can arrive after the launch captured its config.
+    let stale_access = access.as_ref() != crate::settings::harness::configured_access(app, harness.harness());
     let Some(session) = app.sessions.get_mut(id.as_str()) else {
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
-    // A permission change can arrive after the launch captured its config.
-    let stale_access = access != app.harness.access;
     session.harness = Some(harness);
     session.restart_for_access = stale_access;
     if stale_access { session.sent = false }

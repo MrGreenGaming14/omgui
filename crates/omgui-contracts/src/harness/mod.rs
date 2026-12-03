@@ -173,6 +173,7 @@ pub struct SessionConfig {
     pub effort: Option<String>,
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
+    pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
     pub mcp_servers: Vec<McpServerSpec>,
@@ -394,6 +395,11 @@ pub trait HarnessSession: Send + Sync {
     async fn set_effort(&self, _effort: String) -> Result<()> { Err(unsupported(self.harness(), "set_effort")) }
 
     async fn compact(&self, _instructions: Option<String>) -> Result<()> { Err(unsupported(self.harness(), "compact")) }
+
+    /// A live adapter may project the acknowledged title into the journal itself.
+    fn publishes_rename(&self) -> bool { false }
+
+    fn effective_approval_mode(&self) -> Option<String> { None }
 
     async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
 

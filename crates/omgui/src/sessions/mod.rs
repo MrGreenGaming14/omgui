@@ -56,7 +56,7 @@ pub enum Msg {
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
-    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<String>, result: Started },
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
     ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, result: Result<(), String> },
@@ -509,13 +509,15 @@ pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
 pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfig {
     let workspace = &app.shell.workspace;
     let attr = |name| dom.and_then(Dom::root).and_then(|root| root.str_attr(name));
+    let access = settings::harness::configured_access(app, target.harness);
     let base = SessionConfig {
         session_id: target.session.to_string(),
         node: app.services.node.key.clone(),
         cwd: attr(attr::CWD).map_or_else(|| workspace.cwd.clone(), PathBuf::from),
         project: attr(attr::PROJECT).map(str::to_owned).or_else(|| workspace.project.clone()),
         executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
-        approval_mode: app.harness.access.clone(),
+        approval_mode: access.map(|pref| pref.mode.clone()),
+        approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
         ..SessionConfig::default()
     };
     let mut c = SessionConfig { mode: Some(attr(attr::MODE).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal)), ..base.clone() };

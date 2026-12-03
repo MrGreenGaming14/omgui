@@ -1312,6 +1312,49 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
 }
 
 #[test]
+fn access_picker_follows_native_policy_leaves_plan_and_isolates_other_adapters() {
+    use crate::settings::harness::{Msg, access_options};
+    use omgui_harness::claude::HARNESS;
+
+    let mut test = App::test(HARNESS);
+    let script = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
+        r#"#!/bin/sh
+ARGS_FILE="$0.args"
+LOG_FILE="$0.stdin"
+FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
+    omgui_util::exec::write_executable(&test.dir.path().join("claude"), script).unwrap();
+    install_claude_fixture(&mut test);
+    let omp = ScriptedAdapter::new("omp");
+    test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, None);
+
+    test.send(Message::Harness(Msg::Access("auto".into())));
+    let id = test.session("rollback fixture first");
+    assert_eq!(access_options(&test.app).1, "default");
+    let pick_and_resume = |test: &mut TestApp, mode: &str, turns: usize| {
+        test.send(Message::Harness(Msg::Access(mode.into())));
+        test.prompt("rollback fixture next");
+        test.until("the resumed prompt completed", |app| app.sessions.active().is_some_and(|s|
+            s.harness.is_some() && crate::sessions::turns(&s.dom).count() == turns && !s.busy()));
+        assert_eq!(access_options(&test.app).1, mode);
+    };
+    pick_and_resume(&mut test, "plan", 2);
+    pick_and_resume(&mut test, "acceptEdits", 3);
+    let binding = test.app.sessions.active().unwrap().harness.clone().unwrap();
+    test.send(Message::Harness(Msg::Pick("omp".into())));
+    assert_eq!(access_options(&test.app).1, "always-ask");
+    assert_eq!(omp.seen().configs.len(), 1);
+    assert_eq!(omp.seen().configs[0].approval_mode, None);
+    test.send(Message::Harness(Msg::Access("write".into())));
+    let claude = test.app.sessions.get(&id).unwrap();
+    assert!(Arc::ptr_eq(claude.harness.as_ref().unwrap(), &binding));
+    assert!(!claude.restart_for_access);
+    let settings = test.app.services.config.load().unwrap();
+    assert_eq!(settings.harness.approval_modes[HARNESS].mode, "acceptEdits");
+    assert_eq!(settings.harness.approval_modes["omp"].mode, "write");
+    test.runtime.block_on(binding.shutdown()).unwrap();
+}
+
+#[test]
 fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
     use omgui_contracts::harness::SessionConfig;
     use omgui_core::{Dom, Draft, PatchSink, attr};

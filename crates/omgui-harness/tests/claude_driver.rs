@@ -140,6 +140,40 @@ async fn claude_titles_travel_in_both_directions_without_adding_turns() {
 }
 
 #[tokio::test]
+async fn recovered_rename_requires_the_bound_destination_and_distinguishes_denial_from_timeout() {
+    let files = Files::new();
+    let sink = Arc::<WatchSink>::default();
+    let session = claude().start(files.config(None), sink.clone()).await.unwrap();
+    let recover = |title: &str| session.deliver_recovered(RecoveredInput::Prompt(prompt(&format!("/rename {title}"))));
+    assert!(matches!(recover("Unconfirmed title").await, Err(DeliveryError::Rejected(_))));
+    assert!(!files.stdin().iter().any(|frame| frame["request"]["subtype"] == "rename_session"));
+    session.send(prompt("native title fixture")).await.unwrap();
+    session.wait_idle().await.unwrap();
+    assert!(matches!(recover("Rejected title").await, Err(DeliveryError::Rejected(error)) if error.msg == "rename denied"));
+    recover("Nested title").await.unwrap();
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Nested title"));
+
+    let silent = recover("Silent title");
+    tokio::pin!(silent);
+    tokio::select! {
+        result = &mut silent => panic!("silent rename returned early: {result:?}"),
+        _ = async {
+            while !files.stdin().iter().any(|frame| frame["request"]["title"] == "Silent title") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert!(matches!(silent.await, Err(DeliveryError::Uncertain(error)) if error.code == Errc::Timeout));
+    tokio::time::resume();
+    assert!(matches!(recover("Changed destination").await, Err(DeliveryError::Uncertain(_))));
+    assert_eq!(root_attr(&sink, attr::TITLE).as_deref(), Some("Nested title"));
+    assert_eq!(session.send(prompt("too late")).await.unwrap_err().code, Errc::Closed);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_turn_with_approval_and_a_host_tool_runs_end_to_end() {
     let files = Files::new();
     let calls = Calls::default();
@@ -557,6 +591,7 @@ async fn first_claude_recovery_fork_launch_requires_its_own_native_identity() {
     let prefix = sink.inner.dom();
     let source = root_attr(&sink, attr::NATIVE_ID).unwrap();
 
+    config.env.insert("CLAUDE_TEST_NESTED_INIT".into(), "yes".into());
     for reports_source in [false, true] {
         if reports_source {
             config.env.insert("CLAUDE_TEST_RECOVERY_ALIAS".into(), "yes".into());
@@ -571,6 +606,9 @@ async fn first_claude_recovery_fork_launch_requires_its_own_native_identity() {
         let args = files.args();
         let destination = args.iter().find_map(|arg| arg.strip_prefix("--session-id=")).unwrap();
         assert_ne!(destination, source);
+        let early = forked.deliver_recovered(RecoveredInput::Prompt(prompt("/rename Too early"))).await;
+        assert!(matches!(early, Err(DeliveryError::Rejected(_))));
+        assert!(!files.stdin().iter().any(|frame| frame["request"]["title"] == "Too early"));
         let delivery = forked.deliver_recovered(RecoveredInput::Prompt(prompt("rollback fixture recovered draft"))).await;
         if reports_source { assert!(matches!(delivery, Err(DeliveryError::Uncertain(_)))); } else { delivery.unwrap(); }
         forked.wait_idle().await.unwrap();

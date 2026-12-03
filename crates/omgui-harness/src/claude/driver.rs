@@ -126,7 +126,10 @@ impl ClaudeAdapter {
         if !config.host_tools.is_empty() {
             launch_servers.insert(HOST_SERVER.to_owned(), json!({"type": "sdk", "name": HOST_SERVER}));
         }
-        let requested = requested_mode(&config).map(str::to_owned);
+        // A new explicit access choice supersedes a saved Plan. On later resumes
+        // preserve mode changes the user made within that session.
+        let new_selection = config.approval_selection.as_deref().is_some_and(|id| Some(id) != mapper.approval_selection());
+        let requested = requested_mode(&config, new_selection).map(str::to_owned);
         let mut command = crate::kit::proc::session_command(&config, &self.executable);
         command.args(command_args(&config, resume, &launch_servers, requested.as_deref()));
         command.env_remove("CLAUDECODE");
@@ -199,6 +202,12 @@ impl ClaudeAdapter {
                 return Err((error, None));
             }
         }
+        if let Some(selection) = session.shared.config.approval_selection.as_deref()
+            && let Err(error) = session.shared.mapped(|mapper| mapper.record_approval_selection(selection))
+        {
+            session.abort_startup().await;
+            return Err((error, None));
+        }
         session.models = init["models"].as_array().map(|models| models.iter().filter_map(model).collect());
         tokio::spawn(watch_activity(session.shared.deadline.subscribe(), Arc::downgrade(&session.shared), Arc::downgrade(&session.rpc)));
         tokio::spawn(tail_shell_tasks(Arc::downgrade(&session.shared)));
@@ -241,9 +250,14 @@ fn startup_error(error: RpcError, resumed: bool, endpoint: Option<&str>) -> Erro
     }
 }
 
-fn requested_mode(config: &SessionConfig) -> Option<&str> {
-    if config.mode == Some(SessionMode::Plan) {
+fn requested_mode(config: &SessionConfig, new_selection: bool) -> Option<&str> {
+    if !new_selection && config.mode == Some(SessionMode::Plan) {
         Some("plan")
+    } else if !new_selection && config.approval_selection.is_some() && config.approval_mode.as_deref() == Some("plan")
+        && config.mode == Some(SessionMode::Normal)
+    {
+        // This session left the selected Plan mode after the previous launch.
+        Some("default")
     } else {
         config.approval_mode.as_deref().filter(|mode| super::PERMISSION_MODES.contains(mode))
     }
@@ -701,17 +715,19 @@ impl Inbound for Shared {
         match self.map_progress(|mapper| {
             if !mapper.accepts_frame(kind, &msg) { return (Ok(None), false); }
             let mut delivery = self.delivery.locked();
-            if kind == "system" && msg["subtype"] == "init"
-                && let (Some(receipt), Some(id)) = (delivery.as_mut(), msg["session_id"].as_str())
+            let foreground_init = kind == "system" && msg["subtype"] == "init" && msg["parent_tool_use_id"].is_null();
+            if foreground_init
+                && let Some(expected) = delivery.as_ref().and_then(|receipt| receipt.destination.as_deref())
+                && msg["session_id"] != expected
             {
-                if receipt.destination.as_deref().is_some_and(|expected| expected != id) {
-                    delivery.take();
-                    return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
-                }
-                receipt.destination = Some(id.to_owned());
+                delivery.take();
+                return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
             }
             let progress = mapper.is_turn_progress(kind, &msg);
             let result = mapper.handle(msg);
+            if foreground_init && let (Some(receipt), Some(id)) = (delivery.as_mut(), mapper.confirmed_destination()) {
+                receipt.destination.get_or_insert_with(|| id.to_owned());
+            }
             if delivery.as_ref().is_some_and(|receipt| mapper.prompt_confirmed(&receipt.uuid))
                 && let Some(receipt) = delivery.take()
             {
@@ -941,13 +957,48 @@ impl ClaudeSession {
         self.rpc.shutdown(EXIT_GRACE).await;
     }
 
-    async fn prompt_rename(&self, prompt: &Prompt) -> Option<Result<()>> {
+    fn prompt_title(prompt: &Prompt) -> Option<&str> {
         if !prompt.attachments.is_empty() { return None; }
         let title = prompt.text.trim().strip_prefix("/rename")?;
-        if !title.is_empty() && !title.starts_with(char::is_whitespace) { return None; }
-        let _change = self.changes.lock().await;
-        if self.state() == SessionState::Closed { return Some(fail(Errc::Closed, "the session is closed")); }
-        Some(self.rename(title.trim().to_owned()).await)
+        (title.is_empty() || title.starts_with(char::is_whitespace)).then(|| title.trim())
+    }
+
+    async fn rename_title(&self, title: &str, recovered: bool) -> Result<(), DeliveryError> {
+        use DeliveryError::{Rejected, Uncertain};
+        if title.is_empty() {
+            return Err(Rejected(Error::new(Errc::Parse, "Enter a Claude session title")));
+        }
+        let until = Instant::now() + EXIT_GRACE;
+        let _rename = tokio::time::timeout_at(until, self.rename.lock()).await
+            .map_err(|_| Rejected(Error::new(Errc::Busy, "A previous Claude rename is still pending")))?;
+        let (revision, destination, request) = {
+            let mut mapper = self.shared.mapper.locked();
+            if mapper.state() == SessionState::Closed {
+                return Err(Rejected(Error::new(Errc::Closed, "the session is closed")));
+            }
+            let destination = if recovered {
+                if mapper.turn_open() { return Err(Rejected(Error::new(Errc::Busy, "Wait for the current turn before renaming the recovered session"))); }
+                Some(mapper.bind_recovered_control().ok_or_else(|| Rejected(Error::new(Errc::Busy,
+                    "Claude has not confirmed the destination for this recovered rename")))?)
+            } else { None };
+            let id = format!("omgui_{}", self.rpc.next_id());
+            let request = self.rpc.begin_request_as(id.into(), "rename_session", json!({"title": title, "source": "host"}))
+                .map_err(|error| Rejected(control_error(error)))?;
+            (mapper.title_revision(), destination, request)
+        };
+        match tokio::time::timeout_at(until, request).await {
+            Ok(Ok(_)) => self.shared.mapped(|mapper| {
+                if destination.as_deref().is_some_and(|id| mapper.confirmed_destination() != Some(id)) {
+                    return Err(Uncertain(Error::new(Errc::Protocol, "Claude did not confirm the recovered rename in this session")));
+                }
+                mapper.acknowledge_title(revision, title).map_err(Uncertain)
+            }),
+            Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") =>
+                Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions"))),
+            Ok(Err(error @ RpcError::Command { .. })) => Err(Rejected(control_error(error))),
+            Ok(Err(error)) => Err(Uncertain(control_error(error))),
+            Err(_) => Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),
+        }
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
@@ -1098,7 +1149,10 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        if let Some(result) = self.prompt_rename(&prompt).await { return result; }
+        if let Some(title) = Self::prompt_title(&prompt) {
+            let _change = self.changes.lock().await;
+            return self.rename(title.to_owned()).await;
+        }
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
@@ -1106,11 +1160,9 @@ impl HarnessSession for ClaudeSession {
         let RecoveredInput::Prompt(prompt) = input else {
             return Err(DeliveryError::Rejected(omgui_contracts::harness::unsupported(HARNESS, "shell commands")));
         };
-        if let Some(result) = self.prompt_rename(&prompt).await {
-            return result.map_err(|error| match error.code {
-                Errc::Parse | Errc::Unsupported | Errc::Rejected => DeliveryError::Rejected(error),
-                _ => DeliveryError::Uncertain(error),
-            });
+        if let Some(title) = Self::prompt_title(&prompt) {
+            let _change = self.changes.lock().await;
+            return self.rename_title(title, true).await;
         }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
@@ -1419,20 +1471,12 @@ impl HarnessSession for ClaudeSession {
         }
     }
 
+    fn publishes_rename(&self) -> bool { true }
+
+    fn effective_approval_mode(&self) -> Option<String> { self.shared.mapper.locked().effective_approval_mode() }
+
     async fn rename(&self, name: String) -> Result<()> {
-        let title = name.trim();
-        if title.is_empty() {
-            return fail(Errc::Parse, "Enter a Claude session title");
-        }
-        let _rename = self.rename.lock().await;
-        let revision = self.shared.mapper.locked().title_revision();
-        match self.request_control("rename_session", json!({"title": title, "source": "host"})).await {
-            Ok(_) => self.shared.mapped(|mapper| mapper.acknowledge_title(revision, title)),
-            Err(RpcError::Command { message, .. }) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
-                fail(Errc::Unsupported, "This Claude Code version cannot rename sessions")
-            }
-            Err(error) => Err(control_error(error)),
-        }
+        self.rename_title(name.trim(), false).await.map_err(DeliveryError::into_error)
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

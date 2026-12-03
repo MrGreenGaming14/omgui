@@ -197,6 +197,15 @@ while IFS= read -r line; do
         *'"subtype":"rename_session"'*)
           title=$(printf '%s' "$line" | sed 's/.*"title":"\([^"]*\)".*/\1/')
           case "$title" in
+            'Silent title') ;;
+            'Changed destination')
+              printf '%s\n' '{"type":"system","subtype":"init","session_id":"different-session"}'
+              ok "$(rid "$line")"
+              ;;
+            'Nested title')
+              printf '%s\n' '{"type":"system","subtype":"init","session_id":"child-session","parent_tool_use_id":"task"}'
+              ok "$(rid "$line")"
+              ;;
             'Rejected title')
               printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"rename denied"}}\n' "$(rid "$line")"
               ;;
@@ -287,6 +296,10 @@ while IFS= read -r line; do
           fi
           if [ -n "$RECOVERY_TRANSCRIPTS" ] && [ "$CLAUDE_TEST_RECOVERY_ALIAS" != yes ]; then
             printf '%s\n' "$line" >> "$RECOVERY_TRANSCRIPTS/$native_id"
+          fi
+          if [ "$CLAUDE_TEST_NESTED_INIT" = yes ]; then
+            printf '%s\n' '{"type":"system","subtype":"init","session_id":"child-session","parent_tool_use_id":"task"}'
+            printf '%s\n' '{"type":"result","session_id":"child-session","parent_tool_use_id":"task","subtype":"success"}'
           fi
           printf '{"type":"system","subtype":"init","session_id":"%s","model":"fake-model"}\n' "$native_id"
           printf '{"type":"assistant","parent_tool_use_id":null,"uuid":"%s","message":{"id":"msg_rollback","role":"assistant","content":[{"type":"text","text":"Said."}]}}\n' "$assistant"

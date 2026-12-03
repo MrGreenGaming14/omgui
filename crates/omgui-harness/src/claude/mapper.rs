@@ -186,6 +186,7 @@ struct SessionProjection {
     mode: Option<SessionMode>,
     title: Option<String>,
     permission_mode: Option<String>,
+    approval_selection: Option<String>,
     // The journal still holds this cursor until the fresh process confirms its native ID.
     resume_at: Option<String>,
     preserve_native_id: bool,
@@ -219,6 +220,8 @@ pub struct Mapper {
     ledger: TurnLedger<Key>,
     title_revision: u64,
     permission_revision: u64,
+    confirmed_init: bool,
+    confirmed_permission: bool,
     stream: Option<Streaming>,
     calls: HashMap<String, Call>,
     jobs: HashMap<String, NodeId>,
@@ -337,6 +340,7 @@ impl Mapper {
         let mut mapper = Self::new(sink, root.id, text(attr::NATIVE_ID), text(attr::MODEL), root.str_attr(attr::MODE).and_then(SessionMode::parse));
         mapper.session.resume_at = text(RESUME_AT_ATTR).filter(|cursor| uuid::Uuid::parse_str(cursor).is_ok());
         mapper.session.title = text(attr::TITLE);
+        mapper.session.approval_selection = text("x-claude-approval-selection");
         mapper.session.permission_mode = text("x-claude-permission-mode");
         for child in dom.children(root.id) {
             match child.kind {
@@ -399,7 +403,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -736,6 +740,7 @@ impl Mapper {
     }
 
     pub(super) fn after_reset(&mut self, id: String) {
+        self.confirmed_init = true;
         self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
         self.subagents.clear();
@@ -758,6 +763,34 @@ impl Mapper {
     }
 
     pub fn title_revision(&self) -> u64 { self.title_revision }
+
+    pub(super) fn approval_selection(&self) -> Option<&str> { self.session.approval_selection.as_deref() }
+
+    pub(super) fn record_approval_selection(&mut self, selection: &str) -> Result<()> {
+        if self.approval_selection() != Some(selection) {
+            self.w().set(self.ledger.session, "x-claude-approval-selection", selection)?;
+            self.session.approval_selection = Some(selection.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(super) fn effective_approval_mode(&self) -> Option<String> { self.session.permission_mode.clone().filter(|_| self.confirmed_permission) }
+
+    /// A control reply identifies only its request. Bind recovered controls to the
+    /// confirmed foreground session and close the binding on a later identity change.
+    pub(super) fn bind_recovered_control(&mut self) -> Option<String> {
+        let id = self.confirmed_destination()?.to_owned();
+        self.session.preserve_native_id = true;
+        Some(id)
+    }
+
+    pub(super) fn confirmed_destination(&self) -> Option<&str> {
+        if self.confirmed_init && !self.native.awaiting_fork_init && !self.fork_pending() && self.state() != SessionState::Closed {
+            self.native_id()
+        } else {
+            None
+        }
+    }
 
     pub fn permission_revision(&self) -> u64 { self.permission_revision }
 
@@ -810,7 +843,9 @@ impl Mapper {
             self.w().set(self.ledger.session, "x-claude-permission-mode", mode)?;
             self.session.permission_mode = Some(mode.to_owned());
         }
-        self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })
+        self.record_mode(if mode == "plan" { SessionMode::Plan } else { SessionMode::Normal })?;
+        self.confirmed_permission = true;
+        Ok(())
     }
 
     pub fn record_mode(&mut self, mode: SessionMode) -> Result<()> {
@@ -931,7 +966,7 @@ impl Mapper {
         if self.fork_pending() {
             match raw["type"].as_str() {
                 Some("system") if raw["subtype"] == "init" => {}
-                Some("result") => return self.reject_fork().map(|()| None),
+                Some("result") if raw["parent_tool_use_id"].is_null() => return self.reject_fork().map(|()| None),
                 Some("control_request" | "control_cancel_request") => {}
                 _ => return Ok(None),
             }
@@ -1013,6 +1048,7 @@ impl Mapper {
                         self.native.awaiting_fork_init = false;
                     }
                 }
+                self.confirmed_init |= id.is_some();
                 if let Some(model) = raw["model"].as_str() {
                     self.record_model(model)?;
                 }
