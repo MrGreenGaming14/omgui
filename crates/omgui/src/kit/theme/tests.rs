@@ -892,7 +892,7 @@ fn every_new_key_parses_and_applies() {
     assert_eq!((pat.spacing, pat.size, pat.seed), (24.0, 1.5, 7));
     assert_eq!(t.icon.stroke, Some(1.5));
     assert_eq!(t.icon.scale, 1.1);
-    assert_eq!(t.icon.dir, Some(canonicalize(folder.join("icons")).unwrap()));
+    assert_eq!(t.icon.dir, Some(folder.join("icons")));
     assert_eq!((t.motion.shimmer_cycle_ms, t.motion.shimmer_band, t.motion.spinner_turns, t.motion.frame_ms), (1800, 3.0, 2.0, 90));
     assert_eq!(t.color(ColorRole::ShimmerBase), t.color(ColorRole::Text2));
     assert_eq!(t.color(ColorRole::ShimmerPeak), t.color(ColorRole::Accent));
@@ -1113,7 +1113,7 @@ fn save_and_export_copy_images_and_icons() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_equivalent_tokens(&again, &set_before);
     assert_eq!(again.ground.as_ref().unwrap().image, Some(canonicalize(xfolder.join("images").join("starfield.png")).unwrap()));
-    assert_eq!(again.icon.dir, Some(canonicalize(xfolder.join("icons")).unwrap()));
+    assert_eq!(again.icon.dir, Some(std::path::absolute(xfolder.join("icons")).unwrap()));
 
     let (sid, after) = save_as_theme(dir.path(), "Src Save", &before, Variant::Dark, false, false).unwrap();
     let sfolder = dir.path().join(&sid);
