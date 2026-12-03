@@ -608,10 +608,10 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
         let parent = app.sessions.get(target.session.as_str()).and_then(|session| {
             session.dom.root().and_then(|root| root.str_attr(omgui_core::attr::PARENT_SESSION)).map(str::to_owned)
         });
-        app.tools.interop.register(config, target, parent);
+        app.tools.interop.register(config, target, parent, app.services.config.clone());
     }
     if !capabilities.mcp_servers { return }
-    config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled).map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
+    config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled && spec.name != "loa").map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
     if let Some(Ok(http)) = &app.tools.remote.http { config.mcp_servers.push(http.session_spec(&config.session_id)) }
     if target.harness != OMP && let Some(spec) = bridge_spec(app, config, &settings) { config.mcp_servers.push(spec) }
 }
@@ -629,7 +629,7 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
 pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
-        app.tools.interop.register(config, target, parent);
+        app.tools.interop.register(config, target, parent, app.services.config.clone());
         let settings = app.services.config.clone();
         let tools = if interop::starting_child(app, target.session.as_str()) {
             app.tools.interop.delegated_tools(settings)

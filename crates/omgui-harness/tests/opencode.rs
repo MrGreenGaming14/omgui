@@ -54,9 +54,23 @@ async fn a_session_prompts_answers_and_aborts_against_a_fake_server() {
     let up = adapter.availability().await;
     assert_eq!(up.version.as_deref(), Some("1.4.2"), "{up:?}");
     let sink = Arc::new(MemorySink::new());
-    let config = SessionConfig { session_id: "app_1".into(), cwd: "/work".into(), model: Some("p/m".into()), ..SessionConfig::default() };
+    let config = SessionConfig {
+        session_id: "app_1".into(), cwd: "/work".into(), model: Some("p/m".into()),
+        mcp_servers: vec![omgui_contracts::harness::McpServerSpec {
+            name: "loa".into(),
+            transport: omgui_contracts::harness::McpTransport::Http {
+                url: "http://127.0.0.1:9/loa".into(),
+                headers: [("Authorization".to_owned(), "Bearer loa-token".to_owned())].into(),
+            },
+        }],
+        ..SessionConfig::default()
+    };
     let session = adapter.start(config, sink.clone()).await.unwrap();
     assert_eq!(requests.recv().await.unwrap().0, "session");
+    assert_eq!(requests.recv().await.unwrap(), ("mcp".into(), json!({
+        "name": "loa",
+        "config": {"type": "remote", "url": "http://127.0.0.1:9/loa", "headers": {"Authorization": "Bearer loa-token"}},
+    })));
     let models: Vec<String> = session.models().await.unwrap().into_iter().map(|m| format!("{} {}", m.id, m.name)).collect();
     assert_eq!(models, ["anthropic/claude-haiku Claude Haiku", "openai/gpt-mini gpt-mini"]);
 

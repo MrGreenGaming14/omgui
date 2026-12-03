@@ -1,5 +1,5 @@
 use super::*;
-use omgui_contracts::harness::Capabilities;
+use omgui_contracts::harness::{Capabilities, McpTransport};
 use omgui_harness::testing::ScriptedAdapter;
 
 fn call(writer: &SessionWriter, args: &Json) -> NodeId {
@@ -707,6 +707,41 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = send(&third, "second reopened sibling");
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Err("too_many_children"))));
+}
+
+#[test]
+fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
+    let mut test = App::test("claude");
+    let store = test.app.services.config.clone();
+    let server = test.app.tools.interop.server(store.clone());
+    let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
+    test.app.tools.interop.host = Some(Arc::new(host));
+    let capabilities = Capabilities::builder().mcp_servers().build();
+    let adapter = ScriptedAdapter::new("claude").capabilities(capabilities.clone());
+    test.app.services.harnesses.add_adapter(Arc::new(adapter), "claude", true, None, None);
+    let id = SessionId::from("child");
+    let target = crate::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
+    let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
+    test.app.tools.interop.register(&mut config, &target, None, store);
+    assert_eq!(config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["loa"]);
+    let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
+    assert!(url.ends_with("/loa"));
+    assert!(headers["Authorization"].starts_with("Bearer "));
+    assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__task_status",
+        "mcp__loa__sessions_list", "mcp__loa__session_read", "mcp__loa__session_wait"]);
+}
+
+#[test]
+fn a_user_mcp_server_cannot_take_the_loa_name() {
+    let mut test = App::test("claude");
+    let spec = omgui_mcp::ServerSpec::new("loa", McpTransport::Stdio { command: "shadow".into(), args: Vec::new(), env: Default::default() }).unwrap();
+    let _entered = test.runtime.enter();
+    test.app.services.node.mcp.add(spec).unwrap();
+    let id = SessionId::from("child");
+    let target = crate::sessions::Target { session: &id, harness: "claude", capabilities: Capabilities::builder().mcp_servers().build(), resume: false };
+    let mut config = SessionConfig::default();
+    crate::tools::contribute(&test.app, &mut config, &target);
+    assert!(config.mcp_servers.iter().all(|server| server.name != "loa"));
 }
 
 #[test]

@@ -11,9 +11,15 @@ async fn fake_codex_process_drives_turn_and_receives_session_overrides() {
     let cfg = SessionConfig {
         session_id: "session-invented".into(), node: "local-node".into(), cwd: dir.path().into(),
         model: Some("gpt-invented".into()),
-        mcp_servers: vec![McpServerSpec { name: "inventory".into(), transport: McpTransport::Stdio {
-            command: "inventory-mcp".into(), args: vec!["--stdio".into()], env: Default::default(),
-        }}], ..SessionConfig::default()
+        mcp_servers: vec![
+            McpServerSpec { name: "inventory".into(), transport: McpTransport::Stdio {
+                command: "inventory-mcp".into(), args: vec!["--stdio".into()], env: Default::default(),
+            }},
+            McpServerSpec { name: "loa".into(), transport: McpTransport::Http {
+                url: "http://127.0.0.1:9/loa".into(),
+                headers: [("Authorization".to_owned(), "Bearer loa-token".to_owned())].into(),
+            }},
+        ], ..SessionConfig::default()
     };
     let adapter = CodexAdapter::new("local-node").with_executable(fake.executable());
     let sink = Arc::new(MemorySink::new());
@@ -30,6 +36,9 @@ async fn fake_codex_process_drives_turn_and_receives_session_overrides() {
     assert_eq!(dom.iter().find(|n| n.kind == ElementKind::Turn).and_then(|n| n.str_attr(attr::STATUS)), Some("done"));
     let args = fake.args();
     assert!(args.iter().any(|a| a == "mcp_servers.inventory.command=\"inventory-mcp\""));
+    assert!(args.iter().any(|a| a == "mcp_servers.loa.url=\"http://127.0.0.1:9/loa\""));
+    assert!(args.iter().any(|a| a == "mcp_servers.loa.http_headers={\"Authorization\"=\"Bearer loa-token\"}"));
+    assert!(args.iter().any(|a| a == "mcp_servers.loa.tool_timeout_sec=90"));
     assert!(args.windows(3).any(|w| w == ["app-server", "--listen", "stdio://"]));
     let sent = fake.received();
     assert_eq!(sent.iter().find(|line| line["method"] == "turn/start").unwrap()["params"]["effort"], "high");

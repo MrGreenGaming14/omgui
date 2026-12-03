@@ -301,8 +301,9 @@ fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<
 
     let context = config.context.as_deref().filter(|c| !c.is_empty());
     let disabled = (!config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
+    let allowed = (!config.allowed_tools.is_empty()).then(|| config.allowed_tools.join(","));
     let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
-    for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref())]) {
+    for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref()), ("--allowedTools", allowed.as_deref())]) {
         if let Some(value) = value {
             flag(name, value);
         }
