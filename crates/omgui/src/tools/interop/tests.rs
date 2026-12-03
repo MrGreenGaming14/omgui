@@ -778,10 +778,10 @@ fn claude_delivers_child_results_and_questions_after_an_approved_app_call() {
         let fixture = include_str!("../../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
             r#"#!/bin/sh
 ARGS_FILE=/dev/null
-LOG_FILE="$0.stdin"
+LOG_FILE="$(dirname "$0")/claude-frames"
 APP_TEST=yes
 APP_NATIVE=ask
-APP_RELEASE_FILE="$0.release""#, 1);
+APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
         omgui_util::exec::write_executable(&executable, fixture).unwrap();
         crate::app::tests::install_claude_fixture(&mut test);
         let adapter = target(&mut test.app);
@@ -790,19 +790,6 @@ APP_RELEASE_FILE="$0.release""#, 1);
         let session = test.app.sessions.get(&parent).unwrap();
         let harness = session.harness.clone().unwrap();
         let writer = session.writer.clone().unwrap();
-        let mut apps = harness.mcp_apps().unwrap();
-        let mut permission = harness.mcp_app_permission().unwrap();
-        let call_task = test.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                let result = apps.wait_for(|apps| !apps.is_empty()).await.unwrap()[0].result;
-                let caller = harness.clone();
-                let task = tokio::spawn(async move { caller.call_mcp_app_tool(1, result, "refresh.weather", json!({"region":"TX"})).await });
-                let ask = permission.wait_for(Option::is_some).await.unwrap().as_ref().unwrap().clone();
-                harness.answer_mcp_app_permission(1, result, &ask.request_id, true).unwrap();
-                task
-            }).await.unwrap()
-        });
-
         let args = json!({"harness":"omp","task":"Pick a color","mode":"async","answer_by":"parent","access":"read-only"});
         let node = call(&writer, &args);
         let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
@@ -816,6 +803,19 @@ APP_RELEASE_FILE="$0.release""#, 1);
                 app.tools.interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty())
             }
         });
+        let mut apps = harness.mcp_apps().unwrap();
+        let mut permission = harness.mcp_app_permission().unwrap();
+        let call_task = test.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let result = apps.wait_for(|apps| !apps.is_empty()).await.unwrap()[0].result;
+                let caller = harness.clone();
+                let task = tokio::spawn(async move { caller.call_mcp_app_tool(1, result, "refresh.weather", json!({"region":"TX"})).await });
+                let ask = permission.wait_for(Option::is_some).await.unwrap().as_ref().unwrap().clone();
+                harness.answer_mcp_app_permission(1, result, &ask.request_id, true).unwrap();
+                task
+            }).await.unwrap()
+        });
+
         let turn = writer.with_dom(|dom| dom.get(node).unwrap().parent);
         writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
         test.app.sessions.get_mut(&parent).unwrap().dom = writer.with_dom(Dom::clone);
@@ -836,7 +836,7 @@ APP_RELEASE_FILE="$0.release""#, 1);
             }
         }
         let output = test.runtime.block_on(async {
-            std::fs::write(executable.with_extension("release"), "").unwrap();
+            std::fs::write(test.dir.path().join("release-call"), "").unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
                 call_task.await.unwrap().unwrap();
                 stream.collect::<Vec<_>>().await
@@ -846,7 +846,7 @@ APP_RELEASE_FILE="$0.release""#, 1);
             if let Action::Output(message) = action { test.send(message); }
         }
         let prefix = if question { "A delegated task is waiting" } else { "Delegated task result" };
-        let log = executable.with_extension("stdin");
+        let log = test.dir.path().join("claude-frames");
         if !withdraw { test.until("Claude receives the child notice", |_| {
             std::fs::read_to_string(&log).unwrap().lines().any(|line| line.contains(prefix))
         }); }
