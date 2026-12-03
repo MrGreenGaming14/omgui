@@ -57,4 +57,10 @@ The hard limit is 50 ms from a click or key press to the updated pixels on scree
 | Images | `image` | Document | The image |
 | VM or desktop | RFB adapter | Pixel | None |
 
-The built ins are ordinary MCP servers, so any third party MCP that implements surfaces renders the same way. MCP Apps (HTML UIs) can be added later through a webview for compatibility.
+The built ins are ordinary MCP servers, so third-party MCP servers that implement surfaces render the same way.
+
+## Claude MCP Apps
+
+When a successful Claude tool call declares an MCP Apps `ui://` resource, its tool result offers **Open MCP app**. The app runs self-contained HTML in a sandboxed Chrome or Chromium instance with an isolated profile and offline rendering. It stays attached to the live local Claude session.
+
+The app can request tools from the originating MCP server. Each request needs a native confirmation. Claude versions that advertise native permission checking still apply their permission rules and hooks, and may ask for a separate confirmation. Earlier compatible versions use the available permission rules to refuse calls that a deny rule may cover.

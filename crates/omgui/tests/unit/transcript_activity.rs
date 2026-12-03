@@ -86,7 +86,7 @@ fn apply(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
 }
 fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
     let item = &state.items[0];
-    rows::view(item, &state.cx(dom, item, false, false).unwrap())
+    rows::view(item, &state.cx(dom, item, false, false).unwrap(), &[])
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn activity_counts_linked_and_independent_jobs() {
         assert_eq!(state.items.len(), 1);
         let item = &state.items[0];
         let cx = state.cx(&dom, item, false, false).unwrap();
-        let mut ui = iced_test::simulator(rows::view(item, &cx));
+        let mut ui = iced_test::simulator(rows::view(item, &cx, &[]));
         let label = match harness {
             "omp" => "Ran 1 command · Read 1 file · Ran 1 agent",
             "codex" => "Ran 3 agents · Read 1 file",
@@ -219,7 +219,7 @@ fn thousand_action_run_pages_chronologically_and_refreshes_its_cached_summary() 
     }
     fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
         let item = &state.items[0];
-        rows::view(item, &state.cx(dom, item, false, false).unwrap())
+        rows::view(item, &state.cx(dom, item, false, false).unwrap(), &[])
     }
     let mut dom = Dom::new();
     let mut state = State::default();
@@ -347,7 +347,7 @@ fn regrouping_keeps_inspected_details_on_the_visible_page() {
         apply(&mut dom, &mut state, boundary());
         assert!(!state.expanded.contains(&state.items[0].key));
         let item = &state.items[2];
-        let mut ui = iced_test::simulator(rows::view(item, &state.cx(&dom, item, false, false).unwrap()));
+        let mut ui = iced_test::simulator(rows::view(item, &state.cx(&dom, item, false, false).unwrap(), &[]));
         assert!(ui.find("inspected input").is_ok());
     }
 }

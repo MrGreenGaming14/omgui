@@ -1,6 +1,7 @@
 pub mod account;
 mod activity;
 mod attachments;
+mod apps;
 mod driver;
 mod mapper;
 mod permission;

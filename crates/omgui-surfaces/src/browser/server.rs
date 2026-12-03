@@ -58,14 +58,21 @@ const HEADED_ARGS: [&str; 26] = [
     "test-type", "noerrdialogs",
 ];
 
+fn create_profile(root: Option<&Path>) -> std::io::Result<TempDir> {
+    let mut profile = tempfile::Builder::new();
+    profile.prefix("omgui-chrome-");
+    match root {
+        Some(root) => {
+            std::fs::create_dir_all(root)?;
+            profile.tempdir_in(root)
+        }
+        None => profile.tempdir(),
+    }
+}
+
 impl Instance {
-    async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>) -> Result<Arc<Self>> {
-        let mut profile = tempfile::Builder::new();
-        profile.prefix("omgui-chrome-");
-        let profile = match &config.profile_root {
-            Some(root) => profile.tempdir_in(root)?,
-            None => profile.tempdir()?,
-        };
+    async fn launch(config: &BrowserConfig, display: Option<VirtualDisplay>, app: bool) -> Result<Arc<Self>> {
+        let profile = create_profile(config.profile_root.as_deref())?;
         let mut builder = CdpConfig::builder()
             .chrome_executable(&config.executable)
             .user_data_dir(profile.path())
@@ -73,6 +80,13 @@ impl Instance {
             .window_size(TAB_SIZE.0, TAB_SIZE.1);
         if !config.sandbox {
             builder = builder.no_sandbox();
+        }
+        if app {
+            builder = builder.args([
+                "proxy-server=http://omgui-mcp-app.invalid:9", "proxy-bypass-list=<-loopback>",
+                "host-resolver-rules=MAP * ~NOTFOUND", "disable-quic", "disable-extensions",
+                "force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ]);
         }
         if let Some(display) = &display {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
@@ -134,9 +148,17 @@ pub struct BrowserServer {
 impl BrowserServer {
     pub async fn launch(config: BrowserConfig) -> Result<Self> {
         let shared = match config.xvfb {
-            None => Some(Instance::launch(&config, None).await?),
+            None => Some(Instance::launch(&config, None, false).await?),
             Some(_) => None,
         };
+        Ok(Self { config, shared, tabs: Mutex::default(), next: AtomicU64::new(0), closed: AtomicBool::new(false) })
+    }
+
+    pub(super) async fn launch_app(mut config: BrowserConfig) -> Result<Self> {
+        // MCP app documents always get a fresh, sandboxed headless browser.
+        config.xvfb = None;
+        config.sandbox = true;
+        let shared = Some(Instance::launch(&config, None, true).await?);
         Ok(Self { config, shared, tabs: Mutex::default(), next: AtomicU64::new(0), closed: AtomicBool::new(false) })
     }
 
@@ -196,7 +218,7 @@ impl BrowserServer {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
-        let instance = Instance::launch(&self.config, Some(display)).await?;
+        let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;
@@ -276,5 +298,34 @@ impl BrowserServer {
             shared.shutdown().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_profile;
+
+    #[test]
+    fn first_launch_creates_independent_profiles_under_the_configured_root() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("surfaces").join("browser");
+        let first = create_profile(Some(&root)).unwrap();
+        let second = create_profile(Some(&root)).unwrap();
+        assert_eq!(first.path().parent(), Some(root.as_path()));
+        assert_eq!(second.path().parent(), Some(root.as_path()));
+        assert_ne!(first.path(), second.path());
+        drop(first);
+        assert!(second.path().is_dir());
+        drop(second);
+        assert_eq!(root.read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_at_the_configured_profile_root_returns_an_error() {
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("browser");
+        std::fs::write(&root, b"existing file").unwrap();
+        assert!(create_profile(Some(&root)).is_err());
+        assert_eq!(std::fs::read(root).unwrap(), b"existing file");
     }
 }

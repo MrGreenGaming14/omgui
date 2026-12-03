@@ -1,3 +1,4 @@
+pub mod mcp_app;
 mod chrome;
 mod input;
 mod screencast;
