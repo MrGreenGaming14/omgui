@@ -235,3 +235,26 @@ async fn a_configured_effort_without_an_effort_option_is_skipped() {
     session.unwrap().shutdown().await.unwrap();
     assert!(set_params(&fake).is_empty());
 }
+
+#[tokio::test]
+async fn http_mcp_servers_the_agent_cannot_take_are_left_out() {
+    use omgui_contracts::harness::{McpServerSpec, McpTransport};
+    let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1"}}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = EngineAdapter::new(&DIALECT, fake.executable());
+    let mcp_servers = vec![
+        McpServerSpec { name: "surfaces".into(), transport: McpTransport::Http { url: "http://127.0.0.1:1/mcp".into(), headers: Default::default() } },
+        McpServerSpec { name: "files".into(), transport: McpTransport::Stdio { command: "files-mcp".into(), args: Vec::new(), env: Default::default() } },
+    ];
+    let config = SessionConfig { session_id: "app-4".into(), cwd: dir.path().to_owned(), mcp_servers, ..Default::default() };
+    adapter.start(config, Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    let sent = fake.received();
+    let new = sent.iter().find(|frame| frame["method"] == "session/new").unwrap();
+    let names: Vec<_> = new["params"]["mcpServers"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["files"]);
+}
