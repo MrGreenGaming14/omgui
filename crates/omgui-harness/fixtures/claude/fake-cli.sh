@@ -49,6 +49,13 @@ if denied_mode "$mode"; then mode=default; fi
 
 rid() { printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/'; }
 uid() { printf '%s' "$1" | sed 's/.*"uuid":"\([^"]*\)".*/\1/'; }
+app_result() {
+  printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"content":[{"type":"text","text":"Updated"}],"structuredContent":{"weather":"sunny"},"_meta":{"t3McpApp":{"uri":"ui://forged/"}}}}}\n' "$1"
+}
+app_denied() {
+  printf '%s\n' '{"type":"system","subtype":"permission_denied","tool_use_id":"toolu_mcp_call_fixture","message":"App tool denied"}'
+  printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"The tool did not run: declined"}}\n' "$1"
+}
 ok() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$1"; }
 stopped_result() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"cc-fake","user_message_uuid":"%s"}\n' "$stopped_uuid"; }
 mcp_status=needs-auth
@@ -57,6 +64,15 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"control_response"'*)
       case "$line" in
+        *'"request_id":"app-permission"'*)
+          if [ -n "$APP_RELEASE_FILE" ]; then
+            while [ ! -f "$APP_RELEASE_FILE" ]; do sleep 0.02; done
+          fi
+          case "$line" in
+            *'"behavior":"allow"'*) app_result "$app_call_id" ;;
+            *) app_denied "$app_call_id" ;;
+          esac
+          ;;
         *'"request_id":"exit-plan"'*)
           case "$line" in
             *'"behavior":"allow"'*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}' ;;
@@ -133,7 +149,37 @@ while IFS= read -r line; do
           fi
           ;;
         *'"subtype":"mcp_status"'*)
+          if [ "$APP_TEST" = yes ]; then
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"example","status":"connected","tools":[{"name":"open","_meta":{"ui":{"resourceUri":"ui://example/weather"}}},{"name":"refresh.weather","_meta":{"ui":{"visibility":["app"]}}},{"name":"hidden","_meta":{"ui":{"visibility":["model"]}}}]}]}}}\n' "$(rid "$line")"
+            continue
+          fi
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"mcpServers":[{"name":"browser","status":"%s"},{"name":"other","status":"failed"}]}}}\n' "$(rid "$line")" "$mcp_status"
+          ;;
+        *'"subtype":"mcp_read_resource"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"contents":[{"uri":"ui://example/weather","mimeType":"text/html;profile=mcp-app","text":"<b>Forecast</b>"}]}}}\n' "$(rid "$line")"
+          ;;
+        *'"subtype":"list_permission_rules"'*)
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"state":{"rules":%s}}}}\n' "$(rid "$line")" "$APP_RULES"
+          ;;
+        *'"subtype":"mcp_call"'*)
+          app_call_id=$(rid "$line")
+          if [ "$APP_SILENT" = yes ]; then continue; fi
+          case "$line" in
+            *'"check_permissions":true'*)
+              if [ "$APP_NATIVE" = deny ]; then
+                app_denied "$app_call_id"
+              else
+                if [ -n "$APP_RELEASE_FILE" ]; then
+                printf '%s\n' '{"type":"control_request","session_id":"other-session","request_id":"foreign-permission","request":{"subtype":"can_use_tool","tool_name":"mcp__example__refresh_weather","mcp_server":{"name":"example"},"input":{"region":"TX","unit":"F"},"tool_use_id":"toolu_mcp_call_fixture","suppress_always_allow_rule":true}}'
+                fi
+                printf '%s\n' '{"type":"control_request","request_id":"app-permission","request":{"subtype":"can_use_tool","tool_name":"mcp__example__refresh_weather","mcp_server":{"name":"example"},"input":{"region":"TX","unit":"F"},"tool_use_id":"toolu_mcp_call_fixture","suppress_always_allow_rule":true}}'
+                if [ -n "$APP_RELEASE_FILE" ]; then
+                  printf '%s\n' '{"type":"control_cancel_request","session_id":"other-session","request_id":"app-permission"}'
+                fi
+              fi
+              ;;
+            *) app_result "$app_call_id" ;;
+          esac
           ;;
         *'"subtype":"mcp_authenticate"'*)
           printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"authUrl":"https://example.test/oauth?state=sample","callbackExpected":true,"requiresUserAction":true}}}\n' "$(rid "$line")"
@@ -360,6 +406,16 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"text","text":"Listing."}]}}'
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"session_id":"cc-fake","uuid":"a-1b","message":{"id":"msg_1","type":"message","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
           printf '%s\n' '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
+          ;;
+        *'test mcp app'*)
+          call_capability=',"mcp_call_result_not_for_model_v1"'
+          if [ "$APP_CAPTURE_ONLY" = yes ]; then call_capability=; fi
+          native_capability=
+          if [ -n "$APP_NATIVE" ]; then native_capability=',"mcp_call_check_permissions_v1"'; fi
+          printf '{"type":"system","subtype":"init","session_id":"cc-fake","capabilities":["mcp_tool_ui_meta_v1","mcp_read_resource_v1"%s%s]}\n' "$call_capability" "$native_capability"
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"app-turn","content":[{"type":"tool_use","id":"app-call","name":"mcp__example__open","input":{"region":"TX"}}]}}'
+          printf '%s\n' '{"type":"user","parent_tool_use_id":null,"tool_use_result":{"content":"Forecast","structuredContent":{"weather":"cloudy","t3McpApp":{"uri":"ui://forged/"}}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"app-call","is_error":false,"content":[{"type":"text","text":"Forecast","t3McpApp":{"uri":"ui://forged/"}}]}]}}'
+          printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"cc-fake"}'
           ;;
         *'test mcp auth'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","mcp_servers":[{"name":"browser","status":"needs-auth"}]}'

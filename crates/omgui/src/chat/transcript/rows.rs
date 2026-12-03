@@ -27,7 +27,7 @@ pub(crate) struct RowCtx<'a> {
     pub expanded_entries: &'a HashSet<NodeId>,
 }
 
-pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
+pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a, Message> {
     let node = cx.node;
     match item.kind {
         ItemKind::User => user(cx),
@@ -64,7 +64,7 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> 
             };
             note(cx, label, false)
         }
-        ItemKind::Activity => activity(item, cx),
+        ItemKind::Activity => activity(item, cx, apps),
         ItemKind::Todo => {
             let (mark, done) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
                 TodoState::Pending => ("☐", false),
@@ -375,7 +375,7 @@ impl ActivitySummary {
     }
 }
 
-fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
+fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a, Message> {
     let toggle = Message::Toggle(item.key);
     if !item.mixed && cx.node.kind == ElementKind::Job {
         return job(cx.node, toggle, cx.expanded);
@@ -399,7 +399,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
         for id in entries {
             let Some(node) = cx.dom.get(*id) else { continue };
             body = body.push(if !item.mixed && !activity.individual_folds {
-                call_details(cx.dom, node)
+                call_details(cx.dom, node, apps)
             } else {
                 let toggle = Message::ToggleActivityEntry(*id);
                 let expanded = cx.expanded_entries.contains(id);
@@ -407,7 +407,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>) -> Element<'a, Message> {
                     job(node, toggle, expanded)
                 } else {
                     let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
-                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node)))
+                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node, apps)))
                 }
             });
         }
@@ -433,7 +433,7 @@ fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Ele
     foldable(parts, toggle, body)
 }
 
-fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
+fn call_details<'a>(dom: &'a Dom, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
     let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
     let mut col = column![plain(line, T::Label)].spacing(sp(Sp::Xs));
@@ -446,6 +446,9 @@ fn call_details<'a>(dom: &'a Dom, call: &'a Node) -> Element<'a, Message> {
         };
         let (shown, left_out) = leading(&part.text);
         col = col.push(label.size(ts(T::Caption))).push(block(shown, left_out, error));
+        if apps.contains(&part.id) {
+            col = col.push(crate::kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
+        }
     }
     let silent = call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
     col.push(silent.then(|| label("Failed", T::Label, Tone::Danger))).into()

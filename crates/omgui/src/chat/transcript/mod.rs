@@ -40,6 +40,7 @@ pub enum Message {
     ToggleActivityEntry(NodeId),
     ActivityPage(NodeId, usize),
     Rewind(NodeId),
+    OpenMcpApp(NodeId),
     Link(markdown::Uri),
     Copy(String),
     JumpToLatest,
@@ -218,7 +219,7 @@ impl State {
                 }
                 Task::none()
             }
-            Message::Rewind(_) | Message::Link(_) => Task::none(),
+            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
                 (self.follow, self.restoring) = (true, None);
@@ -234,7 +235,7 @@ impl State {
         Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
     }
 
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
@@ -242,7 +243,7 @@ impl State {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
                     _ if item.kind == ItemKind::Decision => slot(key),
-                    Some(cx) => rows::view(item, &cx).map(map.clone()),
+                    Some(cx) => rows::view(item, &cx, apps).map(map.clone()),
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
