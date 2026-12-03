@@ -17,6 +17,19 @@ pub enum Recovery {
 }
 
 #[derive(Serialize, Deserialize)]
+enum Record {
+    Rewind(Operation),
+    EditorDraft(EditorDraft),
+}
+
+#[derive(Serialize, Deserialize)]
+struct EditorDraft {
+    operation: NodeId,
+    session_id: String,
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Operation {
     id: NodeId,
     binding: RewindBinding,
@@ -30,35 +43,54 @@ struct Operation {
 enum Phase {
     Pending,
     Confirmed(RewindReceipt),
-    Completed,
 }
 
-fn read(dom: &Dom) -> Result<Option<Operation>> {
+fn read(dom: &Dom) -> Result<Option<Record>> {
     let Some(root) = dom.root() else { return Ok(None) };
     let Some(value) = root.attr(MARKER) else { return Ok(None) };
     let encoded = value.as_str().ok_or_else(|| Error::new(Errc::Corrupt, "invalid rewind journal marker"))?;
-    let op: Operation = serde_json::from_str(encoded)?;
-    if op.source_revision.checked_add(1) != Some(op.id.0) || root.str_attr(attr::ID) != Some(op.binding.session_id.as_str()) || op.id.to_string() != op.binding.operation_id {
-        return fail(Errc::Conflict, "rewind journal marker belongs to another operation or session");
+    let record: Record = serde_json::from_str(encoded)?;
+    let session = crate::session_id(dom)?;
+    match &record {
+        Record::Rewind(op) => {
+            if op.source_revision.checked_add(1) != Some(op.id.0) || op.binding.session_id != session || op.id.to_string() != op.binding.operation_id {
+                return fail(Errc::Conflict, "rewind journal marker belongs to another operation or session");
+            }
+            if let Phase::Confirmed(receipt) = &op.phase { validate_receipt(op, receipt)?; }
+        }
+        Record::EditorDraft(draft) if draft.session_id != session => return fail(Errc::Conflict, "editor draft belongs to another session"),
+        Record::EditorDraft(_) => {}
     }
-    if let Phase::Confirmed(receipt) = &op.phase { validate_receipt(&op, receipt)?; }
-    Ok(Some(op))
+    Ok(Some(record))
 }
 
 /// Return the original draft and checkpoint even when a concurrent edit prevents
 /// completing the confirmed operation. The adapter must still verify the prefix.
 pub fn checkpoint(live: &Live) -> Result<Option<(u64, String)>> {
-    live.writer.with_dom(read).map(|state| state.map(|op| (op.checkpoint, op.draft)))
+    match live.writer.with_dom(read)? {
+        Some(Record::Rewind(op)) => Ok(Some((op.checkpoint, op.draft))),
+        _ => Ok(None),
+    }
 }
 
 fn current(live: &Live, operation: NodeId) -> Result<Operation> {
-    live.writer.with_dom(read)?.filter(|op| op.id == operation).ok_or_else(|| Error::new(Errc::Conflict, "rewind operation is no longer current"))
+    match live.writer.with_dom(read)? {
+        Some(Record::Rewind(op)) if op.id == operation => Ok(op),
+        _ => fail(Errc::Conflict, "rewind operation is no longer current"),
+    }
 }
 
-fn write(live: &Live, state: Option<&Operation>, expected: Option<u64>) -> Result<()> {
+fn editor_draft(live: &Live, operation: NodeId) -> Result<EditorDraft> {
+    match live.writer.with_dom(read)? {
+        Some(Record::EditorDraft(draft)) if draft.operation == operation => Ok(draft),
+        _ => fail(Errc::Conflict, "recovered editor draft is no longer current"),
+    }
+}
+
+fn write(live: &Live, state: Option<Record>, expected: Option<u64>) -> Result<()> {
     let root = live.writer.with_dom(|dom| dom.root().map(|n| n.id)).ok_or_else(crate::no_session)?;
     let patch = match state {
-        Some(op) => Draft::set(root, MARKER, serde_json::to_string(op)?),
+        Some(op) => Draft::set(root, MARKER, serde_json::to_string(&op)?),
         None => Draft::clear(root, MARKER),
     };
     match expected {
@@ -108,7 +140,7 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
     }
     let checkpoint = checkpoint.ok_or_else(|| Error::new(Errc::Corrupt, "rewind point has no journal checkpoint"))?;
     let binding = RewindBinding { session_id, operation_id: id.to_string(), target };
-    write(live, Some(&Operation { id, binding, checkpoint, draft: draft.to_owned(), source_revision, phase: Phase::Pending }), Some(source_revision))?;
+    write(live, Some(Record::Rewind(Operation { id, binding, checkpoint, draft: draft.to_owned(), source_revision, phase: Phase::Pending })), Some(source_revision))?;
     Ok(id)
 }
 
@@ -129,7 +161,7 @@ pub fn confirm(live: &Live, operation: NodeId, receipt: &RewindReceipt) -> Resul
         _ => return fail(Errc::Conflict, "rewind already has a different outcome"),
     }
     op.phase = Phase::Confirmed(receipt.clone());
-    write(live, Some(&op), None)
+    write(live, Some(Record::Rewind(op)), None)
 }
 
 /// May only be called when the adapter positively reports no native change.
@@ -152,7 +184,7 @@ fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &Rewind
         match &patch.op {
             Op::Set { name, value: Some(encoded) } if patch.node == root && name == MARKER => {
                 let encoded = encoded.as_str().ok_or_else(|| Error::new(Errc::Corrupt, "invalid rewind phase"))?;
-                let saved: Operation = serde_json::from_str(encoded)?;
+                let Record::Rewind(saved) = serde_json::from_str(encoded)? else { return fail(Errc::Conflict, "rewind is already complete") };
                 match saved.phase {
                     Phase::Pending if !confirmed && patch.seq == op.id.0 && saved.binding == op.binding => {}
                     Phase::Confirmed(ref persisted) if saved.binding == op.binding && persisted == receipt => confirmed = true,
@@ -171,10 +203,13 @@ fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &Rewind
 
 pub fn recover(live: &Live) -> Result<Option<Recovery>> {
     let _guard = live.rewind.locked();
-    let Some(mut op) = live.writer.with_dom(read)? else { return Ok(None) };
+    let op = match live.writer.with_dom(read)? {
+        Some(Record::Rewind(op)) => op,
+        Some(Record::EditorDraft(draft)) => return Ok(Some(Recovery::Completed { operation: draft.operation, draft: draft.text })),
+        None => return Ok(None),
+    };
     match &op.phase {
-        Phase::Pending => return Ok(Some(Recovery::Unconfirmed { operation: op.id, target: op.binding.target, draft: op.draft, checkpoint: op.checkpoint })),
-        Phase::Completed => {}
+        Phase::Pending => Ok(Some(Recovery::Unconfirmed { operation: op.id, target: op.binding.target, draft: op.draft, checkpoint: op.checkpoint })),
         Phase::Confirmed(receipt) => {
             // A previous sync may have errored after appending the receipt.
             live.journal.sync()?;
@@ -198,30 +233,36 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
                     revision = live.writer.commit_if_revision(revision, Draft::remove(id))?.seq;
                 }
             }
-            if op.draft.is_empty() { op.draft.clone_from(&receipt.editor_text); }
-            op.phase = Phase::Completed;
-            write(live, Some(&op), Some(revision))?;
+            let text = if op.draft.is_empty() { receipt.editor_text.clone() } else { op.draft };
+            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone() };
+            write(live, Some(Record::EditorDraft(draft)), Some(revision))?;
+            Ok(Some(Recovery::Completed { operation: op.id, draft: text }))
         }
     }
-    Ok(Some(Recovery::Completed { operation: op.id, draft: op.draft }))
+}
+
+/// Stage a draft in an explicitly chosen recovery destination before presenting it.
+pub fn stage_draft(live: &Live, draft: &str) -> Result<()> {
+    let _guard = live.rewind.locked();
+    let (revision, session_id) = live.writer.with_dom(|dom| {
+        if read(dom)?.is_some() { return fail(Errc::Conflict, "the destination already has a recovery draft"); }
+        Ok((dom.seq(), crate::session_id(dom)?.to_owned()))
+    })?;
+    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned() };
+    write(live, Some(Record::EditorDraft(draft)), Some(revision))
 }
 
 /// Keep edits to the recovered composer durable until its prompt is accepted.
 pub fn update_draft(live: &Live, operation: NodeId, draft: &str) -> Result<()> {
     let _guard = live.rewind.locked();
-    let mut op = current(live, operation)?;
-    if !matches!(op.phase, Phase::Completed) {
-        return fail(Errc::Conflict, "only a completed rewind draft can be edited");
-    }
-    if op.draft == draft { return live.journal.sync() }
-    op.draft = draft.to_owned();
-    write(live, Some(&op), None)
+    let mut saved = editor_draft(live, operation)?;
+    if saved.text == draft { return live.journal.sync() }
+    saved.text = draft.to_owned();
+    write(live, Some(Record::EditorDraft(saved)), None)
 }
 
 pub fn consume(live: &Live, operation: NodeId) -> Result<()> {
     let _guard = live.rewind.locked();
-    if !matches!(current(live, operation)?.phase, Phase::Completed) {
-        return fail(Errc::Conflict, "only a completed rewind draft can be consumed");
-    }
+    editor_draft(live, operation)?;
     write(live, None, None)
 }

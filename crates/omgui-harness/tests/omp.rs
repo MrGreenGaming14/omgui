@@ -231,7 +231,12 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
         let sink = Arc::new(WatchSink::default());
         let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
         let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
-        let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target: NodeId(2) };
+        let writer = DomWriter::new(&sink.inner);
+        let root = sink.inner.dom().root().unwrap().id;
+        let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+        let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", r#"{"id":"e1"}"#)], "target").unwrap();
+        let source = sink.inner.dom();
+        let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };
         let bound = binding.clone();
         let record_sink = sink.clone();
         let record = move |receipt: &RewindReceipt| {
@@ -241,7 +246,9 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
             assert!(record_sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
             Ok(())
         };
-        let outcome = session.rewind_in_place(&binding, Some("e1"), 0, "target", &record).await;
+        let wrong = session.rewind_in_place(&binding, &source, 0, "wrong prompt", &record).await;
+        assert!(matches!(wrong, RewindOutcome::Unchanged(error) if error.code == Errc::InvalidArgument));
+        let outcome = session.rewind_in_place(&binding, &source, 0, "target", &record).await;
         match error {
             None => assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.editor_text == "target")),
             Some(Errc::Cancelled) => assert!(matches!(outcome, RewindOutcome::Unchanged(error) if error.code == Errc::Cancelled)),

@@ -33,6 +33,13 @@ pub struct RewindBinding {
     pub target: NodeId,
 }
 
+impl RewindBinding {
+    pub fn matches_session(&self, source: &Dom, running_session: &str) -> bool {
+        !self.operation_id.is_empty() && self.session_id == running_session
+            && source.root().and_then(|node| node.str_attr(omgui_core::attr::ID)) == Some(running_session)
+    }
+}
+
 /// Native changes to apply with the confirmed journal truncation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RewindReceipt {
@@ -371,7 +378,7 @@ pub trait HarnessSession: Send + Sync {
         Err(unsupported(self.harness(), "word prediction"))
     }
 
-    async fn rewind_in_place(&self, _binding: &RewindBinding, _entry: Option<&str>, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
+    async fn rewind_in_place(&self, _binding: &RewindBinding, _source: &Dom, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
         RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
 

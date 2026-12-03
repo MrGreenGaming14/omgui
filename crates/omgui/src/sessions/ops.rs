@@ -35,7 +35,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
     (config, events)
 }
 
-async fn launch_session<T, F: Future<Output = omgui_util::error::Result<T>>>(
+pub(super) async fn launch_session<T, F: Future<Output = omgui_util::error::Result<T>>>(
     installation: Option<(omgui_updater::Updater, String)>,
     mut config: SessionConfig,
     start: impl FnOnce(SessionConfig) -> F,
@@ -121,15 +121,17 @@ fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
         Some(live) => (live, false),
         None => (library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?, true),
     };
+    let rewind = omgui_session::rewind::recover(&live);
     let mut dom = live.writer.with_dom(Dom::clone);
-    if recover {
+    if recover && matches!(&rewind, Ok(None | Some(omgui_session::rewind::Recovery::Completed { .. }))) {
         if let Err(error) = omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer)) {
             let _ = library.close(id.as_str());
             return Err(format!("Can't repair session {id}: {error}"));
         }
         dom = live.writer.with_dom(Dom::clone);
     }
-    app.sessions.open.insert(id.clone(), Session::new(Source::Local, Some(live.writer), dom));
+    app.sessions.open.insert(id.clone(), Session::new(Source::Local, Some(live.writer.clone()), dom));
+    drop(super::rewind::present(app, id, &live, rewind, None, false));
     Ok(())
 }
 
@@ -206,6 +208,7 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
         return Task::none();
     }
     let Some(session) = app.sessions.active() else { return Task::none() };
+    if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
     let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone());
     let name = name.to_owned();
     if let (Some(writer), Some(root)) = (writer, root) {
@@ -221,6 +224,7 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
 }
 
 pub(super) fn clear_context(app: &mut App) -> Task<Message> {
+    if let Some(reason) = app.sessions.active().and_then(Session::rewind_block) { return refuse(app, None, reason.to_owned(), None) }
     let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else {
         app.notify("Start or resume a session before clearing its context");
         return Task::none();
@@ -254,6 +258,7 @@ pub(super) fn option_rows(app: &App) -> Vec<(String, String)> {
 }
 
 pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
+    if let Some(reason) = app.sessions.active().and_then(Session::rewind_block) { return refuse(app, None, reason.to_owned(), None) }
     let Some(&(_, _, option)) = OPTION_ROWS.iter().find(|&&(k, ..)| k == arg) else { return Task::none() };
     let Some(harness) = app.sessions.active().and_then(|s| s.harness.clone()) else { return Task::none() };
     fallible(async move { harness.set_option(option).await })
@@ -261,8 +266,8 @@ pub(super) fn set_option(app: &mut App, arg: &str) -> Task<Message> {
 
 pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Message> {
     let Some(session) = app.sessions.get_mut(id.as_str()) else { return start(app, Some(prompt)) };
-    if session.rewinding {
-        return refuse(app, Some(&id), "Wait for the rewind to finish".to_owned(), Some(prompt));
+    if let Some(reason) = session.rewind_block() {
+        return refuse(app, Some(&id), reason.to_owned(), Some(prompt));
     }
     session.sent = true;
     let Some(harness) = session.live_harness().cloned() else { return resume(app, id, Some(prompt)) };
@@ -279,8 +284,8 @@ pub(super) fn send(app: &mut App, id: SessionId, mut prompt: Prompt) -> Task<Mes
 }
 
 pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
-    if app.sessions.get(id.as_str()).is_some_and(|session| session.rewinding) {
-        return refuse(app, Some(&id), "Wait for the rewind to finish".to_owned(), prompt);
+    if let Some(reason) = app.sessions.get(id.as_str()).and_then(Session::rewind_block) {
+        return refuse(app, Some(&id), reason.to_owned(), prompt);
     }
     if app.sessions.starting.is_some() {
         unsend(app, &id);
@@ -330,6 +335,7 @@ fn has_binding(app: &App, id: &SessionId, binding: &Weak<dyn HarnessSession>) ->
 
 pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
+    if session.rewind_block().is_some() { return Task::none() }
     let Some(harness) = session.harness.clone().filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent)) else { return Task::none() };
     let ids = session.dom.iter()
         .filter(|n| n.kind == ElementKind::Job && n.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && n.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()))
@@ -348,7 +354,7 @@ pub(super) fn stop_subagents(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
-    let Some(harness) = app.sessions.get(id.as_str()).and_then(Session::live_harness).cloned() else { return Task::none() };
+    let Some(harness) = app.sessions.get(id.as_str()).filter(|session| session.rewind_block().is_none()).and_then(Session::live_harness).cloned() else { return Task::none() };
     let binding = Arc::downgrade(&harness);
     let id = id.clone();
     Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), binding.clone(), r)))
@@ -428,14 +434,14 @@ pub fn restart_for_access(app: &mut App) -> (bool, Task<Message>) {
 
 pub(super) fn restart(app: &mut App) -> Task<Message> {
     let Some(session) = app.sessions.active_mut() else { return Task::none() };
-    if session.rewinding { return Task::none() }
+    if session.rewind_block().is_some() { return Task::none() }
     let dictated = session.dictation.is_some();
     let Some(harness) = detach_harness(session) else { return Task::none() };
     if dictated { chat::audio::dictation_closing(app, &harness) }
     release_closed(harness)
 }
 
-fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
+pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
     session.restart_for_access = false;
     session.stop = false;
     session.mcp_auth = Default::default();
@@ -529,10 +535,15 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, result))
         }
+        Msg::Sent(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
+            super::rewind::consume(app, &id);
+            Task::none()
+        }
         Msg::Sent(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
             super::undelivered(app, &id, &text, error),
         Msg::StopSubagents(id) => stop_subagents(app, &id),
         Msg::ShellDone(id, binding, _, Ok(())) if has_binding(app, &id, &binding) => {
+            super::rewind::consume(app, &id);
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
@@ -665,6 +676,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
 }
 
 fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
+    app.sessions.branching.take_if(|(pending, _)| pending == &id);
     chat::audio_start_failed(app, &id);
     match how {
         How::New => {
@@ -780,6 +792,31 @@ fn turns_read(app: &mut App, read: Vec<(SessionId, Vec<(NodeId, u64)>, Option<Tu
 #[cfg(test)]
 mod tests {
     use super::parse_shell_command;
+
+    #[tokio::test]
+    async fn rewind_launch_holds_the_installation_until_the_adapter_is_ready() {
+        use omgui_contracts::harness::SessionConfig;
+        use omgui_updater::{TurnGate, Updater, UpdaterConfig, default_products};
+
+        let root = tempfile::tempdir().unwrap();
+        let products = default_products(semver::Version::new(1, 0, 0));
+        let updater = Updater::open(UpdaterConfig::new(root.path(), products)).unwrap();
+        let turns = TurnGate::default();
+        let (ready, wait_ready) = tokio::sync::oneshot::channel();
+        let launch = super::launch_session(Some((updater.clone(), "omp".into())), SessionConfig::default(), |_| async {
+            wait_ready.await.unwrap();
+            Ok(())
+        });
+        let mut launch = std::pin::pin!(launch);
+        assert!(futures::poll!(&mut launch).is_pending());
+        let mut update = std::pin::pin!(updater.swap("omp", &turns));
+        assert!(futures::poll!(&mut update).is_pending(), "activation raced the adapter handshake");
+
+        ready.send(()).unwrap();
+        launch.await.unwrap();
+        // No update was staged. Reaching that check proves activation acquired the lease.
+        assert!(matches!(futures::poll!(&mut update), std::task::Poll::Ready(Err(_))));
+    }
 
     #[test]
     fn shell_prefix_parsing() {

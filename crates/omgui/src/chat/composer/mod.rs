@@ -651,6 +651,9 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
         crate::shell::picker::close(app);
     }
+    let edited = matches!(msg, Message::Edit(Action::Edit(_)) | Message::Undo | Message::Redo | Message::PopupAccept(_)
+        | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
+        | Message::RemoveImage(_) | Message::ImagePasted(Ok(Some(_))));
     let is_local = local(app, &key);
     let composing = app.chat.composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
@@ -779,6 +782,9 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             Task::none()
         }
     };
+    if edited && let Some(id) = &key {
+        sessions::rewind::remember_draft(app, id);
+    }
     if refresh {
         refresh_popup(app, &key);
     }

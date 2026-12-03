@@ -494,7 +494,7 @@ impl Inbound for Shared {
         Err(RpcError::Protocol(format!("unsupported control request `{method}`")))
     }
 
-    async fn on_notification(&self, kind: &str, mut msg: Value) {
+    async fn on_notification(&self, kind: &str, msg: Value) {
         if msg["type"] == "result"
             && let Some(reset) = self.reset.locked().as_mut().filter(|reset| msg["user_message_uuid"] == reset.command.as_str())
         {
@@ -509,8 +509,9 @@ impl Inbound for Shared {
             return;
         }
         if kind == "system" && msg["subtype"] == "init" && self.reset.locked().is_some() {
-            // Only the correlated /clear result can replace the native session ID.
-            msg["session_id"] = Value::Null;
+            // The reset init can describe model and mode changes as well as the new
+            // native ID. Leave the journal untouched until the correlated receipt.
+            return;
         }
         let auth_changed = kind == "system" && msg["subtype"] == "init" && msg["mcp_servers"].is_array();
         match self.map_progress(|mapper| {
@@ -815,9 +816,9 @@ impl HarnessSession for ClaudeSession {
         self.models.clone().ok_or_else(|| Error::new(Errc::Unsupported, "claude-code doesn't support listing models with this claude version"))
     }
 
-    async fn rewind_in_place(&self, binding: &RewindBinding, entry: Option<&str>, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
+    async fn rewind_in_place(&self, binding: &RewindBinding, source: &Dom, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
         let _change = self.changes.lock().await;
-        if binding.session_id != self.shared.config.session_id || binding.operation_id.is_empty() {
+        if !binding.matches_session(source, &self.shared.config.session_id) {
             return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
         match self.state() {
@@ -825,7 +826,13 @@ impl HarnessSession for ClaudeSession {
             SessionState::Closed => return RewindOutcome::Unchanged(Error::new(Errc::Closed, "The Claude session is closed")),
             _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the Claude turn to finish before rewinding")),
         }
-        let Some(entry) = entry.filter(|id| uuid::Uuid::parse_str(id).is_ok()) else {
+        let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
+        };
+        if selected.text != text {
+            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
+        }
+        let Some(entry) = selected.str_attr(attr::ID).filter(|id| uuid::Uuid::parse_str(id).is_ok()) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The rewind point lacks a native Claude message id"));
         };
         let Some(turn) = self.shared.mapper.locked().rewind_target(entry, binding.target, user_index) else {

@@ -775,9 +775,9 @@ impl HarnessSession for OmpSession {
         }
     }
 
-    async fn rewind_in_place(&self, binding: &RewindBinding, entry: Option<&str>, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
+    async fn rewind_in_place(&self, binding: &RewindBinding, source: &Dom, user_index: usize, text: &str, record: &RewindRecorder) -> RewindOutcome {
         let _change = self.changes.lock().await;
-        if binding.session_id != self.session_id || binding.operation_id.is_empty() {
+        if !binding.matches_session(source, &self.session_id) {
             return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The rewind belongs to a different session or operation"));
         }
         match self.state() {
@@ -785,7 +785,17 @@ impl HarnessSession for OmpSession {
             SessionState::Closed => return RewindOutcome::Unchanged(self.shared.closed()),
             _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
         }
-        let (entry_id, before) = match self.rewind_entry(entry, user_index, text).await {
+        let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
+            return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));
+        };
+        if selected.text != text {
+            return RewindOutcome::Unchanged(Error::new(Errc::InvalidArgument, "The selected prompt no longer matches the rewind draft"));
+        }
+        let entry = match native::message_entry_id(selected) {
+            Ok(entry) => entry,
+            Err(error) => return RewindOutcome::Unchanged(error),
+        };
+        let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, text).await {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),
         };

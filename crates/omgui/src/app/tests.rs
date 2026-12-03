@@ -468,21 +468,26 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
     assert!(turn.int_attr(attr::ENDED).is_some());
 }
 
-#[test]
-fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores_the_draft() {
-    use omgui_core::{TurnStatus, attr};
+fn claude_rewind_fixture(ack: &str) -> TestApp {
     use omgui_harness::claude::{ClaudeAdapter, HARNESS};
 
     let mut test = App::test(HARNESS);
     let executable = test.dir.path().join("claude");
     let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
         "#!/bin/sh\n",
-        "#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=/dev/null\n",
+        &format!("#!/bin/sh\nARGS_FILE=/dev/null\nENV_FILE=/dev/null\nLOG_FILE=/dev/null\nREWIND_ACK={ack}\n"),
         1,
     );
     omgui_util::exec::write_executable(&executable, &fixture).unwrap();
     test.app.services.harnesses.add_adapter(Arc::new(ClaudeAdapter::with_executable(&executable)), HARNESS, true, None, Some(executable));
+    test
+}
 
+#[test]
+fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores_the_draft() {
+    use omgui_core::{TurnStatus, attr};
+
+    let mut test = claude_rewind_fixture("");
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
     test.prompt("rollback fixture hang");
     test.until("Claude is running", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
@@ -497,6 +502,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
     test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.type_text("existing unsent input");
     let session = test.app.sessions.active().unwrap();
     assert!(session.harness.is_none());
     let native = session.dom.root().unwrap().str_attr(attr::NATIVE_ID).unwrap().to_owned();
@@ -508,7 +514,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
         sessions::turns(&session.dom).count() == 2
     }));
     assert_eq!(test.active(), Some(id.as_str()));
-    assert_eq!(test.composer(), target_text);
+    assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input"));
 
     let live = test.app.services.library.live(id.as_str()).unwrap();
     let persisted = live.journal.load().unwrap();
@@ -517,6 +523,67 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     let retained = sessions::turns(&persisted).nth(1).unwrap();
     assert_eq!(retained.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
     assert_eq!(persisted.root().unwrap().str_attr("x-claude-resume-at"), retained.str_attr(attr::ID));
+
+    test.type_text(" edited");
+    let edited = test.composer();
+    assert!(edited.contains("edited"));
+    let mut restarted = test.reopen();
+    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert_eq!(restarted.composer(), edited);
+}
+
+fn settled_rewind_target(test: &mut TestApp) -> (omgui_bus::SessionId, omgui_core::NodeId) {
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+    test.prompt("rollback fixture target");
+    test.until("both turns settle", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 2 && !session.busy()
+    }));
+    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).nth(1).unwrap().id;
+    (id, target)
+}
+
+#[test]
+fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_draft() {
+    let mut test = claude_rewind_fixture("declined");
+    let (id, target) = settled_rewind_target(&mut test);
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    assert!(sessions::can_send(&test.app, Some(&id)).is_err());
+    test.run(rewind);
+    assert!(sessions::can_send(&test.app, Some(&id)).is_ok());
+    assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
+    assert!(test.composer().is_empty());
+
+    test.prompt("rollback fixture after rejection");
+    test.until("the original accepts another prompt", |app| app.sessions.active().is_some_and(|session| {
+        sessions::turns(&session.dom).count() == 3 && !session.busy()
+    }));
+    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
+    test.until("the verified fork is active", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
+    assert_eq!(test.composer(), "rollback fixture target");
+    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 1);
+    assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
+}
+
+#[test]
+fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent_draft() {
+    let mut test = claude_rewind_fixture("lost");
+    let (id, target) = settled_rewind_target(&mut test);
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    test.run(rewind);
+    assert!(sessions::can_send(&test.app, Some(&id)).is_err());
+    let live = test.app.services.library.live(id.as_str()).unwrap();
+    assert!(live.journal.load().unwrap().contains(target));
+
+    let close = sessions::close(&mut test.app, id.as_str(), false);
+    test.run(close);
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    assert!(sessions::can_send(&test.app, Some(&id)).is_err());
+
+    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: false }));
+    test.until("a fresh session starts", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
+    assert_eq!(test.composer(), "rollback fixture target");
+    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 0);
+    assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
 }
 
 #[test]

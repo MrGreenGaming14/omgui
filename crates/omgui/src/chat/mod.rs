@@ -125,9 +125,12 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, id), move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
-    match sessions::mcp_auth::view(app, session, id) {
-        Some(auth) => column![auth, container(transcript).height(Fill)].into(),
-        None => transcript,
+    let auth = sessions::mcp_auth::view(app, session, id);
+    let recovery = sessions::rewind::view(session, id);
+    if auth.is_some() || recovery.is_some() {
+        column![auth, recovery, container(transcript).height(Fill)].into()
+    } else {
+        transcript
     }
 }
 
@@ -256,6 +259,14 @@ pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
             app.chat.carried = Some(draft);
         }
     }
+}
+
+pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str) -> Task<Message> {
+    if text.is_empty() { return Task::none() }
+    let key = Some(id.clone());
+    ensure(app, &key);
+    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| conv.composer.give_back(text));
+    if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }
 
 pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {

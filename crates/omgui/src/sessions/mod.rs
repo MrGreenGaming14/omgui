@@ -5,6 +5,7 @@ pub(crate) mod mcp_auth;
 mod ops;
 pub mod plan;
 pub mod remote;
+pub(crate) mod rewind;
 mod roles;
 pub(crate) use roles::{candidates as roles_candidates, locate_if_missing as locate_roles};
 pub mod transfer;
@@ -68,7 +69,8 @@ pub enum Msg {
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
-    Rewound { session: SessionId, node: NodeId, claude: bool, writer: Arc<SessionWriter>, result: Result<String, String> },
+    Rewound { session: SessionId, writer: Arc<SessionWriter>, result: rewind::Finished },
+    RecoverRewind { session: SessionId, fork: bool },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
     StopSubagents(SessionId),
     Notify(Result<String, String>),
@@ -145,6 +147,8 @@ pub struct Session {
     pub sent: bool,
     pub stop: bool,
     rewinding: bool,
+    rewind_recovery: Option<rewind::Recovery>,
+    rewind_draft: Option<NodeId>,
     summary: Option<SessionSummary>,
     pub scroll: Option<f32>,
     pub cards: decisions::Cards,
@@ -165,7 +169,7 @@ impl Session {
         Self {
             source, writer, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            sent: false, stop: false, rewinding: false, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -181,6 +185,11 @@ impl Session {
         // A send can outlive a process that crashed before publishing its first turn event.
         let send_pending = self.sent && self.harness.as_ref().is_none_or(|harness| harness.state() != SessionState::Closed);
         send_pending || self.running()
+    }
+    fn rewind_block(&self) -> Option<&'static str> {
+        if self.rewinding { Some("Wait for the rewind to finish") }
+        else if self.rewind_recovery.as_ref().is_some_and(|recovery| recovery.blocked) { Some("Recover this rewind before continuing") }
+        else { None }
     }
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
     pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }
@@ -427,8 +436,7 @@ pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
     let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return Ok(()) };
     match &session.source {
-        Source::Local if session.rewinding => Err("Wait for the rewind to finish".to_owned()),
-        Source::Local => Ok(()),
+        Source::Local => session.rewind_block().map_or(Ok(()), |reason| Err(reason.to_owned())),
         Source::Remote(remote) => remote.can_send(),
         Source::Child { .. } => key.map_or(Ok(()), |key| panels::subagents::can_send(app, key)),
         Source::Copy { .. } => Err(String::new()),
@@ -449,11 +457,18 @@ pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
     harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
-pub fn rewindable(app: &App, id: &SessionId) -> bool { app.sessions.get(id.as_str()).is_some_and(|s| matches!(s.source, Source::Local | Source::Remote(_))) }
+pub fn rewindable(app: &App, id: &SessionId) -> bool {
+    app.sessions.get(id.as_str()).is_some_and(|session| match session.source {
+        Source::Local => session.rewind_block().is_none()
+            && session.harness_id().is_some_and(|id| app.services.harnesses.has(id, Feature::RewindInPlace)),
+        Source::Remote(_) => true,
+        _ => false,
+    })
+}
 
 pub fn rewind(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
     match app.sessions.get(id.as_str()).map(|s| &s.source) {
-        Some(Source::Local) => branch::rewind(app, id, node),
+        Some(Source::Local) => rewind::start(app, id, node),
         Some(Source::Remote(_)) => {
             app.notify("Only the owner rewinds this session; fork it to rewind a copy on this node");
             Task::none()
@@ -510,7 +525,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
-        Msg::Rewound { session, node, claude, writer, result } => branch::rewound(app, session, node, claude, writer, result),
+        Msg::Rewound { session, writer, result } => rewind::finished(app, session, writer, result),
+        Msg::RecoverRewind { session, fork } => rewind::recover_to_new(app, session, fork),
         Msg::StatsLoaded { session, result } => {
             if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
                 open.stats = Some(stats);

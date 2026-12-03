@@ -353,3 +353,22 @@ async fn closed_journal_prevents_native_rewind_dispatch() {
     assert_eq!(live.writer.seq(), seq);
     assert!(live.writer.with_dom(|dom| dom.contains(turns[1])));
 }
+
+#[tokio::test]
+async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
+    use omgui_session::rewind::{self, Recovery};
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let turns = two_turns(&lib, &EchoAdapter::default()).await;
+    let live = lib.open("s1").unwrap();
+    rewind::stage_draft(&live, "fresh destination").unwrap();
+    assert!(rewind::stage_draft(&live, "overwrite").is_err());
+    lib.close("s1").unwrap();
+    let reopened = lib.open("s1").unwrap();
+    let Some(Recovery::Completed { operation, draft }) = rewind::recover(&reopened).unwrap() else { panic!("missing staged draft") };
+    assert_eq!(draft, "fresh destination");
+    assert!(rewind::checkpoint(&reopened).unwrap().is_none());
+    assert!(reopened.writer.with_dom(|dom| turns.iter().all(|id| dom.contains(*id))));
+    rewind::consume(&reopened, operation).unwrap();
+    assert_eq!(rewind::recover(&reopened).unwrap(), None);
+}

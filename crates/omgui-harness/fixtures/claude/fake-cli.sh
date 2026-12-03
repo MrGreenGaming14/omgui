@@ -133,7 +133,7 @@ while IFS= read -r line; do
       case "$line" in
         *'"content":"/clear"'*)
           prompt_id=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
-          printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-4333-8444-555555555555","model":"fake-model"}'
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"99999999-2222-4333-8444-555555555555","model":"reset-init-model","permissionMode":"plan"}'
           printf '{"type":"result","subtype":"success","is_error":false,"local_command":"clear","session_id":"99999999-2222-4333-8444-555555555555","user_message_uuid":"%s"}\n' "$prompt_id"
           ;;
         *'rollback fixture hang'*) ;;
