@@ -12,7 +12,7 @@ const MARKER: &str = "x-omgui-pending-rewind";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recovery {
-    Unconfirmed { operation: NodeId, target: NodeId, draft: String, checkpoint: u64 },
+    Unconfirmed { operation: NodeId, target: NodeId, draft: RewindDraft, checkpoint: u64 },
     Completed { operation: NodeId, draft: String },
     DeliveryUncertain { operation: NodeId, delivery: NodeId, draft: String, submitted: String },
 }
@@ -23,22 +23,7 @@ enum Record {
     EditorDraft(EditorDraft),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DraftAttachments {
-    pub mentions: Vec<String>,
-    pub images: std::collections::BTreeMap<u32, std::path::PathBuf>,
-}
-
-impl DraftAttachments {
-    fn is_empty(&self) -> bool { self.mentions.is_empty() && self.images.is_empty() }
-
-    fn include(&mut self, other: Self) {
-        self.images.extend(other.images);
-        for mention in other.mentions {
-            if !self.mentions.contains(&mention) { self.mentions.push(mention); }
-        }
-    }
-}
+pub use omgui_contracts::harness::DraftAttachments;
 
 #[derive(Serialize, Deserialize)]
 struct EditorDraft {
@@ -63,12 +48,25 @@ struct Submission {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DeliveryState { Prepared, Dispatched, Accepted, Rejected }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindDraft {
+    #[serde(rename = "draft")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "DraftAttachments::is_empty")]
+    pub attachments: DraftAttachments,
+}
+
+impl From<&str> for RewindDraft {
+    fn from(text: &str) -> Self { Self { text: text.to_owned(), ..Self::default() } }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Operation {
     id: NodeId,
     binding: RewindBinding,
     checkpoint: u64,
-    draft: String,
+    #[serde(flatten)]
+    draft: RewindDraft,
     source_revision: u64,
     phase: Phase,
 }
@@ -112,7 +110,7 @@ fn read(dom: &Dom) -> Result<Option<Record>> {
 
 /// Return the original draft and checkpoint even when a concurrent edit prevents
 /// completing the confirmed operation. The adapter must still verify the prefix.
-pub fn checkpoint(live: &Live) -> Result<Option<(u64, String)>> {
+pub fn checkpoint(live: &Live) -> Result<Option<(u64, RewindDraft)>> {
     match live.writer.with_dom(read)? {
         Some(Record::Rewind(op)) => Ok(Some((op.checkpoint, op.draft))),
         _ => Ok(None),
@@ -165,7 +163,7 @@ pub fn truncate_from(dom: &Dom, target: NodeId) -> Vec<NodeId> {
 
 pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> Result<NodeId> {
     let _guard = live.rewind.locked();
-    let (id, session_id, removals) = live.writer.with_dom(|dom| {
+    let (id, session_id, removals, attachments) = live.writer.with_dom(|dom| {
         if dom.seq() != source_revision { return fail(Errc::Conflict, "rewind selection is stale"); }
         if read(dom)?.is_some() {
             return fail(Errc::Busy, "the previous rewind still needs recovery");
@@ -173,7 +171,10 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
         if !dom.get(target).is_some_and(|node| node.is_user_message() || node.kind == ElementKind::Turn) {
             return fail(Errc::InvalidArgument, "rewind requires a user message or turn");
         }
-        Ok((NodeId(dom.seq() + 1), crate::session_id(dom)?.to_owned(), truncate_from(dom, target)))
+        let message = dom.get(target).filter(|node| node.is_user_message())
+            .or_else(|| dom.children(target).find(|node| node.is_user_message()));
+        let attachments = message.map(DraftAttachments::from_message).transpose()?.unwrap_or_default();
+        Ok((NodeId(dom.seq() + 1), crate::session_id(dom)?.to_owned(), truncate_from(dom, target), attachments))
     })?;
     let first = removals.first().ok_or_else(|| Error::new(Errc::NotFound, "rewind point is outside the timeline"))?;
     let mut checkpoint = None;
@@ -186,7 +187,8 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
     }
     let checkpoint = checkpoint.ok_or_else(|| Error::new(Errc::Corrupt, "rewind point has no journal checkpoint"))?;
     let binding = RewindBinding { session_id, operation_id: id.to_string(), target };
-    write(live, Some(Record::Rewind(Operation { id, binding, checkpoint, draft: draft.to_owned(), source_revision, phase: Phase::Pending })), Some(source_revision))?;
+    let draft = RewindDraft { text: draft.to_owned(), attachments };
+    write(live, Some(Record::Rewind(Operation { id, binding, checkpoint, draft, source_revision, phase: Phase::Pending })), Some(source_revision))?;
     Ok(id)
 }
 
@@ -276,8 +278,8 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
             live.writer.with_dom(|dom| {
                 drafts.extend(removals.into_iter().filter(|id| dom.contains(*id)).map(Draft::remove));
             });
-            let text = if op.draft.is_empty() { receipt.editor_text.clone() } else { op.draft };
-            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), attachments: DraftAttachments::default(), submission: None };
+            let text = if op.draft.text.is_empty() { receipt.editor_text.clone() } else { op.draft.text };
+            let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), attachments: op.draft.attachments, submission: None };
             drafts.push(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?));
             live.writer.commit_batch_if_revision(revision, drafts)?;
             live.journal.sync()?;
@@ -287,25 +289,26 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
 }
 
 // A recovery fork replaces the copied editor state with its own draft before publication.
-pub(crate) fn fork_draft(dom: &Dom, text: &str) -> Result<Draft> {
+pub(crate) fn fork_draft(dom: &Dom, draft: RewindDraft) -> Result<Draft> {
     let root = dom.root().ok_or_else(crate::no_session)?.id;
     let draft = EditorDraft {
         operation: NodeId(dom.seq() + 1),
         session_id: crate::session_id(dom)?.to_owned(),
-        text: text.to_owned(),
-        attachments: DraftAttachments::default(), submission: None,
+        text: draft.text,
+        attachments: draft.attachments, submission: None,
     };
     Ok(Draft::set(root, MARKER, serde_json::to_string(&Record::EditorDraft(draft))?))
 }
 
 /// Stage a draft in an explicitly chosen recovery destination before presenting it.
-pub fn stage_draft(live: &Live, draft: &str) -> Result<()> {
+pub fn stage_draft(live: &Live, draft: impl Into<RewindDraft>) -> Result<()> {
+    let draft = draft.into();
     let _guard = live.rewind.locked();
     let (revision, session_id) = live.writer.with_dom(|dom| {
         if read(dom)?.is_some() { return fail(Errc::Conflict, "the destination already has a recovery draft"); }
         Ok((dom.seq(), crate::session_id(dom)?.to_owned()))
     })?;
-    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.to_owned(), attachments: DraftAttachments::default(), submission: None };
+    let draft = EditorDraft { operation: NodeId(revision + 1), session_id, text: draft.text, attachments: draft.attachments, submission: None };
     write(live, Some(Record::EditorDraft(draft)), Some(revision))
 }
 

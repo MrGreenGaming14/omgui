@@ -761,7 +761,7 @@ impl ClaudeSession {
             return fail(Errc::Parse, "Claude PDF attachments are limited to 28 MB per session");
         }
         self.shared.mapped(|m| {
-            m.open_turn(&prompt.text, &prompt.by, uuid)?;
+            m.open_turn(&prompt, uuid)?;
             if let Some(completion) = completion {
                 let destination = m.input_session_id();
                 *self.shared.delivery.locked() = Some(PromptReceipt {
@@ -1048,7 +1048,7 @@ impl HarnessSession for ClaudeSession {
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {
         let text = instructions.map_or_else(|| "/compact".to_owned(), |i| format!("/compact {i}"));
-        self.send(Prompt { text, attachments: Vec::new(), by: String::new() }).await
+        self.send(Prompt { text, ..Default::default() }).await
     }
 
     fn harness(&self) -> &'static str {
@@ -1093,7 +1093,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn claude_deadlines_pause_for_user_decisions_and_exclude_background_frames() {
         let (shared, sink) = fixture();
-        shared.mapped(|m| m.open_turn("first", "user", "one")).unwrap();
+        shared.mapped(|m| m.open_turn(&Prompt { text: "first".into(), by: "user".into(), ..Default::default() }, "one")).unwrap();
         let original = (*shared.deadline.borrow()).unwrap();
         assert_eq!(original.failure, Failure::Stalled);
         tokio::time::advance(Duration::from_secs(30)).await;
@@ -1123,7 +1123,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn claude_retry_reuses_the_active_deadline_and_old_stop_does_not_cancel_a_new_turn() {
         let (shared, sink) = fixture();
-        let first = shared.mapped(|m| m.open_turn("first", "user", "one")).unwrap();
+        let first = shared.mapped(|m| m.open_turn(&Prompt { text: "first".into(), by: "user".into(), ..Default::default() }, "one")).unwrap();
         retry(&shared).await;
         let retry_deadline = (*shared.deadline.borrow()).unwrap();
         assert_eq!(retry_deadline.failure, Failure::RetryExpired);
@@ -1135,10 +1135,10 @@ mod tests {
         assert_eq!(*shared.deadline.borrow(), None);
         shared.on_notification("result", json!({"type": "result", "subtype": "success"})).await;
         assert_eq!(*shared.state.borrow(), SessionState::Running);
-        assert_eq!(shared.mapped(|m| m.open_turn("early", "user", "early")).unwrap_err().code, Errc::Busy);
+        assert_eq!(shared.mapped(|m| m.open_turn(&Prompt { text: "early".into(), by: "user".into(), ..Default::default() }, "early")).unwrap_err().code, Errc::Busy);
         shared.mapped(|m| m.acknowledge_stop(first)).unwrap();
 
-        let next = shared.mapped(|m| m.open_turn("second", "user", "two")).unwrap();
+        let next = shared.mapped(|m| m.open_turn(&Prompt { text: "second".into(), by: "user".into(), ..Default::default() }, "two")).unwrap();
         assert!(!shared.mapped(|m| m.reject_stop(first)).unwrap());
         assert_eq!(*shared.state.borrow(), SessionState::Running);
         assert!(!shared.expire(retry_deadline));

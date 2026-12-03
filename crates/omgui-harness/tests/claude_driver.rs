@@ -87,7 +87,7 @@ fn claude() -> ClaudeAdapter {
 }
 
 fn prompt(text: &str) -> Prompt {
-    Prompt { text: text.into(), attachments: Vec::new(), by: "alice".into() }
+    Prompt { text: text.into(), by: "alice".into(), ..Default::default() }
 }
 
 fn find(dom: &Dom, kind: ElementKind) -> Vec<&Node> {

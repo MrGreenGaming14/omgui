@@ -285,7 +285,7 @@ impl Task {
         let session = self.adapter.start(config, sink).await?;
         let by = template.node.clone();
         let run = async {
-            session.send(Prompt { text: args.task, attachments: Vec::new(), by: by.clone() }).await?;
+            session.send(Prompt { text: args.task, by: by.clone(), ..Default::default() }).await?;
             session.wait_idle().await
         };
         let allow = async {

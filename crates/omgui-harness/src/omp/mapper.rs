@@ -152,7 +152,7 @@ impl Mapper {
         let prompt = self.queued.pop_front();
         let turn = self.ledger.begin_with(w, None)?;
         if let Some((_, p)) = &prompt {
-            w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())], p.text.as_str())?;
+            w.commit(p.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())])?)?;
         }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
@@ -275,7 +275,7 @@ impl Mapper {
             match self.turn() {
                 Some(turn) => {
                     let (_, prompt) = self.queued.pop_front().expect("queued prompt");
-                    w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())], prompt.text.as_str())?;
+                    w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
                 }
                 None => {
                     self.open_turn(w)?;
@@ -637,7 +637,7 @@ impl Mapper {
             let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
             w.set(turn, attr::ENDED, w.now())?;
             self.turns.push(turn);
-            w.insert(turn, K::Message, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())], prompt.text.as_str())?;
+            w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
         } else if id.is_none() || self.open.prompt.is_none() || self.open.prompt.as_deref() == id {
             let ran_prompt = self.open.prompt.is_some();
             self.finish(w, status)?;

@@ -66,12 +66,12 @@ impl Library {
     }
 
     pub fn fork_rewind(&self, source_id: &str, seq: u64, config: &SessionConfig,
-        checkpoint: &VerifiedRewindCheckpoint, draft: &str) -> Result<(Live, Dom, LaunchRewindFork)>
+        checkpoint: &VerifiedRewindCheckpoint, draft: impl Into<crate::rewind::RewindDraft>) -> Result<(Live, Dom, LaunchRewindFork)>
     {
         let id = &config.session_id;
         let launch = self.journal(source_id)?.fork_initialized(seq, id, |dom| {
             let (mut drafts, launch) = checkpoint.prepare(config, dom)?.into_parts();
-            drafts.insert(0, crate::rewind::fork_draft(dom, draft)?);
+            drafts.insert(0, crate::rewind::fork_draft(dom, draft.into())?);
             Ok((drafts, launch))
         })?;
         let live = self.open(id)?;

@@ -15,14 +15,14 @@ use super::{Msg, Spawn, SpawnStart, Target, branch, ops};
 
 #[derive(Clone)]
 pub enum Finished {
-    Rejected { reason: String, checkpoint: Option<(u64, String)> },
+    Rejected { reason: String, checkpoint: Option<(u64, journal::RewindDraft)> },
     Recover { retire: bool, reason: Option<String> },
 }
 
 pub struct Recovery {
     blocked: bool,
     reason: String,
-    draft: Option<String>,
+    draft: Option<journal::RewindDraft>,
     fork: Option<Fork>,
     delivery: Option<UncertainDelivery>,
 }
@@ -174,10 +174,11 @@ pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
             }
             Task::none()
         }
-        Ok(Some(journal::Recovery::Completed { operation, draft })) => show_draft(app, id, live, operation, &draft),
+        Ok(Some(journal::Recovery::Completed { operation, draft })) => show_draft(app, id, live, operation, &draft, ""),
         Ok(Some(journal::Recovery::DeliveryUncertain { operation, delivery, draft, submitted })) => {
+            let editor = show_draft(app, id, live, operation, &draft, &submitted);
             show_uncertain(app, id, UncertainDelivery { operation, id: delivery, text: submitted });
-            show_draft(app, id, live, operation, &draft)
+            editor
         }
         Ok(Some(journal::Recovery::Unconfirmed { checkpoint, draft, .. })) => {
             let reason = reason.unwrap_or_else(|| "The harness did not confirm this rewind".into());
@@ -224,14 +225,14 @@ fn show_uncertain(app: &mut App, id: &SessionId, delivery: UncertainDelivery) {
     });
 }
 
-fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, draft: &str) -> Task<Message> {
+fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, draft: &str, submitted: &str) -> Task<Message> {
     let Some(open) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
     if open.rewind_draft.replace(operation) == Some(operation) { return Task::none() }
     let files = match journal::draft_attachments(live, operation) {
         Ok(files) => files,
         Err(error) => return notify(app, format!("Can't read the recovered attachments: {error}")),
     };
-    let task = crate::chat::rewind_draft(app, id, draft, files);
+    let task = crate::chat::rewind_draft(app, id, draft, files, submitted);
     remember_draft(app, id);
     task
 }
@@ -371,7 +372,7 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
         Box::pin(async move {
             let id = config.session_id.clone();
             if let Some(checkpoint) = checkpoint {
-                let (live, dom, launch) = library.fork_rewind(original.as_str(), checkpoint.seq, &config, &checkpoint.verified, &draft)
+                let (live, dom, launch) = library.fork_rewind(original.as_str(), checkpoint.seq, &config, &checkpoint.verified, draft)
                     .map_err(|error| error.msg)?;
                 return match launch(config, dom, live.writer).await {
                     Ok(running) => Ok(Arc::from(running)),
@@ -390,7 +391,7 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
                     return Err(error.msg);
                 }
             };
-            if let Err(error) = journal::stage_draft(&live, &draft) {
+            if let Err(error) = journal::stage_draft(&live, draft) {
                 let _ = running.shutdown().await;
                 let _ = library.delete(&id);
                 return Err(error.msg);

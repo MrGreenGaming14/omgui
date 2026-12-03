@@ -273,12 +273,11 @@ pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omg
     Some((text, files))
 }
 
-pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) -> Task<Message> {
+pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
     let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
-        conv.composer.restore_attachments(files);
-        if text.is_empty() { Task::none() } else { conv.composer.restore_rewind(text) }
+        conv.composer.restore_rewind(text, files, submitted)
     });
     if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
 }

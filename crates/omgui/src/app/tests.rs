@@ -1146,3 +1146,79 @@ fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
     test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
     assert_eq!(test.composer(), text);
 }
+
+#[test]
+fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices_and_restart() {
+    for (ack, fork) in [("", false), ("declined", true), ("lost", false)] {
+        let mut test = claude_rewind_fixture(ack);
+        let source = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+        #[cfg(unix)]
+        let original_name = {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"original-\xff.png")
+        };
+        #[cfg(not(unix))]
+        let original_name = std::ffi::OsStr::new("original.png");
+        let first = test.dir.path().join(original_name);
+        let second = test.dir.path().join("new.png");
+        std::fs::write(&first, b"\x89PNG\r\n\x1a\nfirst").unwrap();
+        std::fs::write(&second, b"\x89PNG\r\n\x1a\nsecond").unwrap();
+        test.type_text("rollback fixture target");
+        let drop_image = chat::file_dropped(&mut test.app, first.clone());
+        test.run(drop_image);
+        let original = test.composer().trim().to_owned();
+        test.prompt("");
+        assert!(test.composer().is_empty(), "original image send failed: {}", test.notice());
+        test.until("the image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+
+        let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+        let rewind = sessions::rewind(&mut test.app, &source, target);
+        test.run(rewind);
+        if !ack.is_empty() {
+            test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: source.clone(), fork }));
+            test.until("the recovery destination opens", |app| app.sessions.active.as_ref().is_some_and(|id| id != &source));
+        }
+        assert_eq!(test.composer(), original, "ack={ack}");
+        let id = test.app.sessions.active.clone().unwrap();
+        let mut test = test.reopen();
+        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        let drop_image = chat::file_dropped(&mut test.app, second.clone());
+        test.run(drop_image);
+        let (text, files) = chat::recovered_editor(&test.app, &id).unwrap();
+        assert!(text.starts_with(&original) && text.trim_end().ends_with("[Image #2]"), "{text:?}");
+        assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, first), (2, second)]);
+
+        install_claude_fixture(&mut test);
+        test.prompt("");
+        assert!(test.composer().is_empty(), "recovered image send failed: {}", test.notice());
+        test.until("the recovered images reach the harness", |app| app.sessions.active().is_some_and(|s| {
+            s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
+        }));
+        let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
+        let frames: Vec<serde_json::Value> = frames.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let sent = frames.iter().filter_map(|f| f["message"]["content"].as_array())
+            .find(|blocks| blocks[0]["text"].as_str() == Some(original.as_str())).expect("original multimodal prompt");
+        assert_eq!(sent[1]["source"]["data"], "iVBORw0KGgpmaXJzdA==");
+        let content = frames.iter().filter_map(|f| f["message"]["content"].as_array())
+            .find(|blocks| blocks[0]["text"].as_str() == Some(text.trim())).expect("resubmitted multimodal prompt");
+        let data: Vec<_> = content.iter().filter(|block| block["type"] == "image").map(|block| block["source"]["data"].as_str().unwrap()).collect();
+        assert_eq!(data, ["iVBORw0KGgpmaXJzdA==", "iVBORw0KGgpzZWNvbmQ="], "ack={ack}");
+    }
+}
+
+#[test]
+fn legacy_rewind_tokens_do_not_claim_the_next_dropped_image() {
+    let mut test = claude_rewind_fixture("");
+    let id = omgui_bus::SessionId::from(test.session("rollback fixture first [Image #1]"));
+    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).next().unwrap().id;
+    let rewind = sessions::rewind(&mut test.app, &id, target);
+    test.run(rewind);
+    let mut test = test.reopen();
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    let file = test.dir.path().join("only-new.png");
+    let drop_image = chat::file_dropped(&mut test.app, file.clone());
+    test.run(drop_image);
+    let (text, files) = chat::recovered_editor(&test.app, &id).unwrap();
+    assert!(text.contains("[Image #1]") && text.contains("[Image #2]"), "{text:?}");
+    assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(2, file)]);
+}

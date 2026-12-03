@@ -280,7 +280,7 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
         let result = rewind::recover(&live).unwrap().unwrap();
         if boundary == 0 {
             let Recovery::Unconfirmed { operation, target: recorded, draft: saved, checkpoint } = &result else { panic!("missing intent") };
-            assert_eq!((*operation, *recorded, saved.as_str()), (op, target, draft));
+            assert_eq!((*operation, *recorded, saved.text.as_str()), (op, target, draft));
             assert!(!live.journal.load_at(*checkpoint).unwrap().contains(turns[0]));
             assert!(live.writer.with_dom(|dom| turns.iter().all(|t| dom.contains(*t))));
         } else {
@@ -330,7 +330,7 @@ async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
     let seq = live.writer.seq();
     assert_eq!(rewind::recover(&live).unwrap_err().code, Errc::Conflict);
     let (checkpoint, draft) = rewind::checkpoint(&live).unwrap().unwrap();
-    assert_eq!(draft, "draft");
+    assert_eq!(draft.text, "draft");
     assert!(!live.journal.load_at(checkpoint).unwrap().contains(target));
     assert_eq!(seq, live.writer.seq());
     assert!(live.writer.with_dom(|dom| dom.contains(target) && dom.contains(concurrent)));

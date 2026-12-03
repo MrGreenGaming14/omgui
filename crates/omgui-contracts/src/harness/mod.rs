@@ -2,6 +2,7 @@ mod account;
 mod availability;
 mod audio;
 mod capabilities;
+mod editor_files;
 
 pub use account::{
     CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
@@ -9,6 +10,7 @@ pub use account::{
 };
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
+pub use editor_files::DraftAttachments;
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
 use crate::tools::ToolSpec;
@@ -210,6 +212,8 @@ pub fn is_inline_image(mime: &str) -> bool { mime.starts_with("image/") && mime 
 pub struct Prompt {
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// Local editor references used to compose this prompt, preserved on its journal message.
+    pub editor_files: DraftAttachments,
     pub by: String,
 }
 

@@ -83,7 +83,7 @@ impl<K: Hash + Eq> TurnLedger<K> {
         let node = w.insert(self.session, E::Turn, [(attr::STATUS, TurnStatus::Running.as_str())], "")?;
         if let Some(p) = prompt {
             let by = [(attr::ROLE, Role::User.as_str()), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())];
-            w.insert(node, E::Message, by, p.text.as_str())?;
+            w.commit(p.journal_message(node, by)?)?;
         }
         self.adopt(node);
         Ok(node)

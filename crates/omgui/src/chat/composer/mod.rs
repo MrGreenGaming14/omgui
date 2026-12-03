@@ -3,9 +3,9 @@ mod input;
 mod working;
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use iced::Alignment::Center;
@@ -71,7 +71,7 @@ pub enum Message {
     GhostAccept,
     GhostDismiss,
     RemoveQueued(QueueKind, String),
-    PromoteQueued(String),
+    PromoteQueued(Weak<dyn HarnessSession>, String),
     QueueCall(Result<bool, String>),
 }
 
@@ -135,6 +135,8 @@ pub struct State {
     dismissed: Option<Trigger>,
     images: Vec<Image>,
     next_image: u32,
+    // Includes unresolved legacy tokens and tokens in a recovered submission awaiting a receipt.
+    reserved_images: HashSet<u32>,
     ghost: Option<Ghost>,
     ghost_gen: u64,
     pub(super) editor: w::Id,
@@ -151,7 +153,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, ghost: None, ghost_gen: 0, editor: w::Id::unique(),
+            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, editor: w::Id::unique(),
         }
     }
 }
@@ -167,7 +169,7 @@ impl State {
         DraftAttachments { mentions, images }
     }
 
-    pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
+    fn restore_attachments(&mut self, files: DraftAttachments) {
         for mention in files.mentions {
             if !self.mentions.contains(&mention) { self.mentions.push(mention); }
         }
@@ -239,11 +241,44 @@ impl State {
         self.focus()
     }
 
-    pub(super) fn restore_rewind(&mut self, recovered: &str) -> Task<AppMessage> {
-        let existing = self.draft();
+    pub(super) fn restore_rewind(&mut self, recovered: &str, files: DraftAttachments, submitted: &str) -> Task<AppMessage> {
+        let mut existing = self.draft();
+        let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
+            .map(|(_, n)| n).chain(files.images.keys().copied()).collect();
+        let mut used = self.occupied_images(&existing);
+        used.extend(&incoming);
+        // Both independently composed drafts can call their first image #1. Keep the
+        // journal's numbering (also used by any pending submission) and move conflicts.
+        for n in incoming.iter().copied() {
+            let previous = self.images.iter_mut().find(|image| image.n == n);
+            if previous.as_ref().map(|image| &image.path) == files.images.get(&n) { continue }
+            let token = highlight::image_token(n);
+            if previous.is_none() && !existing.contains(&token) { continue }
+            let free = free_image(self.next_image, &used);
+            used.insert(free);
+            self.next_image = free;
+            if let Some(image) = previous { image.n = free; }
+            existing = existing.replace(&token, &highlight::image_token(free));
+        }
+        self.reserved_images.extend(incoming);
+        self.restore_attachments(files);
+        self.images.sort_by_key(|image| image.n);
+        if self.draft() != existing {
+            // Prior undo snapshots use the old numbers. Start undo at the same editor text
+            // with its newly assigned numbers so it still refers to the same files.
+            self.clear_ghost();
+            self.replace(&existing);
+            self.reset_editing();
+        }
+        if recovered.is_empty() { return Task::none() }
         let text = if existing.is_empty() { recovered.to_owned() } else { format!("{recovered}\n\n{existing}") };
         self.set_text(&text);
         self.focus()
+    }
+
+    fn occupied_images(&self, text: &str) -> HashSet<u32> {
+        self.reserved_images.iter().copied().chain(self.images.iter().map(|image| image.n))
+            .chain(highlight::image_tokens(text).map(|(_, n)| n)).collect()
     }
 
     fn after_word(&self) -> bool {
@@ -368,15 +403,21 @@ impl State {
 
     fn prompt(&mut self, message: &str, files: &[String], recovered: bool) -> Prompt {
         let mut attachments = input::resolve(message, |path| self.mentions.iter().chain(files).any(|m| m == path));
+        let mentions = attachments.iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
+        let images = self.images.iter().filter(|image| message.contains(&highlight::image_token(image.n)))
+            .map(|image| (image.n, image.path.clone())).collect();
         for image in &self.images {
             if message.contains(&highlight::image_token(image.n)) && !attachments.iter().any(|a| a.path == image.path) {
                 attachments.push(Attachment { path: image.path.clone(), mime: omgui_util::text::mime_of(&image.path).map(str::to_owned) });
             }
         }
-        if !recovered && self.queue.items.is_empty() && self.content.is_empty() {
+        if recovered {
+            self.reserved_images.extend(highlight::image_tokens(message).map(|(_, n)| n));
+        } else if self.queue.items.is_empty() && self.content.is_empty() {
+            self.reserved_images.clear();
             (self.mentions, self.images, self.next_image) = (Vec::new(), Vec::new(), 0);
         }
-        Prompt { text: message.to_owned(), attachments, by: String::new() }
+        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images }, by: String::new() }
     }
 
     fn accept(&mut self, row: Option<usize>) {
@@ -651,8 +692,15 @@ pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppM
     insert(app, key, &input::token(&path), |state| if !state.mentions.contains(&path) { state.mentions.push(path.clone()) })
 }
 
+fn free_image(last: u32, used: &HashSet<u32>) -> u32 {
+    let mut n = last.wrapping_add(1).max(1);
+    while used.contains(&n) { n = n.wrapping_add(1).max(1); }
+    n
+}
+
 fn attach_image(app: &mut App, key: &Key, path: PathBuf, size: Option<(u32, u32)>) -> Task<AppMessage> {
-    let n = composer(app, key).map_or(0, |state| state.next_image + 1);
+    let Some(state) = composer(app, key) else { return Task::none() };
+    let n = free_image(state.next_image, &state.occupied_images(&state.draft()));
     insert(app, key, &highlight::image_token(n), |state| {
         state.next_image = n;
         state.images.push(Image { n, path, size });
@@ -808,8 +856,11 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
                 move |result| own(&key, Message::QueueCall(result))
             })
         }
-        Message::PromoteQueued(text) => {
-            let Some(harness) = harness(app, &key) else { return Task::none() };
+        Message::PromoteQueued(binding, text) => {
+            let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) else { return Task::none() };
+            let Some(harness) = promotion_binding(session).filter(|current| binding.ptr_eq(&Arc::downgrade(current))).cloned() else {
+                return Task::none();
+            };
             Task::perform(async move { harness.promote_queued(text).await.map_err(|e| e.msg) }, {
                 let key = key.clone();
                 move |result| own(&key, Message::QueueCall(result))
@@ -993,7 +1044,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
     let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).style(kit::container(Surface::Raised));
-    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|session| &session.queue).filter(|queue| !queue.is_empty());
+    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
@@ -1028,7 +1079,12 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
-fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Queue>) -> Element<'a, AppMessage> {
+fn promotion_binding(session: &sessions::Session) -> Option<&Arc<dyn HarnessSession>> {
+    if session.binding_send_block().is_some() { return None }
+    session.harness.as_ref().filter(|harness| harness.state() != omgui_contracts::harness::SessionState::Closed)
+}
+
+fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Session>) -> Element<'a, AppMessage> {
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
@@ -1036,27 +1092,29 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
         let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
-    let omp_rows = omp.into_iter().flat_map(move |queue| {
-        queued_rows(QueueKind::Steering, &queue.steering, own.clone()).chain(queued_rows(QueueKind::FollowUp, &queue.follow_up, own.clone()))
+    let omp_rows = omp.into_iter().flat_map(move |session| {
+        let binding = promotion_binding(session).map(Arc::downgrade);
+        queued_rows(QueueKind::Steering, &session.queue.steering, None, own.clone())
+            .chain(queued_rows(QueueKind::FollowUp, &session.queue.follow_up, binding, own.clone()))
     });
     let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
     container(list).padding(sp(Sp::S)).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
-fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
+fn queued_rows<'a>(kind: QueueKind, texts: &'a [String], binding: Option<Weak<dyn HarnessSession>>, own: impl Fn(Message) -> AppMessage + Clone + 'a) -> impl Iterator<Item = Element<'a, AppMessage>> + 'a {
     let mut seen = HashSet::new();
     texts.iter().map(move |text| {
         let first = seen.insert(text.as_str());
-        queued_row(text, kind, first, &own)
+        queued_row(text, kind, first, binding.as_ref(), &own)
     })
 }
 
-fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
+fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, binding: Option<&Weak<dyn HarnessSession>>, own: &(impl Fn(Message) -> AppMessage + Clone + 'a)) -> Element<'a, AppMessage> {
     let caption = match kind { QueueKind::Steering => "Steering", QueueKind::FollowUp => "Follow-up" };
     let mut line = row![label(caption, T::Caption, Tone::Muted), plain(text, T::Label).width(Length::Fill)].spacing(sp(Sp::S)).align_y(Center);
     if first {
-        if kind == QueueKind::FollowUp {
-            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(text.to_owned()))));
+        if let Some(binding) = binding {
+            line = line.push(button(plain(SEND_NOW_LABEL, T::Caption)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::PromoteQueued(binding.clone(), text.to_owned()))));
         }
         let remove = button(muted(Icon::X, ts(T::Body))).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Message::RemoveQueued(kind, text.to_owned())));
         line = line.push(tip(remove, REMOVE_QUEUED_LABEL, Top));
@@ -1096,4 +1154,53 @@ fn edit_kind(edit: &Edit) -> EditKind {
 
 fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
     text_editor::Style { background: Background::Color(Color::TRANSPARENT), border: Border::default(), ..kit::editor(theme, status) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_contracts::harness::Answer;
+
+    #[test]
+    fn queued_followup_promotion_requires_the_current_access_binding() {
+        let mut test = App::test("omp");
+        let access = harness::set_access(&mut test.app, "yolo".into());
+        test.run(access);
+        let id = SessionId::from(test.session("first"));
+        test.prompt("ask");
+        test.until("the turn is waiting", |app| app.sessions.active().unwrap().dom.iter().any(|n| n.is_waiting_decision()));
+        let session = test.app.sessions.active().unwrap();
+        let old = Arc::downgrade(promotion_binding(session).unwrap());
+        let decision = session.dom.iter().find(|n| n.is_waiting_decision()).unwrap().id;
+        let queue = |app: &mut App| app.sessions.get_mut(id.as_str()).unwrap().queue.follow_up.push("follow-up".into());
+        queue(&mut test.app);
+        let action = |binding| own(&Some(id.clone()), Message::PromoteQueued(binding, "follow-up".into()));
+        let stale = action(old.clone());
+        test.send(action(old.clone()));
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+
+        let access = harness::set_access(&mut test.app, "always-ask".into());
+        test.run(access);
+        let session = test.app.sessions.active().unwrap();
+        assert!(session.busy() && session.restart_for_access);
+        assert!(promotion_binding(session).is_none());
+        test.send(stale.clone());
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+        test.send(own(&Some(id.clone()), Message::RemoveQueued(QueueKind::FollowUp, "follow-up".into())));
+        assert_eq!(test.harness.seen().removed, [(QueueKind::FollowUp, "follow-up".into())]);
+
+        let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+        let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+        test.run(complete);
+        test.until("the old process detaches", |app| app.sessions.active().unwrap().harness.is_none());
+        test.prompt("resume");
+        test.until("the resumed turn settles", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && !s.busy()));
+        queue(&mut test.app);
+        let current = Arc::downgrade(promotion_binding(test.app.sessions.active().unwrap()).unwrap());
+        assert!(!old.ptr_eq(&current));
+        test.send(stale);
+        assert_eq!(test.harness.seen().promoted, ["follow-up"]);
+        test.send(action(current));
+        assert_eq!(test.harness.seen().promoted, ["follow-up", "follow-up"]);
+    }
 }

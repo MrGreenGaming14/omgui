@@ -1,6 +1,6 @@
 use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
     PatchSink, Role, SessionMode, TurnStatus, Value as V, answer, attr,
@@ -285,7 +285,7 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    pub fn open_turn(&mut self, text: &str, by: &str, uuid: &str) -> Result<NodeId> {
+    pub fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -293,8 +293,8 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, by.into())];
-        let user = self.w().insert(turn, E::Message, attrs, text)?;
+        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, prompt.by.as_str().into())];
+        let user = self.w().commit(prompt.journal_message(turn, attrs)?)?;
         self.native.cursors.insert(uuid.to_owned(), turn);
         self.native.user_nodes.insert(uuid.to_owned(), user);
         self.announce_mcp_auth()?;

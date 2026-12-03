@@ -1,5 +1,5 @@
 use crate::kit::{EndEvent, TurnLedger};
-use omgui_contracts::harness::{Answer, SessionConfig, SessionState};
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
     SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr,
@@ -404,15 +404,15 @@ impl Mapper {
         Ok(turn)
     }
 
-    pub fn begin_turn(&mut self, w: &DomWriter, message_id: &str, text: &str, by: &str) -> Result<NodeId> {
+    pub fn begin_turn(&mut self, w: &DomWriter, message_id: &str, prompt: &Prompt) -> Result<NodeId> {
         if self.active().is_some() {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.insert_turn(w, Some(message_id), w.now())?;
         let mut attrs: Attrs = vec![(attr::ROLE, Role::User.into()), (attr::STATUS, MessageStatus::Done.into()), (X_MESSAGE, message_id.into())];
-        attrs.extend((!by.is_empty()).then(|| (attr::BY, by.into())));
-        let message = w.insert(turn, K::Message, attrs, text)?;
-        self.bind = Some((message_id.to_owned(), message, text.to_owned()));
+        attrs.extend((!prompt.by.is_empty()).then(|| (attr::BY, prompt.by.as_str().into())));
+        let message = w.commit(prompt.journal_message(turn, attrs)?)?;
+        self.bind = Some((message_id.to_owned(), message, prompt.text.clone()));
         Ok(turn)
     }
 
