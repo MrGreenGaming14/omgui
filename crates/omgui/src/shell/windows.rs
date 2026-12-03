@@ -702,7 +702,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
         app.shell.tiles.touch();
     }
     let closed = match &what {
-        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) => crate::sessions::close(app, key.as_str(), false),
+        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) && app.sessions.get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
     };
     (Some(what), closed)

@@ -214,7 +214,7 @@ impl Descendant {
 }
 
 fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
-    delegations(dom).filter_map(|job| {
+    delegations(dom).filter(|job| job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::SESSION)?.to_owned();
         let status = match job.str_attr(attr::STATUS).and_then(JobStatus::parse) {
             Some(JobStatus::Done) => "done",

@@ -163,7 +163,7 @@ fn track(app: &mut App, parent: &str, mut child: Child) {
 
 fn restore(app: &mut App, parent: &str) {
     let Some(session) = app.sessions.get(parent) else { return };
-    let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job)).filter_map(|job| {
+    let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::ID)?.to_owned();
         let mut child = Child::new(id, Some(job));
         if child.live() && !crate::tools::starting_delegation(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
@@ -175,6 +175,9 @@ fn restore(app: &mut App, parent: &str) {
 pub fn open_child(app: &mut App, id: String) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
     let job = subagent(app, |n| n.str_attr(attr::ID) == Some(id.as_str()));
+    if job.is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)) {
+        return sessions::open(app, SessionId::from(id.as_str()));
+    }
     let mut child = Child::new(id.clone(), job);
     if child.delegated && child.live() && !crate::tools::starting_delegation(app, &id) { child.status = Some(JobStatus::Cancelled); }
     let Some(tabs) = tabs_mut(app, &parent) else { return Task::none() };
@@ -318,6 +321,13 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
                 return Task::none();
             }
             let Some(id) = node.str_attr(attr::ID).filter(|id| !id.is_empty()).map(str::to_owned) else { return Task::none() };
+            if node.bool_attr(attr::DELEGATION_DETACHED) == Some(true) {
+                if let Some(tabs) = tabs_mut(app, session.as_str()) {
+                    tabs.tabs.retain(|tab| tab.id != id);
+                    tabs.selected = tabs.selected.take().filter(|selected| selected != &id);
+                }
+                return Task::none();
+            }
             if is_delegation(node) && matches!(patch.op, Op::Insert { .. }) {
                 let child = Child::new(id, Some(node));
                 track(app, session.as_str(), child);

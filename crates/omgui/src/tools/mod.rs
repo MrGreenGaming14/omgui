@@ -654,6 +654,8 @@ pub(crate) fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionI
 
 pub(crate) fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
 
+pub(crate) fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::detach(app, parent, id) }
+
 pub(crate) fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
 
 pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }

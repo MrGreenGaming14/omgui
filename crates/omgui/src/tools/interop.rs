@@ -129,7 +129,7 @@ async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operati
 
 fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
 
-fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled")) }
+fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled" | "detached")) }
 
 async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, mode: Mode, timeout: Duration) -> Json {
     if matches!(mode, Mode::Async) { return working(&id); }
@@ -475,6 +475,7 @@ fn task_job<'a>(dom: &'a Dom, id: &str) -> Option<&'a Node> {
 }
 
 fn stored_result(id: &str, job: &Node) -> Json {
+    if job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) { return json!({"id":id, "status":"detached"}); }
     let status = job.str_attr(attr::STATUS).and_then(JobStatus::parse).unwrap_or(JobStatus::Cancelled);
     // A running record without a live entry belongs to a previous app run.
     let status = if status == JobStatus::Running { JobStatus::Cancelled } else { status };
@@ -694,6 +695,33 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::batch([decisions, terminal.map_or_else(Task::none, |(status, text)| finish(app, id, status, text))])
 }
 
+pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+    if !app.sessions.get(id).is_some_and(|session| session.is_local()) || !is_active_child(app, parent, id) {
+        return Task::none();
+    }
+    let Some(writer) = app.sessions.get(parent).and_then(|s| s.writer.clone()) else { return Task::none() };
+    let Some(job) = writer.with_dom(|dom| task_job(dom, id).map(|job| job.id)) else { return Task::none() };
+    if let Err(error) = writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)) {
+        app.notify(format!("Can't detach this session: {error}"));
+        return Task::none();
+    }
+    if let Some(child) = app.tools.interop.live.remove(id) {
+        *child.delivery.locked() = Delivery::Acknowledged;
+        child_decisions::cancel_question(app, id, child.question.as_ref());
+        child_decisions::set_notice(&child, false);
+        child.status.send_replace(json!({"id":id, "status":"detached"}));
+    }
+    if let Some(pending) = app.tools.interop.pending.get_mut(parent) {
+        pending.retain(|result| {
+            if result.id != id { return true; }
+            *result.delivery.locked() = Delivery::Acknowledged;
+            false
+        });
+    }
+    app.tools.interop.session_tools.notify();
+    sessions::open(app, SessionId::from(id))
+}
+
 pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
     app.tools.interop.pending.remove(id);
     app.tools.interop.session_tools.close(id);
@@ -717,6 +745,8 @@ pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
 }
 
 fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
+    if app.sessions.get(parent).is_some_and(|s| s.with_journal(|dom| task_job(dom, id)
+        .is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)))) { return false; }
     app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent)
         || app.sessions.get(id).is_some_and(|session| session.is_local() && session.with_journal(|dom| {
             dom.root().is_some_and(|root| root.str_attr(attr::PARENT_SESSION) == Some(parent)
@@ -1166,6 +1196,54 @@ mod tests {
         assert!(test.app.sessions.get(&child).is_none());
         assert!(test.app.sessions.get(&grandchild).is_none());
         assert_eq!(target.seen().interrupts, 2);
+    }
+
+    #[test]
+    fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
+        use crate::panels::agents;
+        let mut test = App::test("claude");
+        target(&mut test.app);
+        let parent = test.session("Start delegated work");
+        let launch = |test: &mut crate::app::tests::TestApp, owner: &str, task: &str| {
+            let writer = test.app.sessions.get(owner).unwrap().writer.clone().unwrap();
+            let args = json!({"harness":"omp","task":task});
+            call(&writer, &args);
+            let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
+            test.send(message);
+            let Reply::Delegate(Ok(reply)) = recv.try_recv().unwrap() else { panic!("expected child") };
+            reply
+        };
+        let (child, status, delivery) = launch(&mut test, &parent, "keep");
+        let (sibling, _, _) = launch(&mut test, &parent, "close");
+        let (grandchild, _, _) = launch(&mut test, &child, "keep subtree");
+        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let job = writer.with_dom(|dom| task_job(dom, &child).unwrap().id);
+        test.send(Message::Sessions(sessions::Msg::Feed(SessionId::from(parent.as_str()), sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+        {
+            let panel = agents::view_tab(&test.app, "agents").unwrap();
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), panel);
+            assert!(ui.find("Detach").is_ok());
+            assert!(ui.find("Transcript").is_ok());
+        }
+        test.send(Message::Jobs(agents::Msg::Transcript(job)));
+        let window = test.app.shell.windows.detached.iter().find_map(|(window, shown)| {
+            matches!(shown, crate::shell::windows::Detached::Transcript(id) if id.as_str() == child).then_some(*window)
+        }).unwrap();
+        test.send(Message::Window(window, iced::window::Event::Closed));
+        assert!(is_active_child(&test.app, &parent, &child));
+        test.send(Message::Jobs(agents::Msg::Detach(job)));
+        assert_eq!(status.borrow()["status"], "detached");
+        assert_eq!(*delivery.locked(), Delivery::Acknowledged);
+        assert!(test.app.sessions.is_active(&child));
+        assert!(!is_active_child(&test.app, &parent, &child));
+        let close = sessions::close(&mut test.app, &parent, false);
+        test.run(close);
+        assert!(test.app.sessions.get(&sibling).is_none());
+        let survivor = test.app.sessions.get(&child).unwrap();
+        assert!(survivor.harness.is_some());
+        survivor.with_journal(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some("read-only")));
+        assert!(is_active_child(&test.app, &child, &grandchild));
+        assert!(!test.app.tools.interop.pending.contains_key(&parent));
     }
 
     #[test]

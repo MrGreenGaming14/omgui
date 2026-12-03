@@ -89,7 +89,7 @@ schema! {
         MODEL_ROLE = "model_role", EFFORT = "effort", MODE = "mode", PARENT_SESSION = "parent_session",
         PARENT_CALL = "parent_call", DELEGATED_ACCESS = "delegated_access", FORKED_AT = "forked_at", NATIVE_ID = "native_id", EXCLUDED = "excluded", STATUS = "status",
         STARTED = "started", ENDED = "ended", KIND = "kind", TOOL = "tool", CALL_ID = "call_id",
-        FORMAT = "format", IS_ERROR = "is_error", TRUNCATED = "truncated", RESULT_ACKNOWLEDGED = "result_acknowledged", WAITING_FOR_INPUT = "waiting_for_input", INPUT_TOKENS = "input_tokens",
+        FORMAT = "format", IS_ERROR = "is_error", TRUNCATED = "truncated", DELEGATION_DETACHED = "delegation_detached", RESULT_ACKNOWLEDGED = "result_acknowledged", WAITING_FOR_INPUT = "waiting_for_input", INPUT_TOKENS = "input_tokens",
         OUTPUT_TOKENS = "output_tokens", CACHE_READ_TOKENS = "cache_read_tokens",
         CACHE_WRITE_TOKENS = "cache_write_tokens", COST = "cost", DURATION_MS = "duration_ms",
         OPTIONS = "options", MULTI = "multi", ANSWER = "answer", BY = "by", REASON = "reason",
@@ -134,7 +134,7 @@ schema! {
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt HARNESS: Str, opt MODEL: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
-        opt TRUNCATED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
+        opt TRUNCATED: Bool, opt DELEGATION_DETACHED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
         opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
