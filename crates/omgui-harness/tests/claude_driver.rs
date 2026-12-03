@@ -1337,16 +1337,45 @@ async fn effective_permission_ignores_unrelated_events_and_preserves_native_chan
 }
 
 #[tokio::test]
+async fn removal_warning_waits_for_an_answer_in_effective_default_mode() {
+    for managed_fallback in [false, true] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.approval_mode = Some(if managed_fallback { "bypassPermissions" } else { "default" }.into());
+        if managed_fallback {
+            config.env.insert("FAKE_CLAUDE_POLICY_SOURCE".into(), "policySettings".into());
+        }
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        assert_eq!(session.effective_approval_mode().as_deref(), Some("default"));
+        session.send(prompt("request unsafe removal")).await.unwrap();
+        sink.until("native removal approval", |dom| status_of(dom, ElementKind::Decision).as_deref() == Some("waiting")).await;
+        let decision = sink.inner.with_dom(|dom| {
+            let decision = find(dom, ElementKind::Decision)[0];
+            assert_eq!(decision.str_attr("x-claude-decision-reason"), Some("Dangerous rm operation on system root"));
+            decision.id
+        });
+        session.answer(decision, Answer { values: vec![answer::DENY.into()], reason: None, by: "alice".into() }).await.unwrap();
+        session.wait_idle().await.unwrap();
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn permission_denials_protect_bypass_and_restore_plan_mode() {
     let files = Files::new();
     let mut config = files.config(None);
     config.approval_mode = Some("bypassPermissions".into());
     let sink = Arc::<WatchSink>::default();
     let session = claude().start(config, sink.clone()).await.unwrap();
+    assert!(files.args().windows(2).any(|pair| pair[0] == "--disallowedTools" && pair[1] == "WebFetch"));
     session.send(prompt("request unsafe removal")).await.unwrap();
     session.wait_idle().await.unwrap();
     assert!(sink.inner.with_dom(|dom| find(dom, ElementKind::Decision).is_empty()));
-    assert!(files.stdin().iter().any(|frame| frame["response"]["request_id"] == "rm-1" && frame["response"]["response"]["behavior"] == "deny"));
+    let stdin = files.stdin();
+    let reply = &stdin.iter().find(|frame| frame["response"]["request_id"] == "rm-1").unwrap()["response"]["response"];
+    assert_eq!(reply["behavior"], "deny");
+    assert!(reply["message"].as_str().unwrap().starts_with("The desktop declined"));
 
     session.set_mode(SessionMode::Plan).await.unwrap();
     session.send(prompt("review the plan")).await.unwrap();

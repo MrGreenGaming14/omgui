@@ -297,11 +297,7 @@ fn command_args(config: &SessionConfig, resume: &[String], launch_servers: &Map<
     let mut flag = |name: &str, value: &str| args.extend([name.to_owned(), value.to_owned()]);
 
     let context = config.context.as_deref().filter(|c| !c.is_empty());
-    let mut disabled = config.disabled_tools.clone();
-    if permission == Some("bypassPermissions") || config.approval_mode.as_deref() == Some("bypassPermissions") {
-        disabled.extend(["Bash(rm -rf /)", "Bash(rm -fr /)", "Bash(rm -rf /*)", "Bash(rm -fr /*)"].map(str::to_owned));
-    }
-    let disabled = (!disabled.is_empty()).then(|| disabled.join(","));
+    let disabled = (!config.disabled_tools.is_empty()).then(|| config.disabled_tools.join(","));
     let optional = [("--model", config.model.as_deref()), ("--effort", config.effort.as_deref()), ("--permission-mode", permission), ("--append-system-prompt", context)];
     for (name, value) in optional.into_iter().chain([("--disallowedTools", disabled.as_deref())]) {
         if let Some(value) = value {

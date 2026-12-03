@@ -1939,13 +1939,10 @@ impl Mapper {
         }
         let turn = self.current_turn()?;
         let (tool, input) = (request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
-        if tool == "Bash" && request["decision_reason"].as_str().is_some_and(|reason| {
-            let reason = reason.to_ascii_lowercase();
-            reason.contains("dangerous rm") || reason.contains("dangerous removal")
-                || reason == "this shell -c script runs rm and could not be checked"
-                || reason == "a permission rule denies a command in this shell -c script"
-        }) {
-            let deny = json!({"behavior": "deny", "message": "Claude’s removal safety check denied this command."});
+        if tool == "Bash" && self.effective_approval_mode().as_deref() == Some("bypassPermissions")
+            && let Some(reason) = removal_safety_reason(request)
+        {
+            let deny = json!({"behavior": "deny", "message": format!("The desktop declined this request in Bypass permissions mode. Claude reported: {reason}")});
             return Ok(Some(Output::Write(control_response(request_id, Ok(deny)))));
         }
         let call = request["tool_use_id"].as_str().and_then(|id| self.calls.get(id)).map(|c| c.node);
@@ -2050,6 +2047,23 @@ impl Mapper {
     }
 }
 
+// Claude's wire format identifies safety checks but has no removal-specific code.
+fn removal_safety_reason(request: &Value) -> Option<&str> {
+    match request.get("decision_reason_type") {
+        None => {} // Older CLI frames only carry the human-readable reason.
+        Some(kind) if kind == "safetyCheck" || kind == "subcommandResults" => {}
+        _ => return None,
+    }
+    if request.get("decision_reason_code").is_some() || request["classifier_approvable"] == true {
+        return None;
+    }
+    request["decision_reason"].as_str().filter(|reason| {
+        reason.starts_with("Dangerous rm operation ") || reason.starts_with("Dangerous rmdir operation ")
+            || *reason == "This shell -c script runs rm and could not be checked"
+            || *reason == "A permission rule denies a command in this shell -c script"
+    })
+}
+
 fn permission_response(pending: &Pending) -> Value {
     let first = pending.decisions.first().and_then(|(_, a)| a.as_ref());
     let value = first.and_then(|a| a.values.first()).map_or("", String::as_str);
@@ -2087,6 +2101,23 @@ fn permission_response(pending: &Pending) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removal_warnings_respect_native_reason_metadata() {
+        let reason = "Dangerous rmdir operation on system root";
+        for kind in ["safetyCheck", "subcommandResults"] {
+            assert_eq!(removal_safety_reason(&json!({"decision_reason_type":kind, "classifier_approvable":false, "decision_reason":reason})), Some(reason));
+        }
+        for frame in [
+            json!({"decision_reason_type":"hook", "decision_reason":reason}),
+            json!({"decision_reason_type":"rule", "decision_reason":reason}),
+            json!({"decision_reason_type":"safetyCheck", "classifier_approvable":true, "decision_reason":reason}),
+            json!({"decision_reason_code":"outside_reads_blocked", "decision_reason":reason}),
+            json!({"decision_reason":"Rule text mentions Dangerous rm operation on system root"}),
+        ] {
+            assert_eq!(removal_safety_reason(&frame), None);
+        }
+    }
+
     fn owner_prompt(text: &str) -> Prompt {
         Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
     }
