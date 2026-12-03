@@ -228,7 +228,7 @@ pub struct Mapper {
     compact_percent: Option<i64>,
     todos: Vec<NodeId>,
     subagents: HashMap<String, Vec<AgentExecution>>,
-    terminal_tasks: HashMap<String, JobStatus>,
+    terminal_tasks: HashMap<String, TerminalTask>,
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
     pending_opening: Option<Opening>,
@@ -249,6 +249,18 @@ struct AgentExecution {
 impl AgentExecution {
     fn shares_identity(&self, tool: Option<&str>, run: Option<&str>) -> bool {
         tool.is_some_and(|id| self.tool.as_deref() == Some(id)) || run.is_some_and(|id| self.run.as_deref() == Some(id))
+    }
+}
+
+struct TerminalTask {
+    status: JobStatus,
+    received_summary: bool,
+    needs_newline: bool,
+}
+
+impl TerminalTask {
+    fn new(status: JobStatus) -> Self {
+        Self { status, received_summary: false, needs_newline: false }
     }
 }
 
@@ -707,7 +719,7 @@ impl Mapper {
         });
         self.jobs.retain(|_, node| *node < turn);
         for id in self.subagents.keys().chain(self.shell_tasks.keys()).filter(|id| !self.jobs.contains_key(*id)) {
-            self.terminal_tasks.entry(id.clone()).or_insert(JobStatus::Cancelled);
+            self.terminal_tasks.entry(id.clone()).or_insert_with(|| TerminalTask::new(JobStatus::Cancelled));
         }
         self.subagents.retain(|id, _| self.jobs.contains_key(id));
         self.shell_tasks.retain(|id, _| self.jobs.contains_key(id));
@@ -1077,8 +1089,10 @@ impl Mapper {
                 if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
                 text.push_str(summary);
             }
+            let needs_newline = !text.is_empty() && !text.ends_with('\n');
             if text != shell.text { writer.set_text(shell.node, text)?; }
             if !shell.ended { writer.close(shell.node, JobStatus::Cancelled)?; }
+            self.terminal_tasks.entry(poll.task.clone()).or_insert_with(|| TerminalTask::new(JobStatus::Cancelled)).needs_newline = needs_newline;
             self.shell_tasks.remove(&poll.task);
         } else if !shell.ended && let Some(text) = text.filter(|text| text != &shell.text) {
             writer.set_text(shell.node, text.clone())?;
@@ -1088,7 +1102,7 @@ impl Mapper {
     }
 
     pub fn subagent_status(&self, id: &str) -> Option<JobStatus> {
-        self.subagents.contains_key(id).then(|| self.terminal_tasks.get(id).copied().unwrap_or(JobStatus::Running))
+        self.subagents.contains_key(id).then(|| self.terminal_tasks.get(id).map_or(JobStatus::Running, |terminal| terminal.status))
     }
 
     pub fn workflow_member(&self, id: &str) -> Option<workflow::Snapshot> {
@@ -1140,15 +1154,22 @@ impl Mapper {
                 workflow.close(&DomWriter::new(&*self.sink), status)?;
             }
             self.w().close(job, status)?;
-            self.terminal_tasks.insert(task.to_owned(), status);
+            self.terminal_tasks.insert(task.to_owned(), TerminalTask::new(status));
         }
-        let summary = summary.filter(|s| !s.is_empty());
+        let terminal = self.terminal_tasks.get_mut(task).expect("terminal task recorded above");
+        let summary = summary.filter(|s| !s.is_empty() && !terminal.received_summary);
         if let Some(shell) = self.shell_tasks.get_mut(task) {
             shell.ended = true;
             if let Some(summary) = summary { shell.summary = Some(summary.to_owned()); }
         } else if let Some(summary) = summary {
-            self.w().append(job, summary)?;
+            let writer = DomWriter::new(&*self.sink);
+            if terminal.needs_newline {
+                writer.append(job, format!("\n{summary}"))?;
+            } else {
+                writer.append(job, summary)?;
+            }
         }
+        terminal.received_summary |= summary.is_some();
         Ok(())
     }
 
@@ -1807,6 +1828,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn shell_summary_is_written_once_on_either_side_of_the_final_read() {
+        for drain_first in [false, true] {
+            let sink = Arc::new(omgui_core::MemorySink::new());
+            let config = SessionConfig { session_id: "shell-summary".into(), ..Default::default() };
+            let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+            mapper.handle(json!({"type":"system","subtype":"task_started","task_id":"shell","task_type":"local_bash"})).unwrap();
+            mapper.handle(json!({"type":"system","subtype":"task_updated","task_id":"shell","patch":{"status":"completed"}})).unwrap();
+            let poll = mapper.shell_tasks(false).pop().unwrap();
+            assert!(poll.final_read);
+            let notification = json!({"type":"system","subtype":"task_notification","task_id":"shell","status":"failed","summary":"Command finished"});
+            if !drain_first {
+                mapper.handle(notification.clone()).unwrap();
+            }
+            mapper.shell_output(poll, Some("last line".into())).unwrap();
+            mapper.handle(notification.clone()).unwrap();
+            mapper.handle(notification).unwrap();
+            let dom = sink.dom();
+            let job = dom.iter().find(|node| node.kind == E::Job).unwrap();
+            assert_eq!(job.text, "last line\nCommand finished");
+            assert_eq!(job.str_attr(attr::STATUS), Some("done"));
+        }
+    }
 
     #[test]
     fn claude_task_plan_updates_only_when_its_tool_succeeds() {
