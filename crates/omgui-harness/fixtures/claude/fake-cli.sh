@@ -163,6 +163,7 @@ while IFS= read -r line; do
           ;;
         *'"subtype":"mcp_call"'*)
           app_call_id=$(rid "$line")
+          if [ "$APP_SILENT" = yes ]; then continue; fi
           case "$line" in
             *'"check_permissions":true'*)
               if [ "$APP_NATIVE" = deny ]; then

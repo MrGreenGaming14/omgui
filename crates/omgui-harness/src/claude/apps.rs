@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 pub(super) const CALL_ID_PREFIX: &str = "omgui_mcp_app_call_";
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
-const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_HTML: usize = 5 * 1024 * 1024;
 const MAX_DATA: usize = 1024 * 1024;
 const MCP_APP_MIME: &str = "text/html;profile=mcp-app";
@@ -187,9 +187,9 @@ fn no_deny_rule(state: &Value) -> bool {
     }))
 }
 
-pub(super) async fn call(
+pub(super) async fn call<F: Future<Output = Result<Value>>>(
     writer: &Writer<ClaudeControl>, app: &McpApp, tool: &str, arguments: Value,
-    disabled: &[String], permissions: Option<(&Permissions, u64)>, gate: tokio::sync::OwnedMutexGuard<()>,
+    disabled: &[String], permissions: Option<(&Permissions, u64)>, dispatch: impl FnOnce(Value) -> Result<F>,
 ) -> Result<Value> {
     if !arguments.is_object() || serde_json::to_vec(&arguments).is_ok_and(|bytes| bytes.len() > MAX_DATA) {
         return fail(Errc::InvalidArgument, "MCP app tool arguments must be a JSON object of at most 1 MiB");
@@ -204,7 +204,6 @@ pub(super) async fn call(
             return fail(Errc::Rejected, "The tool is unavailable to this MCP app");
         }
         let mut params = json!({"tool": full_name, "arguments": arguments, "result_not_for_model": true});
-        let gate = Arc::new(gate);
         let _active = if let Some((permissions, view)) = permissions {
             params["check_permissions"] = true.into();
             Some(permissions.begin(view, app, full_name, writer)?)
@@ -215,16 +214,7 @@ pub(super) async fn call(
             }
             None
         };
-        // Enqueue before handing off. Dropping a view during preflight cannot dispatch a later call.
-        let id = Value::from(format!("{CALL_ID_PREFIX}{}", uuid::Uuid::new_v4()));
-        let error = |err| Error::new(Error::from(err).code, "Claude could not run the MCP app tool");
-        let response = writer.begin_request_as(id, "mcp_call", params).map_err(error)?;
-        let dispatched = gate.clone();
-        let pending = tokio::spawn(async move {
-            let _gate = dispatched;
-            response.await
-        });
-        let result = pending.await.map_err(|_| Error::new(Errc::Closed, "The MCP app call ended"))?.map_err(error)?;
+        let result = dispatch(params)?.await?;
         if !result["content"].is_array() {
             return fail(Errc::Protocol, "Claude returned an invalid MCP app tool result");
         }
@@ -234,7 +224,7 @@ pub(super) async fn call(
         }
         Ok(result)
     };
-    tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, "The MCP app tool did not reply in time. A dispatched call may still be running."))?
+    tokio::time::timeout(CALL_TIMEOUT, work).await.map_err(|_| Error::new(Errc::Timeout, "The MCP app tool did not reply in time. If a dispatched call stays unconfirmed, Claude will close so you can resume the session."))?
 }
 
 /// Checked calls use a distinct CLI tool-use ID. These events stay out of the model transcript.

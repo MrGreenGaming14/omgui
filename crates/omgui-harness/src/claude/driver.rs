@@ -1285,6 +1285,49 @@ impl ClaudeSession {
         RewindOutcome::Unknown(error)
     }
 
+    fn dispatch_app_call(
+        &self, params: Value, gate: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<impl Future<Output = Result<Value>> + use<>> {
+        let id = Value::from(format!("{}{}", apps::CALL_ID_PREFIX, Uuid::new_v4()));
+        let error = |err| Error::new(Error::from(err).code, "Claude could not run the MCP app tool");
+        let response = self.rpc.begin_request_as(id, "mcp_call", params).map_err(error)?;
+        let (attached, detached) = oneshot::channel::<()>();
+        let mut state = self.shared.state.subscribe();
+        let rpc = Arc::downgrade(&self.rpc);
+        // The reader can now receive the reply even if the calling view disappears.
+        let pending = tokio::spawn(async move {
+            let _gate = gate;
+            tokio::pin!(response);
+            let deadline = async {
+                tokio::select! {
+                    _ = detached => {}
+                    _ = tokio::time::sleep(apps::CALL_TIMEOUT) => {}
+                }
+                tokio::time::sleep(EXIT_GRACE).await;
+            };
+            tokio::select! {
+                biased;
+                result = &mut response => result.map_err(error),
+                _ = deadline => {
+                    // The outcome is unknown. Reap this process group before the session
+                    // accepts any more work. Its native history remains available to resume.
+                    if let Some(rpc) = rpc.upgrade() {
+                        rpc.kill();
+                        let _ = rpc.closed().await;
+                    }
+                    // on_closed publishes Closed after finalizing the mapper. If the
+                    // session was dropped, its normal subprocess-drop path does the same.
+                    let _ = state.wait_for(|state| *state == SessionState::Closed).await;
+                    fail(Errc::Timeout, "Claude closed after an unconfirmed MCP app call. Resume the session to continue.")
+                }
+            }
+        });
+        Ok(async move {
+            let _attached = attached;
+            pending.await.map_err(|_| Error::new(Errc::Closed, "The MCP app call ended"))?
+        })
+    }
+
     async fn mcp_control(&self, subtype: &str, request: Value, error: &str) -> Result<Value> {
         tokio::time::timeout(MCP_CONTROL_TIMEOUT, self.request_control(subtype, request)).await
             .map_err(|_| Error::new(Errc::Timeout, format!("{error}: the request timed out")))?
@@ -1507,7 +1550,9 @@ impl HarnessSession for ClaudeSession {
         }
         let writer = self.shared.writer.get().ok_or_else(|| Error::new(Errc::Closed, "The session is closed"))?;
         let permissions = capabilities.check_permissions.then_some((&self.shared.app_permissions, view));
-        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools, permissions, gate).await
+        let gate = Arc::new(gate);
+        apps::call(writer, &app, tool, arguments, &self.shared.config.disabled_tools, permissions,
+            |params| self.dispatch_app_call(params, gate.clone())).await
     }
 
     fn mcp_app_permission(&self) -> Option<watch::Receiver<Option<Arc<McpAppPermission>>>> {

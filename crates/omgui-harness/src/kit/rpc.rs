@@ -417,11 +417,7 @@ impl<F> Clone for Writer<F> {
 
 impl<F: Framing> Writer<F> {
     pub async fn request_as(&self, id: Json, method: &str, params: Json) -> Result<Json> {
-        self.begin_request_as(id, method, params)?.await
-    }
-
-    pub fn begin_request_as(&self, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
-        self.0.upgrade().ok_or(RpcError::Closed)?.begin_request_as(id, method, params)
+        self.0.upgrade().ok_or(RpcError::Closed)?.begin_request_as(id, method, params)?.await
     }
 
     pub fn send_private(&self, frame: &Json) -> Result<()> {

@@ -1690,3 +1690,60 @@ async fn detached_mcp_call_keeps_the_session_busy_until_claude_replies() {
         assert!(!frames.iter().any(|f| f["response"]["request_id"] == "foreign-permission"));
     }
 }
+
+#[tokio::test]
+async fn a_silent_dispatched_app_call_closes_the_cli_and_resumes_without_replay() {
+    for close_view in [true, false] {
+        let files = Files::new();
+        let mut config = files.config(None);
+        config.env.insert("APP_TEST".into(), "yes".into());
+        config.env.insert("APP_RULES".into(), "[]".into());
+        config.env.insert("APP_SILENT".into(), "yes".into());
+        if close_view { config.env.insert("APP_NATIVE".into(), "ask".into()); }
+        let sink = Arc::<WatchSink>::default();
+        let session = claude().start(config, sink.clone()).await.unwrap();
+        let mut apps = session.mcp_apps().unwrap();
+        session.send(prompt("test mcp app")).await.unwrap();
+        let limit = Duration::from_secs(5);
+        let result = tokio::time::timeout(limit, apps.wait_for(|v| !v.is_empty())).await.unwrap().unwrap()[0].result;
+        session.wait_idle().await.unwrap();
+        let mut call = session.call_mcp_app_tool(1, result, "refresh.weather", json!({}));
+        tokio::select! {
+            out = &mut call => panic!("silent call returned early: {out:?}"),
+            () = async {
+                tokio::time::timeout(limit, async {
+                    while !files.stdin().iter().any(|f| f["request"]["subtype"] == "mcp_call") {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }).await.unwrap();
+            } => {}
+        }
+        tokio::time::pause();
+        if close_view {
+            drop(call);
+        } else {
+            tokio::time::advance(Duration::from_secs(121)).await;
+            assert_eq!(call.await.unwrap_err().code, Errc::Timeout);
+        }
+        assert_eq!(session.send(prompt("too soon")).await.unwrap_err().code, Errc::Busy);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(11)).await;
+        tokio::time::resume();
+        tokio::time::timeout(limit, async {
+            while session.state() != SessionState::Closed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        session.shutdown().await.unwrap();
+        let original = sink.inner.dom();
+        let resumed = claude().resume(files.config(None), &original, sink_from(&original)).await.unwrap();
+        assert!(files.args().iter().any(|arg| arg == "--resume=cc-fake"));
+        assert!(resumed.mcp_apps().unwrap().borrow().is_empty());
+        resumed.send(prompt("next after stop")).await.unwrap();
+        tokio::time::timeout(limit, resumed.wait_idle()).await.unwrap().unwrap();
+        resumed.shutdown().await.unwrap();
+        let frames = files.stdin();
+        assert!(!frames.iter().any(|f| f["message"]["content"] == "too soon"));
+        assert_eq!(frames.iter().filter(|f| f["request"]["subtype"] == "mcp_call").count(), 1);
+    }
+}
