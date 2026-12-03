@@ -1051,14 +1051,14 @@ fn live_claude_draft() -> (TestApp, omgui_bus::SessionId) {
 
 #[test]
 fn claude_recovered_delivery_requires_a_native_receipt_for_this_prompt_and_destination() {
-    for evidence in ["replay", "wrong prompt", "wrong session", "lost"] {
+    for evidence in ["replay", "wrong prompt", "wrong session", "wrong session then correct", "lost"] {
         let (mut test, id) = live_claude_draft();
         test.type_text(&format!(" delivery fixture {evidence}"));
         let submitted = test.composer();
         let send = submit_recovered_draft(&mut test);
         edit_draft_during_send(&mut test);
         let completion = draft_send_result(&test, send);
-        let accepted = evidence == "replay";
+        let accepted = matches!(evidence, "replay" | "wrong session then correct");
         assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { ref result, .. }) if result.is_ok() == accepted), "{evidence}");
         drop(completion);
         let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();

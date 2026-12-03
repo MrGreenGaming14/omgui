@@ -5,7 +5,7 @@ use crate::claude::{HARNESS, USAGE, call_title};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
-    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId,
+    CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
     PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,
 };
 use omgui_util::time::now_ms;
@@ -22,6 +22,24 @@ pub enum Output {
 
 pub use omgui_core::schema::native_attr::CLAUDE_UUID as UUID_ATTR;
 pub(super) use omgui_core::schema::native_attr::CLAUDE_RESUME_AT as RESUME_AT_ATTR;
+// Older journals have no marker and retain their original checkpoint semantics.
+const OPENING_UNCONFIRMED: &str = "x-omgui-host-claude-opening-unconfirmed";
+
+pub(super) fn acknowledged_prompt(kind: &str, msg: &Value, uuid: &str) -> bool {
+    if !msg["parent_tool_use_id"].is_null() { return false; }
+    match kind {
+        "user" => msg["isReplay"] == true && msg["uuid"] == uuid && msg["message"]["role"] == "user",
+        "command_lifecycle" => msg["command_uuid"] == uuid && matches!(msg["state"].as_str(), Some("started" | "completed")),
+        "result" => msg["user_message_uuid"] == uuid || msg["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == uuid)),
+        _ => false,
+    }
+}
+
+pub(super) fn confirmed_message(node: &Node) -> bool {
+    !node.is_user_message() || (node.bool_attr(OPENING_UNCONFIRMED) != Some(true)
+        && matches!(node.str_attr(attr::STATUS), None | Some("done")))
+}
+
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
 
 fn proxy_cooldown(message: &str) -> Option<i64> {
@@ -155,7 +173,21 @@ struct NativeHistory {
     assistant_cursors: HashMap<String, NodeId>,
 }
 
+pub(super) enum OpeningEvidence {
+    Ordinary,
+    Recovered,
+    Uncertain,
+}
+
+struct Opening {
+    uuid: String,
+    turn: NodeId,
+    node: NodeId,
+    evidence: OpeningEvidence,
+}
+
 pub struct Mapper {
+    pending_opening: Option<Opening>,
     session: SessionProjection,
     native: NativeHistory,
     sink: Arc<dyn PatchSink>,
@@ -249,7 +281,7 @@ impl Mapper {
                         match node.kind {
                             E::Message if node.str_attr(attr::ROLE) == Some(Role::User.as_str()) => {
                                 if let Some(id) = node.str_attr(attr::ID) {
-                                    mapper.native.cursors.insert(id.to_owned(), child.id);
+                                    if confirmed_message(node) { mapper.native.cursors.insert(id.to_owned(), child.id); }
                                     mapper.native.user_nodes.insert(id.to_owned(), node.id);
                                 }
                             }
@@ -288,7 +320,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
+        Self { pending_opening: None, sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), open_compaction: None, prompt_uuid: None, retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -359,7 +391,12 @@ impl Mapper {
         self.ledger.turn().map(|t| t.node)
     }
 
-    pub fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
+    #[cfg(test)]
+    pub(super) fn open_turn(&mut self, prompt: &Prompt, uuid: &str) -> Result<NodeId> {
+        self.submit_opening_prompt(prompt, uuid, OpeningEvidence::Ordinary, || Ok(()))
+    }
+
+    pub(super) fn submit_opening_prompt(&mut self, prompt: &Prompt, uuid: &str, evidence: OpeningEvidence, write: impl FnOnce() -> Result<()>) -> Result<NodeId> {
         if self.state() == SessionState::Closed {
             return fail(Errc::Closed, "the session is closed");
         }
@@ -367,12 +404,42 @@ impl Mapper {
             return fail(Errc::Busy, "a turn is already running");
         }
         let turn = self.begin_turn(uuid)?;
-        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Done.into()), (attr::ID, uuid.into()), (attr::BY, prompt.by.as_str().into())];
+        let attrs = [(attr::ROLE, V::from(Role::User)), (attr::STATUS, MessageStatus::Streaming.into()), (attr::ID, uuid.into()), (attr::BY, prompt.by.as_str().into()), (OPENING_UNCONFIRMED, true.into())];
         let user = self.w().commit(prompt.journal_message(turn, attrs)?)?;
-        self.native.cursors.insert(uuid.to_owned(), turn);
         self.native.user_nodes.insert(uuid.to_owned(), user);
         self.announce_mcp_auth()?;
+        if let Err(error) = write() {
+            self.w().set(user, attr::STATUS, MessageStatus::Error).and(self.exited())?;
+            return Err(error);
+        }
+        self.pending_opening = Some(Opening { uuid: uuid.to_owned(), turn, node: user, evidence });
         Ok(turn)
+    }
+
+    pub(super) fn prompt_confirmed(&self, uuid: &str) -> bool {
+        self.native.cursors.contains_key(uuid)
+    }
+
+    pub(super) fn abandon_receipt(&mut self, id: &str) {
+        if let Some(opening) = self.pending_opening.as_mut().filter(|opening| opening.uuid == id) {
+            opening.evidence = OpeningEvidence::Uncertain;
+        }
+    }
+
+    fn observe_opening(&mut self, kind: &str, raw: &Value) -> Result<()> {
+        let Some(Opening { uuid, turn, node, evidence }) = &self.pending_opening else { return Ok(()) };
+        match evidence {
+            OpeningEvidence::Uncertain => return Ok(()),
+            OpeningEvidence::Recovered if !self.native_id().is_some_and(|id| raw["session_id"] == id) => return Ok(()),
+            _ => {}
+        }
+        if acknowledged_prompt(kind, raw, uuid) {
+            self.w().set(*node, attr::STATUS, MessageStatus::Done)?;
+            self.w().clear(*node, OPENING_UNCONFIRMED)?;
+            self.native.cursors.insert(uuid.clone(), *turn);
+            self.pending_opening = None;
+        }
+        Ok(())
     }
 
     fn begin_turn(&mut self, id: &str) -> Result<NodeId> {
@@ -416,6 +483,12 @@ impl Mapper {
     }
 
     fn end_turn(&mut self, status: TurnStatus) -> Result<()> {
+        if let Some(Opening { node, .. }) = &self.pending_opening {
+            // An uncorrelated terminal frame closes the visible turn, but cannot
+            // establish that its opening UUID exists in the native transcript.
+            self.w().set(*node, attr::STATUS, status.as_str())?;
+            self.pending_opening = None;
+        }
         if status == TurnStatus::Done {
             let open = self.ledger.turn().into_iter().flat_map(|turn| turn.open.iter());
             let messages: Vec<_> = open.filter_map(|(key, node)| matches!(key, Key::Message(_)).then_some(*node)).collect();
@@ -475,7 +548,7 @@ impl Mapper {
     pub(super) fn after_rewind(&mut self, turn: NodeId, cursor: String) {
         self.session.resume_at = Some(cursor);
         self.native.cursors.retain(|_, node| *node < turn);
-        self.native.user_nodes.retain(|entry, _| self.native.cursors.contains_key(entry));
+        self.native.user_nodes.retain(|_, node| *node < turn);
         self.native.assistant_cursors.retain(|_, node| *node < turn);
         self.native.uncompacted.retain(|node| *node < turn);
         self.native.tasks.retain(|_, versions| {
@@ -601,10 +674,20 @@ impl Mapper {
         }
     }
 
+    pub(super) fn accepts_frame(&self, kind: &str, raw: &Value) -> bool {
+        match kind {
+            "user" | "result" | "command_lifecycle" if !raw["parent_tool_use_id"].is_null() => false,
+            "user" | "result" | "command_lifecycle" | "assistant" | "stream_event" =>
+                raw["session_id"].is_null() || self.native_id().is_none_or(|id| raw["session_id"] == id),
+            _ => true,
+        }
+    }
+
     pub fn handle(&mut self, mut raw: Value) -> Result<Option<Output>> {
         if self.state() == SessionState::Closed {
             return Ok(None);
         }
+        if !self.accepts_frame(raw["type"].as_str().unwrap_or_default(), &raw) { return Ok(None); }
         if self.fork_pending() {
             match raw["type"].as_str() {
                 Some("system") if raw["subtype"] == "init" => {}
@@ -613,6 +696,7 @@ impl Mapper {
                 _ => return Ok(None),
             }
         }
+        self.observe_opening(raw["type"].as_str().unwrap_or_default(), &raw)?;
         if foreground_response(raw["type"].as_str().unwrap_or_default(), &raw) {
             self.finish_retry("completed")?;
         }

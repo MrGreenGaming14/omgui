@@ -167,7 +167,13 @@ while IFS= read -r line; do
             *'wrong prompt'*) prompt_id=another-prompt ;;
           esac
           printf '{"type":"user","isReplay":true,"session_id":"%s","uuid":"%s","parent_tool_use_id":null,"message":{"role":"user","content":"delivery fixture"}}\n' "$dest" "$prompt_id"
-          printf '{"type":"result","subtype":"success","session_id":"%s"}\n' "$dest"
+          if [ "$dest" != "$native_id" ]; then
+            printf '{"type":"result","subtype":"success","session_id":"%s","user_message_uuid":"%s"}\n' "$dest" "$prompt_id"
+            case "$line" in
+              *'then correct'*) printf '{"type":"user","isReplay":true,"session_id":"%s","uuid":"%s","message":{"role":"user"}}\n' "$native_id" "$prompt_id" ;;
+            esac
+          fi
+          printf '{"type":"result","subtype":"success","session_id":"%s"}\n' "$native_id"
           ;;
         *'rollback fixture'*)
           case "$line" in

@@ -1,4 +1,4 @@
-use super::mapper::UUID_ATTR;
+use super::mapper::{UUID_ATTR, confirmed_message};
 use omgui_contracts::harness::SessionConfig;
 use omgui_core::{Dom, ElementKind, attr};
 use serde_json::Value;
@@ -45,7 +45,12 @@ pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&
     };
     let known = dom
         .iter()
+        .filter(|node| confirmed_message(node))
         .flat_map(|node| match node.kind {
+            // Local turns repeat their opening UUID. A pending opening must
+            // not become a known native record through its parent.
+            ElementKind::Turn if dom.children(node.id).any(|child| child.is_user_message() && child.str_attr(attr::ID) == node.str_attr(attr::ID)
+                && !confirmed_message(child)) => [None, None],
             ElementKind::Turn | ElementKind::Message => [node.str_attr(attr::ID), node.str_attr(UUID_ATTR)],
             ElementKind::Call | ElementKind::Result => [node.str_attr(UUID_ATTR), None],
             _ => [None, None],
