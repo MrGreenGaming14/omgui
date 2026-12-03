@@ -26,7 +26,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
     app.read_config("settings, starting the session on the defaults");
     let capabilities = app.services.harnesses.adapter(harness).map(|a| a.capabilities()).unwrap_or_default();
     let mut config = super::config(app, &Target { session, harness, capabilities: capabilities.clone(), resume }, dom);
-    let events = capabilities.has(Feature::SessionExtras).then(|| {
+    let events = (capabilities.has(Feature::SessionExtras) || capabilities.has(Feature::NativeTitles)).then(|| {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         config.session_events = Some(sender);
         Arc::new(tokio::sync::Mutex::new(receiver))
@@ -234,10 +234,16 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
     }
     let Some(session) = app.sessions.active() else { return Task::none() };
     if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
-    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.harness.clone().filter(|h| h.state() != SessionState::Closed));
+    let native_titles = session.harness_id().is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
+    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.live_harness().cloned());
     let name = name.to_owned();
     if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename()).cloned() {
-        return fallible(async move { native.rename(name).await });
+        let id = app.sessions.active.clone().expect("the active session");
+        return super::title::rename(app, id, native, name, None);
+    }
+    if native_titles && harness.is_none() && let Some(writer) = &writer {
+        app.report("Can't rename session", super::title::store_offline(writer, &name));
+        return Task::none();
     }
     if let (Some(writer), Some(root)) = (writer, root) {
         app.report("Can't rename session", writer.commit(Draft::set(root, attr::TITLE, name.clone())).map(drop));
@@ -340,9 +346,12 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
                 Some((command, exclude)) => RecoveredInput::Shell { command, exclude },
                 None => RecoveredInput::Prompt(prompt),
             };
+            let rename = matches!(&input, RecoveredInput::Prompt(prompt) if prompt.attachments.is_empty()
+                && prompt.text.split_whitespace().next() == Some("/rename") && harness.publishes_rename());
+            let rename = rename.then(|| super::title::Operation::begin(app.sessions.get_mut(id.as_str()).expect("the open session"), &harness));
             let attempt = delivery.clone();
             Task::perform(async move { attempt.send(harness.deliver_recovered(input)).await }, move |result| own(Msg::DraftSent {
-                session: id.clone(), delivery: delivery.clone(), shell: shell_command, result,
+                session: id.clone(), delivery: delivery.clone(), shell: shell_command, rename: rename.clone(), result,
             }))
         }
         None => Task::perform(async move {
@@ -521,7 +530,7 @@ pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>)
 // Detach synchronously before another send can acquire the superseded binding.
 pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Message>> {
     let session = app.sessions.get_mut(id.as_str())?;
-    if !session.restart_for_access || session.rewind_block().is_some() || session.busy() || session.btw_running() {
+    if !session.restart_for_access || session.rewind_block().is_some() || session.busy() || session.btw_running() || session.pending_renames > 0 {
         return None;
     }
     let dictated = session.dictation.is_some();
@@ -532,6 +541,7 @@ pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Me
 
 pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
     session.restart_for_access = false;
+    session.pending_renames = 0;
     session.stop = false;
     session.mcp_auth = Default::default();
     session.events = None;
@@ -585,6 +595,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     session.btw_delta(&record_id, &delta);
                     Task::none()
                 }
+                SessionEvent::NativeTitleReady => super::title::restore(app, &id),
                 SessionEvent::McpAuthChanged => super::mcp_auth::check(app, &id),
                 SessionEvent::Notice(text) => {
                     app.notify(text);
@@ -626,7 +637,11 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             crate::script::session_started(app, &id, |app| started(app, id.clone(), how, prompt, events, access, result))
         }
-        Msg::DraftSent { session, delivery, shell, result } => delivery.finished(app, &session, shell, result),
+        Msg::DraftSent { session, delivery, shell, rename, result } => {
+            let completed_control = rename.is_some_and(|operation| operation.finish(app, &session, result.is_ok()));
+            delivery.finished(app, &session, shell || completed_control, result)
+        }
+        Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
         Msg::Sent(_, _, _, Ok(())) => Task::none(),
         Msg::Sent(id, binding, text, Err(error)) if has_binding(app, &id, &binding) =>
             super::undelivered(app, &id, &text, error),
@@ -726,6 +741,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     let Some(session) = app.sessions.get_mut(id.as_str()) else {
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
+    session.pending_renames = 0;
     session.harness = Some(harness);
     session.restart_for_access = stale_access;
     if stale_access { session.sent = false }

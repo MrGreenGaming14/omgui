@@ -1614,7 +1614,7 @@ fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
 fn reopening_a_titled_claude_session_does_not_replay_its_title_during_recovery() {
     use omgui_core::{Draft, PatchSink, attr};
 
-    let (mut test, id) = live_claude_draft();
+    let (test, id) = live_claude_draft();
     let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(root, attr::TITLE, "Cached title")).unwrap();
@@ -1631,4 +1631,89 @@ fn reopening_a_titled_claude_session_does_not_replay_its_title_during_recovery()
     assert_eq!(test.composer(), "/rename Recovered title");
     let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
     assert!(!frames.lines().any(|frame| frame.contains("rename_session")), "{frames}");
+}
+
+#[test]
+fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
+    use omgui_core::attr;
+    for latest in ["Latest title", "Unsupported title"] {
+        let mut test = claude_rewind_fixture("");
+        let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
+        let close = sessions::close(&mut test.app, id.as_str(), false);
+        test.run(close);
+        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+        for name in ["Earlier title", latest] {
+            let task = rename(&mut test.app, name);
+            test.run(task);
+        }
+
+        for _ in 0..2 {
+            test = test.reopen();
+            install_claude_fixture(&mut test);
+            test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+            let resume = sessions::resume(&mut test.app, id.clone(), None);
+            test.run(resume);
+            let frame_log = test.dir.path().join("claude-frames");
+            let previous = std::fs::read_to_string(&frame_log).unwrap();
+            test.prompt("rollback fixture confirmed destination");
+            test.until("the offline rename settles", |app| app.sessions.active().is_some_and(|session| {
+                !session.busy() && session.with_journal(|dom| dom.root().unwrap().attr("x-offline-native-title").is_none())
+            }));
+            let frames = std::fs::read_to_string(&frame_log).unwrap();
+            let edits: Vec<_> = frames.lines().filter(|line| line.contains("rename_session")).collect();
+            assert_eq!(edits.len(), 1);
+            assert!(edits[0].contains(latest));
+            if !previous.contains("rename_session") {
+                assert!(frames.find("rollback fixture confirmed destination").unwrap() < frames.find("rename_session").unwrap());
+            }
+            assert_eq!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned()), latest);
+        }
+    }
+}
+
+#[test]
+fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
+    let (mut test, id) = live_claude_draft();
+    // The acknowledged rename reuses the current title and creates no turn.
+    let rename = crate::commands::find("sessions.rename").unwrap().0.run;
+    let seed = rename(&mut test.app, "Gated title");
+    let gate = test.dir.path().join("claude-frames.allow-rename");
+    std::fs::write(&gate, "").unwrap();
+    test.run(seed);
+    std::fs::remove_file(&gate).unwrap();
+    chat::replace_recovered_draft(&mut test.app, &id, "/rename Gated title", Default::default());
+    sessions::rewind::remember_draft(&mut test.app, &id);
+    let send = submit_recovered_draft(&mut test);
+    let mut messages = iced_runtime::task::into_stream(send).unwrap();
+    let completion = async move {
+        while let Some(action) = messages.next().await {
+            if let RuntimeAction::Output(message @ Message::Sessions(sessions::Msg::DraftSent { .. })) = action { return message }
+        }
+        panic!("the recovered rename must produce a receipt");
+    };
+    tokio::pin!(completion);
+    let frames = test.dir.path().join("claude-frames");
+    test.runtime.block_on(async {
+        tokio::select! {
+            _ = &mut completion => panic!("rename completed before the native acknowledgement"),
+            result = tokio::time::timeout(PATIENCE, async {
+                while std::fs::read_to_string(&frames).unwrap().lines().filter(|line| line.contains("rename_session") && line.contains("Gated title")).count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => result.unwrap(),
+        }
+    });
+    let dispatched = test.app.sessions.active().unwrap().writer.as_ref().unwrap().seq();
+    test.until("the idle journal feed observes the dispatched rename", |app| app.sessions.active().unwrap().dom.seq() >= dispatched);
+    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
+    assert!(test.app.sessions.active().unwrap().harness.is_some());
+    std::fs::write(&gate, "").unwrap();
+    let receipt = test.runtime.block_on(completion);
+    assert!(matches!(&receipt, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    test.send(receipt);
+    let session = test.app.sessions.active().unwrap();
+    assert!(session.harness.is_none());
+    assert!(!session.busy());
+    assert!(test.composer().is_empty());
 }

@@ -933,6 +933,7 @@ impl Mapper {
     pub fn acknowledge_title(&mut self, revision: u64, title: &str) -> Result<()> {
         if self.title_revision == revision {
             self.record_title(title)?;
+            self.title_revision += 1;
         }
         Ok(())
     }

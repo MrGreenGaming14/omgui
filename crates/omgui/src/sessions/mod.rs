@@ -3,6 +3,7 @@ pub mod feed;
 mod hooks;
 pub(crate) mod mcp_auth;
 mod ops;
+mod title;
 pub mod plan;
 pub mod remote;
 pub(crate) mod rewind;
@@ -57,9 +58,10 @@ pub enum Msg {
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
+    Renamed(SessionId, title::Operation, Result<(), String>),
     Sent(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
     ShellDone(SessionId, Weak<dyn HarnessSession>, String, Result<(), String>),
-    DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, result: Result<(), String> },
+    DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
@@ -148,6 +150,7 @@ pub struct Session {
     pub btw_target: Option<String>,
     pub restart_for_access: bool,
     pub sent: bool,
+    pending_renames: usize,
     pub stop: bool,
     rewinding: bool,
     rewind_recovery: Option<rewind::Recovery>,
@@ -175,7 +178,7 @@ impl Session {
         Self {
             source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            pending_renames: 0, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: panels::subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }

@@ -160,6 +160,7 @@ pub enum SessionEvent {
     BtwDelta { record_id: String, delta: String },
     Notice(String),
     McpAuthChanged,
+    NativeTitleReady,
 }
 
 #[derive(Clone, Default)]
@@ -415,6 +416,9 @@ pub trait HarnessSession: Send + Sync {
 
     /// A live adapter may project the acknowledged title into the journal itself.
     fn publishes_rename(&self) -> bool { false }
+
+    /// Apply an explicit offline title edit only to the confirmed destination.
+    async fn restore_offline_title(&self, _destination: &str, _title: &str) -> Result<()> { Err(unsupported(self.harness(), "offline rename")) }
 
     fn effective_approval_mode(&self) -> Option<String> { None }
 

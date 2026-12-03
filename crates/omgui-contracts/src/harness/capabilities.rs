@@ -21,6 +21,7 @@ pub enum Feature {
     McpAuth,
     SubagentTranscripts,
     FastMode,
+    NativeTitles,
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

@@ -444,7 +444,7 @@ impl Adapter for ClaudeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         let caps = Capabilities::builder().schema(SCHEMA_VERSION).model_switch(ModelSwitch::PerTurn);
-        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth, Feature::FastMode]);
+        let caps = caps.features(&[Feature::Fork, Feature::RewindInPlace, Feature::Compaction, Feature::Subagents, Feature::SubagentTranscripts, Feature::CancelSubagent, Feature::PlanMode, Feature::McpAuth, Feature::FastMode, Feature::NativeTitles]);
         let caps = caps.decisions(&[DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan]).context(&[ContextDelivery::SystemPrompt]);
         caps.host_tools().mcp_servers().queue_mid_turn().effort().import().export().build()
     }
@@ -795,7 +795,13 @@ impl Inbound for Shared {
                 return (mapper.timeout("Claude started a different session during recovered prompt delivery").map(|()| None), false);
             }
             let progress = mapper.is_turn_progress(kind, &msg);
+            let attaching = foreground_init && mapper.native_id().is_some() && mapper.confirmed_destination().is_none();
             let result = mapper.handle(msg);
+            if attaching && result.is_ok() && mapper.confirmed_destination().is_some()
+                && let Some(events) = &self.config.session_events
+            {
+                let _ = events.send(SessionEvent::NativeTitleReady);
+            }
             if foreground_init && let (Some(receipt), Some(id)) = (delivery.as_mut(), mapper.confirmed_destination()) {
                 receipt.destination.get_or_insert_with(|| id.to_owned());
             }
@@ -899,6 +905,13 @@ async fn tail_shell_tasks(shared: Weak<Shared>) {
         if *shared.state.borrow() == SessionState::Closed { return }
         read_shell_tasks(&shared, false).await;
     }
+}
+
+#[derive(Clone, Copy)]
+enum Rename<'a> {
+    Live,
+    Recovered,
+    Offline(&'a str),
 }
 
 struct ClaudeSession {
@@ -1052,7 +1065,7 @@ impl ClaudeSession {
         (title.is_empty() || title.starts_with(char::is_whitespace)).then(|| title.trim())
     }
 
-    async fn rename_title(&self, title: &str, recovered: bool) -> Result<(), DeliveryError> {
+    async fn rename_title(&self, title: &str, source: Rename<'_>) -> Result<(), DeliveryError> {
         use DeliveryError::{Rejected, Uncertain};
         if title.is_empty() {
             return Err(Rejected(Error::new(Errc::Parse, "Enter a Claude session title")));
@@ -1065,31 +1078,40 @@ impl ClaudeSession {
             if mapper.state() == SessionState::Closed {
                 return Err(Rejected(Error::new(Errc::Closed, "the session is closed")));
             }
-            let destination = if recovered {
-                Some(mapper.bind_recovered_control().map_err(Rejected)?)
-            } else { None };
+            let destination = match source {
+                Rename::Live => None,
+                Rename::Recovered => Some(mapper.bind_recovered_control().map_err(Rejected)?),
+                Rename::Offline(expected) => {
+                    if mapper.confirmed_destination() != Some(expected) {
+                        return Err(Rejected(Error::new(Errc::Conflict, "Claude has not confirmed the destination for the offline rename")));
+                    }
+                    // A live rename or native title event after launch supersedes the stopped edit.
+                    if mapper.title_revision() != 0 { return Ok(()) }
+                    Some(expected.to_owned())
+                }
+            };
             let id = format!("omgui_{}", self.rpc.next_id());
             let request = self.rpc.begin_request_as(id.into(), "rename_session", json!({"title": title, "source": "host"}))
                 .map_err(|error| Rejected(control_error(error)))?;
             (mapper.title_revision(), destination, request)
         };
         match tokio::time::timeout_at(until, request).await {
-            Ok(Ok(_)) => self.shared.mapped(|mapper| {
-                if destination.as_deref().is_some_and(|id| mapper.confirmed_destination() != Some(id)) {
-                    return Err(Uncertain(Error::new(Errc::Protocol, "Claude did not confirm the recovered rename in this session")));
-                }
-                mapper.acknowledge_title(revision, title).map_err(Uncertain)
-            }),
+            Ok(Ok(_)) => {}
             Ok(Err(RpcError::Command { message, .. })) if message.trim().eq_ignore_ascii_case("unsupported control request subtype: rename_session") => {
-                if recovered {
+                if matches!(source, Rename::Recovered) {
                     return Err(Rejected(Error::new(Errc::Unsupported, "This Claude Code version cannot rename sessions")));
                 }
-                self.shared.mapped(|mapper| mapper.acknowledge_title(revision, title).map_err(Uncertain))
             }
-            Ok(Err(error @ RpcError::Command { .. })) => Err(Rejected(control_error(error))),
-            Ok(Err(error)) => Err(Uncertain(control_error(error))),
-            Err(_) => Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),
+            Ok(Err(error @ RpcError::Command { .. })) => return Err(Rejected(control_error(error))),
+            Ok(Err(error)) => return Err(Uncertain(control_error(error))),
+            Err(_) => return Err(Uncertain(Error::new(Errc::Timeout, "Claude did not acknowledge the session rename"))),
         }
+        self.shared.mapped(|mapper| {
+            if destination.as_deref().is_some_and(|id| mapper.confirmed_destination() != Some(id)) {
+                return Err(Uncertain(Error::new(Errc::Protocol, "Claude did not confirm the rename in this session")));
+            }
+            mapper.acknowledge_title(revision, title).map_err(Uncertain)
+        })
     }
 
     async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
@@ -1260,7 +1282,7 @@ impl HarnessSession for ClaudeSession {
         };
         if let Some(title) = Self::prompt_title(&prompt) {
             let _change = self.changes.lock().await;
-            return self.rename_title(title, true).await;
+            return self.rename_title(title, Rename::Recovered).await;
         }
         let uuid = Uuid::new_v4().to_string();
         let (completion, response) = oneshot::channel();
@@ -1578,10 +1600,14 @@ impl HarnessSession for ClaudeSession {
 
     fn publishes_rename(&self) -> bool { true }
 
+    async fn restore_offline_title(&self, destination: &str, title: &str) -> Result<()> {
+        self.rename_title(title, Rename::Offline(destination)).await.map_err(DeliveryError::into_error)
+    }
+
     fn effective_approval_mode(&self) -> Option<String> { self.shared.mapper.locked().effective_approval_mode() }
 
     async fn rename(&self, name: String) -> Result<()> {
-        self.rename_title(name.trim(), false).await.map_err(DeliveryError::into_error)
+        self.rename_title(name.trim(), Rename::Live).await.map_err(DeliveryError::into_error)
     }
 
     async fn compact(&self, instructions: Option<String>) -> Result<()> {

@@ -207,6 +207,13 @@ while IFS= read -r line; do
         *'"subtype":"rename_session"'*)
           title=$(printf '%s' "$line" | sed 's/.*"title":"\([^"]*\)".*/\1/')
           case "$title" in
+            'Gated title')
+              for attempt in $(seq 1 250); do
+                if [ -f "$LOG_FILE.allow-rename" ]; then break; fi
+                sleep 0.02
+              done
+              ok "$(rid "$line")"
+              ;;
             'Silent title') ;;
             'Changed destination')
               printf '%s\n' '{"type":"system","subtype":"init","session_id":"different-session"}'
