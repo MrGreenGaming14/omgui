@@ -1,5 +1,5 @@
 use crate::protocol;
-use omgui_contracts::session::{is_opencode_part, shared_text};
+use omgui_contracts::session::{is_opencode_record, shared_text};
 use omgui_bus::{Journal, Store};
 use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
@@ -90,7 +90,7 @@ impl Projection {
             Op::Set { name, value } if old_visible && (root_access.is_some() || allowed) && source.is_some_and(|n| is_shared_field(n.kind, name, root_access.unwrap_or_default())) => {
                 Draft::Set { node: self.ids[&source_patch.node], name: name.clone(), value: value.clone() }
             }
-            Op::Append { .. } if allowed && old_visible && source.is_some_and(|n| is_opencode_part(n.kind, &n.attrs)) => {
+            Op::Append { .. } if allowed && old_visible && source.is_some_and(|n| is_opencode_record(n.kind, &n.attrs)) => {
                 let node = source.expect("appended node");
                 Draft::set_text(self.ids[&node.id], shared_text(node.kind, &node.attrs, &node.text))
             }
@@ -182,23 +182,61 @@ mod tests {
     }
 
     #[test]
+    fn projected_opencode_fork_exports_the_shared_conversation() {
+        use omgui_core::MemorySink;
+        use omgui_harness::{kit::NativeCodec, opencode::OpenCodeNative};
+        use serde_json::Value as Json;
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-harness/fixtures/opencode/native.json");
+        let sink = MemorySink::new();
+        OpenCodeNative::import(&fixture, &sink).unwrap();
+        let (_, seed) = Projection::seeded(&sink.dom(), &|_, _, _| true).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path(), omgui_bus::JournalOptions::default()).unwrap();
+        let mut dom = fork(&store, &seed, "fork", "peer").unwrap().load().unwrap();
+        let turn = dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id;
+        dom.commit(Draft::insert(turn, ElementKind::Ext, [(attr::HARNESS, "other"), (attr::TYPE, "message")], "other extension"), 200).unwrap();
+        let path = temp.path().join("export.json");
+        OpenCodeNative::export(&dom, &path).unwrap();
+        let file: Json = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let messages = file["messages"].as_array().unwrap();
+        let roles: Vec<_> = messages.iter().map(|m| m["info"]["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+        let parts: Vec<_> = messages.iter().flat_map(|m| m["parts"].as_array().unwrap()).collect();
+        assert_eq!(parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>(), ["hi", "thinking", "done", "more"]);
+        assert!(parts.iter().any(|p| p.pointer("/state/output").and_then(Json::as_str) == Some("ok")));
+        assert!(parts.iter().all(|p| matches!(p["type"].as_str(), Some("text" | "reasoning" | "tool"))));
+        assert!(parts.iter().all(|p| p["id"].as_str().is_some_and(|id| id.starts_with("prt_"))));
+    }
+
+    #[test]
     fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_receipt() {
         use omgui_core::schema::native_attr;
         let mut source = Dom::new();
         let attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "opencode".into()), (attr::CREATED, Value::Int(1))];
         let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, ""), 1).unwrap();
         let private = r#"{"type":"file","url":"file:///owner/private-item"}"#;
-        let file = source.commit(Draft::insert(root.node, ElementKind::Ext, [(attr::HARNESS,"opencode"), (attr::TYPE,"part")], private), 2).unwrap();
+        let file = source.commit(Draft::insert(root.node, ElementKind::Ext, [(attr::HARNESS,"opencode"), (attr::TYPE,"part"), ("x-part","private-part")], private), 2).unwrap();
+        let message = source.commit(Draft::insert(root.node, ElementKind::Ext, [
+            (attr::HARNESS,"opencode"), (attr::TYPE,"message"), ("x-message","private-message"),
+        ], r#"{"parentID":"private-parent"}"#), 2).unwrap();
         let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true).unwrap();
         let update = source.commit(Draft::set_text(file.node, private), 3).unwrap();
         let lineage = source.commit(Draft::set(root.node, native_attr::CLAUDE_FORK, "private-lineage"), 4).unwrap();
+        let metadata = source.commit(Draft::set(message.node, "x-oc", r#"{"attachments":[{"url":"file:///private-path"}]}"#), 5).unwrap();
+        let changed = source.commit(Draft::set_text(message.node, r#"{"parentID":"private-updated"}"#), 6).unwrap();
         let mut view = Dom::new();
-        for patch in seed { view.apply(&patch).unwrap(); }
+        for patch in seed {
+            assert!(!format!("{patch:?}").contains("private-"));
+            view.apply(&patch).unwrap();
+        }
         assert_eq!(view.get(file.node).unwrap().text, omgui_contracts::session::FILE_PART_PLACEHOLDER);
         view.apply(&projection.accept(&update, &|_, _, _| true).unwrap().unwrap()).unwrap();
         assert!(projection.accept(&lineage, &|_, _, _| true).unwrap().is_none());
         let mut replica = Dom::new();
-        for encoded in [&root, &file, &update, &lineage] {
+        assert!(projection.accept(&metadata, &|_, _, _| true).unwrap().is_none());
+        view.apply(&projection.accept(&changed, &|_, _, _| true).unwrap().unwrap()).unwrap();
+        assert_eq!(view.get(message.node).unwrap().text, "{}");
+        for encoded in [&root, &file, &message, &update, &lineage, &metadata, &changed] {
             let patch = crate::wire::replica_patch(&replica, encoded.into()).unwrap();
             assert!(!format!("{patch:?}").contains("private-"));
             replica.apply(&patch).unwrap();

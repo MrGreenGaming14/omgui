@@ -173,23 +173,23 @@ impl Seed {
 /// Filter older owners' frames before the replica and fork recorder see them.
 /// Preserve their sequence numbers even when an update only clears private state.
 pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
-    use omgui_contracts::session::{is_opencode_part, shared_text};
+    use omgui_contracts::session::{is_opencode_record, shared_text};
     use omgui_core::{Op, Patch, schema::{TEXT, is_host_only_field}};
     let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
     let node = dom.get(patch.node);
     match &mut patch.op {
         Op::Insert { kind, attrs, text, .. } => {
-            if is_opencode_part(*kind, attrs) { *text = shared_text(*kind, attrs, text).to_owned(); }
+            if is_opencode_record(*kind, attrs) { *text = shared_text(*kind, attrs, text).to_owned(); }
             attrs.retain(|name, _| !is_host_only_field(*kind, name));
         }
         Op::Set { name, value } if node.is_some_and(|n| is_host_only_field(n.kind, name)) => *value = None,
         Op::Set { name, value } if name == TEXT => {
-            if let (Some(n), Some(text)) = (node.filter(|n| is_opencode_part(n.kind, &n.attrs)), value.as_ref().and_then(|v| v.as_str())) {
+            if let (Some(n), Some(text)) = (node.filter(|n| is_opencode_record(n.kind, &n.attrs)), value.as_ref().and_then(|v| v.as_str())) {
                 *value = Some(shared_text(n.kind, &n.attrs, text).into());
             }
         }
         Op::Append { text } => {
-            if let Some(n) = node.filter(|n| is_opencode_part(n.kind, &n.attrs)) {
+            if let Some(n) = node.filter(|n| is_opencode_record(n.kind, &n.attrs)) {
                 let complete = format!("{}{text}", n.text);
                 patch.op = Op::Set { name: TEXT.into(), value: Some(shared_text(n.kind, &n.attrs, &complete).into()) };
             }

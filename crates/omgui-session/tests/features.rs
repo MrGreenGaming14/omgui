@@ -363,7 +363,11 @@ async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
     let live = lib.open("s1").unwrap();
     rewind::stage_draft(&live, "fresh destination").unwrap();
     assert!(rewind::stage_draft(&live, "overwrite").is_err());
-    let fork = lib.fork("s1", live.writer.seq(), "fork").unwrap();
+    lib.fork("s1", live.writer.seq(), "fork").unwrap();
+    let published = lib.store().read("fork").unwrap();
+    assert!(!rewind::has_recovery_state(&published), "published history must be detached");
+    lib.close("fork").unwrap();
+    let fork = lib.open("fork").unwrap();
     assert!(rewind::recover(&fork).unwrap().is_none(), "editor state belongs to the original session");
     rewind::stage_draft(&fork, "fork draft").unwrap();
     lib.close("s1").unwrap();

@@ -6270,6 +6270,7 @@ dependencies = [
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
+ "omgui-harness",
  "omgui-session",
  "omgui-settings",
  "omgui-trust",
