@@ -30,6 +30,7 @@ pub(super) struct Audit {
     pub(super) unseen: bool,
     pub(super) failed_reply: bool,
     pub(super) interrupted: bool,
+    pub(super) trim: Option<String>,
 }
 
 pub(super) async fn audit(config: &SessionConfig, dom: &Dom, resume_at: Option<&str>) -> Audit {
@@ -177,6 +178,7 @@ fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>, mut resume_
     };
     let mut trailing = true;
     let mut tool_stop = false;
+    let mut trimmed = false;
     let mut unseen = false;
     for row in lines
         .rsplit(|&byte| byte == b'\n')
@@ -206,11 +208,16 @@ fn scan(tail: &[u8], clipped: bool, id: Uuid, known: &HashSet<&str>, mut resume_
                 Row::Stop | Row::ToolStop => {
                     audit.interrupted = true;
                     tool_stop |= kind == Row::ToolStop;
+                    trimmed = true;
                     continue;
                 }
-                Row::ToolDenial if tool_stop => continue,
+                Row::ToolDenial if tool_stop => {
+                    trimmed = true;
+                    continue;
+                }
                 _ => {
                     audit.failed_reply = kind == Row::FailedReply && !audit.interrupted;
+                    audit.trim = (kind == Row::Message && trimmed).then(|| uuid.to_string());
                     trailing = false;
                 }
             }
@@ -325,5 +332,28 @@ mod tests {
         tokio::fs::write(&path, incomplete).await.unwrap();
         let (tail, clipped) = read_tail(&path, TAIL_BYTES).await.unwrap();
         assert!(!scan(&tail, clipped, id, &known, None).unseen);
+    }
+
+    #[test]
+    fn trailing_aborts_resume_at_the_last_kept_message() {
+        use serde_json::json;
+        let id = Uuid::new_v4();
+        let session = id.to_string();
+        let message = |uuid: &str| json!({"type":"user","uuid":uuid,"sessionId":session,"message":{"content":"hi"}});
+        let stop = |kind: &str, uuid: &str| json!({"type":"user","uuid":uuid,"sessionId":session,"message":{"content":kind}});
+        let denial = json!({"type":"user","uuid":"denial","sessionId":session,"message":{"content":[
+            {"type":"tool_result","is_error":true,"content":DENIAL}
+        ]}});
+        let synthetic = json!({"type":"assistant","uuid":"failed","sessionId":session,"message":{"model":"<synthetic>","content":[]}});
+        let known = HashSet::new();
+        let trim = |rows: &[&Value]| {
+            let tail: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            scan(tail.as_bytes(), false, id, &known, None).trim
+        };
+        assert_eq!(trim(&[&message("kept"), &stop(STOP, "stop")]).as_deref(), Some("kept"));
+        assert_eq!(trim(&[&message("kept"), &denial, &stop(TOOL_STOP, "stop")]).as_deref(), Some("kept"));
+        assert_eq!(trim(&[&stop(STOP, "stop")]), None);
+        assert_eq!(trim(&[&message("kept"), &denial]), None);
+        assert_eq!(trim(&[&message("kept"), &synthetic]), None);
     }
 }
