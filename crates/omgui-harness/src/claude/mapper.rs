@@ -46,6 +46,7 @@ pub(super) fn cursor_order(node: &Node) -> u64 {
     node.int_attr(CURSOR_ORDER).and_then(|order| order.try_into().ok()).unwrap_or(node.id.0)
 }
 
+const AGENT_RUN_ID: &str = "x-omgui-host-claude-agent-run-id";
 const AGENT_TOOL_ID: &str = "x-omgui-host-claude-agent-tool-id";
 
 const SUBAGENT_TOOLS: [&str; 2] = ["Task", "Agent"];
@@ -205,7 +206,7 @@ struct NativeHistory {
     cursors: HashMap<String, Cursor>,
     assistant_cursors: HashMap<String, Cursor>,
     last_order: u64,
-    agent_tools: HashMap<String, (NodeId, String)>,
+    agent_tools: HashMap<String, Vec<AgentExecution>>,
     workflow_members: HashMap<String, (NodeId, workflow::Snapshot)>,
 }
 
@@ -228,6 +229,7 @@ pub struct Mapper {
     compact_percent: Option<i64>,
     todos: Vec<NodeId>,
     subagents: HashMap<String, Vec<AgentExecution>>,
+    discarded_agents: HashMap<String, Vec<AgentExecution>>,
     terminal_tasks: HashMap<String, TerminalTask>,
     workflows: HashMap<String, Workflow>,
     shell_tasks: HashMap<String, ShellTask>,
@@ -241,7 +243,10 @@ pub struct Mapper {
     version_warning: bool,
 }
 
+#[derive(Clone)]
 struct AgentExecution {
+    job: NodeId,
+    terminal: Option<JobStatus>,
     tool: Option<String>,
     run: Option<String>,
 }
@@ -377,14 +382,16 @@ impl Mapper {
                 && let Some(id) = node.str_attr(attr::ID)
                 && let Some(tool) = node.str_attr(AGENT_TOOL_ID).or_else(|| dom.get(node.parent)
                     .filter(|call| call.kind == E::Call).and_then(|call| call.str_attr(attr::CALL_ID)))
-                && mapper.native.agent_tools.get(id).is_none_or(|(previous, _)| *previous < node.id)
             {
-                mapper.native.agent_tools.insert(id.to_owned(), (node.id, tool.to_owned()));
+                mapper.native.agent_tools.entry(id.to_owned()).or_default().push(AgentExecution {
+                    job: node.id, tool: Some(tool.to_owned()), run: node.str_attr(AGENT_RUN_ID).map(str::to_owned), terminal: None,
+                });
             }
             if let Some((id, member)) = workflow::Snapshot::from_job(node) {
                 mapper.native.workflow_members.insert(id.to_owned(), (node.id, member));
             }
         }
+        for runs in mapper.native.agent_tools.values_mut() { runs.sort_by_key(|run| run.job); }
         crate::kit::ledger::cancel_stale(dom, &mapper.w())?;
         Ok(mapper)
     }
@@ -398,7 +405,7 @@ impl Mapper {
     // Every other field is process-local and starts empty on each attempt.
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
-        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
+        Self { sink, ledger, session, native, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), retry: None, stopping: None,
             mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
@@ -721,9 +728,27 @@ impl Mapper {
         for id in self.subagents.keys().chain(self.shell_tasks.keys()).filter(|id| !self.jobs.contains_key(*id)) {
             self.terminal_tasks.entry(id.clone()).or_insert_with(|| TerminalTask::new(JobStatus::Cancelled));
         }
-        self.subagents.retain(|id, _| self.jobs.contains_key(id));
+        for history in [&mut self.subagents, &mut self.native.agent_tools] {
+            history.retain(|id, runs| {
+                runs.retain(|run| {
+                    if run.job < turn { return true; }
+                    self.discarded_agents.entry(id.clone()).or_default().push(run.clone());
+                    false
+                });
+                !runs.is_empty()
+            });
+        }
+        for (id, runs) in &self.subagents {
+            if let Some(current) = runs.last() {
+                self.jobs.insert(id.clone(), current.job);
+                if let Some(status) = current.terminal {
+                    self.terminal_tasks.insert(id.clone(), TerminalTask::new(status));
+                } else {
+                    self.terminal_tasks.remove(id);
+                }
+            }
+        }
         self.shell_tasks.retain(|id, _| self.jobs.contains_key(id));
-        self.native.agent_tools.retain(|_, (node, _)| *node < turn);
         self.native.workflow_members.retain(|_, (node, _)| *node < turn);
         self.workflows.retain(|id, _| self.jobs.contains_key(id));
         self.foreground_agents.clear();
@@ -736,6 +761,7 @@ impl Mapper {
         self.native = NativeHistory { native_id: Some(id), ..Default::default() };
         self.jobs.clear();
         self.subagents.clear();
+        self.discarded_agents.clear();
         self.shell_tasks.clear();
         self.workflows.clear();
         self.terminal_tasks.clear();
@@ -1013,16 +1039,23 @@ impl Mapper {
             return false;
         }
         // Older CLIs can omit both fields. A bare task ID identifies only its first execution.
-        prior.is_empty() || (current.shares_identity(tool, run) && !prior.iter().any(|old| old.shares_identity(tool, run)))
+        let mut older = prior.iter().chain(self.native.agent_tools.get(task).into_iter().flatten())
+            .chain(self.discarded_agents.get(task).into_iter().flatten()).peekable();
+        older.peek().is_none() || (current.shares_identity(tool, run) && !older.any(|old| old.shares_identity(tool, run)))
     }
 
     fn on_task_started(&mut self, task: &str, raw: &Value) -> Result<()> {
         let tool_use_id = raw["tool_use_id"].as_str();
         let run_id = raw["run_id"].as_str();
+        if self.native.agent_tools.get(task).into_iter().flatten().chain(self.discarded_agents.get(task).into_iter().flatten())
+            .any(|old| old.shares_identity(tool_use_id, run_id)) {
+            return Ok(());
+        }
         if self.terminal_tasks.contains_key(task) {
             // Claude resumes a local agent under its original task ID with a new tool call.
             if raw["task_type"] != "local_agent" || tool_use_id.is_none()
-                || self.subagents.get(task).is_none_or(|runs| runs.iter().any(|old| old.shares_identity(tool_use_id, run_id))) {
+                || (!self.native.agent_tools.contains_key(task) && !self.subagents.contains_key(task))
+                || self.subagents.get(task).into_iter().flatten().any(|old| old.shares_identity(tool_use_id, run_id)) {
                 return Ok(());
             }
             self.terminal_tasks.remove(task);
@@ -1046,17 +1079,6 @@ impl Mapper {
             Some(t) if t.contains("bash") || t.contains("shell") => JobKind::Shell,
             _ => JobKind::Subagent,
         };
-        if kind == JobKind::Subagent {
-            self.subagents.entry(task.to_owned()).or_default().push(AgentExecution {
-                tool: tool_use_id.map(str::to_owned), run: run_id.map(str::to_owned),
-            });
-            if let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
-                self.w().set(job, attr::ID, task)?;
-                if let Some(tool) = tool_use_id { self.w().set(job, AGENT_TOOL_ID, tool)?; }
-                self.jobs.insert(task.to_owned(), job);
-                return Ok(());
-            }
-        }
         let call = tool_use_id.and_then(|id| self.calls.get(id)).map(|c| c.node);
         let mut attrs = vec![(attr::KIND, V::from(kind)), (attr::STATUS, JobStatus::Running.into()), (attr::ID, task.into()), (attr::STARTED, V::Int(now_ms()))];
         attrs.extend(raw["description"].as_str().map(|d| (attr::TITLE, d.into())));
@@ -1065,7 +1087,19 @@ impl Mapper {
         if kind == JobKind::Shell {
             attrs.push((attr::CANCELLABLE, false.into()));
         }
-        let job = self.w().insert(scope, E::Job, attrs, "")?;
+        let job = if kind == JobKind::Subagent && let Some(job) = tool_use_id.and_then(|id| self.jobs.get(id)).copied() {
+            self.w().set(job, attr::ID, task)?;
+            if let Some(tool) = tool_use_id { self.w().set(job, AGENT_TOOL_ID, tool)?; }
+            job
+        } else {
+            self.w().insert(scope, E::Job, attrs, "")?
+        };
+        if kind == JobKind::Subagent {
+            if let Some(run) = run_id { self.w().set(job, AGENT_RUN_ID, run)?; }
+            self.subagents.entry(task.to_owned()).or_default().push(AgentExecution {
+                job, terminal: None, tool: tool_use_id.map(str::to_owned), run: run_id.map(str::to_owned),
+            });
+        }
         self.jobs.insert(task.to_owned(), job);
         if kind == JobKind::Shell {
             self.shell_tasks.insert(task.to_owned(), ShellTask { node: job, text: String::new(), ended: false, summary: None });
@@ -1134,7 +1168,7 @@ impl Mapper {
     pub fn transcript_tool(&self, id: &str) -> Option<&str> {
         match self.subagents.get(id) {
             Some(runs) => runs.last()?.tool.as_deref(),
-            None => self.native.agent_tools.get(id).map(|(_, tool)| tool.as_str()),
+            None => self.native.agent_tools.get(id)?.last()?.tool.as_deref(),
         }
     }
 
@@ -1154,6 +1188,9 @@ impl Mapper {
                 workflow.close(&DomWriter::new(&*self.sink), status)?;
             }
             self.w().close(job, status)?;
+            if let Some(current) = self.subagents.get_mut(task).and_then(|runs| runs.last_mut()) {
+                current.terminal = Some(status);
+            }
             self.terminal_tasks.insert(task.to_owned(), TerminalTask::new(status));
         }
         let terminal = self.terminal_tasks.get_mut(task).expect("terminal task recorded above");
@@ -1777,6 +1814,54 @@ fn permission_response(pending: &Pending) -> Value {
 mod tests {
     fn owner_prompt(text: &str) -> Prompt {
         Prompt { text: text.into(), by: "owner".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn rewinding_a_resumed_agent_restores_the_surviving_execution() {
+        for reopen in [false, true] {
+            let sink = Arc::new(omgui_core::MemorySink::new());
+            let config = SessionConfig { session_id: "agent-rewind".into(), ..Default::default() };
+            let mut mapper = Mapper::create(sink.clone(), &config).unwrap();
+            let start = |mapper: &mut Mapper, tool: &str, run: &str| {
+                mapper.handle(json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+                    "task_id":"agent","tool_use_id":tool,"run_id":run})).unwrap();
+            };
+            let terminal = |mapper: &mut Mapper, tool: &str, run: &str, status: &str| {
+                mapper.handle(json!({"type":"system","subtype":"task_notification","task_id":"agent",
+                    "tool_use_id":tool,"run_id":run,"status":status})).unwrap();
+            };
+            mapper.open_turn(&owner_prompt("first"), "A").unwrap();
+            start(&mut mapper, "tool-a", "run-a");
+            let first = mapper.jobs["agent"];
+            terminal(&mut mapper, "tool-a", "run-a", "completed");
+            mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+            let removed = mapper.open_turn(&owner_prompt("resume"), "B").unwrap();
+            start(&mut mapper, "tool-b", "run-b");
+            terminal(&mut mapper, "tool-b", "run-b", "failed");
+            mapper.handle(json!({"type":"result","subtype":"success"})).unwrap();
+
+            if reopen { mapper = Mapper::attach(sink.clone(), &sink.dom()).unwrap(); }
+            mapper.after_rewind(removed, "earlier".into());
+            assert_eq!(mapper.transcript_tool("agent"), Some("tool-a"));
+            if !reopen {
+                assert_eq!(mapper.jobs["agent"], first);
+                assert_eq!(mapper.subagent_status("agent"), Some(JobStatus::Done));
+            }
+            mapper.open_turn(&owner_prompt("resume again"), "C").unwrap();
+            start(&mut mapper, "tool-b", "run-b");
+            start(&mut mapper, "tool-c", "run-c");
+            let current = mapper.jobs["agent"];
+            assert_ne!(current, first);
+            assert_eq!(mapper.subagent_tool("agent"), Some("tool-c"));
+            terminal(&mut mapper, "tool-b", "run-b", "stopped");
+            mapper.handle(json!({"type":"system","subtype":"task_notification","task_id":"agent","status":"failed"})).unwrap();
+            assert_eq!(mapper.subagent_status("agent"), Some(JobStatus::Running));
+            terminal(&mut mapper, "tool-c", "run-c", "stopped");
+            assert_eq!(mapper.subagent_status("agent"), Some(JobStatus::Cancelled));
+            let dom = sink.dom();
+            assert_eq!(dom.get(current).unwrap().str_attr(attr::STATUS), Some(JobStatus::Cancelled.as_str()));
+            assert_eq!(dom.get(first).unwrap().str_attr(attr::STATUS), Some(JobStatus::Done.as_str()));
+        }
     }
 
     #[test]
