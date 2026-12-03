@@ -14,7 +14,12 @@ pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 const AUTH_REQUIRED: &str = "-32000";
 
-pub static DIALECT: Dialect<AcpMapper> = Dialect { harness: HARNESS, probe: Probe::Session, ..acp::DIALECT };
+pub static DIALECT: Dialect<AcpMapper> = Dialect {
+    harness: HARNESS,
+    launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp"), config, start),
+    probe: Probe::Handshake,
+    ..acp::DIALECT
+};
 
 pub(crate) fn check_version(version: Option<&str>) -> Result<()> {
     let mut parts = version.unwrap_or_default().split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse::<u64>().ok());
