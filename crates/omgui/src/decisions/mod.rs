@@ -99,14 +99,19 @@ fn deadline(card: &Card, policy: &UnattendedSettings) -> Option<i64> {
     card.own.as_ref().map(|(d, _)| *d).or_else(|| policy.for_kind(card.decision.kind).map(after))
 }
 
-/// The configured unattended answer. A delegated child's approvals are the user's to grant,
-/// so a timeout may only refuse them.
-fn policy_answer(policy: &UnattendedSettings, d: &Decision, delegated: bool) -> Option<Answer> {
+fn policy_answer(policy: &UnattendedSettings, d: &Decision) -> Option<Answer> {
     let default = policy.for_kind(d.kind)?;
     let (value, refuses) = d.policy(&default.answer)?;
-    if delegated && d.kind == DecisionKind::Approval && !refuses { return None }
     let waited = refuses.then(|| format!("Nobody answered within {}", Secs(default.timeout_secs)));
     Some(Answer { values: vec![value], reason: default.reason.clone().or(waited), by: TIMEOUT_BY.to_owned() })
+}
+
+fn timeout_answer(card: &Card, policy: &UnattendedSettings, delegated: bool) -> Option<Answer> {
+    let answer = card.own.as_ref().map(|(_, answer)| answer.clone()).or_else(|| policy_answer(policy, &card.decision))?;
+    if delegated && card.decision.kind == DecisionKind::Approval && !matches!(answer.values.as_slice(), [value] if value == answer::DENY) {
+        return None;
+    }
+    Some(answer)
 }
 
 fn sync_cards(session: &mut Session) -> Vec<Decision> {
@@ -336,7 +341,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 let delegated = session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
                 for card in session.cards.cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
                     card.fired = true;
-                    if let Some(answer) = card.own.as_ref().map(|(_, a)| a.clone()).or_else(|| policy_answer(policy, &card.decision, delegated)) {
+                    if let Some(answer) = timeout_answer(card, policy, delegated) {
                         card.pending |= card.open();
                         due.push((SessionId::from(key.as_str()), card.decision.id, answer));
                     }
@@ -526,9 +531,17 @@ mod tests {
             multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: None, created: None, tool: None, harness: None,
         };
         let policy = |value: &str| UnattendedSettings { approval: Some(DecisionDefault { timeout_secs: 60, answer: value.to_owned(), reason: None }), ..Default::default() };
-        let values = |configured: &str, delegated| policy_answer(&policy(configured), &approval, delegated).map(|answer| answer.values);
+        let card = Card::new(approval.clone(), 0);
+        let values = |configured: &str, delegated| timeout_answer(&card, &policy(configured), delegated).map(|answer| answer.values);
         assert_eq!(values(answer::ALLOW_ONCE, false), Some(vec![answer::ALLOW_ONCE.to_owned()]));
         assert_eq!(values(answer::ALLOW_ONCE, true), None, "a delegated child's approval waits for the user");
         assert_eq!(values(answer::DENY, true), Some(vec![answer::DENY.to_owned()]), "refusals still apply");
+        for (default, permitted) in [(answer::ALLOW_ONCE, false), (answer::ALLOW_SESSION, false), (answer::DENY, true)] {
+            let card = Card::new(Decision {
+                options: vec![answer::ALLOW_SESSION.into()], timeout_ms: Some(1000), default: vec![default.into()], ..approval.clone()
+            }, 0);
+            assert_eq!(timeout_answer(&card, &policy(answer::DENY), false).unwrap().values, [default]);
+            assert_eq!(timeout_answer(&card, &policy(answer::ALLOW_ONCE), true).is_some(), permitted);
+        }
     }
 }
