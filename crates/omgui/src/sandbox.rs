@@ -107,6 +107,11 @@ impl State {
     }
 }
 
+pub(crate) fn worker_block(app: &App, session: &str) -> Option<&'static str> {
+    app.sandbox.runs.entries().iter().any(|entry| entry.state == RunState::Running && entry.run.worker == session)
+        .then_some("This sandbox worker is still running; its session stays read-only until the run finishes.")
+}
+
 fn peer_link(slot: NodeSlot) -> PeerLink {
     let peers = slot.clone();
     PeerLink {

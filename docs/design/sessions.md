@@ -72,6 +72,9 @@ Every patch carries a sequence number, a node id and a timestamp.
 
 - Node ids are stable and never reused
 - One writer per session. The owner node orders the patches
+- Native subagent tabs route messages through their live parent. A disconnected child never starts its own harness.
+- A running sandbox worker's journal is read-only in the GUI, including direct send and resume paths. Sending becomes available after the run finishes or fails.
+- Reopening an exclusively owned crash-orphaned journal cancels unfinished turns and their active descendants through persisted patches. A failed interrupt alone never finishes a pending or streaming turn; the actual harness and journal must settle first.
 - A fork is a new journal that starts at a patch position. A rewind diffs two DOM states, so removed elements are cancelled and new ones are resumed
 - A snapshot every N patches (around 1,000) so loading never replays from zero
 - A typed Rust tree in memory, compact protobuf patches on disk, and XML export only for debugging

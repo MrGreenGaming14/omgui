@@ -370,6 +370,12 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             None => refuse(app, Some(&id), reason.to_owned(), Some(prompt)),
         };
     }
+    if let Some(reason) = crate::sandbox::worker_block(app, id.as_str()) {
+        return match delivery {
+            Some(delivery) => delivery.reject_before_send(app, &id, reason.to_owned()),
+            None => refuse(app, Some(&id), reason.to_owned(), Some(prompt)),
+        };
+    }
     if let Err(reason) = crate::tools::reserve_delegated_turn(app, id.as_str()) {
         return match delivery {
             Some(delivery) => delivery.reject_before_send(app, &id, reason.to_owned()),
@@ -426,6 +432,11 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
 }
 
 pub(crate) fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
+    if let Some(reason) = crate::sandbox::worker_block(app, id.as_str()) {
+        unsend(app, &id);
+        if let Some(delivery) = take_draft_delivery(app, &id) { return delivery.reject_before_send(app, &id, reason.to_owned()); }
+        return refuse(app, Some(&id), reason.to_owned(), prompt);
+    }
     if let Some(reason) = app.sessions.get(id.as_str()).and_then(Session::rewind_block) {
         return refuse(app, Some(&id), reason.to_owned(), prompt);
     }

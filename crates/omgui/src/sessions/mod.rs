@@ -494,7 +494,9 @@ pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
     let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return Ok(()) };
     match &session.source {
-        Source::Local => session.rewind_block().map_or(Ok(()), |reason| Err(reason.to_owned())),
+        Source::Local => session.rewind_block()
+            .or_else(|| key.and_then(|id| crate::sandbox::worker_block(app, id.as_str())))
+            .map_or(Ok(()), |reason| Err(reason.to_owned())),
         Source::Remote(remote) => remote.can_send(),
         Source::Child { .. } => key.map_or(Ok(()), |key| panels::subagents::can_send(app, key)),
         Source::Copy { .. } => Err(String::new()),

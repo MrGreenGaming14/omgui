@@ -204,17 +204,24 @@ impl omgui_settings::models::files::SettingsValidator for NoOmp {
 
 pub(crate) struct TestBinding {
     state: SessionState,
+    send_error: Option<&'static str>,
     cancelled: std::sync::Mutex<Vec<String>>,
 }
 
 impl TestBinding {
-    pub(crate) fn new(state: SessionState) -> Self { Self { state, cancelled: Default::default() } }
+    pub(crate) fn new(state: SessionState) -> Self { Self { state, send_error: None, cancelled: Default::default() } }
+    fn rejecting_sends(state: SessionState, error: &'static str) -> Self { Self { send_error: Some(error), ..Self::new(state) } }
     pub(crate) fn cancelled(&self) -> Vec<String> { self.cancelled.lock().unwrap().clone() }
 }
 
 #[async_trait::async_trait]
 impl HarnessSession for TestBinding {
-    async fn send(&self, _: Prompt) -> Result<()> { panic!("the test binding must never receive a prompt") }
+    async fn send(&self, _: Prompt) -> Result<()> {
+        match self.send_error {
+            Some(error) => fail(Errc::Closed, error),
+            None => panic!("the test binding must never receive a prompt"),
+        }
+    }
     async fn interrupt(&self) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
     async fn answer(&self, _: omgui_core::NodeId, _: Answer) -> Result<()> { fail(Errc::Closed, "the transport has exited") }
     fn harness(&self) -> &'static str { "fake" }
@@ -335,6 +342,63 @@ fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
     test.until("the queued prompt ran after the pending turn finished", |app| app.sessions.get(id.as_str())
         .is_some_and(|session| sessions::turns(&session.dom).count() == 3 && !session.busy()));
     assert_eq!(test.harness.seen().prompts, ["first", "ask", "followup"]);
+}
+
+#[test]
+fn a_failed_interrupt_keeps_a_pending_or_streaming_turn() {
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+
+    let mut test = App::test("fake");
+    let id = test.session("first");
+    let session = test.app.sessions.get_mut(&id).unwrap();
+    session.harness = Some(Arc::new(TestBinding::new(SessionState::Running)));
+    session.sent = true;
+    let sink = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let configs = test.harness.seen().configs.len();
+
+    test.command("session.interrupt");
+    assert_eq!(test.notice(), "the transport has exited");
+    let session = test.app.sessions.get(&id).unwrap();
+    assert!(session.busy());
+    assert!(session.sent, "a failed stop cannot release an accepted send before its first turn");
+    assert!(!session.stop);
+
+    let writer = DomWriter::new(&*sink);
+    let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running.as_str())], "").unwrap();
+    test.until("the streaming turn arrives", |app| app.sessions.get(&id).unwrap().dom.contains(turn));
+    test.command("session.interrupt");
+    assert_eq!(test.notice(), "the transport has exited");
+    let session = test.app.sessions.get(&id).unwrap();
+    assert!(session.busy());
+    assert!(!session.stop);
+    let persisted = test.app.services.library.live(&id).unwrap().journal.load().unwrap();
+    assert_eq!(persisted.get(turn).unwrap().str_attr(attr::STATUS), Some("running"));
+    assert!(persisted.get(turn).unwrap().int_attr(attr::ENDED).is_none());
+    assert_eq!(test.harness.seen().configs.len(), configs);
+
+    writer.close(turn, TurnStatus::Done).unwrap();
+    test.until("the actual final patch releases the session", |app| !app.sessions.get(&id).unwrap().busy());
+}
+
+#[test]
+fn a_failed_send_releases_the_composer_with_the_prompt() {
+    let mut test = App::test("fake");
+    let id = test.session("first");
+    let session = test.app.sessions.get_mut(&id).unwrap();
+    session.harness = Some(Arc::new(TestBinding::rejecting_sends(SessionState::Idle, "send transport failed")));
+    let turns = sessions::turns(&session.dom).count();
+    let seen = test.harness.seen();
+
+    test.prompt("retry me");
+    assert!(!test.app.sessions.get(&id).unwrap().busy());
+    assert!(!test.app.sessions.get(&id).unwrap().sent);
+    assert_eq!(test.composer(), "retry me");
+    assert_eq!(test.notice(), "send transport failed");
+    let persisted = test.app.services.library.live(&id).unwrap().journal.load().unwrap();
+    assert_eq!(sessions::turns(&persisted).count(), turns);
+    assert_eq!(test.harness.seen().configs.len(), seen.configs.len());
+    assert_eq!(test.harness.seen().prompts, seen.prompts);
 }
 
 #[test]
@@ -574,14 +638,26 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
         (attr::CREATED, omgui_util::time::now_ms().into()),
     ], "").unwrap();
     let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Waiting.as_str())], "").unwrap();
+    let message = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant"), (attr::STATUS, "streaming")], "partial reply").unwrap();
+    let call = writer.insert(turn, ElementKind::Call, [(attr::TOOL, "bash"), (attr::STATUS, "running")], "").unwrap();
+    let pending = writer.insert(turn, ElementKind::Call, [(attr::TOOL, "read"), (attr::STATUS, "pending")], "").unwrap();
+    let decision = writer.insert(call, ElementKind::Decision, [(attr::KIND, "approval"), (attr::STATUS, "waiting")], "Run bash?").unwrap();
+    let job = writer.insert(call, ElementKind::Job, [(attr::KIND, "shell"), (attr::STATUS, "running")], "").unwrap();
     drop(live);
     library.close(id).unwrap();
 
     test.send(Message::Shell(shell::Msg::OpenRecent(id.into())));
+    let session = test.app.sessions.get(id).unwrap();
+    assert_eq!(sessions::turn_status(&session.dom), Some("Interrupted"));
+    assert!(!sessions::busy(&test.app, Some(&id.into())));
+    assert!(!session.dom.iter().any(|node| node.is_waiting_decision()), "loading cannot leave a live approval card");
     let dom = test.app.services.library.live(id).unwrap().journal.load().unwrap();
-    let turn = dom.get(turn).unwrap();
-    assert_eq!(turn.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
-    assert!(turn.int_attr(attr::ENDED).is_some());
+    for node in [turn, call, pending, decision, job] {
+        let node = dom.get(node).unwrap();
+        assert_eq!(node.str_attr(attr::STATUS), Some("cancelled"), "{:?}", node.kind);
+        assert!(node.int_attr(attr::ENDED).is_some(), "{:?}", node.kind);
+    }
+    assert_eq!(dom.get(message).unwrap().str_attr(attr::STATUS), Some("cancelled"));
 }
 
 fn claude_rewind_fixture(ack: &str) -> TestApp {
@@ -758,13 +834,104 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
 }
 
 #[test]
-fn a_child_without_a_live_feed_is_read_only() {
+fn a_live_subagent_child_never_resumes_a_second_harness() {
+    use omgui_contracts::harness::{Capabilities, Feature};
+    use omgui_core::{DomWriter, ElementKind, attr};
+
     let mut test = App::test("fake");
-    let parent = omgui_bus::SessionId::from(test.session("hello"));
-    let child = omgui_bus::SessionId::from(format!("subagent:{parent}:disconnected"));
-    let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
-    test.run(load);
-    assert!(crate::sessions::can_send(&test.app, Some(&child)).is_err());
+    let parent = test.session("launch agent");
+    let caps = Capabilities::builder().features(&[Feature::SubagentMessages]).build();
+    test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone().capabilities(caps)), "fake", true, None, None);
+    let session = test.app.sessions.get(&parent).unwrap();
+    let sink = session.writer.clone().unwrap();
+    let job = DomWriter::new(&*sink).insert(session.dom.root().unwrap().id, ElementKind::Job,
+        [(attr::KIND, "subagent"), (attr::ID, "worker"), (attr::STATUS, "running")], "").unwrap();
+    test.until("the running subagent arrives", |app| app.sessions.get(&parent).unwrap().dom.contains(job));
+    let open = crate::panels::subagents::open_child(&mut test.app, "worker".into());
+    test.run(open);
+    let child = omgui_bus::SessionId::from(format!("subagent:{parent}:worker"));
+    assert!(test.app.sessions.get(child.as_str()).is_some());
+    assert!(sessions::can_send(&test.app, Some(&child)).is_ok());
+    let seen = test.harness.seen();
+
+    let send = sessions::send(&mut test.app, child.clone(), Prompt { text: "steer worker".into(), ..Default::default() });
+    test.run(send);
+    assert_eq!(test.harness.seen().child_messages, [("worker".into(), "steer worker".into())]);
+    assert_eq!(test.harness.seen().configs.len(), seen.configs.len());
+    assert_eq!(test.harness.seen().prompts, seen.prompts);
+    assert!(test.app.sessions.get(child.as_str()).unwrap().harness.is_none());
+
+    test.app.sessions.get_mut(&parent).unwrap().harness = None;
+    assert!(sessions::can_send(&test.app, Some(&child)).is_err());
+    let send = sessions::send(&mut test.app, child.clone(), Prompt { text: "keep this draft".into(), ..Default::default() });
+    test.run(send);
+    assert_eq!(chat::draft_text(&test.app, Some(&child)), "keep this draft");
+    assert_eq!(test.harness.seen().child_messages.len(), 1);
+    assert_eq!(test.harness.seen().configs.len(), seen.configs.len());
+    assert_eq!(test.harness.seen().prompts, seen.prompts);
+}
+
+#[test]
+fn a_running_sandbox_worker_session_is_view_only() {
+    use omgui_contracts::harness::SessionConfig;
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+    use omgui_sandbox::{SandboxEvent, SandboxKind, SandboxRun};
+    use crate::sandbox::Msg;
+
+    for failed in [false, true] {
+        let mut test = App::test("fake");
+        let parent = test.session("launch sandbox");
+        let worker = omgui_bus::SessionId::from("sandbox-worker");
+        let sink = sessions::journal(&test.app)(worker.as_str()).unwrap();
+        let writer = DomWriter::new(&*sink);
+        let config = SessionConfig {
+            session_id: worker.to_string(), node: test.app.services.node.key.to_string(),
+            cwd: test.dir.path().to_owned(), ..Default::default()
+        };
+        let root = omgui_harness::kit::ledger::insert_root(&writer, "fake", &config).unwrap();
+        let turn = writer.insert(root, ElementKind::Turn, [(attr::STATUS, "running")], "").unwrap();
+        test.send(Message::Sandbox(Msg::Event(SandboxEvent::Started(SandboxRun {
+            run: 1, parent, worker: worker.to_string(), kind: SandboxKind::Local,
+            task: "work".into(), isolated: false, workspace: test.dir.path().to_owned(),
+        }))));
+        test.send(Message::Sandbox(Msg::OpenWorker(worker.to_string())));
+        assert_eq!(test.active(), Some(worker.as_str()));
+        assert!(test.app.sessions.get(worker.as_str()).unwrap().harness.is_none());
+        let reason = sessions::can_send(&test.app, Some(&worker)).unwrap_err();
+        let seen = test.harness.seen();
+
+        test.prompt("steer it");
+        assert_eq!(test.composer(), "steer it");
+        assert_eq!(test.notice(), reason);
+        assert!(!test.app.sessions.get(worker.as_str()).unwrap().sent);
+        assert_eq!(test.harness.seen().configs.len(), seen.configs.len());
+        assert_eq!(test.harness.seen().prompts, seen.prompts);
+        assert_eq!(test.harness.seen().interrupts, seen.interrupts);
+
+        // Audio can resume without submitting through the composer.
+        test.app.sessions.get_mut(worker.as_str()).unwrap().sent = true;
+        let resume = sessions::resume(&mut test.app, worker.clone(), None);
+        test.run(resume);
+        assert!(!test.app.sessions.get(worker.as_str()).unwrap().sent);
+        assert_eq!(test.composer(), "steer it");
+        assert_eq!(test.harness.seen().configs.len(), seen.configs.len());
+        let persisted = test.app.services.library.live(worker.as_str()).unwrap().journal.load().unwrap();
+        assert_eq!(persisted.get(turn).unwrap().str_attr(attr::STATUS), Some("running"));
+        assert!(persisted.get(turn).unwrap().int_attr(attr::ENDED).is_none());
+        assert_eq!(sessions::turns(&persisted).count(), 1);
+
+        writer.close(turn, if failed { TurnStatus::Error } else { TurnStatus::Done }).unwrap();
+        let event = if failed { SandboxEvent::Failed { run: 1, error: "worker failed".into() } }
+            else { SandboxEvent::Finished { run: 1, final_message: None, patch: None } };
+        test.send(Message::Sandbox(Msg::Event(event)));
+        assert!(sessions::can_send(&test.app, Some(&worker)).is_ok());
+        test.send(Message::Chat(chat::Msg::Composer(Some(worker.clone()), composer::Message::Submit)));
+        test.until("the completed worker can resume normally", |app| app.sessions.get(worker.as_str()).is_some_and(|session| {
+            sessions::turns(&session.dom).count() == 2 && !session.busy()
+        }));
+        assert_eq!(test.harness.seen().configs.len(), seen.configs.len() + 1);
+        assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("steer it"));
+    }
 }
 
 #[test]
