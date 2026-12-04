@@ -1,5 +1,5 @@
-use crate::kit::style::Tone;
-use crate::kit::theme::{IconSpec, TextRole, for_theme};
+use crate::style::Tone;
+use crate::theme::{IconSpec, TextRole, for_theme};
 use iced::widget::svg::{self, Handle, Svg};
 use iced::{Color, Length, Theme};
 use std::borrow::Cow;
@@ -9,7 +9,7 @@ macro_rules! icons {
     ($($name:ident = $file:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),+ }
-        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../icons/", $file, ".svg"))),+];
+        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../omgui/icons/", $file, ".svg"))),+];
         impl Icon {
             pub const NAMES: &'static [&'static str] = &[$($file),+];
             pub fn parse(name: &str) -> Option<Self> {
@@ -86,7 +86,7 @@ fn icon_bytes(spec: &IconSpec, i: usize) -> Cow<'static, [u8]> {
 }
 
 fn build_handles() -> (std::sync::Arc<[Handle]>, Vec<String>) {
-    let spec = crate::kit::theme::tokens().icon.clone();
+    let spec = crate::theme::tokens().icon.clone();
     let handles: Vec<Handle> = (0..SVGS.len()).map(|i| Handle::from_memory(icon_bytes(&spec, i))).collect();
 
     let mut notices = Vec::new();
@@ -117,7 +117,7 @@ fn build_handles() -> (std::sync::Arc<[Handle]>, Vec<String>) {
 }
 
 fn handles() -> std::sync::Arc<[Handle]> {
-    let current = crate::kit::theme::generation();
+    let current = crate::theme::generation();
     ICON_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.as_ref().map_or(true, |c| c.generation != current) {
@@ -133,9 +133,9 @@ fn handles() -> std::sync::Arc<[Handle]> {
 pub fn icon_notices() -> Vec<String> {
     ICON_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().map_or(true, |c| c.generation != crate::kit::theme::generation()) {
+        if cache.as_ref().map_or(true, |c| c.generation != crate::theme::generation()) {
             let (handles, notices) = build_handles();
-            *cache = Some(IconCache { generation: crate::kit::theme::generation(), handles, notices });
+            *cache = Some(IconCache { generation: crate::theme::generation(), handles, notices });
         }
         std::mem::take(&mut cache.as_mut().unwrap().notices)
     })
@@ -143,18 +143,18 @@ pub fn icon_notices() -> Vec<String> {
 
 /// `size` × `icon.scale`. Exposed so call sites that pass literal sizes keep
 /// working while the theme controls the multiplier.
-fn scaled(size: f32) -> f32 { size * crate::kit::theme::tokens().icon.scale }
+fn scaled(size: f32) -> f32 { size * crate::theme::tokens().icon.scale }
 
 pub fn tinted<'a>(icon: Icon, size: TextRole, tone: Tone) -> Svg<'a, Theme> {
-    sized(icon, crate::kit::theme::tokens().text(size)).style(crate::kit::style::tint(tone))
+    sized(icon, crate::theme::tokens().text(size)).style(crate::style::tint(tone))
 }
 
-pub fn icon<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> { sized(icon, size).style(crate::kit::style::tint(Tone::Normal)) }
+pub fn icon<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> { sized(icon, size).style(crate::style::tint(Tone::Normal)) }
 
 pub fn muted<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> {
     sized(icon, size).style(|theme: &Theme, _| {
         let t = for_theme(theme);
-        svg::Style { color: Some(t.color(Tone::Normal.role()).scale_alpha(t.alpha(crate::kit::theme::AlphaRole::Muted))) }
+        svg::Style { color: Some(t.color(Tone::Normal.role()).scale_alpha(t.alpha(crate::theme::AlphaRole::Muted))) }
     })
 }
 
@@ -173,9 +173,9 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn set_icon(spec: IconSpec) {
-        let mut t = (*crate::kit::theme::tokens()).clone();
+        let mut t = (*crate::theme::tokens()).clone();
         t.icon = spec;
-        crate::kit::theme::set_active(t);
+        crate::theme::set_active(t);
     }
 
     fn temp_dir() -> PathBuf {
@@ -193,7 +193,7 @@ mod tests {
     fn no_icon_keys_keep_builtin_bytes() {
         set_icon(IconSpec { stroke: None, scale: 1.0, dir: None });
         for (i, name) in Icon::NAMES.iter().enumerate() {
-            assert_eq!(icon_bytes(&crate::kit::theme::tokens().icon, i).as_ref(), SVGS[i], "{name}");
+            assert_eq!(icon_bytes(&crate::theme::tokens().icon, i).as_ref(), SVGS[i], "{name}");
         }
     }
 
@@ -201,7 +201,7 @@ mod tests {
     fn stroke_rewrites_only_stroke_width_two() {
         set_icon(IconSpec { stroke: Some(1.5), scale: 1.0, dir: None });
         for (i, name) in Icon::NAMES.iter().enumerate() {
-            let bytes = icon_bytes(&crate::kit::theme::tokens().icon, i);
+            let bytes = icon_bytes(&crate::theme::tokens().icon, i);
             assert_eq!(bytes.as_ref(), rewrite_stroke(SVGS[i], 1.5), "{name}");
             assert!(
                 bytes.as_ref().windows(b"stroke-width=\"1.5\"".len()).any(|w| w == b"stroke-width=\"1.5\""),
@@ -211,7 +211,7 @@ mod tests {
         // Explicit 2.0 equals the default: byte-identical.
         set_icon(IconSpec { stroke: Some(2.0), scale: 1.0, dir: None });
         for (i, name) in Icon::NAMES.iter().enumerate() {
-            assert_eq!(icon_bytes(&crate::kit::theme::tokens().icon, i).as_ref(), SVGS[i], "{name}");
+            assert_eq!(icon_bytes(&crate::theme::tokens().icon, i).as_ref(), SVGS[i], "{name}");
         }
         assert_eq!(
             rewrite_stroke(b"<svg stroke-width=\"2\"><g stroke-width=\"2\"/></svg>", 1.25).as_slice(),
@@ -234,16 +234,16 @@ mod tests {
 
         let custom = fs::read(dir.join("check.svg")).unwrap();
         assert_eq!(
-            icon_bytes(&crate::kit::theme::tokens().icon, Icon::Check as usize).as_ref(),
+            icon_bytes(&crate::theme::tokens().icon, Icon::Check as usize).as_ref(),
             custom.as_slice()
         );
         // Missing files fall back to the built-ins.
         assert_eq!(
-            icon_bytes(&crate::kit::theme::tokens().icon, Icon::Bot as usize).as_ref(),
+            icon_bytes(&crate::theme::tokens().icon, Icon::Bot as usize).as_ref(),
             SVGS[Icon::Bot as usize]
         );
         assert_eq!(
-            icon_bytes(&crate::kit::theme::tokens().icon, Icon::X as usize).as_ref(),
+            icon_bytes(&crate::theme::tokens().icon, Icon::X as usize).as_ref(),
             SVGS[Icon::X as usize]
         );
 

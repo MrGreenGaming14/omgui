@@ -22,3 +22,4 @@ budget omgui-net           650
 budget omgui-projects     1700
 budget omgui-updater      2680
 budget omgui            29673
+map    omgui-ui-kit      omgui

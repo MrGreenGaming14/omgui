@@ -1,4 +1,4 @@
-use crate::kit::theme::{AlphaRole, ColorRole as C, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
+use crate::theme::{AlphaRole, ColorRole as C, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
 use iced::{Background, Border, Color, Padding, Theme, border};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
 use iced::widget::markdown as md;
@@ -148,8 +148,8 @@ pub fn editor_padding(default: impl Into<Padding>) -> Padding { tokens().look(ED
 /// `default` with the `pick.field` recipe's `padding_x` / `padding_y` applied.
 pub fn pick_padding(default: impl Into<Padding>) -> Padding { tokens().look(PICK, StyleState::Base).padding(default.into()) }
 
-pub(crate) fn input_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(INPUT_BARE, StyleState::Base).padding(default.into()) }
-pub(crate) fn editor_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(EDITOR_BARE, StyleState::Base).padding(default.into()) }
+pub fn input_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(INPUT_BARE, StyleState::Base).padding(default.into()) }
+pub fn editor_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(EDITOR_BARE, StyleState::Base).padding(default.into()) }
 
 fn input_state(status: text_input::Status) -> StyleState {
     match status {
@@ -177,7 +177,7 @@ pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
 }
 
 /// Inputs that historically used iced's default style keep it until a recipe field changes.
-pub(crate) fn input_iced(theme: &Theme, status: text_input::Status) -> text_input::Style {
+pub fn input_iced(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let t = for_theme(theme);
     let state = input_state(status);
     let spec = t.spec_of(INPUT, state);
@@ -286,7 +286,7 @@ pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style
 }
 
 /// Scrollables that historically used iced's default style keep each axis's status and geometry.
-pub(crate) fn scrollbar_iced(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+pub fn scrollbar_iced(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let t = for_theme(theme);
     let defaults = builtin_tokens(t.variant);
     let mut style = scrollable::default(theme, status);
@@ -394,7 +394,7 @@ fn meter_look(t: &TokenSet, part: MeterPart) -> Look { t.look(StyleKey { compone
 /// A container style from a `meter.<part>` recipe.
 pub fn meter(part: MeterPart) -> impl Fn(&Theme) -> w::container::Style { move |theme| boxed(meter_look(&for_theme(theme), part)) }
 
-pub(crate) fn meter_padding(part: MeterPart) -> Padding { meter_look(&tokens(), part).padding(Padding::ZERO) }
+pub fn meter_padding(part: MeterPart) -> Padding { meter_look(&tokens(), part).padding(Padding::ZERO) }
 
 /// Audio level bars use the iced defaults with `progress` recipe overrides.
 pub fn progress(theme: &Theme) -> w::progress_bar::Style {
@@ -419,7 +419,7 @@ pub fn composer_fade(theme: &Theme) -> w::container::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kit::theme::{TokenValue, Variant, set_active};
+    use crate::theme::{TokenValue, Variant, set_active};
 
     #[test]
     fn default_slider_and_audio_styles_match_iced() {

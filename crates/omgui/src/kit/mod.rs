@@ -1,11 +1,3 @@
-pub mod dialogs;
-pub mod ground;
-pub mod icons;
-pub mod motion;
-pub mod style;
-pub mod text;
-pub mod theme;
-pub mod fonts;
-pub mod widgets;
+pub use omgui_ui_kit::{ButtonKind, Surface, Tone, dialogs, fonts, icons, motion, style, text, theme, widgets};
 
-pub use style::{ButtonKind, Surface, Tone};
+pub mod ground;

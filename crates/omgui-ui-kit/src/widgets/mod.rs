@@ -6,15 +6,15 @@ pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, 
 pub use popover::popover;
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
-use crate::kit::icons::tinted;
-use crate::kit::style::{self, ButtonKind, MeterPart, Surface, Tone};
-use crate::kit::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, TextRole, for_theme, sp, text_size as size, tokens};
+use crate::icons::tinted;
+use crate::style::{self, ButtonKind, MeterPart, Surface, Tone};
+use crate::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, TextRole, for_theme, sp, text_size as size, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::widget::{Space, button, column, container, mouse_area, row, rule, stack, text, tooltip};
 use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Theme, Vector, border, mouse};
-use crate::kit::icons::Icon;
+use crate::icons::Icon;
 
 /// Token size + token font + token line height; inherits its colour (use inside buttons, or chain .style/.color).
 pub fn plain<'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a> {

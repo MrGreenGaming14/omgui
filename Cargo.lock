@@ -4951,6 +4951,7 @@ dependencies = [
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
+ "omgui-ui-kit",
  "omgui-updater",
  "omgui-util",
  "portable-pty",
@@ -5295,6 +5296,23 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-kit"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "iced",
+ "iced_graphics",
+ "iced_test",
+ "image",
+ "omgui-settings",
+ "omgui-util",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zip 9.7.2",
 ]
 
 [[package]]

@@ -6,9 +6,9 @@ type Selection = Result<Option<PathBuf>, String>;
 
 enum Picker<'a> { Folder, Open(&'a str), Save(&'a str) }
 
-pub(crate) async fn pick_folder(start: PathBuf) -> Selection { pick(start, Picker::Folder).await }
-pub(crate) async fn open_file(start: PathBuf, pattern: &str) -> Selection { pick(start, Picker::Open(pattern)).await }
-pub(crate) async fn save_file(start: PathBuf, name: &str) -> Selection { pick(start, Picker::Save(name)).await }
+pub async fn pick_folder(start: PathBuf) -> Selection { pick(start, Picker::Folder).await }
+pub async fn open_file(start: PathBuf, pattern: &str) -> Selection { pick(start, Picker::Open(pattern)).await }
+pub async fn save_file(start: PathBuf, name: &str) -> Selection { pick(start, Picker::Save(name)).await }
 
 #[cfg(windows)]
 async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {

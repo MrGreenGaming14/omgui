@@ -422,7 +422,7 @@ impl TokenSet {
         Some(())
     }
 
-    pub(crate) fn to_paint(&self, v: &TokenValue) -> Option<Paint> {
+    pub fn to_paint(&self, v: &TokenValue) -> Option<Paint> {
         Some(match v {
             TokenValue::Color(c) => Paint::Literal(*c),
             TokenValue::Ref(r) => Paint::Role(ColorRole::parse(r)?),
@@ -943,7 +943,7 @@ fn export_spec(s: &StyleSpec, out: &mut toml::Table) {
     }
 }
 
-pub(crate) fn export_font(f: Font) -> toml::Value {
+pub fn export_font(f: Font) -> toml::Value {
     let family = toml::Value::String(font_name(f).unwrap_or("default").to_owned());
     if (f.weight, f.style, f.stretch) == (Weight::Normal, FontStyle::Normal, Stretch::Normal) { return family }
     let mut t = toml::Table::new();

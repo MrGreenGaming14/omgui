@@ -1,7 +1,7 @@
 use super::{label, plain, section_header};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
+use crate::icons::{Icon, tinted};
+use crate::style::{self, ButtonKind, Surface, Tone};
+use crate::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
 use iced::widget::{Space, button, center, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Length};
 use std::collections::BTreeMap;

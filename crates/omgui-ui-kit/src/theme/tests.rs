@@ -1,5 +1,5 @@
 use super::*;
-use crate::kit::style::{self, ButtonKind};
+use crate::style::{self, ButtonKind};
 use iced::{Color, Font};
 use iced::widget::button;
 use omgui_settings::app::ThemeRef;

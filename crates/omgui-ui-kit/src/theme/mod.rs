@@ -187,7 +187,7 @@ pub fn for_theme(theme: &Theme) -> Arc<TokenSet> {
 }
 
 /// Maps the highlighter's base16-ocean colours onto the theme's `syntax.*` roles.
-pub(crate) fn syntax_color(color: iced::Color, tokens: &TokenSet) -> iced::Color {
+pub fn syntax_color(color: iced::Color, tokens: &TokenSet) -> iced::Color {
     tokens.color(match color.into_rgba8() {
         [0x65, 0x73, 0x7e, _] => ColorRole::SyntaxComment,
         [0xbf, 0x61, 0x6a, _] => ColorRole::SyntaxVariable,
@@ -205,8 +205,8 @@ pub(crate) fn syntax_color(color: iced::Color, tokens: &TokenSet) -> iced::Color
 /// Font families the active token set names that the font system doesn't have.
 /// Empty while fonts are still loading, so a theme's own fonts are never reported early.
 pub fn missing_fonts(set: &TokenSet) -> Vec<Error> {
-    if crate::kit::fonts::loading() { return Vec::new() }
-    let known = crate::kit::fonts::families();
+    if crate::fonts::loading() { return Vec::new() }
+    let known = crate::fonts::families();
     let mut missing: Vec<&str> = Vec::new();
     for name in set.text.iter().filter_map(|(_, font)| font_name(*font)) {
         if !known.iter().any(|k| k.eq_ignore_ascii_case(name)) && !missing.iter().any(|k| k.eq_ignore_ascii_case(name)) {
