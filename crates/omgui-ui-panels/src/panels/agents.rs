@@ -57,6 +57,8 @@ use omgui_ui_session::sessions::jobs::job_kind;
 fn detached(job: &Node) -> bool { job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) }
 fn attr_of<'a>(node: &'a Node, name: &str) -> Option<&'a str> { node.str_attr(name).filter(|s| !s.is_empty()) }
 fn jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> { dom.iter().filter(move |n| job_kind(n) == Some(kind)) }
+/// Jobs of `kind`, newest `started` first; jobs without `started` count as newest, ties in reverse document order.
+fn recent(dom: &Dom, kind: JobKind) -> Vec<&Node> { let mut v: Vec<_> = jobs(dom, kind).collect(); v.reverse(); v.sort_by_key(|n| std::cmp::Reverse(n.int_attr(attr::STARTED).unwrap_or(i64::MAX))); v }
 fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
@@ -138,8 +140,9 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let running = sessions::running_jobs(dom, kind).count();
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
-    let none = jobs(dom, kind).next().is_none().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local())))));
+    let jobs = recent(dom, kind);
+    let none = jobs.is_empty().then(|| label(empty, T::Label, Tone::Muted));
+    let list = Column::new().push(header).push(none).extend(jobs.into_iter().map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local())))));
     Some(scrollable(list.spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 
@@ -225,7 +228,7 @@ fn clip(s: &str, max: usize) -> Option<String> { s.char_indices().nth(max).map(|
 mod tests {
     use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
 
-    use super::{State, job_view};
+    use super::{State, job_view, recent};
 
     fn job(id: u64, status: &str, command: &str, exit: Option<i64>, text: &str) -> Node {
         let mut node = Node { id: NodeId(id), kind: ElementKind::Job, parent: NodeId::DOCUMENT, children: Vec::new(), attrs: Default::default(), text: text.into() };
@@ -248,5 +251,19 @@ mod tests {
         let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, false, false)));
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0), list);
         for word in ["Running", "Stopped", "Failed", "exit 2", "Done"] { assert!(ui.find(word).is_ok(), "{word}"); }
+    }
+
+    #[test]
+    fn recent_lists_newest_first() {
+        let mut dom = Dom::new();
+        let root: Vec<(&str, Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, Value::Int(0))];
+        let session = dom.commit(omgui_core::Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root, ""), 0).unwrap().node;
+        for (title, started) in [("a", Some(1)), ("b", Some(3)), ("none", None), ("c", Some(2)), ("d", Some(3))] {
+            let mut attrs: Vec<(&str, Value)> = vec![(attr::KIND, "shell".into()), (attr::TITLE, title.into())];
+            attrs.extend(started.map(|s| (attr::STARTED, Value::Int(s))));
+            dom.commit(omgui_core::Draft::insert(session, ElementKind::Job, attrs, ""), 0).unwrap();
+        }
+        let order: Vec<_> = recent(&dom, omgui_core::JobKind::Shell).iter().map(|n| n.str_attr(attr::TITLE).unwrap()).collect();
+        assert_eq!(order, ["none", "d", "b", "c", "a"]);
     }
 }
