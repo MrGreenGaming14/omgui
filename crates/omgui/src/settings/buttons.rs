@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn button_editor_updates_bindings_palette_and_bar_membership_live() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::BarId("review-tools".into()));
         send(&mut test, Msg::AddBar);
         tap(&mut test, "New button");
@@ -346,7 +346,7 @@ mod tests {
     fn script_cursor_motion_does_not_dirty_profile() {
         use text_editor::{Action, Edit, Motion};
 
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::New);
         send(&mut test, Msg::Label("Review".into()));
         send(&mut test, Msg::Source(Source::Script));
@@ -362,7 +362,7 @@ mod tests {
         use iced::keyboard::{Event, Key, Location, Modifiers, key::{Named, NativeCode, Physical}};
         use text_editor::{Action, Edit};
 
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         test.app.profiles_mut().profile.origin = Origin::Imported;
         send(&mut test, Msg::New);
         send(&mut test, Msg::Label("Review".into()));

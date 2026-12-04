@@ -1,10 +1,7 @@
 //! Tile catalog and pane-grid rendering; layout state lives in `state`, and
 //! single-tab dragging in `drag`.
 
-pub(crate) mod drag;
-mod state;
-
-pub use state::{Stack, Tiles};
+pub mod drag;
 
 use crate::sessions::StateAccess as _;
 use std::borrow::Cow;
@@ -25,9 +22,8 @@ use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
 use crate::kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, tab_strip, text_button, width_responsive};
 use crate::shell::{button_bars, sidebar, windows};
 use crate::{chat, panels, sandbox, settings, surfaces, terminal, tools, usage};
+pub use omgui_ui_core::shell::tiles::*;
 
-const MIN_RATIO: f32 = 0.05;
-const MAX_RATIO: f32 = 0.95;
 const WHEEL_LINE: f32 = 40.0;
 
 type KindView = for<'a> fn(&'a App) -> Element<'a, Message>;
@@ -66,31 +62,6 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("usage", "Usage", Some(Icon::Gauge), usage::view),
     ("appearance", "Appearance", Some(Icon::SlidersHorizontal), settings::appearance::view),
 ];
-
-#[derive(Debug, Clone)]
-pub enum Msg {
-    Drag(drag::Msg),
-    Focus(Pane),
-    Select(Pane, usize),
-    Close(Pane, usize),
-    Menu(Pane, Option<pane_grid::Axis>),
-    DismissMenu(Pane),
-    AddKind(Pane, String),
-    Maximize(Pane),
-    Reset,
-    ToggleDock,
-    Resize(pane_grid::Split, f32),
-    StripWheel(Pane, mouse::ScrollDelta),
-    ToggleLock,
-}
-
-/// Whether a message edits the tile layout; while the layout is locked these
-/// are dropped so stale or cached gestures cannot rearrange panes.
-fn edits_layout(msg: &Msg) -> bool {
-    matches!(msg,
-        Msg::Drag(_) | Msg::Close(..) | Msg::Menu(..) | Msg::AddKind(..)
-        | Msg::Maximize(..) | Msg::Reset | Msg::ToggleDock | Msg::Resize(..))
-}
 
 fn msg(m: Msg) -> Message { Message::Shell(crate::shell::Msg::Tiles(m)) }
 fn windows_msg(m: windows::Msg) -> Message { Message::Shell(crate::shell::Msg::Window(m)) }
@@ -423,7 +394,7 @@ mod tests {
     }
 
     fn fixture(main: Tile) -> TestApp {
-        let mut test = App::test("lock");
+        let mut test = crate::app::tests::TestApp::test("lock");
         test.app.shell.tiles = Tiles::from_layout(&Layout { main, hidden: vec![], windows: vec![] });
         test
     }
@@ -439,7 +410,7 @@ mod tests {
         let (files, _) = test.app.shell.tiles.find("files").unwrap();
         let (chat, _) = test.app.shell.tiles.find("chat").unwrap();
         let (_, split) = test.app.shell.tiles.grid.split(pane_grid::Axis::Vertical, chat, Stack { tabs: vec!["agents".into()], active: 0 }).expect("a split");
-        let before = test.app.shell.tiles.to_layout();
+        let before = test.app.shell.tiles.to_layout(crate::editor::is_tab);
         test.app.shell.layout_locked = true;
         test.send(tile_message(Msg::Close(files, 1)));
         test.send(tile_message(Msg::Menu(files, Some(pane_grid::Axis::Vertical))));
@@ -452,7 +423,7 @@ mod tests {
             pane: files,
             target: pane_grid::Target::Edge(iced::widget::pane_grid::Edge::Top),
         }))));
-        assert_eq!(test.app.shell.tiles.to_layout(), before, "locked layout ignores every edit message");
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab), before, "locked layout ignores every edit message");
         assert!(test.app.shell.tiles.menu.is_none(), "locked layout doesn't open the edit menu");
         assert!(test.app.shell.tiles.grid.maximized().is_none(), "locked layout doesn't maximize a pane");
     }

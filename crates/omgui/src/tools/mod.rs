@@ -712,7 +712,6 @@ mod tests {
     use omgui_harness::plugins::{Inventory, Listing, Plugin};
 
     use crate::app::tests::TestApp;
-    use crate::app::App;
 
     fn slot<'a>(test: &'a TestApp, id: &str) -> &'a super::plugins::Slot { test.app.tools().plugins.slot(id).expect("a listed harness") }
     fn generations(test: &TestApp) -> [u64; 3] { super::plugins::HARNESSES.map(|id| slot(test, id).generation) }
@@ -728,7 +727,7 @@ mod tests {
 
     #[test]
     fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         if let Some((pane, index)) = test.app.shell.tiles.find("tools") {
             assert_eq!(test.app.shell.tiles.close(pane, index).as_deref(), Some("tools"));
         }
@@ -744,7 +743,7 @@ mod tests {
 
     #[test]
     fn workspace_folder_and_project_moves_restart_plugins_only_on_real_cwd_changes() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         test.app.tools_mut().section = Section::Plugins;
         let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
         drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
@@ -765,7 +764,7 @@ mod tests {
 
     #[test]
     fn stale_and_partial_results_never_replace_a_newer_listing() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         test.app.tools_mut().section = Section::Plugins;
         drop(super::plugins::refresh(&mut test.app));
         let stale = generations(&test);
@@ -799,7 +798,7 @@ mod tests {
 
     #[test]
     fn plugin_view_keeps_installed_empty_and_available_partial_states_distinct() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         drop(super::update(&mut test.app, Msg::Section(Section::Plugins)));
         let plugin = |version: &str, scope| Plugin {
             id: "review@team".into(), name: "review".into(), catalog: Some("team".into()),

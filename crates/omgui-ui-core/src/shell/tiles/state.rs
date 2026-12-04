@@ -18,15 +18,15 @@ pub struct Stack {
 
 /// The grid-backed tile layout.
 pub struct Tiles {
-    pub(crate) grid: pane_grid::State<Stack>,
-    pub(crate) focus: Option<Pane>,
+    pub grid: pane_grid::State<Stack>,
+    pub focus: Option<Pane>,
     dock_mru: Vec<Pane>,
-    pub(crate) drag: Drag,
-    pub(crate) menu: Option<(Pane, Option<pane_grid::Axis>)>,
-    pub(crate) windows: Vec<WindowTab>,
+    pub drag: Drag,
+    pub menu: Option<(Pane, Option<pane_grid::Axis>)>,
+    pub windows: Vec<WindowTab>,
     hidden: Vec<HiddenStack>,
     duplicates: Vec<String>,
-    pub(crate) revision: u64,
+    pub revision: u64,
 }
 
 struct Placement {
@@ -98,10 +98,10 @@ impl Tiles {
         }
     }
 
-    /// Serializes the visible grid, hidden stacks and detached windows. Editor
-    /// tabs are per-file and session-only, so they are left out.
-    pub fn to_layout(&self) -> Layout {
-        let keep = |tab: &String| !crate::editor::is_tab(tab);
+    /// Serializes the visible grid, hidden stacks and detached windows. Tabs
+    /// `transient` accepts (per-file, session-only ones) are left out.
+    pub fn to_layout(&self, transient: impl Fn(&str) -> bool) -> Layout {
+        let keep = |tab: &String| !transient(tab);
         let hidden = self.hidden.iter().filter_map(|stack| {
             let (tabs, active) = kept(&stack.tabs, stack.active, keep)?;
             Some(HiddenStack { tabs, active, ..stack.clone() })
@@ -123,7 +123,7 @@ impl Tiles {
     }
 
     /// Marks the serialized layout as changed.
-    pub(crate) fn touch(&mut self) {
+    pub fn touch(&mut self) {
         self.revision += 1;
     }
 
@@ -140,12 +140,12 @@ impl Tiles {
     }
 
     /// Whether `id` is anywhere in the layout: a visible or hidden stack, or a detached window.
-    pub(crate) fn holds(&self, id: &str) -> bool {
+    pub fn holds(&self, id: &str) -> bool {
         self.contains(id) || self.hidden.iter().any(|stack| stack.tabs.iter().any(|tab| tab == id)) || self.windows.iter().any(|window| window.tab == id)
     }
 
     /// Whether `id` is the active tab of its visible, unshadowed pane.
-    pub(crate) fn rendered(&self, id: &str) -> bool {
+    pub fn rendered(&self, id: &str) -> bool {
         let Some((pane, index)) = self.find(id) else { return false };
         let Some(stack) = self.grid.get(pane) else { return false };
         stack.active == index && !self.grid.maximized().is_some_and(|maximized| maximized != pane)
@@ -393,7 +393,7 @@ impl Tiles {
         self.clear_pane_state(pane);
     }
 
-    pub(in crate::shell) fn remove_hidden_tab(&mut self, id: &str) {
+    pub fn remove_hidden_tab(&mut self, id: &str) {
         let mut removed = false;
         self.hidden.retain_mut(|stack| {
             if let Some(index) = stack.tabs.iter().position(|tab| tab == id) {
@@ -632,6 +632,9 @@ fn placement(node: &Node, pane: Pane) -> Option<Placement> {
 mod tests {
     use super::*;
 
+    /// Editor tabs, the transient kind the root leaves out of saved layouts.
+    fn editor(tab: &str) -> bool { tab.starts_with("editor:") }
+
     fn s(tabs: &[&str]) -> Vec<String> {
         tabs.iter().map(|t| t.to_string()).collect()
     }
@@ -667,7 +670,7 @@ mod tests {
     fn load_sanitizes_and_reports_first_duplicate() {
 
         // the default layout round-trips verbatim
-        assert_eq!(Tiles::from_layout(&Layout::default()).to_layout(), Layout::default());
+        assert_eq!(Tiles::from_layout(&Layout::default()).to_layout(editor), Layout::default());
         let layout = mk_layout(split_tile(
             Axis::Row,
             2.0,
@@ -677,7 +680,7 @@ mod tests {
         let mut tiles = Tiles::from_layout(&layout);
         assert_eq!(tiles.take_duplicates(), s(&["sidebar"]));
         assert_eq!(
-            tiles.to_layout(),
+            tiles.to_layout(editor),
             Layout {
                 main: Tile::Split {
                     split: Axis::Row,
@@ -727,7 +730,7 @@ mod tests {
         let mut tiles = Tiles::from_layout(&layout);
         assert_eq!(tiles.take_duplicates(), s(&["diff"]));
         assert_eq!(
-            tiles.to_layout(),
+            tiles.to_layout(editor),
             Layout {
                 main: stack(&["files", "chat"], 0),
                 hidden: layout.hidden.clone(),
@@ -739,10 +742,10 @@ mod tests {
             }
         );
         // the sanitized layout round-trips idempotently
-        let saved = tiles.to_layout();
+        let saved = tiles.to_layout(editor);
         let mut reloaded = Tiles::from_layout(&saved);
         assert_eq!(reloaded.take_duplicates(), Vec::<String>::new());
-        assert_eq!(reloaded.to_layout(), saved);
+        assert_eq!(reloaded.to_layout(editor), saved);
     }
 
     #[test]
@@ -806,12 +809,12 @@ mod tests {
             tiles.focus_pane(tiles.find("files").unwrap().0);
             tiles.toggle_dock();
             assert!(!tiles.contains("files"));
-            let saved = tiles.to_layout();
+            let saved = tiles.to_layout(editor);
             assert_eq!(saved.hidden.len(), 1);
             assert_eq!(saved.hidden[0].beside_end.as_deref(), end);
             let mut reloaded = Tiles::from_layout(&saved);
             reloaded.toggle_dock();
-            assert_eq!(reloaded.to_layout(), layout);
+            assert_eq!(reloaded.to_layout(editor), layout);
         }
 
         let mut tiles = Tiles::from_layout(&before);
@@ -966,7 +969,7 @@ mod tests {
         let tiles = Tiles::from_layout(&layout);
         assert!(tiles.holds("editor:/e") && tiles.holds("editor:/f") && tiles.holds("editor:/g"));
         assert!(!tiles.contains("editor:/e"));
-        let saved = tiles.to_layout();
+        let saved = tiles.to_layout(editor);
         assert_eq!(
             saved,
             Layout {
@@ -975,6 +978,6 @@ mod tests {
                 windows: vec![WindowTab { tab: "notes".to_owned(), width: 800.0, height: 600.0 }],
             }
         );
-        assert_eq!(Tiles::from_layout(&saved).to_layout(), saved);
+        assert_eq!(Tiles::from_layout(&saved).to_layout(editor), saved);
     }
 }

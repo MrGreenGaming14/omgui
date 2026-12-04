@@ -60,7 +60,7 @@ impl Chord {
     }
 }
 
-pub(crate) fn parse_key_with(s: &str, primary: Modifiers) -> Option<Key> {
+pub fn parse_key_with(s: &str, primary: Modifiers) -> Option<Key> {
     let mut parts = s.split('+').map(str::trim);
     let key = parts.next_back()?;
     let mut modifiers = Modifiers::empty();

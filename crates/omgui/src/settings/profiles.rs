@@ -301,6 +301,7 @@ fn discard_banner(app: &App) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use super::*;
     use crate::app::tests::TestApp;
     use iced::Size;
@@ -321,12 +322,12 @@ mod tests {
     fn notice(test: &TestApp) -> &str { test.app.shell.notice.as_deref().unwrap_or_default() }
     fn opener_app() -> (TestApp, Arc<Mutex<Vec<PathBuf>>>) {
         let opened = Arc::new(Mutex::new(Vec::new()));
-        (App::test_with_opener("fake", Arc::new(CapturingOpener(Arc::clone(&opened)))), opened)
+        (crate::app::tests::TestApp::test_with_opener("fake", Arc::new(CapturingOpener(Arc::clone(&opened)))), opened)
     }
 
     #[test]
     fn profiles_tile_creates_from_current_and_switches() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Default::default() }).unwrap();
         assert_eq!(slug, "other");
         crate::profiles::refresh_rows(&mut test.app);
@@ -340,7 +341,7 @@ mod tests {
 
     #[test]
     fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         for slug in ["new", "import", "export"] {
             let name = format!("Legacy {slug}");
             test.app.profiles().store.save(slug, &Profile { name: name.clone(), ..Profile::default() }).unwrap();
@@ -355,7 +356,7 @@ mod tests {
 
     #[test]
     fn export_keeps_the_live_snapshot_and_drop_offers_an_explicit_switch() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("portable.omgui-profile");
         profiles::rename_active(&mut test.app, "Live edits");
@@ -411,7 +412,7 @@ mod tests {
         let count_faces = || iced_graphics::text::font_system().write().unwrap()
             .raw().db().faces().filter(|face| face.families.iter().any(|(name, _)| name == FAMILY)).count();
         let before = count_faces();
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         // Prime the family cache before importing. Loading must invalidate it.
         fonts::families();
         test.send(own(Msg::ImportChosen(Some(archive))));
@@ -435,7 +436,7 @@ mod tests {
 
     #[test]
     fn invalid_archive_chosen_in_the_picker_reports_failure_without_switch_offer() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("invalid.omgui-profile");
         std::fs::write(&path, b"not an archive").unwrap();

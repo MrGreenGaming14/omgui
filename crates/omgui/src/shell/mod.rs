@@ -1,6 +1,4 @@
 pub(crate) mod button_bars;
-pub mod keymap;
-pub mod palette;
 pub mod picker;
 pub mod sidebar;
 pub mod tiles;
@@ -13,153 +11,26 @@ pub mod workspace;
 use crate::sessions::StateAccess as _;
 use crate::settings::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
-use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
-use iced::{Alignment, Element, Fill, Length, Subscription, Task, Theme, mouse};
-use omgui_settings::app::{Appearance, Config, Place, ThemeRef};
-use omgui_util::error::Error;
+use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
+use omgui_settings::app::{Appearance, Place};
 use omgui_util::time::{ago, now_ms};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
 use crate::{chat, decisions, panels, profiles, sessions, settings};
-use keymap::{Keymap, Platform};
-use windows::{Detached, Overlay, Windows};
+use windows::{Detached, Overlay};
+pub use omgui_ui_core::shell::*;
 
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 const PROFILE_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 const RECENTS: usize = 4;
-pub const TAB_COMMAND: &str = "tab.";
-
-pub struct Ask {
-    pub session: omgui_bus::SessionId,
-    pub text: String,
-    pub yes: Message,
-}
-pub struct Shell {
-    pub sidebar: sidebar::State,
-    pub appearance: Appearance,
-    system: Mode,
-    pub theme: Theme,
-    pub notice: Option<String>,
-    pub(crate) font_notice: Option<String>,
-    /// The font notice text the user dismissed, so identical refreshes stay hidden.
-    pub(crate) font_notice_dismissed: Option<String>,
-    pub(crate) layout_locked: bool,
-    pub ask: Option<Ask>,
-    pub screen: Option<&'static str>,
-    pub tiles: tiles::Tiles,
-    pub palette: palette::State,
-    pub keymap: Keymap,
-    pub windows: Windows,
-    pub workspace: workspace::Workspace,
-    pub picker: Option<&'static str>,
-    pub(crate) themes_stamp: Option<std::time::SystemTime>,
-    /// Theme font files already handed to the font system, with the mtime they had then.
-    pub(crate) theme_fonts: std::collections::BTreeMap<std::path::PathBuf, Option<std::time::SystemTime>>,
-    /// The theme ground image, its decode state and contrast verdict.
-    pub(crate) ground: crate::kit::ground::State,
-    /// Keyboard modifiers held right now; mouse events carry none, so Ctrl/Cmd-click reads this.
-    pub(crate) modifiers: keyboard::Modifiers,
-}
-
-#[derive(Debug, Clone)]
-pub enum Msg {
-    Sidebar(sidebar::Msg),
-    Palette(palette::Message),
-    Window(windows::Msg),
-    CancelScript,
-    Tiles(tiles::Msg),
-    TabsWheel(&'static str, mouse::ScrollDelta),
-    SetTheme(ThemeRef),
-    SystemTheme(Mode),
-    CloseProjectTab(String),
-    FolderChosen(Option<std::path::PathBuf>),
-    OpenRecent(String),
-    CheckProfile,
-    ProfileFontsLoaded(Option<String>),
-    DismissNotice,
-    DismissFontNotice,
-    TogglePicker(&'static str),
-    Folder(std::path::PathBuf),
-    Browse,
-    Picked(Box<Message>),
-    PickerClosed,
-    Ask(bool),
-    GroundDecoded(u64, crate::kit::ground::Outcome),
-    Modifiers(keyboard::Modifiers),
-}
-
-impl Shell {
-    pub fn new(saved: &Config) -> (Self, Task<Message>) {
-        let mut shell = Self {
-            sidebar: sidebar::State::default(),
-            appearance: Appearance::default(),
-            system: Mode::None,
-            theme: Theme::Dark,
-            notice: None,
-            font_notice: None,
-            font_notice_dismissed: None,
-            layout_locked: false,
-            ask: None,
-            screen: None,
-            tiles: tiles::Tiles::default(),
-            palette: palette::State::new(),
-            keymap: crate::commands::keymap(Platform::current(), &[]).0,
-            windows: Windows::default(),
-            workspace: workspace::Workspace::default(),
-            picker: None,
-            themes_stamp: None,
-            theme_fonts: std::collections::BTreeMap::new(),
-            ground: Default::default(),
-            modifiers: keyboard::Modifiers::default(),
-        };
-        shell.apply_config(saved);
-        (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
-    }
-
-    pub(crate) fn apply_config(&mut self, saved: &Config) {
-        self.workspace.project_tabs = saved.project_tabs;
-        self.sidebar.pins = saved.pinned.iter().cloned().collect();
-        self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
-        self.set_layout_locked(saved.layout_locked);
-        crate::kit::motion::set_preference(saved.reduce_motion);
-    }
-
-    /// Enters or leaves layout lock. Locking closes any open pane menu and cancels an in-flight tile drag.
-    pub(crate) fn set_layout_locked(&mut self, locked: bool) {
-        self.layout_locked = locked;
-        if locked {
-            self.tiles.menu = None;
-            tiles::drag::cancel(&mut self.tiles.drag);
-        }
-    }
-
-    /// Decides the visible font notice given the one the user dismissed: an identical refresh
-    /// stays hidden, and changed contents clear the dismissal so the new notice shows.
-    fn font_notice_view(dismissed: &mut Option<String>, incoming: Option<String>) -> Option<String> {
-        if *dismissed != incoming {
-            *dismissed = None;
-        }
-        if dismissed.is_some() { None } else { incoming }
-    }
-
-    pub(crate) fn refresh_theme(&mut self) -> Vec<Error> {
-        let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
-        let (set, errors) = resolve(&self.appearance, preferred);
-        let missing = crate::kit::theme::missing_fonts(&set);
-        self.font_notice = Self::font_notice_view(&mut self.font_notice_dismissed, (!missing.is_empty()).then(|| theme_notices(missing)));
-        self.theme = set.theme();
-        set_active(set);
-        errors
-    }
-}
 
 pub fn boot(app: &mut App) {
     let cwd = app.shell.workspace.cwd.clone();
@@ -269,10 +140,6 @@ pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     profiles::mark_dirty(app);
 }
 
-fn theme_notices(errors: Vec<Error>) -> String {
-    errors.into_iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; ")
-}
-
 fn refresh_theme(app: &mut App) {
     let errors = app.shell.refresh_theme();
     if !errors.is_empty() { app.notify(theme_notices(errors)); }
@@ -360,7 +227,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::DismissNotice => shell.notice = None,
         Msg::Modifiers(modifiers) => shell.modifiers = modifiers,
         Msg::DismissFontNotice => shell.font_notice_dismissed = shell.font_notice.take(),
-        Msg::GroundDecoded(ticket, outcome) => crate::kit::ground::decoded(app, ticket, outcome),
         Msg::ProfileFontsLoaded(warning) => {
             return profiles::fonts_loaded(app, warning);
         }
@@ -371,7 +237,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::TogglePicker(id) => shell.picker = (shell.picker != Some(id)).then_some(id),
         Msg::Picked(message) => {
             shell.picker = None;
-            return app.update(*message);
+            return crate::app::update(app, *message);
         }
         Msg::PickerClosed => shell.picker = None,
         Msg::Folder(path) => return workspace::switch_folder(app, path),

@@ -4,76 +4,20 @@
 //! local positions; the root frame tracks the cursor in one shared frame so
 //! movement is comparable across panes.
 
-use std::collections::HashMap;
 use iced::advanced::{Clipboard, Shell, layout, overlay, renderer, widget::{Operation, Tree, Widget}};
-use iced::widget::pane_grid::{self, Axis, Edge, Pane};
+use iced::widget::pane_grid::{Axis, Edge, Pane};
 use iced::widget::{Space, column, container, mouse_area, row, sensor, stack};
-use iced::{Element, Event, Fill, FillPortion, Length, Point, Rectangle, Renderer, Size, Task, Theme, Vector, mouse, touch};
+use iced::{Element, Event, Fill, FillPortion, Length, Rectangle, Renderer, Size, Task, Theme, Vector, mouse, touch};
 
 use crate::app::{App, Message};
 use crate::kit::theme::{AlphaRole, ColorRole, Paint, for_theme};
 use crate::kit::widgets::Tab;
 use crate::shell::windows::{self, Detached};
 
-use super::{Stack, Tiles};
-
-/// How far the cursor must travel before a tab press becomes a drag.
-const MOVE_THRESHOLD: f32 = 6.0;
-
-/// Where a dragged tab can be dropped inside a pane.
-#[derive(Debug, Clone, Copy)]
-pub enum Zone {
-    /// Anywhere outside the edge bands: append to the target stack.
-    Center,
-    /// The outer 25 % along an edge: split off a new stack there.
-    Edge(Edge),
-    /// On top of the tab at `index` of the target stack.
-    Tab(usize),
-}
-
-/// A single-tab drag in progress.
-#[derive(Debug)]
-struct TabDrag {
-    id: String,
-    from: Pane,
-    index: usize,
-    origin: Option<Point>,
-    moved: bool,
-}
-
-/// Drag state carried by [`Tiles`].
-#[derive(Debug, Default)]
-pub struct Drag {
-    tab: Option<TabDrag>,
-    hover: Option<(Pane, Zone)>,
-    pointer: Option<Point>,
-    sizes: HashMap<Pane, Size>,
-}
+use super::Stack;
+pub use omgui_ui_core::shell::tiles::drag::*;
 
 fn own(msg: Msg) -> Message { super::msg(super::Msg::Drag(msg)) }
-
-#[derive(Debug, Clone)]
-pub enum Msg {
-    /// A whole-pane drag event from the tile renderer's `on_drag`.
-    Grid(pane_grid::DragEvent),
-    /// A tab was pressed; `index` is its position in `pane`'s stack.
-    TabPress(Pane, usize),
-    /// The cursor moved inside `pane`'s body, at a position local to it.
-    Pointer(Pane, Point),
-    /// The cursor entered the tab at `index` of `pane`'s strip.
-    HoverTab(Pane, usize),
-    /// The cursor left `pane`'s body.
-    Leave(Pane),
-    LeaveTab(Pane, usize),
-    Outside,
-    Cancel,
-    /// The cursor moved over the grid root (one shared frame).
-    Move(Point),
-    /// A left-button release over the grid root.
-    Release,
-    /// `pane`'s body was sized.
-    Resized(Pane, Size),
-}
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tiles = &mut app.shell.tiles;
@@ -108,65 +52,6 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Resized(pane, size) => { tiles.drag.sizes.insert(pane, size); }
     }
     Task::none()
-}
-
-fn grid_event(tiles: &mut Tiles, event: pane_grid::DragEvent) -> Task<Message> {
-    if let pane_grid::DragEvent::Dropped { pane, target } = event {
-        tiles.grid.drop(pane, target);
-        tiles.focus_pane(pane);
-        tiles.reconcile();
-        tiles.touch();
-    }
-    Task::none()
-}
-
-fn press(tiles: &mut Tiles, pane: Pane, index: usize) {
-    if tiles.drag.tab.is_some() {
-        return;
-    }
-    let Some(stack) = tiles.grid.get(pane) else { return };
-    if stack.tabs.len() == 1 && tiles.grid.len() == 1 {
-        tiles.select(pane, index);
-        return;
-    }
-    let Some(id) = stack.tabs.get(index).cloned() else { return };
-    tiles.drag.hover = Some((pane, Zone::Tab(index)));
-    tiles.drag.tab = Some(TabDrag {
-        id,
-        from: pane,
-        index,
-        origin: tiles.drag.pointer,
-        moved: false,
-    });
-}
-
-fn pointer(tiles: &mut Tiles, pane: Pane, position: Point) {
-    let Some(drag) = &mut tiles.drag.tab else { return };
-    if drag.origin.is_none() { drag.moved |= pane != drag.from; }
-    let zone = tiles
-        .drag
-        .sizes
-        .get(&pane)
-        .copied()
-        .map_or(Zone::Center, |size| zone_at(position, size));
-    tiles.drag.hover = Some((pane, zone));
-}
-
-fn zone_at(position: Point, size: Size) -> Zone {
-    let edge_w = size.width * 0.25;
-    let edge_h = size.height * 0.25;
-    let candidates = [
-        (position.x < edge_w, Edge::Left, position.x),
-        (position.x > size.width - edge_w, Edge::Right, size.width - position.x),
-        (position.y < edge_h, Edge::Top, position.y),
-        (position.y > size.height - edge_h, Edge::Bottom, size.height - position.y),
-    ];
-    candidates
-        .iter()
-        .filter(|(hit, _, _)| *hit)
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(_, edge, _)| Zone::Edge(*edge))
-        .unwrap_or(Zone::Center)
 }
 
 fn release(app: &mut App) -> Task<Message> {
@@ -215,16 +100,6 @@ fn release(app: &mut App) -> Task<Message> {
     tiles.reconcile();
     tiles.touch();
     Task::none()
-}
-
-/// Cancels an in-flight tab drag; returns whether one was cancelled.
-pub(crate) fn cancel(drag: &mut Drag) -> bool {
-    if drag.tab.take().is_some() {
-        drag.hover = None;
-        true
-    } else {
-        false
-    }
 }
 
 /// Wraps the whole tile grid: tracks the cursor in one shared frame and turns
@@ -353,6 +228,9 @@ fn target_style(theme: &Theme) -> container::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::Tiles;
+    use iced::Point;
+    use iced::widget::pane_grid;
     use crate::app::tests::TestApp;
     use omgui_settings::app::{Axis as LayoutAxis, Layout, Tile};
 
@@ -365,7 +243,7 @@ mod tests {
     }
 
     fn fixture(main: Tile) -> TestApp {
-        let mut test = App::test("drag");
+        let mut test = crate::app::tests::TestApp::test("drag");
         test.app.shell.tiles = Tiles::from_layout(&Layout { main, hidden: vec![], windows: vec![] });
         test
     }
@@ -381,7 +259,7 @@ mod tests {
         let (chat, _) = test.app.shell.tiles.find("chat").unwrap();
         send(&mut test, [Msg::Resized(chat, Size::new(700.0, 400.0)), Msg::TabPress(from, 0), Msg::Pointer(chat, Point::new(630.0, 200.0)), Msg::Release]);
         assert!(test.app.shell.tiles.grid.get(from).is_none());
-        assert_eq!(test.app.shell.tiles.to_layout().main, split(LayoutAxis::Row, 0.5, stack(&["chat"], 0), stack(&["files"], 0)));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, split(LayoutAxis::Row, 0.5, stack(&["chat"], 0), stack(&["files"], 0)));
     }
 
     #[test]
@@ -389,13 +267,13 @@ mod tests {
         let mut test = fixture(stack(&["diff", "files", "chat"], 0));
         let (pane, _) = test.app.shell.tiles.find("files").unwrap();
         send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["files", "diff", "chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["files", "diff", "chat"], 0));
         // Adjacent forward move: files onto diff (the next tab) lands after it.
         send(&mut test, [Msg::TabPress(pane, 0), Msg::HoverTab(pane, 1), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["diff", "files", "chat"], 1));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["diff", "files", "chat"], 1));
         // Drop onto the last tab: files onto chat lands at the last index.
         send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 2), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["diff", "chat", "files"], 2));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["diff", "chat", "files"], 2));
         // Same-stack center drop appends: drag diff into the body center.
         send(&mut test, [
             Msg::Move(Point::new(0.0, 0.0)),
@@ -405,12 +283,12 @@ mod tests {
             Msg::Pointer(pane, Point::new(350.0, 200.0)),
             Msg::Release,
         ]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files", "diff"], 2));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat", "files", "diff"], 2));
         // below-threshold movement selects even when hover changed
         let mut test = fixture(stack(&["a", "b", "c"], 0));
         let (pane, _) = test.app.shell.tiles.find("a").unwrap();
         send(&mut test, [Msg::Move(Point::new(10.0, 10.0)), Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Move(Point::new(15.0, 10.0)), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["a", "b", "c"], 1));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["a", "b", "c"], 1));
     }
 
     #[test]
@@ -418,7 +296,7 @@ mod tests {
         let mut test = fixture(stack(&["chat"], 0));
         let (pane, _) = test.app.shell.tiles.find("chat").unwrap();
         send(&mut test, [Msg::TabPress(pane, 0), Msg::Outside, Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat"], 0));
         assert!(test.app.shell.tiles.windows.is_empty());
     }
 
@@ -427,7 +305,7 @@ mod tests {
         let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
         let (pane, _) = test.app.shell.tiles.find("files").unwrap();
         send(&mut test, [Msg::Grid(pane_grid::DragEvent::Dropped { pane, target: pane_grid::Target::Edge(Edge::Top) })]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, split(LayoutAxis::Column, 0.5, stack(&["files", "diff"], 0), stack(&["chat"], 0)));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, split(LayoutAxis::Column, 0.5, stack(&["files", "diff"], 0), stack(&["chat"], 0)));
     }
 
     #[test]
@@ -438,9 +316,9 @@ mod tests {
         send(&mut test, outside.clone());
         assert!(cancel(&mut test.app.shell.tiles.drag));
         send(&mut test, [Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat", "files"], 0));
         send(&mut test, outside.into_iter().chain([Msg::Release]));
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat"], 0));
         assert!(test.app.shell.windows.is_detached("files"));
     }
 }

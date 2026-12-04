@@ -2,129 +2,19 @@ use crate::decisions::StateAccess as _;
 use crate::sessions::StateAccess as _;
 use crate::settings::harness::StateAccess as _;
 use iced::keyboard::key::Named;
-use iced::keyboard::{self, Modifiers};
+use iced::keyboard::Modifiers;
 use iced::widget::operation;
 use iced::widget::pane_grid;
 use iced::{Element, Subscription, Task, Theme, window};
-use omgui_util::error::Result;
 
 use crate::commands::{Command, unknown};
+use omgui_ui_core::hooks::Hooks;
+pub use omgui_ui_core::app::{App, FeatureMsg, Message, Routed, fallible, task};
 use crate::services::Services;
 use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
 use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
-
-/// A feature's own message: carried by [`Message::Feature`] and routed back to that feature's `update`.
-pub trait FeatureMsg: Clone + std::fmt::Debug + Send + Sync + 'static {
-    fn update(self, app: &mut App) -> Task<Message>;
-}
-
-type Payload = std::sync::Arc<dyn std::any::Any + Send + Sync>;
-
-/// A [`FeatureMsg`] with its type erased, so `Message` needs no variant per feature.
-#[derive(Clone)]
-pub struct Routed {
-    payload: Payload,
-    route: fn(Payload, &mut App) -> Task<Message>,
-    debug: fn(&Payload, &mut std::fmt::Formatter<'_>) -> std::fmt::Result,
-}
-
-impl Routed {
-    fn new<M: FeatureMsg>(msg: M) -> Self {
-        fn route<M: FeatureMsg>(payload: Payload, app: &mut App) -> Task<Message> {
-            let msg = payload.downcast::<M>().unwrap_or_else(|_| unreachable!("a Routed payload keeps the type it was made with"));
-            std::sync::Arc::try_unwrap(msg).unwrap_or_else(|shared| (*shared).clone()).update(app)
-        }
-        fn debug<M: FeatureMsg>(payload: &Payload, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            payload.downcast_ref::<M>().map_or(Ok(()), |msg| msg.fmt(f))
-        }
-        Self { payload: std::sync::Arc::new(msg), route: route::<M>, debug: debug::<M> }
-    }
-}
-
-impl std::fmt::Debug for Routed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { (self.debug)(&self.payload, f) }
-}
-
-#[derive(Clone, Debug)]
-pub enum Message {
-    Shell(shell::Msg),
-    Feature(Routed),
-    Key(keyboard::Event),
-    Window(window::Id, window::Event),
-    Tick,
-    Run(String),
-    Notice(String),
-}
-
-impl<M: FeatureMsg> From<M> for Message {
-    fn from(msg: M) -> Self { Self::Feature(Routed::new(msg)) }
-}
-
-impl Message {
-    /// The feature message inside, when it is an `M`.
-    pub fn feature<M: FeatureMsg>(&self) -> Option<&M> {
-        match self {
-            Self::Feature(routed) => routed.payload.downcast_ref(),
-            _ => None,
-        }
-    }
-
-    /// The feature message inside when it is an `M`; otherwise the message itself.
-    pub fn into_feature<M: FeatureMsg>(self) -> Result<M, Self> {
-        match self {
-            Self::Feature(Routed { payload, route, debug }) => match payload.downcast::<M>() {
-                Ok(msg) => Ok(std::sync::Arc::try_unwrap(msg).unwrap_or_else(|shared| (*shared).clone())),
-                Err(payload) => Err(Self::Feature(Routed { payload, route, debug })),
-            },
-            other => Err(other),
-        }
-    }
-}
-
-pub struct App {
-    pub services: Services,
-    pub shell: Shell,
-    pub config_stamp: Option<omgui_settings::app::Stamp>,
-    /// Each feature's state, by type; features reach theirs through their `StateAccess` trait.
-    states: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
-}
-
-impl App {
-    /// The state a feature registered with [`App::insert_state`].
-    pub fn state<T: 'static>(&self) -> &T {
-        self.states.get(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_ref()).unwrap_or_else(|| missing::<T>())
-    }
-
-    pub fn state_mut<T: 'static>(&mut self) -> &mut T {
-        self.states.get_mut(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<T>())
-    }
-
-    pub fn insert_state<T: 'static>(&mut self, state: T) { self.states.insert(std::any::TypeId::of::<T>(), Box::new(state)); }
-
-    /// A feature's state together with the services, borrowed at once.
-    pub fn state_with_services<T: 'static>(&mut self) -> (&mut T, &Services) {
-        let state = self.states.get_mut(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<T>());
-        (state, &self.services)
-    }
-
-    /// Two different features' states, borrowed mutably at once.
-    pub fn states_mut<A: 'static, B: 'static>(&mut self) -> (&mut A, &mut B) {
-        let [a, b] = self.states.get_disjoint_mut([&std::any::TypeId::of::<A>(), &std::any::TypeId::of::<B>()]);
-        (a.and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<A>()), b.and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<B>()))
-    }
-}
-
-fn missing<T>() -> ! { panic!("{} was never registered with App::insert_state", std::any::type_name::<T>()) }
-
-pub fn task<T: Send + 'static, E: std::fmt::Display + Send + 'static>(fut: impl Future<Output = Result<T, E>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static) -> Task<Message> {
-    Task::perform(fut, move |r| r.map_or_else(|e| Message::Notice(e.to_string()), &ok))
-}
-
-pub fn fallible<E: std::fmt::Display + Send + 'static>(fut: impl Future<Output = Result<(), E>> + Send + 'static) -> Task<Message> {
-    Task::perform(fut, Result::err).and_then(|e| Task::done(Message::Notice(e.to_string())))
-}
 
 pub fn sync_config(app: &mut App) {
     let stamp = app.services.config.stamp();
@@ -139,174 +29,155 @@ pub fn sync_config(app: &mut App) {
     chat::set_line_length(app, config.chat_line_length);
 }
 
-impl App {
-    pub fn boot() -> (Self, Task<Message>) {
-        let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
-        let (mut app, task) = Self::build(services);
-        if !warnings.is_empty() {
-            let mut notices = warnings;
-            notices.extend(app.shell.notice.take());
-            app.notify(notices.join("; "));
+pub fn boot() -> (App, Task<Message>) {
+    let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
+    let (mut app, task) = build(services);
+    if !warnings.is_empty() {
+        let mut notices = warnings;
+        notices.extend(app.shell.notice.take());
+        app.notify(notices.join("; "));
+    }
+    let open = shell::windows::open_main(&mut app);
+    // Iced processes font loads only once the window compositor exists.
+    (app, open.chain(task))
+}
+
+pub fn build(services: Services) -> (App, Task<Message>) {
+    let config_stamp = services.config.stamp();
+    let (saved, config_error) = match services.config.load() {
+        Ok(config) => (config, None),
+        Err(error) => (Default::default(), Some(error)),
+    };
+    let themes = services.dirs.data.join("themes");
+    let mut theme_notices = crate::kit::theme::scan_themes(&themes);
+    let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
+    let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
+    let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
+    let (mut shell, setup) = Shell::new(&saved, crate::commands::ALL);
+    shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
+    (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
+    let harness = settings::harness::State::new(services.harnesses.default_id());
+    let mut app = App::new(services, shell, config_stamp);
+    app.insert_state(Hooks { sync_config, commands: crate::commands::ALL });
+    app.insert_state(crate::kit::ground::State::default());
+    app.insert_state(profiles);
+    app.insert_state(settings::profiles::State::default());
+    app.insert_state(settings::buttons::State::default());
+    app.insert_state(script::State::default());
+    app.insert_state(sessions::State::default());
+    app.insert_state(chat::State::default());
+    app.insert_state(panels::agents::State::default());
+    app.insert_state(panels::subagents::State::default());
+    app.insert_state(panels::tree::State::default());
+    app.insert_state(decisions::State::default());
+    app.insert_state(harness);
+    app.insert_state(settings::models::State::default());
+    app.insert_state(settings::agents::State::default());
+    app.insert_state(settings::workflows::State::default());
+    app.insert_state(settings::projects::State::default());
+    app.insert_state(settings::peers::State::default());
+    app.insert_state(settings::updates::State::default());
+    app.insert_state(tools::State::default());
+    app.insert_state(sandbox::State::default());
+    app.insert_state(surfaces::State::default());
+    app.insert_state(terminal::State::default());
+    app.insert_state(panels::files::State::default());
+    app.insert_state(crate::editor::State::default());
+    app.insert_state(panels::diff::State::default());
+    app.insert_state(usage::State::default());
+    app.insert_state(settings::appearance::State::default());
+    app.harness_mut().access = saved.harness.approval_modes;
+    app.decisions_mut().policy = saved.unattended;
+    chat::set_line_length(&mut app, saved.chat_line_length);
+    if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
+    chat::boot(&mut app);
+    let boots = [
+        settings::harness::boot(&mut app),
+        sessions::boot(&mut app),
+        panels::agents::boot(&mut app),
+        tools::boot(&mut app),
+        surfaces::boot(&mut app),
+        settings::models::boot(&mut app),
+        settings::projects::boot(&mut app),
+        settings::peers::boot(&mut app),
+        settings::updates::boot(&mut app),
+        sandbox::boot(&mut app),
+        settings::agents::boot(&mut app),
+        settings::workflows::boot(&mut app),
+        terminal::boot(&mut app),
+        panels::files::boot(&mut app),
+        panels::diff::boot(&mut app),
+        usage::boot(&mut app),
+        // Before the profile boots so its theme refresh sees the theme fonts as loading.
+        shell::load_theme_fonts(&mut app, &mut theme_notices),
+        profiles::boot(&mut app),
+    ];
+    shell::boot(&mut app);
+    shell::sidebar::reorder(&mut app);
+    theme_notices.extend(app.shell.notice.take());
+    theme_notices.extend(profile_notice);
+    if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")); }
+    (app, Task::batch(boots.into_iter().chain([setup])))
+}
+
+pub fn update(app: &mut App, message: Message) -> Task<Message> {
+    let was_hidden = shell::chat_hidden(app);
+    let task = match message {
+        Message::Shell(msg) => shell::update(app, msg),
+        Message::Feature(Routed { payload, route, .. }) => route(payload, app),
+        Message::Key(event) => shell::key(app, event),
+        Message::Window(id, event) => shell::windows::event(app, id, event),
+        Message::Tick => Task::none(),
+        Message::Run(id) => crate::commands::run(app, &id),
+        Message::Notice(notice) => {
+            app.notify(notice);
+            Task::none()
         }
-        let open = shell::windows::open_main(&mut app);
-        // Iced processes font loads only once the window compositor exists.
-        (app, open.chain(task))
-    }
+    };
+    profiles::observe_layout(app);
+    if was_hidden && !shell::chat_hidden(app) { Task::batch([task, chat::restore_scroll(app)]) } else { task }
+}
 
-    pub fn build(services: Services) -> (Self, Task<Message>) {
-        let config_stamp = services.config.stamp();
-        let (saved, config_error) = match services.config.load() {
-            Ok(config) => (config, None),
-            Err(error) => (Default::default(), Some(error)),
-        };
-        let themes = services.dirs.data.join("themes");
-        let mut theme_notices = crate::kit::theme::scan_themes(&themes);
-        let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
-        let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
-        let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
-        let (mut shell, setup) = Shell::new(&saved);
-        shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
-        (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
-        let harness = settings::harness::State::new(services.harnesses.default_id());
-        let mut app = Self { services, shell, config_stamp, states: Default::default() };
-        app.insert_state(profiles);
-        app.insert_state(settings::profiles::State::default());
-        app.insert_state(settings::buttons::State::default());
-        app.insert_state(script::State::default());
-        app.insert_state(sessions::State::default());
-        app.insert_state(chat::State::default());
-        app.insert_state(panels::agents::State::default());
-        app.insert_state(panels::subagents::State::default());
-        app.insert_state(panels::tree::State::default());
-        app.insert_state(decisions::State::default());
-        app.insert_state(harness);
-        app.insert_state(settings::models::State::default());
-        app.insert_state(settings::agents::State::default());
-        app.insert_state(settings::workflows::State::default());
-        app.insert_state(settings::projects::State::default());
-        app.insert_state(settings::peers::State::default());
-        app.insert_state(settings::updates::State::default());
-        app.insert_state(tools::State::default());
-        app.insert_state(sandbox::State::default());
-        app.insert_state(surfaces::State::default());
-        app.insert_state(terminal::State::default());
-        app.insert_state(panels::files::State::default());
-        app.insert_state(crate::editor::State::default());
-        app.insert_state(panels::diff::State::default());
-        app.insert_state(usage::State::default());
-        app.insert_state(settings::appearance::State::default());
-        app.harness_mut().access = saved.harness.approval_modes;
-        app.decisions_mut().policy = saved.unattended;
-        chat::set_line_length(&mut app, saved.chat_line_length);
-        if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
-        chat::boot(&mut app);
-        let boots = [
-            settings::harness::boot(&mut app),
-            sessions::boot(&mut app),
-            panels::agents::boot(&mut app),
-            tools::boot(&mut app),
-            surfaces::boot(&mut app),
-            settings::models::boot(&mut app),
-            settings::projects::boot(&mut app),
-            settings::peers::boot(&mut app),
-            settings::updates::boot(&mut app),
-            sandbox::boot(&mut app),
-            settings::agents::boot(&mut app),
-            settings::workflows::boot(&mut app),
-            terminal::boot(&mut app),
-            panels::files::boot(&mut app),
-            panels::diff::boot(&mut app),
-            usage::boot(&mut app),
-            // Before the profile boots so its theme refresh sees the theme fonts as loading.
-            shell::load_theme_fonts(&mut app, &mut theme_notices),
-            profiles::boot(&mut app),
-        ];
-        shell::boot(&mut app);
-        shell::sidebar::reorder(&mut app);
-        theme_notices.extend(app.shell.notice.take());
-        theme_notices.extend(profile_notice);
-        if !theme_notices.is_empty() { app.notify(theme_notices.join("; ")); }
-        (app, Task::batch(boots.into_iter().chain([setup])))
-    }
+pub fn view_window(app: &App, id: window::Id) -> Element<'_, Message> { shell::windows::view(app, id) }
 
-    pub fn notify(&mut self, text: impl Into<String>) { self.shell.notice = Some(text.into()) }
+pub fn title(app: &App, id: window::Id) -> String { shell::windows::title(app, id) }
 
-    /// Adds `text` to the current notice instead of replacing it; text already shown is not repeated.
-    pub fn add_notice(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.shell.notice = Some(match self.shell.notice.take() {
-            Some(previous) if previous.contains(&text) => previous,
-            Some(previous) => format!("{previous}; {text}"),
-            None => text,
-        });
-    }
+pub fn theme(app: &App) -> Theme { app.shell.theme.clone() }
 
-    pub fn ask(&mut self, session: omgui_bus::SessionId, text: impl Into<String>, yes: Message) { self.shell.ask = Some(shell::Ask { session, text: text.into(), yes }) }
+pub fn subscription(app: &App) -> Subscription<Message> {
+    Subscription::batch([
+        shell::subscription(app),
+        sessions::subscription(app),
+        chat::subscription(app),
+        panels::agents::subscription(app),
+        panels::subagents::subscription(app),
+        decisions::subscription(app),
+        settings::models::subscription(app),
+        settings::peers::subscription(app),
+        settings::updates::subscription(app),
+        settings::projects::subscription(app),
+        tools::subscription(app),
+        sandbox::subscription(app),
+        surfaces::subscription(app),
+        usage::subscription(app),
+    ])
+}
 
-    pub fn open_link(&mut self, link: &str) {
-        if let Err(error) = self.services.opener.open_url(link) {
-            self.notify(format!("Can't open {link}: {error}"));
-        }
-    }
+/// The iced entry points on [`App`], so `app.update(message)` and friends read as before.
+pub trait Lifecycle {
+    fn update(&mut self, message: Message) -> Task<Message>;
+    fn view_window(&self, id: window::Id) -> Element<'_, Message>;
+    fn title(&self, id: window::Id) -> String;
+    fn theme(&self) -> Theme;
+    fn subscription(&self) -> Subscription<Message>;
+}
 
-    pub fn report<T>(&mut self, what: &str, result: Result<T, impl std::fmt::Display>) -> Option<T> {
-        result.inspect_err(|error| self.notify(format!("{what}: {error}"))).ok()
-    }
-
-    pub fn read_config(&mut self, what: &str) -> Option<omgui_settings::app::Config> {
-        let read = self.services.config.load();
-        self.report(&format!("Can't read the {what}"), read)
-    }
-
-    pub fn edit_config<R>(&mut self, what: &str, change: impl FnOnce(&mut omgui_settings::app::Config) -> R) -> Option<R> {
-        let outside = self.services.config.stamp() != self.config_stamp;
-        let edited = self.services.config.edit(change);
-        if outside { sync_config(self) } else { self.config_stamp = self.services.config.stamp() }
-        self.report(&format!("Can't save the {what}"), edited)
-    }
-
-    pub fn update(&mut self, message: Message) -> Task<Message> {
-        let was_hidden = shell::chat_hidden(self);
-        let task = match message {
-            Message::Shell(msg) => shell::update(self, msg),
-            Message::Feature(Routed { payload, route, .. }) => route(payload, self),
-            Message::Key(event) => shell::key(self, event),
-            Message::Window(id, event) => shell::windows::event(self, id, event),
-            Message::Tick => Task::none(),
-            Message::Run(id) => crate::commands::run(self, &id),
-            Message::Notice(notice) => {
-                self.notify(notice);
-                Task::none()
-            }
-        };
-        profiles::observe_layout(self);
-        if was_hidden && !shell::chat_hidden(self) { Task::batch([task, chat::restore_scroll(self)]) } else { task }
-    }
-
-    pub fn view_window(&self, id: window::Id) -> Element<'_, Message> { shell::windows::view(self, id) }
-
-    pub fn title(&self, id: window::Id) -> String { shell::windows::title(self, id) }
-
-    pub fn theme(&self) -> Theme { self.shell.theme.clone() }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            shell::subscription(self),
-            sessions::subscription(self),
-            chat::subscription(self),
-            panels::agents::subscription(self),
-            panels::subagents::subscription(self),
-            decisions::subscription(self),
-            settings::models::subscription(self),
-            settings::peers::subscription(self),
-            settings::updates::subscription(self),
-            settings::projects::subscription(self),
-            tools::subscription(self),
-            sandbox::subscription(self),
-            surfaces::subscription(self),
-            usage::subscription(self),
-        ])
-    }
+impl Lifecycle for App {
+    fn update(&mut self, message: Message) -> Task<Message> { update(self, message) }
+    fn view_window(&self, id: window::Id) -> Element<'_, Message> { view_window(self, id) }
+    fn title(&self, id: window::Id) -> String { title(self, id) }
+    fn theme(&self) -> Theme { theme(self) }
+    fn subscription(&self) -> Subscription<Message> { subscription(self) }
 }
 
 const NONE: Modifiers = Modifiers::empty();

@@ -8,7 +8,7 @@ fn shows(app: &App, text: &str) -> bool {
 
 #[test]
 fn dismissing_a_notice_hides_it_and_the_next_notice_still_displays() {
-    let mut test = App::test("notice");
+    let mut test = crate::app::tests::TestApp::test("notice");
     test.app.notify("first notice");
     assert!(shows(&test.app, "first notice"));
     test.send(Message::Shell(Msg::DismissNotice));
@@ -20,7 +20,7 @@ fn dismissing_a_notice_hides_it_and_the_next_notice_still_displays() {
 #[test]
 fn dismissed_font_notice_stays_hidden_across_identical_refreshes_and_clears_on_change() {
     use crate::settings::appearance;
-    let mut test = App::test("font-notice");
+    let mut test = crate::app::tests::TestApp::test("font-notice");
     let set_font = |name: &str| Message::from(appearance::Msg::Font("font.ui".into(), name.into()));
     test.send(set_font("Missing Layout Font A"));
     let first = test.app.shell.font_notice.clone().expect("missing family is reported");

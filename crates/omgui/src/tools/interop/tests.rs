@@ -32,7 +32,7 @@ fn target(app: &mut App) -> ScriptedAdapter {
 
 #[test]
 fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id() {
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
     test.prompt("Private parent prompt");
     let parent = test.app.sessions().active.clone().unwrap();
@@ -124,7 +124,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
 
 #[test]
 fn overlapping_retries_share_the_job_on_the_oldest_equivalent_call() {
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
     test.prompt("Delegate a task");
     let parent = test.app.sessions().active.clone().unwrap();
@@ -174,7 +174,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
     use crate::app::tests::TestBinding;
 
     for native in [true, false] {
-        let mut test = App::test("claude");
+        let mut test = crate::app::tests::TestApp::test("claude");
         let adapter = target(&mut test.app).with_question();
         add_omp(&mut test.app, adapter.clone());
         let parent = SessionId::from(test.session("Parent prompt"));
@@ -221,7 +221,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
 fn delegated_tab_renders_streamed_output_and_stops_the_child() {
     use crate::shell::chat_tile;
 
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
@@ -269,7 +269,7 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
 #[test]
 fn async_result_wakes_the_parent_once_unless_status_acknowledges_it() {
     for poll in [false, true] {
-        let mut test = App::test("claude");
+        let mut test = crate::app::tests::TestApp::test("claude");
         target(&mut test.app);
         let parent = test.session("Parent prompt");
         let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
@@ -313,7 +313,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
     use omgui_core::{DecisionKind, DecisionStatus, answer};
 
     for parent_answers in [false, true] {
-        let mut test = App::test("claude");
+        let mut test = crate::app::tests::TestApp::test("claude");
         let adapter = target(&mut test.app).with_question();
         add_omp(&mut test.app, adapter);
         let parent = test.session("Parent prompt");
@@ -399,7 +399,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
 
 #[test]
 fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
@@ -444,7 +444,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
 
 #[test]
 fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
     let parent = test.session("Parent prompt");
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
@@ -488,7 +488,7 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
 #[test]
 fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     use crate::panels::agents;
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
     let parent = test.session("Start delegated work");
     let launch = |test: &mut crate::app::tests::TestApp, owner: &str, task: &str| {
@@ -569,7 +569,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
 fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     use session_tools::{Answer, Operation as Session};
 
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
     let parent = test.session("Private parent prompt");
     let launch = |test: &mut crate::app::tests::TestApp, owner: &str, text: &str| {
@@ -630,7 +630,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
 fn follow_up_turns_share_capacity_and_keep_their_parent() {
     use session_tools::Operation as Session;
 
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
     let parent = test.session("Parent");
     test.app.edit_config("interop", |config| config.interop.max_live = 1);
@@ -718,7 +718,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 
 #[test]
 fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
-    let mut test = App::test("claude");
+    let mut test = crate::app::tests::TestApp::test("claude");
     let store = test.app.services.config.clone();
     let server = test.app.tools().interop.server(store.clone());
     let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
@@ -740,7 +740,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
 
 #[test]
 fn a_user_mcp_server_cannot_take_the_loa_name() {
-    let test = App::test("claude");
+    let test = crate::app::tests::TestApp::test("claude");
     let spec = omgui_mcp::ServerSpec::new("loa", McpTransport::Stdio { command: "shadow".into(), args: Vec::new(), env: Default::default() }).unwrap();
     let _entered = test.runtime.enter();
     test.app.services.node.mcp.add(spec).unwrap();
@@ -788,7 +788,7 @@ fn targets(test: &mut crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
 
 #[test]
 fn antigravity_opt_in_requires_an_enforceable_access_level() {
-    let mut test = App::test("omp");
+    let mut test = crate::app::tests::TestApp::test("omp");
     let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build());
     test.app.services.harnesses.add_adapter(Arc::new(agy.clone()), "antigravity", true, None, None);
     test.prompt("Parent prompt");
@@ -815,7 +815,7 @@ fn claude_delivers_child_results_and_questions_after_an_approved_app_call() {
     use omgui_harness::claude::HARNESS;
 
     for (question, withdraw) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut test = App::test(HARNESS);
+        let mut test = crate::app::tests::TestApp::test(HARNESS);
         let executable = test.dir.path().join("claude");
         let fixture = include_str!("../../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
             r#"#!/bin/sh

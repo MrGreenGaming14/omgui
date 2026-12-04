@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn resumed_job_drives_open_tab_polling_after_an_old_job_patch() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let parent = test.session("launch agent");
         let session = test.app.sessions().get(&parent).unwrap();
         let sink = session.writer.clone().unwrap();

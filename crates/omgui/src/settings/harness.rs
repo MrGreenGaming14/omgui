@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn switching_to_an_unknown_or_starting_harness_says_why() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let cases = [(false, "nope", "nope is unavailable"), (true, "omp", "A session is already starting")];
         for (starting, id, notice) in cases {
             test.app.sessions_mut().starting = starting.then(|| omgui_bus::SessionId::from("s".to_owned()));

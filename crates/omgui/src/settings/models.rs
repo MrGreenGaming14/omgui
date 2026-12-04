@@ -782,11 +782,12 @@ fn page_body(app: &App, page: Page) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use super::*;
 
     #[test]
     fn refreshing_models_discards_late_provider_results_for_delegation() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         test.prompt("Start the provider session");
         let session = test.app.sessions().active().unwrap().harness.clone().unwrap();
         let harness = session.harness().to_owned();
@@ -809,7 +810,7 @@ mod tests {
 
     #[test]
     fn the_model_chip_reads_the_new_default_model() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let role = |id: &str| RoleAssignment { role: "default".into(), model: ModelRef::new("anthropic", id) };
         let info = |id: &str, name: &str| ModelInfo { model: ModelRef::new("anthropic", id), name: name.into(), provider_name: String::new() };
         let models = vec![info("sonnet", "Claude Sonnet"), info("opus", "Claude Opus")];

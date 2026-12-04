@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn omp_sessions_follow_their_role() {
-        let test = App::test("omp");
+        let test = crate::app::tests::TestApp::test("omp");
         let session = SessionId::from("s".to_owned());
         let cases = [("omp", Some("DEEP"), Some("The active model role is `DEEP`. Follow the RULES.md section for that role.")), ("omp", None, None), ("codex", Some("DEEP"), None)];
         for (harness, role, want) in cases {

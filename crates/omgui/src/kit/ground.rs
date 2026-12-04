@@ -20,7 +20,6 @@ use iced::{Background, Color, Degrees, Element, Fill, Point, Rectangle, Renderer
 
 use crate::app::{App, Message};
 use crate::kit::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation, tokens};
-use crate::shell::Msg;
 
 /// Longest side kept after decoding; larger images are downscaled once.
 pub const MAX_SIDE: u32 = 3840;
@@ -299,6 +298,32 @@ impl State {
     }
 }
 
+/// Reaches the ground state in [`App`].
+pub trait StateAccess {
+    fn ground(&self) -> &State;
+    fn ground_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for App {
+    fn ground(&self) -> &State { self.state() }
+    fn ground_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    /// The image decode `sync` started finished.
+    Decoded(u64, Outcome),
+}
+
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut App) -> Task<Message> {
+        match self {
+            Msg::Decoded(ticket, outcome) => decoded(app, ticket, outcome),
+        }
+        Task::none()
+    }
+}
+
 /// Called from the 500 ms profile tick: drains icon notices, starts a decode when the active image
 /// (path or mtime) changed and refreshes the contrast verdict.
 pub(crate) fn sync(app: &mut App) -> Task<Message> {
@@ -308,21 +333,21 @@ pub(crate) fn sync(app: &mut App) -> Task<Message> {
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         (path, stamp)
     });
-    let task = match app.shell.ground.request(wanted) {
+    let task = match app.ground_mut().request(wanted) {
         Some((ticket, path)) => Task::perform(
             async move { tokio::task::spawn_blocking(move || decode(&path)).await.unwrap_or_else(|e| Err(format!("Theme: ground image decode failed: {e}"))) },
-            move |outcome| Message::Shell(Msg::GroundDecoded(ticket, outcome)),
+            move |outcome| Message::from(Msg::Decoded(ticket, outcome)),
         ),
         None => Task::none(),
     };
-    if let Some(text) = app.shell.ground.analyze(&t) { app.add_notice(text); }
+    if let Some(text) = app.ground_mut().analyze(&t) { app.add_notice(text); }
     task
 }
 
 /// A decode finished.
 pub(crate) fn decoded(app: &mut App, ticket: u64, outcome: Outcome) {
-    for notice in app.shell.ground.finish(ticket, outcome) { app.add_notice(notice); }
-    if let Some(text) = app.shell.ground.analyze(&tokens()) { app.add_notice(text); }
+    for notice in app.ground_mut().finish(ticket, outcome) { app.add_notice(notice); }
+    if let Some(text) = app.ground_mut().analyze(&tokens()) { app.add_notice(text); }
 }
 
 // ------------------------------------------------------------------ layout
@@ -514,7 +539,7 @@ fn linear(spec: &GroundSpec, t: &TokenSet) -> Option<Background> {
 fn layers<'a, M: 'a>(app: &'a App, mode: Mode) -> Option<Element<'a, M>> {
     let t = tokens();
     let spec = t.active_ground()?;
-    let state = &app.shell.ground;
+    let state = app.ground();
     let fix = state.fix();
     let ground = fill(Background::Color(t.color(ColorRole::Ground)));
     if fix == Fix::Plain {

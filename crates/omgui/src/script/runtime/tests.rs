@@ -1,3 +1,4 @@
+use crate::app::Lifecycle as _;
 use crate::profiles::StateAccess as _;
 use crate::sessions::StateAccess as _;
 use crate::settings::harness::StateAccess as _;
@@ -27,7 +28,7 @@ fn save_profile(app: &App, slug: &str, origin: Origin, buttons: Vec<Button>) {
 }
 
 fn setup(origin: Origin, buttons: Vec<Button>) -> TestApp {
-    let mut test = App::test("fake");
+    let mut test = crate::app::tests::TestApp::test("fake");
     save_profile(&test.app, "default", origin, buttons);
     test.send(Message::Shell(shell::Msg::CheckProfile));
     test
@@ -65,7 +66,7 @@ fn prompt_without_a_session_waits_for_the_new_context() {
 
 #[test]
 fn session_new_sends_only_to_the_new_session() {
-    let mut test = App::test("fake");
+    let mut test = crate::app::tests::TestApp::test("fake");
     let first = SessionId::from(test.session("first"));
     save_profile(&test.app, "default", Origin::Local, vec![button("send", &["session.new", "prompt: hi"])]);
     test.send(Message::Shell(shell::Msg::CheckProfile));
@@ -81,7 +82,7 @@ fn session_new_sends_only_to_the_new_session() {
 
 #[test]
 fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
-    let mut test = App::test("fake");
+    let mut test = crate::app::tests::TestApp::test("fake");
     let first = test.session("first");
     save_profile(&test.app, "default", Origin::Local, vec![
         button("append", &["insert: World"]),

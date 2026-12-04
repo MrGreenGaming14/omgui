@@ -323,6 +323,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use crate::settings::models::StateAccess as _;
     use super::*;
     use omgui_util::error::{Errc, Error};
@@ -342,7 +343,7 @@ mod tests {
 
     #[test]
     fn residual_sign_in_survives_the_model_update_and_provider_reload() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let mut dispatch = |msg| drop(test.app.update(own(msg)));
         dispatch(ModelsMsg::Providers(0, vec![provider()]));
         dispatch(ModelsMsg::SignIn(Msg::SignOut(key())));

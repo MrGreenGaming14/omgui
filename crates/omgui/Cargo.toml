@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit" }
+omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true

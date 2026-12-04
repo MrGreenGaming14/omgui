@@ -46,15 +46,15 @@ pub(crate) struct TestApp {
     feed: (mpsc::Sender<Message>, mpsc::Receiver<Message>),
 }
 
-impl App {
-    pub(crate) fn test(id: &'static str) -> TestApp {
+impl TestApp {
+    pub(crate) fn test(id: &'static str) -> Self {
         Self::test_with_opener(id, Arc::new(NoBrowser))
     }
 
-    pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> TestApp {
+    pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> Self {
         let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        TestApp::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
+        Self::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
     }
 }
 
@@ -77,7 +77,7 @@ impl TestApp {
         let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
-        let (app, startup) = App::build(services);
+        let (app, startup) = build(services);
         drop((startup, entered));
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
         let (rows, problems, empty) = crate::sessions::scan(&test.app.services.library);
@@ -232,7 +232,7 @@ impl HarnessSession for TestBinding {
 fn a_stale_running_snapshot_does_not_hold_the_queue_after_the_final_dom_patch() {
     use omgui_core::{DomWriter, TurnStatus, attr};
 
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = test.session("first");
     test.prompt("ask");
     test.until("the approval is pending", |app| sessions::turn_status(&app.sessions().get(&id).unwrap().dom) == Some("Waiting"));
@@ -253,7 +253,7 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
     use omgui_contracts::harness::{Capabilities, Feature};
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
 
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("workflow"));
     let caps = Capabilities::builder().features(&[Feature::CancelSubagent]).build();
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone().capabilities(caps)), "fake", true, None, None);
@@ -282,7 +282,7 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
 
 #[test]
 fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("before timeout"));
     let old: Arc<dyn HarnessSession> = Arc::new(TestBinding::new(SessionState::Closed));
     let session = test.app.sessions_mut().get_mut(id.as_str()).unwrap();
@@ -316,7 +316,7 @@ fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
 
 #[test]
 fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("first"));
     test.prompt("ask");
     test.until("the approval is pending", |app| app.sessions().get(id.as_str())
@@ -379,7 +379,7 @@ fn layout_lock_shortcut_uses_cmd_on_macos() {
 #[test]
 fn commands_slash_names_and_windows_route() {
     // Usage resolves the OMP executable by harness ID; keep it off the host PATH.
-    let mut test = App::test(omgui_harness::omp::HARNESS);
+    let mut test = TestApp::test(omgui_harness::omp::HARNESS);
     for id in ["panel.toggle", "tab.files", "theme.dark", "session.goto.x"] {
         test.app.shell.notice = None;
         test.command(id);
@@ -424,7 +424,7 @@ fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
 
 #[test]
 fn prompt_round_trip_renders_the_reply() {
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     test.session("hi");
     assert_eq!(test.harness.seen().prompts, ["hi"]);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), shell::view(&test.app));
@@ -445,7 +445,7 @@ fn composer_attachment_picker_routes_rendered_clicks() {
         for message in messages { test.send(message); }
     }
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     test.session("hi");
     test.type_text("review");
     open(&mut test);
@@ -491,7 +491,7 @@ fn ghost_text_is_never_sent_and_tab_accepts_it() {
 
 #[test]
 fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let first = test.session("hello");
     assert_eq!(test.harness.seen().prompts, ["hello"]);
     test.prompt("ask");
@@ -523,7 +523,7 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
 
 #[test]
 fn prompts_queued_during_center_start_are_sent_in_order() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     test.type_text("first");
     let submit = Message::from(chat::Msg::Composer(None, composer::Message::Submit));
     let start = test.app.update(submit.clone());
@@ -538,7 +538,7 @@ fn prompts_queued_during_center_start_are_sent_in_order() {
 
 #[test]
 fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let first = test.session("first");
     let second = test.session("second");
     let mut test = test.reopen();
@@ -563,7 +563,7 @@ fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
 #[test]
 fn reopening_a_crashed_session_journals_the_cancelled_turn() {
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = "crashed-session";
     let library = &test.app.services.library;
     let live = library.create(id).unwrap();
@@ -588,7 +588,7 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
 fn claude_rewind_fixture(ack: &str) -> TestApp {
     use omgui_harness::claude::HARNESS;
 
-    let mut test = App::test(HARNESS);
+    let mut test = TestApp::test(HARNESS);
     let executable = test.dir.path().join("claude");
     std::fs::create_dir(test.dir.path().join("claude-transcripts")).unwrap();
     let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
@@ -760,7 +760,7 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
 
 #[test]
 fn a_child_without_a_live_feed_is_read_only() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let parent = omgui_bus::SessionId::from(test.session("hello"));
     let child = omgui_bus::SessionId::from(format!("subagent:{parent}:disconnected"));
     let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
@@ -770,7 +770,7 @@ fn a_child_without_a_live_feed_is_read_only() {
 
 #[test]
 fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = test.session("hello");
     test.app.sessions_mut().get_mut(id.as_str()).expect("the session").sent = true;
     test.command("session.interrupt");
@@ -779,7 +779,7 @@ fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
 
 #[test]
 fn outside_config_edits_reach_the_app_and_survive_its_saves() {
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let config = test.app.services.config.clone();
     config.edit(|c| (c.pinned.insert("outside".into()), c.project_tabs = true)).unwrap();
     test.send(Message::Shell(shell::Msg::CheckProfile));
@@ -795,7 +795,7 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
 fn delegation_limits_save_together_and_reject_invalid_values() {
     use windows::InteropLimit::{Children, Depth, Live};
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let config = test.app.services.config.clone();
     let window = |msg| Message::Shell(shell::Msg::Window(msg));
     test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
@@ -832,7 +832,7 @@ fn detached_window_id(app: &App, tab: &str) -> iced::window::Id {
 
 #[test]
 fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
 
     // tab.terminal joins the focused dock stack or splits right of chat.
     let with_dock = Layout { main: split_row(0.63, stack(&["diff"]), split_row(0.7, stack(&["chat"]), stack(&["files"]))), ..Layout::default() };
@@ -851,48 +851,48 @@ fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     test.send(tile_message(tiles::Msg::Focus(chat)));
     test.command("tab.terminal");
-    assert_eq!(test.app.shell.tiles.to_layout().main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
 
     // panel.toggle hides the dock stack and restores it exactly.
     let before = Layout { main: split_row(0.3125, stack(&["files", "diff"]), stack(&["chat"])), ..Layout::default() };
     test.app.shell.tiles = tiles::Tiles::from_layout(&before);
     test.command("panel.toggle");
-    let hidden = test.app.shell.tiles.to_layout();
+    let hidden = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert_eq!(hidden.main, stack(&["chat"]));
     assert_eq!(hidden.hidden.len(), 1, "the dock stack is recorded as hidden");
     assert_eq!(hidden.hidden[0].tabs, ["files", "diff"]);
     test.command("panel.toggle");
-    assert_eq!(test.app.shell.tiles.to_layout(), before, "the dock returns to the same side and ratio");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab), before, "the dock returns to the same side and ratio");
 }
 
 #[test]
 fn detaching_and_reattaching_a_tab_tracks_its_saved_window_entry() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     assert!(!test.app.shell.windows.is_detached("files"));
 
     test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("files".into()))));
     assert!(test.app.shell.windows.is_detached("files"), "detach records the tab's window");
     assert!(test.app.shell.tiles.contains("files"), "the inline placeholder remains");
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout().windows[0].tab, "files");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows[0].tab, "files");
 
     let id = detached_window_id(&test.app, "files");
     test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
     test.flush_profile();
     let mut test = test.reopen();
     let id = detached_window_id(&test.app, "files");
-    assert_eq!(test.app.shell.tiles.to_layout().windows, layout.windows);
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows, layout.windows);
     test.send(Message::Shell(shell::Msg::Window(windows::Msg::Reattach(id))));
     assert!(!test.app.shell.windows.is_detached("files"), "reattach forgets the window");
     assert!(test.app.shell.tiles.contains("files"), "the tab is visible again");
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.is_empty());
 }
 
 #[test]
 fn ctrl_alt_arrows_focus_adjacent_panes() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
 
@@ -906,7 +906,7 @@ fn ctrl_alt_arrows_focus_adjacent_panes() {
 
 #[test]
 fn screens_route_to_tiles_or_detached_windows() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     // An inactive screen tile is selected without the chat fallback.
     let layout = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat", "screen.projects"])), ..Layout::default() };
     test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
@@ -933,7 +933,7 @@ fn screens_route_to_tiles_or_detached_windows() {
     assert!(test.app.shell.screen.is_none(), "and never sets the chat fallback");
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.is_empty());
 
     // The last remaining tile cannot be closed; only the fallback clears.
     test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: stack(&["screen.projects"]), ..Layout::default() });
@@ -957,12 +957,12 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     }
 
     // Remove drops the inline placeholder and dismisses the window.
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let with_mystery = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery"])), ..Layout::default() };
     detach(&mut test, &with_mystery);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert!(!test.app.shell.tiles.contains("mystery"), "the inline placeholder is removed");
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
@@ -977,7 +977,7 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     remove(&mut test);
     assert!(!test.app.shell.windows.is_detached("mystery"), "window dismissed");
     assert!(!test.app.shell.tiles.contains("mystery"), "nothing reattached");
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.is_empty());
 
     // Last remaining pane holding only the inline placeholder: removal is disabled.
     detach(&mut test, &Layout { main: stack(&["mystery"]), ..Layout::default() });
@@ -987,28 +987,28 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     assert!(ui.into_messages().next().is_none(), "removal is disabled for the last remaining tile");
     assert!(test.app.shell.tiles.contains("mystery"), "the grid is not emptied");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window is kept");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["mystery"]));
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["mystery"]));
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.len(), 1);
 
     // The unknown tab persists in a hidden dock: Remove drops it from the hidden
     // stack without touching the sibling tabs.
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let with_sibling = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery", "other"])), ..Layout::default() };
     detach(&mut test, &with_sibling);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     test.send(tile_message(tiles::Msg::ToggleDock));
     assert!(!test.app.shell.tiles.contains("mystery"), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"]), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout().hidden.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1, "the detached tab has a serialized window before removal");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat"]), "the dock is hidden");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).hidden.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).windows.len(), 1, "the detached tab has a serialized window before removal");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
     assert_eq!(layout.hidden.len(), 1, "the sibling stack stays hidden");
     assert_eq!(layout.hidden[0].tabs, ["other"], "only the unknown tab is dropped from the hidden stack");
     test.send(tile_message(tiles::Msg::ToggleDock));
-    let restored = test.app.shell.tiles.to_layout();
+    let restored = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert!(restored.hidden.is_empty(), "the restored dock is no longer hidden");
     assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
     assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
@@ -1016,7 +1016,7 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
 
 #[test]
 fn appearance_settings_and_user_themes_apply_live_and_persist() {
-    let mut test = App::test("appearance_theme");
+    let mut test = TestApp::test("appearance_theme");
     let scale = |app: &App| app.shell.appearance.overrides.get("scale.text").and_then(toml::Value::as_float);
 
     // Primary +/-/0 rescale text immediately.
@@ -1075,7 +1075,7 @@ fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui
     use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
     use omgui_harness::testing::{FakeProcess, handshake_v2};
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let mut script = handshake_v2();
     let mut reply = |command: &str, data: &str| {
         script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
@@ -1531,7 +1531,7 @@ fn access_picker_follows_native_policy_leaves_plan_and_isolates_other_adapters()
     use crate::settings::harness::{Msg, access_options};
     use omgui_harness::claude::HARNESS;
 
-    let mut test = App::test(HARNESS);
+    let mut test = TestApp::test(HARNESS);
     let script = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
         r#"#!/bin/sh
 ARGS_FILE="$0.args"
@@ -1658,7 +1658,7 @@ fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
     use omgui_core::{Dom, Draft, PatchSink, attr};
     use omgui_harness::claude::ClaudeAdapter;
 
-    let mut test = App::test("claude");
+    let mut test = TestApp::test("claude");
     test.session("Initial title");
     let writer = test.app.sessions().active().unwrap().writer.clone().unwrap();
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
@@ -1863,14 +1863,14 @@ fn layout_lock_title(app: &App) -> String {
 
 #[test]
 fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
-    let mut test = App::test("layout_lock");
-    let before = test.app.shell.tiles.to_layout();
+    let mut test = TestApp::test("layout_lock");
+    let before = test.app.shell.tiles.to_layout(crate::editor::is_tab);
     assert!(!test.app.shell.layout_locked, "layouts start unlocked");
     assert_eq!(layout_lock_title(&test.app), "Lock tile layout");
 
     toggle_layout_lock(&mut test);
     assert!(test.app.shell.layout_locked, "Ctrl/Cmd+Shift+L locks the layout");
-    assert_eq!(test.app.shell.tiles.to_layout(), before, "locking leaves the tiles alone");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab), before, "locking leaves the tiles alone");
     assert_eq!(layout_lock_title(&test.app), "Unlock tile layout");
     let saved = test.app.services.config.load().expect("config loads");
     assert!(saved.layout_locked, "the lock is saved in the config");
@@ -1889,7 +1889,7 @@ fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
 
 #[test]
 fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
-    let mut test = App::test("layout_lock_profiles");
+    let mut test = TestApp::test("layout_lock_profiles");
     let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
     let work = Profile {
         name: "Work".to_owned(),
@@ -1907,15 +1907,15 @@ fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
     test.send(Message::Shell(shell::Msg::CheckProfile));
 
     assert_eq!(test.app.profiles().slug, "work", "the configured profile switch is applied");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"]), "the work profile's own layout is restored");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat", "files"]), "the work profile's own layout is restored");
     assert!(test.app.shell.layout_locked, "the global lock preference survives the profile switch");
 }
 
 #[test]
 fn locked_layout_keeps_navigation_but_refuses_mutations() {
-    let mut test = App::test("layout_lock_nav");
+    let mut test = TestApp::test("layout_lock_nav");
     toggle_layout_lock(&mut test);
-    let locked = test.app.shell.tiles.to_layout();
+    let locked = test.app.shell.tiles.to_layout(crate::editor::is_tab);
 
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
@@ -1925,10 +1925,10 @@ fn locked_layout_keeps_navigation_but_refuses_mutations() {
 
     let (chat, index) = test.app.shell.tiles.find("chat").expect("chat pane");
     test.send(tile_message(tiles::Msg::Close(chat, index)));
-    assert_eq!(test.app.shell.tiles.to_layout(), locked, "closing a tile is ignored while locked");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab), locked, "closing a tile is ignored while locked");
 
     test.send(tile_message(tiles::Msg::Reset));
-    assert_eq!(test.app.shell.tiles.to_layout(), locked, "resetting is ignored while locked");
+    assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab), locked, "resetting is ignored while locked");
 }
 
 #[test]
@@ -1936,7 +1936,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     use crate::settings::harness::Msg::Pick;
     use omgui_contracts::harness::DraftAttachments;
 
-    let mut test = App::test("first");
+    let mut test = TestApp::test("first");
     let other = ScriptedAdapter::new("second");
     test.app.services.harnesses.add_adapter(Arc::new(other.clone()), "Second", true, None, None);
     test.send(Message::from(Pick("first".into())));
@@ -1988,7 +1988,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
 
 #[test]
 fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
-    let mut test = App::test("first");
+    let mut test = TestApp::test("first");
     let submitted = test.dir.path().join("submitted.png");
     let queued = test.dir.path().join("queued.png");
     let task = chat::file_dropped(&mut test.app, submitted.clone());

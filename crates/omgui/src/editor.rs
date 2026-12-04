@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn open_ref_routes_to_editor_surfaces_os_or_notice() {
         let opened = Arc::new(Mutex::new(Vec::new()));
-        let mut test = crate::app::App::test_with_opener("fake", Arc::new(Recorder(Arc::clone(&opened))));
+        let mut test = crate::app::tests::TestApp::test_with_opener("fake", Arc::new(Recorder(Arc::clone(&opened))));
         let rs = file(&test, "main.rs", "fn main() {\n    let a = 1;\n}\n");
         let id = tab_id(&rs);
         open(&mut test, &rs, Some(2), Some(5), false);
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn dirty_tabs_ask_before_closing() {
-        let mut test = crate::app::App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let path = file(&test, "a.rs", "abc");
         let id = tab_id(&path);
         open(&mut test, &path, None, None, false);
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn disk_changes_reload_or_flag_and_saves_write() {
-        let mut test = crate::app::App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let path = file(&test, "a.rs", "one");
         let id = tab_id(&path);
         open(&mut test, &path, None, None, false);
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn layout_reset_keeps_only_dirty_buffers() {
-        let mut test = crate::app::App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dirty = file(&test, "dirty.rs", "d");
         let clean = file(&test, "clean.rs", "c");
         let (dirty_id, clean_id) = (tab_id(&dirty), tab_id(&clean));
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn markdown_opens_rendered_toggles_and_follows_relative_links() {
-        let mut test = crate::app::App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let notes = file(&test, "notes.md", "# Notes\n\nSee [main](main.rs).\n");
         let main = file(&test, "main.rs", "fn main() {}\n");
         let id = tab_id(&notes);

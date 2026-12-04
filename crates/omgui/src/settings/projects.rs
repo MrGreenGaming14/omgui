@@ -1113,7 +1113,7 @@ mod tests {
 
     #[test]
     fn activating_a_project_shows_it_active_and_gives_new_sessions_its_tools() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         test.send(own(Msg::Activate("demo".into())));
         assert_eq!(test.app.shell.workspace.project.as_deref(), Some("demo"));
         assert!(test.app.shell.workspace.open_projects.iter().any(|p| p == "demo"), "the project gets a tab");
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn project_commands_route_by_prefix() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let cases = [("projects.pin:demo", true), ("projects.pin:demo", false)];
         for (id, pinned) in cases {
             test.send(Message::Run(id.into()));

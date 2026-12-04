@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn surfaces_record_into_owner_and_filter_panel_tabs_by_session() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         let hub = SurfaceHub::new(config);
@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn code_toggle_maps_pages_to_parts_and_stays_read_only() {
         use iced::widget::text_editor::{Action, Edit};
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
@@ -830,7 +830,7 @@ mod tests {
     #[test]
     fn decks_show_a_rail_notes_and_follow_links() {
         use omgui_surfaces::docs::LinkTarget;
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn agents_show_files_now_or_when_their_session_activates_and_changed_files_reload() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         let hub = SurfaceHub::new(config);

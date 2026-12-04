@@ -17,8 +17,8 @@ pub enum Branching { Tree, Compacts(SessionId) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.compact", "", "", compact).hidden().slash("compact", "Summarize the session and continue with the summary"),
-    Command::new("sessions.fork", "Fork session", "Session", |app, _| fork_active(app)).session().slash("fork", "Fork the session into a new one"),
-    Command::new("sessions.compact", "Compact session", "Session", compact).session(),
+    Command::new("sessions.fork", "Fork session", "Session", |app, _| fork_active(app)).shown(crate::sessions::has_active).slash("fork", "Fork the session into a new one"),
+    Command::new("sessions.compact", "Compact session", "Session", compact).shown(crate::sessions::has_active),
     Command::new("sessions.goal", "Goal mode", "Session", |app, arg| {
         let op = if arg.trim().is_empty() { GoalOp::Get } else { GoalOp::Create { objective: arg.trim().to_owned(), token_budget: None } };
         goal_cmd(app, op)

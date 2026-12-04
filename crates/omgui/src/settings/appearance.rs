@@ -413,7 +413,7 @@ fn themes_body(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use crate::app::tests::TestApp;
-    use crate::app::{App, Message};
+    use crate::app::Message;
     use crate::kit::theme::{self, ColorRole, TextRole, Variant};
     use crate::settings::appearance::Msg;
 
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn slider_writes_scale_and_reset_removes_it() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
         assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text"), Some(&toml::Value::Float(1.5)));
         let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn valid_hex_sets_color_invalid_leaves_overrides_unchanged() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
         let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
         assert_eq!(theme::hex_string(set.color(ColorRole::Accent)), "#ff0000");
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn save_as_theme_writes_file_moves_keys_and_keeps_resolved_set() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
         send(&mut test, Msg::Font("font.ui".to_owned(), "Appearance Test Sans".to_owned()));
         send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn save_without_sizing_keeps_scale_as_an_override() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
         let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
         send(&mut test, Msg::IncludeSizing(false));
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn theme_fonts_and_sizing_show_as_from_theme() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dir = crate::shell::themes_dir(&test.app);
         std::fs::create_dir_all(&dir).expect("themes dir");
         std::fs::write(dir.join("serif.toml"), "name = \"Serif\"\nbase = \"dark\"\nfont.ui = \"Georgia\"\nscale.space = 1.5\nscale.text = 3.0\nline.height = 0.8\n").expect("theme written");
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn a_missing_font_override_gives_one_notice() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Font("font.ui".to_owned(), "No Such Font 590".to_owned()));
         let notice = test.app.shell.font_notice.as_deref().unwrap_or_default();
         assert_eq!(notice.matches("No Such Font 590").count(), 1, "notice: {notice}");
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn color_rows_are_labeled_with_role_names() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::ToggleColors);
         let mut ui = iced_test::Simulator::new(super::view(&test.app));
         for role in ColorRole::ALL.iter() {
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn theme_switch_replaces_invalid_color_draft_in_the_view() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dir = crate::shell::themes_dir(&test.app);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("switch.toml"), "base = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn export_writes_a_full_theme() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::Scale("scale.text".to_owned(), 1.25));
         send(&mut test, Msg::SaveName("Snap".to_owned()));
         test.command("appearance.export");
@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn deleting_active_theme_switches_to_system_and_removes_file() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::SaveName("My Theme".to_owned()));
         send(&mut test, Msg::Save);
         assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
@@ -569,14 +569,14 @@ mod tests {
 
     #[test]
     fn step_text_clamps_at_three() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let _ = super::step_text(&mut test.app, 10.0);
         assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").and_then(|v| v.as_float()), Some(3.0));
     }
 
     #[test]
     fn reduce_motion_choice_is_saved_and_applied() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         for choice in [Some(true), Some(false), None] {
             send(&mut test, Msg::ReduceMotion(choice));
             assert_eq!(test.app.services.config.load().unwrap().reduce_motion, choice);
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn plain_background_writes_the_window_plain_override() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::PlainBackground(true));
         assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "window.plain"), Some(&toml::Value::Boolean(true)));
         assert!(theme::resolve(&test.app.shell.appearance, Variant::Dark).0.window.plain);
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn extending_saves_a_child_and_deleting_the_parent_names_it() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let dir = crate::shell::themes_dir(&test.app);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("parent.toml"), "name = \"Parent\"\nbase = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn extending_a_built_in_theme_saves_a_standalone_theme() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         send(&mut test, Msg::ExtendTheme(true));
         send(&mut test, Msg::SaveName("Alone".to_owned()));
         send(&mut test, Msg::Save);

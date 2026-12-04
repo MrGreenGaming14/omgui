@@ -704,6 +704,9 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([feed::subscription(app), feed::events(app), mcp_auth::subscription(app)])
 }
 
+/// Whether a session is open: the `shown` predicate of commands that act on the active session.
+pub fn has_active(app: &App) -> bool { app.sessions().active.is_some() }
+
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.model", "", "", |app, model| {
         if model.is_empty() {
@@ -719,7 +722,7 @@ pub const COMMANDS: &[Command] = &[
         .shown(|app| ops::active_has(app, Feature::ClearContext))
         .slash("clear", "Clear the conversation context in place"),
     Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
-    Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).session(),
+    Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).shown(crate::sessions::has_active),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
     Command::new("sessions.btw.", "", "", |app, question| panels::btw::ask(app, question))
         .hidden()

@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn approval_cards_answer_by_key_and_the_policy_toggles_and_saves() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         test.session("hello");
         test.prompt("ask");
         test.until("the approval card takes keys", focused);

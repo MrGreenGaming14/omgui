@@ -670,9 +670,10 @@ mod activity_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use crate::sessions::StateAccess as _;
     use super::*;
-    use crate::app::{App, Message as AppMsg};
+    use crate::app::Message as AppMsg;
     use crate::chat;
     use crate::sessions::Change;
     use crate::settings::models::{Msg as ModelsMsg, Page};
@@ -680,7 +681,7 @@ mod tests {
 
     #[test]
     fn scroll_position_survives_screen_close_and_session_switch() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let first = test.session("first");
         let first_key = Some(first.clone().into());
         let _ = test.app.update(AppMsg::from(chat::Msg::Transcript(first_key.clone(), Message::Scrolled(ScrollMetrics { offset: 400.0, viewport: 600.0, content: 1000.0 }))));
@@ -722,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let id = test.session("first");
         let key: crate::chat::Key = Some(id.clone().into());
         let scrolled = |test: &mut crate::app::tests::TestApp, offset: f32| test.app.update(AppMsg::from(chat::Msg::Transcript(key.clone(), Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content: 1000.0 }))));

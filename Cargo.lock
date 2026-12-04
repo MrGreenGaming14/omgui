@@ -4951,6 +4951,7 @@ dependencies = [
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
+ "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-updater",
  "omgui-util",
@@ -5296,6 +5297,27 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-core"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-kit",
+ "omgui-util",
+ "tokio",
 ]
 
 [[package]]

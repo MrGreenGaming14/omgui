@@ -27,8 +27,8 @@ fn own(msg: Msg) -> Message { Message::from(super::Msg::Transfer(msg)) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)),
-    Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).session().slash("export", "Export the session as a native file"),
-    Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).session().slash("export-xml", "Export the session as XML for debugging"),
+    Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).shown(crate::sessions::has_active).slash("export", "Export the session as a native file"),
+    Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).shown(crate::sessions::has_active).slash("export-xml", "Export the session as XML for debugging"),
     Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions().active().and_then(super::Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
     Command::new("sessions.import", "", "", |app, _| show(app)).hidden().slash("import", "Import a native session"),
 ];

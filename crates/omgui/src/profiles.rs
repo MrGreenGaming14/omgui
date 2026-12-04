@@ -265,7 +265,7 @@ pub(crate) fn snapshot(app: &App) -> Profile {
         name: profile.name.clone(),
         origin: profile.origin.clone(),
         appearance: app.shell.appearance.clone(),
-        layout: app.shell.tiles.to_layout(),
+        layout: app.shell.tiles.to_layout(crate::editor::is_tab),
         bars: profile.bars.clone(),
         buttons: profile.buttons.clone(),
     }

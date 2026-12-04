@@ -106,7 +106,7 @@ fn legacy_table_seeds_only_a_missing_default_directory() {
 #[test]
 fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     // Same size and mtime still detect an edit.
-    let mut test = App::test("profile-theme");
+    let mut test = crate::app::tests::TestApp::test("profile-theme");
     let path = test.app.profiles().store.path("default");
     let dark = "name = 'Default'\n[theme]\nname = 'dark' #\n";
     let light = "name = 'Default'\n[theme]\nname = 'light' \n";
@@ -122,7 +122,7 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     // A valid external write displaces dirty edits onto a recovered copy, both
     // on tick and at a switch flush.
     for switching in [false, true] {
-        let mut test = App::test("profile-race");
+        let mut test = crate::app::tests::TestApp::test("profile-race");
         let store = with_other(&mut test);
         test.app.shell.tiles.open("usage", true);
         rename_active(&mut test.app, "Unsaved");
@@ -142,7 +142,7 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     }
 
     // Malformed file: keep live edits and never overwrite; repair then recovers.
-    let mut test = App::test("profile-repair");
+    let mut test = crate::app::tests::TestApp::test("profile-repair");
     let path = test.app.profiles().store.path("default");
     fs::write(&path, "[theme\n").unwrap();
     tick(&mut test);
@@ -160,10 +160,10 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     assert_ne!(recovered(&test.app).layout, Layout::default());
     dirty_edit(&mut test);
     tick(&mut test);
-    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout());
+    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout(crate::editor::is_tab));
 
     // Recovery write failure: leave disk untouched and park the switch.
-    let mut test = App::test("profile-recovery-io");
+    let mut test = crate::app::tests::TestApp::test("profile-recovery-io");
     let store = with_other(&mut test);
     let blocked = test.app.services.dirs.data.join("profiles").join(".recovery");
     fs::write(&blocked, "not a directory").unwrap();
@@ -187,7 +187,7 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
 #[test]
 fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
     // Flushing live layout applies the target even when a button fails.
-    let mut test = App::test("profile-switch");
+    let mut test = crate::app::tests::TestApp::test("profile-switch");
     let store = with_other(&mut test);
     let _ = shell::windows::detach(&mut test.app, Detached::Tab("diff".into()));
     test.app.shell.tiles.open("usage", true);
@@ -205,7 +205,7 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
 
     // Leaving a broken profile needs an explicit discard only when dirty.
     for dirty in [false, true] {
-        let mut test = App::test("profile-broken-switch");
+        let mut test = crate::app::tests::TestApp::test("profile-broken-switch");
         let store = with_other(&mut test);
         let path = store.path("default");
         fs::write(&path, "not valid profile").unwrap();
@@ -226,7 +226,7 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
     }
 
     // A missing target or a failed config commit never discards live edits.
-    let mut test = App::test("profile-target");
+    let mut test = crate::app::tests::TestApp::test("profile-target");
     rename_active(&mut test.app, "Unsaved");
     let _ = switch(&mut test.app, "missing", false);
     assert_eq!(test.app.profiles().slug, "default");
@@ -242,7 +242,7 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
 
     // External config switches wait for the next tick and are not retried
     // by unrelated config edits.
-    let mut test = App::test("profile-config");
+    let mut test = crate::app::tests::TestApp::test("profile-config");
     let config = test.app.services.config.clone();
     let store = test.app.profiles().store.clone();
     config.edit(|settings| settings.profile = "other".into()).unwrap();
@@ -266,7 +266,7 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
 #[test]
 fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently() {
     // Scripts: only dependent buttons recompile on add/edit/remove.
-    let mut test = App::test("profile-assets");
+    let mut test = crate::app::tests::TestApp::test("profile-assets");
     let store = test.app.profiles().store.clone();
     let scripts = store.dir("default").join("scripts");
     fs::create_dir(&scripts).unwrap();
@@ -328,7 +328,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
         for message in messages { test.send(message); }
         assert_eq!(crate::kit::theme::generation(), before + 1);
     }
-    let mut test = App::test("profile-font");
+    let mut test = crate::app::tests::TestApp::test("profile-font");
     let fonts = test.app.profiles().store.dir("default").join("fonts");
     fs::create_dir(&fonts).unwrap();
     let file = fonts.join("test.ttf");
@@ -349,7 +349,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     assert_eq!(test.app.profiles().dirty, dirty);
 
     // Copies of imported state keep their own assets and origin.
-    let mut test = App::test("profile-import-copy");
+    let mut test = crate::app::tests::TestApp::test("profile-import-copy");
     let store = test.app.profiles().store.clone();
     let mut imported = store.load("default").unwrap();
     imported.origin = Origin::Imported;
@@ -391,7 +391,7 @@ fn script_stamp_falls_back_to_case_insensitive_keys_on_windows() {
 }
 #[test]
 fn button_editor_adds_renames_rejects_and_removes() {
-    let mut test = App::test("edit-button");
+    let mut test = crate::app::tests::TestApp::test("edit-button");
     test.app.profiles_mut().profile.bars = vec![bar("main", &[]), bar("side", &["keep"])];
     test.app.profiles_mut().profile.buttons.push(button("keep", None));
 
@@ -436,7 +436,7 @@ fn button_editor_adds_renames_rejects_and_removes() {
     assert_eq!(test.app.profiles().profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["keep", "three", "exists"]);
 }
 fn gated_pending() -> (TestApp, u64) {
-    let mut test = App::test("pending");
+    let mut test = crate::app::tests::TestApp::test("pending");
     test.app.profiles_mut().profile.origin = Origin::Imported;
     test.app.profiles_mut().profile.bars = vec![bar("main", &["danger"])];
     edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
@@ -474,7 +474,7 @@ fn pending_approval_is_scoped_to_the_button_program_and_file() {
     assert!(script::pending(&switched.0.app, switched.1).is_none(), "applying another profile must drop pending approvals");
 
     // A changed script file on disk also drops the approval.
-    let mut test = App::test("stale-pending-file");
+    let mut test = crate::app::tests::TestApp::test("stale-pending-file");
     let store = test.app.profiles().store.clone();
     let scripts = store.dir("default").join("scripts");
     fs::create_dir(&scripts).unwrap();
@@ -494,7 +494,7 @@ fn pending_approval_is_scoped_to_the_button_program_and_file() {
 
 #[test]
 fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
-    let mut test = App::test("apply-validate");
+    let mut test = crate::app::tests::TestApp::test("apply-validate");
     let store = test.app.profiles().store.clone();
     let mut profile = store.load("default").unwrap();
     profile.buttons = vec![
@@ -522,7 +522,7 @@ fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
 #[test]
 fn malformed_control_entries_are_skipped_with_notices_on_load() {
     // Runtime reload on tick.
-    let mut test = App::test("profile-malformed-controls");
+    let mut test = crate::app::tests::TestApp::test("profile-malformed-controls");
     let store = test.app.profiles().store.clone();
     let path = store.path("default");
     fs::write(&path, r#"version = 1

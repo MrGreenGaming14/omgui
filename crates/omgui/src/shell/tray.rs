@@ -268,7 +268,7 @@ fn busy_sessions(app: &App) -> usize {
 
 pub(crate) fn active_work(app: &App) -> (usize, usize) {
     let agents = app
-        .sessions
+        .sessions()
         .open
         .values()
         .filter(|session| session.is_local() && session.harness.is_some())

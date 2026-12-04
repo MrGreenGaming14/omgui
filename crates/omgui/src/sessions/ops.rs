@@ -1070,11 +1070,11 @@ mod tests {
         use omgui_contracts::harness::{Prompt, RewindBinding, RewindReceipt};
         use omgui_session::rewind as journal;
 
-        use crate::{app::App, settings::harness::set_access};
+        use crate::settings::harness::set_access;
         use crate::sessions::{Msg, rewind::Finished, turns};
 
         for confirmed in [true, false] {
-            let mut test = App::test("omp");
+            let mut test = crate::app::tests::TestApp::test("omp");
             let caps = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SubagentMessages]).build();
             test.app.services.harnesses.add_adapter(std::sync::Arc::new(test.harness.clone().capabilities(caps)), "OMP", true, None, None);
             let access = set_access(&mut test.app, "yolo".into());
@@ -1148,9 +1148,9 @@ mod tests {
     fn new_access_applies_to_the_prompt_waiting_for_an_earlier_launch() {
         use omgui_contracts::harness::Prompt;
 
-        use crate::{app::App, settings::harness::set_access};
+        use crate::settings::harness::set_access;
 
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let access = set_access(&mut test.app, "yolo".into());
         test.run(access);
         let launch = super::start(&mut test.app, Some(Prompt { text: "first prompt".into(), ..Prompt::default() }));

@@ -8,7 +8,6 @@ pub mod panels;
 pub mod profiles;
 pub mod sandbox;
 pub mod script;
-pub mod services;
 pub mod sessions;
 pub mod settings;
 pub mod shell;
@@ -16,4 +15,5 @@ pub mod surfaces;
 pub mod terminal;
 pub mod tools;
 pub mod usage;
-pub mod watch;
+
+pub use omgui_ui_core::{services, watch};

@@ -70,7 +70,7 @@ mod tests {
     }
 
     fn setup(place: Place, buttons: Vec<Button>) -> TestApp {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let bar = Bar { id: "review-tools".into(), place, buttons: buttons.iter().map(|button| button.id.clone()).collect() };
         let profile = Profile { bars: vec![bar], buttons, ..Profile::default() };
         test.app.profiles().store.save("default", &profile).unwrap();

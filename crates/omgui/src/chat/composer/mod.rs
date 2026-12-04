@@ -1258,13 +1258,14 @@ fn edit_kind(edit: &Edit) -> EditKind {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use super::*;
     use omgui_contracts::harness::Answer;
 
     #[test]
     fn detached_jobs_leave_the_parent_indicator_and_quit_count() {
         use omgui_core::{Draft, ElementKind, PatchSink, attr};
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let parent = SessionId::from(test.session("Parent"));
         let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
         let turn = writer.with_dom(|dom| sessions::turns(dom).last().unwrap().id);
@@ -1289,7 +1290,7 @@ mod tests {
 
     #[test]
     fn upload_selection_follows_the_original_draft_across_tabs() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let first = Some(SessionId::from(test.session("first")));
         let second = Some(SessionId::from(test.session("second")));
         test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(first.as_ref().unwrap().to_string())));
@@ -1307,7 +1308,7 @@ mod tests {
 
     #[test]
     fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let key = Some(SessionId::from(test.session("first")));
         for picker in ["project", ATTACH_PICKER] {
             let ticket = open_upload(&mut test.app, &key);
@@ -1321,7 +1322,7 @@ mod tests {
 
     #[test]
     fn cancelling_an_upload_preserves_the_prediction_and_the_active_picker() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let first = Some(SessionId::from(test.session("first")));
         let state = composer(&mut test.app, &first).unwrap();
         state.set_text("draft");
@@ -1342,7 +1343,7 @@ mod tests {
 
     #[test]
     fn sending_a_center_or_session_draft_invalidates_its_picker() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let center = open_upload(&mut test.app, &None);
         let key = Some(SessionId::from(test.session("center prompt")));
         test.send(own(&None, Message::FileChosen(center, Ok(Some("old.png".into())))));
@@ -1358,7 +1359,7 @@ mod tests {
 
     #[test]
     fn a_replacement_picker_accepts_only_its_own_image() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let key = Some(SessionId::from(test.session("first")));
         let stale = open_upload(&mut test.app, &key);
         let image = PathBuf::from("current.png");
@@ -1375,7 +1376,7 @@ mod tests {
 
     #[test]
     fn reopening_the_same_session_does_not_reuse_its_pending_picker() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let id = test.session("first");
         let key = Some(SessionId::from(id.clone()));
         let stale = open_upload(&mut test.app, &key);
@@ -1417,7 +1418,7 @@ mod tests {
 
     #[test]
     fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let key = Some(SessionId::from(test.session("first")));
         composer(&mut test.app, &key).unwrap().queue.push("queued followup".into());
         let file = PathBuf::from("history.png");
@@ -1481,7 +1482,7 @@ mod tests {
 
     #[test]
     fn queued_followup_promotion_requires_the_current_access_binding() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let access = harness::set_access(&mut test.app, "yolo".into());
         test.run(access);
         let id = SessionId::from(test.session("first"));
@@ -1524,7 +1525,7 @@ mod tests {
 
     #[test]
     fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         composer(&mut test.app, &None).unwrap().set_text("ultrathink");
         crate::kit::motion::set_preference(Some(false));
         assert_eq!(subscription(&test.app).units(), 1, "the keyword shimmer ticks");

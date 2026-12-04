@@ -633,6 +633,7 @@ fn browser_view(b: &Browser) -> Element<'_, Msg> {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::Lifecycle as _;
     use super::*;
 
     #[test]
@@ -640,7 +641,7 @@ mod tests {
         for (id, remote) in [("peer:abc:s1", true), ("omgui-1-2-3", false), ("peer", false)] {
             assert_eq!(sessions::remote::is_remote(id), remote);
         }
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         assert!(nodes(&test.app).iter().any(|n| n.local && n.key == test.app.services.node.key), "this machine is listed");
         test.send(Message::Shell(shell::Msg::Sidebar(crate::shell::sidebar::Msg::Delete("peer:node:session".into()))));
         assert!(test.app.shell.notice.as_deref().unwrap_or_default().starts_with("A peer's session is deleted on its own node"));
@@ -648,7 +649,7 @@ mod tests {
 
     #[test]
     fn tailscale_modes_persist_and_preserve_unknown_keys() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         let path = test.app.services.config.path().to_owned();
         std::fs::write(&path, "version = 1\nfuture = true\n[network.tailscale]\nfuture_flag = 42\n").unwrap();
 
@@ -664,7 +665,7 @@ mod tests {
 
     #[test]
     fn tailscale_invalid_hostname_leaves_valid_config_and_shows_inline_notice() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
         test.send(own(Msg::Edit(Edit::TailscaleHostname("omgui-test".into()))));
         test.send(own(Msg::Edit(Edit::TailscaleSshRouting(false))));
@@ -687,7 +688,7 @@ mod tests {
 
     #[test]
     fn tailscale_auth_key_clears_before_the_async_request_and_stays_out_of_config() {
-        let mut test = App::test("omp");
+        let mut test = crate::app::tests::TestApp::test("omp");
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
         let key = "tskey-auth-test-only";
         let edit = Edit::TailscaleAuthKey(key.to_owned().into());
@@ -721,7 +722,7 @@ mod tests {
         }
 
         let opened = Arc::new(BrowserOpener::default());
-        let mut test = App::test_with_opener("omp", opened.clone());
+        let mut test = crate::app::tests::TestApp::test_with_opener("omp", opened.clone());
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
         let url = "https://login.example.com/register/a-b?state=123";
         let status = test.app.peers_mut().panel.data.status.as_mut().unwrap();
