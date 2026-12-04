@@ -209,7 +209,12 @@ impl NetdClient {
         { omgui_util::exec::tree(&mut cmd); cmd.wrap(process_wrap::tokio::KillOnDrop); }
         let mut child = cmd.spawn().map_err(|e| Error::new(Errc::Io, format!("spawning {exe:?}: {e}")))?;
         let mut stdin = child.stdin().take().ok_or_else(|| Error::new(Errc::Io, "daemon stdin unavailable"))?;
-        let stderr_tail = child.stderr().take().map(|r| omgui_util::exec::StderrTail::spawn(r, 20));
+        let stderr = child.stderr().take();
+        #[cfg(windows)]
+        let stderr_tail = stderr.map(|r| r.into_owned_handle().map(|h| omgui_util::exec::StderrTail::spawn_reader(std::fs::File::from(h), 20)))
+            .transpose().map_err(|e| Error::new(Errc::Io, format!("reading the daemon's stderr: {e}")))?;
+        #[cfg(not(windows))]
+        let stderr_tail = stderr.map(|r| omgui_util::exec::StderrTail::spawn(r, 20));
         let mut line = serde_json::to_vec(&json!({"pipe": endpoint, "secret": secret_hex}))?;
         line.push(b'\n');
         if let Err(e) = stdin.write_all(&line).await {
@@ -295,7 +300,8 @@ impl NetdClient {
 
     pub async fn shutdown(&self) {
         self.inner.stdin.locked().take();
-        if let Some(mut child) = self.inner.child.locked().take() {
+        let child = self.inner.child.locked().take();
+        if let Some(mut child) = child {
             if tokio::time::timeout(Duration::from_secs(1), child.wait()).await.is_err() {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
@@ -341,7 +347,8 @@ impl NetdSlot {
     pub fn current(&self) -> Option<Arc<NetdClient>> { self.0.state.locked().clone() }
 
     pub async fn shutdown(&self) {
-        if let Some(client) = self.0.state.locked().take() {
+        let client = self.0.state.locked().take();
+        if let Some(client) = client {
             client.shutdown().await;
         }
     }
