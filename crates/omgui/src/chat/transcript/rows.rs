@@ -497,6 +497,9 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Messa
     if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
         parts.push(muted(tool).into());
     }
+    if status != Status::Running && let (Some(start), Some(end)) = (node.int_attr(attr::STARTED), node.int_attr(attr::ENDED)) {
+        parts.push(muted(format_duration((end - start).max(0))).into());
+    }
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }
