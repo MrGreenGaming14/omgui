@@ -91,9 +91,10 @@ impl Look {
     }
 }
 
-pub(crate) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look) -> Element<'a, Message> {
+/// Renders assistant markdown; with a `root`, file references inside it become links.
+pub(crate) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
     let selection = Group::default();
-    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color };
+    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root };
     selection.wrap(markdown::view_with(streamed.items(), look.markdown, &prose))
 }
 
@@ -102,6 +103,7 @@ struct Prose<'a> {
     source: &'a str,
     code_index: Cell<usize>,
     text_color: Color,
+    root: Option<&'a std::path::Path>,
 }
 
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
@@ -131,6 +133,10 @@ fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option
 impl<'a> Prose<'a> {
     fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> Element<'a, Message> {
         let spans = text.spans(settings.style);
+        let spans = match self.root {
+            Some(root) => super::links::link_spans(&spans, root, settings.style.link_color),
+            None => spans.to_vec(),
+        };
         let is_math = |s: &iced::widget::text::Span<'_, _>| s.highlight.is_some() && s.text.starts_with(math::INLINE_SENTINEL);
         if !spans.iter().any(is_math) {
             let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
@@ -252,7 +258,7 @@ mod tests {
             let mut streamed = Streamed::default();
             for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
             for target in ["gutter", "code", "last line"] {
-                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look));
+                let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look, None));
                 ui.find(if language.is_empty() { "text" } else { language }).unwrap();
                 let bounds = ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
                     iced_test::selector::Candidate::Text { bounds, content, .. }

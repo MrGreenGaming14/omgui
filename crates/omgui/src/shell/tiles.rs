@@ -98,6 +98,15 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     if app.shell.layout_locked && edits_layout(&msg) {
         return Task::none();
     }
+    // Closing the inline placeholder of a detached tab keeps its window, so only a sole inline tab is guarded.
+    if let Msg::Close(pane, index) = msg
+        && app.shell.tiles.can_close(pane)
+        && let Some(id) = app.shell.tiles.grid.get(pane).and_then(|stack| stack.tabs.get(index)).cloned()
+        && !app.shell.windows.is_detached(&id)
+        && crate::editor::close_blocked(app, &id)
+    {
+        return Task::none();
+    }
     match msg {
         Msg::Drag(msg) => return drag::update(app, msg),
         other => {
@@ -175,11 +184,13 @@ pub(crate) fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
     KINDS.iter().find(|(kind, ..)| *kind == id).map(|&(_, title, icon, _)| (title, icon))
         .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
+        .or_else(|| crate::editor::tab_label(app, id))
 }
 
 /// Renders a tile by catalog id; unknown ids draw a removable placeholder.
 pub(crate) fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
+    if let Some(editor) = crate::editor::view(app, id) { return editor }
     KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
         || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index))), app.shell.layout_locked),
         |(_, _, _, view)| view(app),

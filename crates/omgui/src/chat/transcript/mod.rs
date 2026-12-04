@@ -1,3 +1,4 @@
+mod links;
 mod math;
 mod prose;
 mod rows;
@@ -269,14 +270,16 @@ impl State {
         }
     }
 
-    fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool) -> Option<RowCtx<'a>> {
+    fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool, root: Option<&'a std::path::Path>) -> Option<RowCtx<'a>> {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
         let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
     }
 
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    /// Renders the transcript; with a `root`, file references inside it link to the file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
@@ -284,7 +287,7 @@ impl State {
         let message_width = self.line_width().unwrap_or(default_width);
         let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
-                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
+                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
                     _ if item.kind == ItemKind::Decision => slot(key),
                     Some(cx) => rows::view(item, &cx, apps).map(map.clone()),
                     None => space().into(),
@@ -600,7 +603,18 @@ impl State {
     }
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
-    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
+    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
+}
+
+/// The file behind a transcript file link: `None` when `uri` is not one, an
+/// error when its file is gone or now resolves outside the session folder.
+pub(crate) fn file_link(uri: &str) -> Option<Result<crate::editor::FileRef, String>> {
+    links::file(uri)
+}
+
+/// A model-written link naming a local file explicitly (`file://` or an absolute path), wherever it is.
+pub(crate) fn explicit_file(uri: &str) -> Option<crate::editor::FileRef> {
+    links::explicit_file(uri)
 }
 
 fn is_suppressed_ext(node: &Node) -> bool {
@@ -751,7 +765,7 @@ mod tests {
             }).unwrap()
         }
         fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
             text_width(text, &mut ui)
         }
         let text = "the quick brown fox jumps over the lazy dog".repeat(20);
@@ -791,7 +805,7 @@ mod tests {
         let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
         let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
         let measured = |state: &State, size: Size| {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
             let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
             for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
             let mut heights: HashMap<NodeId, f32> = HashMap::new();

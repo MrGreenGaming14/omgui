@@ -1539,13 +1539,20 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     omgui_util::exec::write_executable(&test.dir.path().join("claude"), script).unwrap();
     install_claude_fixture(&mut test);
     let omp = ScriptedAdapter::new("omp");
-    test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, None);
+    test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, Some(test.dir.path().join("no-omp")));
 
     test.send(Message::Harness(Msg::Access("auto".into())));
     let id = test.session("rollback fixture first");
     assert_eq!(access_options(&test.app).1, "default");
-    let pick_and_resume = |test: &mut TestApp, mode: &str, turns: usize| {
-        test.send(Message::Harness(Msg::Access(mode.into())));
+    let mut retiring = Vec::with_capacity(2);
+    let mut pick_and_resume = |test: &mut TestApp, mode: &str, turns: usize| {
+        // The picker detaches the binding immediately. Like Iced, let the old
+        // child use its shutdown grace while the resumed turn proceeds.
+        let stream = {
+            let _entered = test.runtime.enter();
+            iced_runtime::task::into_stream(test.app.update(Message::Harness(Msg::Access(mode.into())))).expect("the old binding is retiring")
+        };
+        retiring.push(test.runtime.spawn(stream.collect::<Vec<_>>()));
         test.prompt("rollback fixture next");
         test.until("the resumed prompt completed", |app| app.sessions.active().is_some_and(|s|
             s.harness.is_some() && crate::sessions::turns(&s.dom).count() == turns && !s.busy()));
@@ -1566,6 +1573,11 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     assert_eq!(settings.harness.approval_modes[HARNESS].mode, "acceptEdits");
     assert_eq!(settings.harness.approval_modes["omp"].mode, "write");
     test.runtime.block_on(binding.shutdown()).unwrap();
+    for release in retiring {
+        for action in test.runtime.block_on(release).expect("the old binding shut down") {
+            if let RuntimeAction::Output(message) = action { test.send(message) }
+        }
+    }
 }
 
 #[test]

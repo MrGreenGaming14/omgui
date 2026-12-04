@@ -591,10 +591,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Remove(tab) => {
             if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
-            if let Some((pane, index)) = app.shell.tiles.find(&tab) {
-                if !app.shell.tiles.can_close(pane) {
-                    return Task::none();
-                }
+            let found = app.shell.tiles.find(&tab);
+            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || crate::editor::close_blocked(app, &tab) {
+                return Task::none();
+            }
+            if let Some((pane, index)) = found {
                 app.shell.tiles.close(pane, index);
             }
             app.shell.tiles.remove_hidden_tab(&tab);

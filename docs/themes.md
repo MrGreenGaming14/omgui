@@ -206,7 +206,7 @@ Set under `[color]`. Every role, with its built-in value:
 
 ### Syntax colours
 
-Code highlighting uses the `syntax.*` roles. Until you set one, it follows another role, so a theme that only sets the terminal palette still gets matching code colours.
+Code highlighting, in chat code blocks and the editor tile, uses the `syntax.*` roles. Until you set one, it follows another role, so a theme that only sets the terminal palette still gets matching code colours.
 
 | Key | Follows until set | Dark value it shows |
 | --- | --- | --- |

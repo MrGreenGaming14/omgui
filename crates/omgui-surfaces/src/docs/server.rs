@@ -49,10 +49,21 @@ struct Inner {
     uri: SurfaceUri,
     name: String,
     path: PathBuf,
-    format: Format,
     fonts: Fonts,
+    loaded: Mutex<Arc<Loaded>>,
+}
+
+struct Loaded {
+    format: Format,
     bytes: Bytes,
     parsed: Box<dyn Paged>,
+}
+
+fn load(path: &Path) -> Result<Loaded> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let format = Format::detect(path, &bytes)
+        .ok_or_else(|| Error::new(Errc::Unsupported, format!("unsupported file type `{}`", path.display())))?;
+    Ok(Loaded { parsed: open_pages(format, &bytes)?, format, bytes: Bytes::from(bytes) })
 }
 
 #[derive(Clone)]
@@ -64,8 +75,22 @@ impl DocSurface {
         tokio::task::spawn_blocking(move || this.answer(query)).await?
     }
 
+    /// Re-reads the file after it changed; a file that fails to parse leaves the last version up.
+    pub async fn reload(&self) -> Result<()> {
+        let path = self.0.path.clone();
+        let loaded = tokio::task::spawn_blocking(move || load(&path)).await??;
+        *self.0.loaded.locked() = Arc::new(loaded);
+        Ok(())
+    }
+
+    fn loaded(&self) -> Arc<Loaded> {
+        self.0.loaded.locked().clone()
+    }
+
     fn answer(&self, query: DataQuery) -> Result<Value> {
-        let Inner { uri, name, path, format, parsed, .. } = &*self.0;
+        let Inner { uri, name, path, .. } = &*self.0;
+        let loaded = self.loaded();
+        let Loaded { format, parsed, .. } = &*loaded;
         if let DataQuery::Info = query {
             let pages = (0..parsed.page_count()).map(|i| parsed.page_size(i)).collect::<Result<_>>()?;
             return json(&DocInfo { uri, name, path, format: *format, mime: format.mime(), pages });
@@ -89,10 +114,11 @@ impl DocSurface {
 #[async_trait]
 impl Surface for DocSurface {
     fn info(&self) -> SurfaceInfo {
-        let Inner { uri, name, format, parsed, .. } = &*self.0;
+        let loaded = self.loaded();
+        let Loaded { format, parsed, .. } = &*loaded;
         let (width, height) = parsed.page_size(0).map(|s| s.pixels(1.0)).unwrap_or((1, 1));
         let mime = Some(format.mime().to_owned());
-        SurfaceInfo { uri: uri.clone(), name: name.clone(), width, height, mode: SurfaceMode::Document, mime }
+        SurfaceInfo { uri: self.0.uri.clone(), name: self.0.name.clone(), width, height, mode: SurfaceMode::Document, mime }
     }
 
     fn frames(&self) -> Result<broadcast::Receiver<Arc<Frame>>> {
@@ -108,16 +134,17 @@ impl Surface for DocSurface {
     }
 
     async fn document(&self) -> Result<Document> {
-        Ok(Document { name: self.0.name.clone(), mime: self.0.format.mime().to_owned(), data: self.0.bytes.clone() })
+        let loaded = self.loaded();
+        Ok(Document { name: self.0.name.clone(), mime: loaded.format.mime().to_owned(), data: loaded.bytes.clone() })
     }
 
     async fn screenshot(&self) -> Result<Bytes> {
-        if self.0.format == Format::Png {
-            return Ok(self.0.bytes.clone());
+        let (this, loaded) = (self.clone(), self.loaded());
+        if loaded.format == Format::Png {
+            return Ok(loaded.bytes.clone());
         }
-        let this = self.clone();
-        let scale = if this.0.format.is_image() { 1.0 } else { SCREENSHOT_SCALE };
-        let png = tokio::task::spawn_blocking(move || this.0.parsed.render_page(0, scale, &this.0.fonts)?.to_png()).await??;
+        let scale = if loaded.format.is_image() { 1.0 } else { SCREENSHOT_SCALE };
+        let png = tokio::task::spawn_blocking(move || loaded.parsed.render_page(0, scale, &this.0.fonts)?.to_png()).await??;
         Ok(Bytes::from(png))
     }
 }
@@ -136,18 +163,11 @@ impl DocsServer {
     pub async fn open_file(&self, path: impl Into<PathBuf>) -> Result<DocSurface> {
         let path = path.into();
         let read = path.clone();
-        let (format, bytes, parsed) = tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(&read).with_context(|| format!("reading {}", read.display()))?;
-            let format = Format::detect(&read, &bytes)
-                .ok_or_else(|| Error::new(Errc::Unsupported, format!("unsupported file type `{}`", read.display())))?;
-            let parsed = open_pages(format, &bytes)?;
-            Ok::<_, Error>((format, Bytes::from(bytes), parsed))
-        })
-        .await??;
+        let loaded = tokio::task::spawn_blocking(move || load(&read)).await??;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let uri = SurfaceUri::new(SERVER_NAME, &id.to_string())?;
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let inner = Inner { uri: uri.clone(), name, path, format, fonts: self.fonts.clone(), bytes, parsed };
+        let inner = Inner { uri: uri.clone(), name, path, fonts: self.fonts.clone(), loaded: Mutex::new(Arc::new(loaded)) };
         let surface = DocSurface(Arc::new(inner));
         self.surfaces.locked().insert(uri, surface.clone());
         Ok(surface)

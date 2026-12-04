@@ -45,11 +45,8 @@ impl UrlOpener for SystemUrlOpener {
         spawn_opener(program, &args)
     }
 
-    fn open_directory(&self, path: &Path) -> Result<()> {
-        let meta = std::fs::metadata(path).with_context(|| format!("can't stat {}", path.display()))?;
-        if !meta.is_dir() {
-            return fail(Errc::InvalidArgument, format!("not a directory: {}", path.display()));
-        }
+    fn open_path(&self, path: &Path) -> Result<()> {
+        std::fs::metadata(path).with_context(|| format!("can't stat {}", path.display()))?;
         let absolute;
         let path = if path.is_absolute() {
             path
@@ -92,11 +89,8 @@ mod tests {
     }
 
     #[test]
-    fn open_directory_rejects_absent_paths_and_regular_files() {
+    fn open_path_rejects_absent_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("file");
-        assert_eq!(SystemUrlOpener.open_directory(&file).unwrap_err().code, Errc::NotFound);
-        std::fs::write(&file, b"x").unwrap();
-        assert_eq!(SystemUrlOpener.open_directory(&file).unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(SystemUrlOpener.open_path(&dir.path().join("file")).unwrap_err().code, Errc::NotFound);
     }
 }
