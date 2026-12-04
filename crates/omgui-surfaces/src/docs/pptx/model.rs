@@ -484,6 +484,8 @@ pub struct Chart {
     pub legend: Option<LegendPosition>,
     pub plots: Vec<ChartPlot>,
     pub axes: Vec<Axis>,
+    /// Default text size of the chart (`c:txPr` `defRPr sz`), points.
+    pub text_size: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -522,6 +524,8 @@ pub struct Series {
     pub color: Color,
     /// Per-point colours (`dPt`, or accents when `vary_colors`).
     pub point_colors: Vec<Color>,
+    /// Whether the series line is drawn (false when `spPr/a:ln` has `noFill`).
+    pub line: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -11,6 +11,10 @@ const SUPPORTED_CHOICES: &[&str] = &["p14", "p15", "p159", "p16", "a15", "a16", 
 /// Name of the synthetic element left where an `mc:Choice` was skipped; `requires` holds its prefixes.
 pub(crate) const UNSUPPORTED: &str = "_unsupported";
 
+/// Deepest element nesting `parse` accepts. Real slide parts stay well under 100 levels; the cap keeps
+/// every recursive walk over a [`Node`] tree (including its default recursive drop) within a few hundred frames.
+pub(crate) const MAX_DEPTH: usize = 512;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Node {
     /// Local name (`sp` for `p:sp`).
@@ -130,7 +134,13 @@ pub(crate) fn parse(xml: &str) -> XmlResult<Node> {
     let mut stack = vec![Node::default()];
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) => stack.push(element(&e)?),
+            Event::Start(e) => {
+                // `stack[0]` is the synthetic document node, so `stack.len()` is the new element's depth.
+                if stack.len() > MAX_DEPTH {
+                    return Err(format!("XML nested deeper than {MAX_DEPTH} elements"));
+                }
+                stack.push(element(&e)?);
+            }
             Event::Empty(e) => {
                 let node = element(&e)?;
                 adopt(stack.last_mut().ok_or("unbalanced XML")?, node);
@@ -184,5 +194,20 @@ mod tests {
         let y = &root.children[1];
         assert_eq!((y.attr("id"), y.rel_attr("id"), y.text.as_str()), (Some("5"), Some("rId1"), "a & B"));
         assert!(parse("<a><b></a>").is_err());
+    }
+
+    #[test]
+    fn nesting_is_capped_at_max_depth() {
+        let nested = |n: usize| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+        // At the cap the tree parses, walks and drops without overflowing the test thread's stack.
+        let root = parse(&nested(MAX_DEPTH)).unwrap();
+        let mut all = Vec::new();
+        root.descendants("a", &mut all);
+        assert_eq!(all.len(), MAX_DEPTH - 1);
+        assert!(root.find("missing").is_none());
+        drop(root);
+        let error = parse(&nested(MAX_DEPTH + 1)).unwrap_err();
+        assert!(error.contains("nested deeper"), "{error}");
+        assert!(parse(&nested(1_000_000)).is_err());
     }
 }

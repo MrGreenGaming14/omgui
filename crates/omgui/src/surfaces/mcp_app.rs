@@ -196,7 +196,7 @@ pub(super) fn view(app: &App) -> Option<Element<'_, Message>> {
     let generation = state.generation;
     let header = row![body("MCP app"), space::horizontal(), action("Close app", ButtonKind::Ghost, Some(msg(Msg::Close)))];
     let app_view = match &open.view {
-        Some(view) => view.view().map(move |value| msg(Msg::Tab(generation, value))),
+        Some(view) => view.view(super::overlay_open(app)).map(move |value| msg(Msg::Tab(generation, value))),
         None if open.error.is_none() => hint("Opening MCP app…").into(),
         None => space().into(),
     };

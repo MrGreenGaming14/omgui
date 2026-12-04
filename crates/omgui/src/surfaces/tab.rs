@@ -1,6 +1,7 @@
 use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
 use super::code::{self, Code, Origin};
-use super::{body, document_palette, hint, warning};
+use super::deck::{self, Deck};
+use super::{body, hint, warning};
 use crate::kit::widgets::{badge, plain};
 use crate::kit::Tone;
 use crate::kit::style::{self, ButtonKind, Surface as Look};
@@ -10,14 +11,11 @@ use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
 use omgui_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
-use omgui_surfaces::{docs::{Fonts, Format, Paged, RenderOpts, open_pages, source}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
-use std::ops::Range;
+use omgui_surfaces::{docs::{Fonts, Format, open_pages, source}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, mpsc};
 
-const LOOKAHEAD: usize = 1;
-const KEEP: usize = 3;
 const ZOOM: (f32, f32, f32) = (0.25, 4.0, 1.25);
 const CLOSED: &str = "The surface closed";
 
@@ -31,7 +29,8 @@ pub enum Message {
     Modifiers(Modifiers),
     Key(KeyInput),
     Blur,
-    Document(Result<Arc<Document>, String>),
+    /// The fetched document, already opened off the UI thread.
+    Document(Result<Arc<Loaded>, String>),
     /// The file behind a document changed: fetch it again, keeping the old pages up until it arrives.
     Reload,
     DocumentScrolled { top: f32, viewport: Size },
@@ -41,6 +40,8 @@ pub enum Message {
     /// Switches between the rendered view and the Code view.
     ToggleCode,
     Code(code::Message),
+    /// The paged-document viewer.
+    Deck(deck::Message),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,12 +79,34 @@ pub struct PixelMode {
 enum Doc {
     Loading,
     Image { handle: Handle, size: Size },
-    Pages { paged: Box<dyn Paged>, sizes: Vec<Size>, rendered: Vec<Option<(f32, Handle)>> },
+    Pages(Box<Deck>),
     Failed(String),
 }
 
-pub struct DocumentMode { doc: Doc, fonts: Fonts, zoom: f32, top: f32, viewport: Size, scroll: iced::widget::Id }
-enum Mode { Pixel(PixelMode), Document(DocumentMode) }
+/// A fetched document, opened (parsed, every page read) off the UI thread.
+#[derive(Clone, Debug)]
+pub struct Loaded { document: Arc<Document>, content: Content }
+
+#[derive(Clone, Debug)]
+enum Content { Image { handle: Handle, size: Size }, Pages(Format, deck::Opened) }
+
+impl Loaded {
+    /// Opens `document`: slow (a parse and a read of every page), so never on the UI thread.
+    fn open(document: Arc<Document>) -> Result<Self, String> {
+        if document.mime.starts_with("image/") {
+            let (w, h) = image_size(&document.data).map_err(|e| e.msg)?;
+            let content = Content::Image { handle: Handle::from_bytes(document.data.clone()), size: Size::new(w as f32, h as f32) };
+            return Ok(Self { document, content });
+        }
+        let format = Format::from_mime(&document.mime).or_else(|| Format::sniff(&document.data)).ok_or_else(|| format!("no viewer for {}", document.mime))?;
+        let paged = open_pages(format, &document.data).map_err(|e| e.msg)?;
+        let opened = deck::Opened::read(Arc::from(paged), format)?;
+        Ok(Self { document, content: Content::Pages(format, opened) })
+    }
+}
+
+pub struct DocumentMode { doc: Doc, fonts: Fonts, zoom: f32, top: f32, viewport: Size, scroll: iced::widget::Id, factor: f32 }
+enum Mode { Pixel(Box<PixelMode>), Document(DocumentMode) }
 pub struct State {
     pub info: SurfaceInfo,
     surface: Arc<dyn Surface>,
@@ -112,11 +135,13 @@ impl State {
                     panel: Size::ZERO, meter: LatencyMeter::default(), decoder: Decoder::default(), size: (info.width, info.height), fb: None, picture: None, last_seq: None,
                     last_encoding: None, awaiting_keyframe: false, asked_for_still: None,
                 };
-                (Mode::Pixel(mode), Task::batch(work))
+                (Mode::Pixel(Box::new(mode)), Task::batch(work))
             }
             SurfaceMode::Document => {
+
                 let viewport = Size::new(info.width as f32, info.height as f32);
-                (Mode::Document(DocumentMode { doc: Doc::Loading, fonts: fonts.clone(), zoom: 1.0, top: 0.0, viewport, scroll: iced::widget::Id::unique() }), fetch(&surface))
+                let mode = DocumentMode { doc: Doc::Loading, fonts: fonts.clone(), zoom: 1.0, top: 0.0, viewport, scroll: iced::widget::Id::unique(), factor: 1.0 };
+                (Mode::Document(mode), fetch(&surface))
             }
         };
         let (task, handle) = work.abortable();
@@ -128,14 +153,24 @@ impl State {
     /// Gives the tab a source to show in its Code view.
     pub fn set_source(&mut self, origin: Origin) { self.code = Some(Code::new(origin)) }
 
+    /// Renders documents for a window with `factor` device pixels per logical pixel.
+    pub fn rescale(&mut self, factor: f32) -> Task<Message> {
+        let Mode::Document(doc) = &mut self.mode else { return Task::none() };
+        doc.factor = factor;
+        if let Doc::Pages(deck) = &mut doc.doc { deck.rescale(factor).map(Message::Deck) } else { Task::none() }
+    }
+
     pub fn code(&self) -> Option<&Code> { self.code.as_ref() }
 
     #[cfg(test)]
     pub fn showing_code(&self) -> bool { self.showing_code }
 
     #[cfg(test)]
-    /// The first page in view, for documents.
+    /// The page in view, for documents.
     pub fn page(&self) -> usize { if let Mode::Document(doc) = &self.mode { doc.page() } else { 0 } }
+
+    #[cfg(test)]
+    pub fn deck(&self) -> Option<&Deck> { if let Mode::Document(DocumentMode { doc: Doc::Pages(deck), .. }) = &self.mode { Some(deck) } else { None } }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Encoding>) {
         match message {
@@ -175,20 +210,39 @@ impl State {
             (Message::Reload, Mode::Document(_)) => return (fetch(&self.surface), None),
             (message, Mode::Document(doc)) => {
                 match message {
-                    Message::Document(document) => match document.and_then(|document| Doc::open(&document).map(|opened| (opened, document))) {
-                        Ok((opened, document)) => {
-                            if let Some(format) = opened.1.filter(|format| source::has_source(*format)) { self.code = Some(Code::new(Origin::Document(format, document))) }
-                            (self.notice, doc.doc) = (None, opened.0);
+                    Message::Document(loaded) => match loaded {
+                        Ok(loaded) => {
+                            let Loaded { document, content } = Arc::unwrap_or_clone(loaded);
+                            // A reload keeps the reader on the page they were on.
+                            let page = match &doc.doc { Doc::Pages(deck) => Some(deck.page()), _ => None };
+                            self.notice = None;
+                            doc.doc = match content {
+                                Content::Image { handle, size } => Doc::Image { handle, size },
+                                Content::Pages(format, opened) => {
+                                    if source::has_source(format) { self.code = Some(Code::new(Origin::Document(format, document))) }
+                                    Doc::Pages(Box::new(Deck::new(opened, doc.fonts.clone(), doc.viewport, doc.factor)))
+                                }
+                            };
+                            if let Doc::Pages(deck) = &mut doc.doc {
+                                let go = page.map(|page| deck.go(page).map(Message::Deck));
+                                return (Task::batch(go.into_iter().chain([deck.refresh().map(Message::Deck)])), None);
+                            }
                         }
                         Err(e) => (self.notice, doc.doc) = (Some(e.clone()), Doc::Failed(e)),
                     },
-                    Message::DocumentScrolled { top, viewport } => (doc.top, doc.viewport) = (top, viewport),
+                    Message::DocumentScrolled { top, viewport } => match &mut doc.doc {
+                        Doc::Pages(deck) => return (deck.update(deck::Message::Scrolled { top, viewport }).map(Message::Deck), None),
+                        _ => (doc.top, doc.viewport) = (top, viewport),
+                    },
+                    Message::Deck(message) => {
+                        let Doc::Pages(deck) = &mut doc.doc else { return (Task::none(), None) };
+                        return (deck.update(message).map(Message::Deck), None);
+                    }
                     Message::Zoom(Some(true)) => doc.zoom = (doc.zoom * ZOOM.2).min(ZOOM.1),
                     Message::Zoom(Some(false)) => doc.zoom = (doc.zoom / ZOOM.2).max(ZOOM.0),
                     Message::Zoom(None) => doc.zoom = 1.0,
-                    _ => return (Task::none(), None),
+                    _ => {}
                 }
-                if let Err(e) = doc.refresh() { self.notice = Some(e) }
             }
             _ => {}
         }
@@ -196,7 +250,11 @@ impl State {
         (Task::none(), None)
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    /// The tab; `blocked` when another layer (the command palette, an overlay) has the keyboard.
+    pub fn view(&self, blocked: bool) -> Element<'_, Message> {
+        if let Mode::Document(DocumentMode { doc: Doc::Pages(deck), .. }) = &self.mode && deck.presenting() && !self.showing_code {
+            return deck.view(blocked).map(Message::Deck);
+        }
         let name = container(body(&self.info.name).wrapping(text::Wrapping::None)).width(Fill).clip(true);
         let header = row![name].push(self.notice.as_deref().map(|notice| Element::from(warning(notice))));
         let toggle = self.code.as_ref().map(|_| {
@@ -212,10 +270,11 @@ impl State {
                 let stream = self.surface.stream().or_else(|| Some(StreamInfo { encoding: pixel.last_encoding?, encoder: String::new(), hardware: false }));
                 (stream.map(|s| badge(stream_label(&s), Tone::Faint)).into_iter().chain([badge(latency, tone)]).collect(), pixel.view())
             }
+            (Mode::Document(DocumentMode { doc: Doc::Pages(deck), .. }), None) => (Vec::new(), deck.view(blocked).map(Message::Deck)),
             (Mode::Document(doc), None) => {
                 let zoom = |label: String, message| button(plain(label, TextRole::Label)).on_press(message).padding(pad_x(Sp::S)).style(style::button(ButtonKind::Row { selected: false }));
                 let reset = zoom(format!("{:.0}%", doc.zoom * 100.0), Message::Zoom(None));
-                (vec![row![zoom("−".into(), Message::Zoom(Some(false))), reset, zoom("+".into(), Message::Zoom(Some(true)))].align_y(Center).into()], doc.view())
+                (vec![row![zoom("−".into(), Message::Zoom(Some(false))), reset, zoom("+".into(), Message::Zoom(Some(true)))].align_y(Center).into()], doc.view(blocked))
             }
         };
         column![header.extend(chips).push(toggle).spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::M)]).align_y(Center), body].into()
@@ -230,10 +289,9 @@ impl State {
             let page = if let Mode::Document(doc) = &self.mode { doc.page() } else { 0 };
             return code.show(page).map(Message::Code);
         }
-        let Mode::Document(doc) = &mut self.mode else { return Task::none() };
-        if let Some(page) = code.page() { doc.top = doc.page_top(page) }
-        if let Err(e) = doc.refresh() { self.notice = Some(e) }
-        iced::widget::operation::scroll_to(doc.scroll.clone(), iced::widget::operation::AbsoluteOffset { x: None, y: Some(doc.top) })
+        let Mode::Document(DocumentMode { doc: Doc::Pages(deck), .. }) = &mut self.mode else { return Task::none() };
+        let page = code.page().unwrap_or_else(|| deck.page());
+        deck.go(page).map(Message::Deck)
     }
 }
 
@@ -345,35 +403,10 @@ fn stream_label(stream: &StreamInfo) -> String {
 }
 
 impl DocumentMode {
-    /// The first page in view.
-    fn page(&self) -> usize {
-        let Doc::Pages { sizes, .. } = &self.doc else { return 0 };
-        visible_pages(sizes.iter().map(|s| s.height * self.zoom), sp(Sp::S), self.top, self.top + self.viewport.height.max(1.0)).start
-    }
+    /// The page in view.
+    fn page(&self) -> usize { if let Doc::Pages(deck) = &self.doc { deck.page() } else { 0 } }
 
-    /// The scroll offset that puts `page` at the top.
-    fn page_top(&self, page: usize) -> f32 {
-        let Doc::Pages { sizes, .. } = &self.doc else { return 0.0 };
-        sizes.iter().take(page).map(|s| s.height * self.zoom + sp(Sp::S)).sum()
-    }
-
-    fn refresh(&mut self) -> Result<(), String> {
-        let Doc::Pages { paged, sizes, rendered } = &mut self.doc else { return Ok(()) };
-        let visible = visible_pages(sizes.iter().map(|s| s.height * self.zoom), sp(Sp::S), self.top, self.top + self.viewport.height);
-        let wanted = visible.start.saturating_sub(LOOKAHEAD)..(visible.end + LOOKAHEAD).min(sizes.len());
-        let kept = visible.start.saturating_sub(KEEP)..visible.end + KEEP;
-        rendered.iter_mut().enumerate().filter(|(i, _)| !kept.contains(i)).for_each(|(_, slot)| *slot = None);
-        let opts = RenderOpts { palette: document_palette(), ..RenderOpts::default() };
-        for i in wanted {
-            if rendered[i].as_ref().is_none_or(|(z, _)| *z != self.zoom) {
-                let page = paged.render(i, self.zoom, &self.fonts, &opts).map_err(|e| e.msg)?;
-                rendered[i] = Some((self.zoom, Handle::from_rgba(page.width, page.height, page.data)));
-            }
-        }
-        Ok(())
-    }
-
-    fn view(&self) -> Element<'_, Message> {
+    fn view(&self, blocked: bool) -> Element<'_, Message> {
         let page = |size: &Size, handle: Option<&Handle>| -> Element<'_, Message> {
             let (w, h) = (size.width * self.zoom, size.height * self.zoom);
             match handle {
@@ -385,7 +418,7 @@ impl DocumentMode {
             Doc::Loading => return container(hint("Loading")).center(Fill).into(),
             Doc::Failed(e) => return container(warning(e.as_str())).center(Fill).into(),
             Doc::Image { handle, size } => page(size, Some(handle)),
-            Doc::Pages { sizes, rendered, .. } => column(sizes.iter().zip(rendered).map(|(size, p)| page(size, p.as_ref().map(|(_, h)| h)))).spacing(sp(Sp::S)).into(),
+            Doc::Pages(deck) => return deck.view(blocked).map(Message::Deck),
         };
         let both = scrollable::Direction::Both { vertical: scrollable::Scrollbar::default(), horizontal: scrollable::Scrollbar::default() };
         scrollable(content)
@@ -399,40 +432,20 @@ impl DocumentMode {
     }
 }
 
-impl Doc {
-    /// The opened document, and its format when it is a paged one (images have none).
-    fn open(document: &Document) -> Result<(Self, Option<Format>), String> {
-        if document.mime.starts_with("image/") {
-            let (w, h) = image_size(&document.data).map_err(|e| e.msg)?;
-            return Ok((Self::Image { handle: Handle::from_bytes(document.data.clone()), size: Size::new(w as f32, h as f32) }, None));
-        }
-        let format = Format::from_mime(&document.mime).or_else(|| Format::sniff(&document.data)).ok_or_else(|| format!("no viewer for {}", document.mime))?;
-        let paged = open_pages(format, &document.data).map_err(|e| e.msg)?;
-        let sizes = (0..paged.page_count()).map(|i| paged.page_size(i).map(|s| Size::new(s.width, s.height))).collect::<Result<Vec<_>, _>>().map_err(|e| e.msg)?;
-        Ok((Self::Pages { paged, rendered: vec![None; sizes.len()], sizes }, Some(format)))
-    }
-}
-
-fn visible_pages(heights: impl IntoIterator<Item = f32>, gap: f32, top: f32, bottom: f32) -> Range<usize> {
-    let (mut y, mut first, mut end) = (0.0, None, 0);
-    for (i, h) in heights.into_iter().enumerate() {
-        if y >= bottom { break }
-        if y + h > top {
-            first.get_or_insert(i);
-            end = i + 1;
-        }
-        y += h + gap;
-    }
-    first.map_or(0..0, |first| first..end)
-}
-
 fn call<T>(f: impl Future<Output = omgui_util::error::Result<T>> + Send + 'static) -> Task<Message> {
     Task::future(async move { f.await.map_or_else(|e| Message::Failed(e.msg), |_| Message::Done) })
 }
 
+/// Fetches the document and opens it off the UI thread.
 fn fetch(surface: &Arc<dyn Surface>) -> Task<Message> {
     let source = surface.clone();
-    Task::future(async move { Message::Document(source.document().await.map(Arc::new).map_err(|e| e.msg)) })
+    Task::future(async move {
+        let loaded = match source.document().await {
+            Ok(document) => tokio::task::spawn_blocking(move || Loaded::open(Arc::new(document))).await.unwrap_or_else(|e| Err(format!("opening the document failed: {e}"))),
+            Err(e) => Err(e.msg),
+        };
+        Message::Document(loaded.map(Arc::new))
+    })
 }
 
 fn negotiate(surface: &Arc<dyn Surface>, accepted: &'static [Encoding]) -> Task<Message> {
@@ -463,12 +476,4 @@ fn deliver_input(surface: Arc<dyn Surface>, inputs: mpsc::UnboundedReceiver<Inpu
             if let Err(e) = surface.input(event).await { return Some((Message::Failed(e.msg), (surface, inputs))) }
         }
     })
-}
-
-#[cfg(test)]
-#[test]
-fn visible_pages_respect_gaps() {
-    for (top, bottom, want) in [(0.0, 50.0, 0..1), (100.0, 108.0, 0..0), (150.0, 220.0, 1..3), (0.0, 10_000.0, 0..5)] {
-        assert_eq!(visible_pages([100.0; 5], 8.0, top, bottom), want, "{top}..{bottom}");
-    }
 }

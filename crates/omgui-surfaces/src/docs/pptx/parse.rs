@@ -233,7 +233,13 @@ pub(crate) struct Loader<'b> {
     pub media: RefCell<HashMap<String, Arc<[u8]>>>,
     /// Problems of the slide being converted.
     pub notices: RefCell<Vec<String>>,
+    /// Shape trees currently being converted (the part's `spTree`, then one per nested group or SmartArt).
+    pub tree_depth: std::cell::Cell<usize>,
 }
+
+/// Deepest group (`p:grpSp`/SmartArt) nesting converted; deeper content would recurse once per level
+/// in conversion, rendering and drop, so it is left out with a notice.
+pub(crate) const MAX_GROUP_DEPTH: usize = 64;
 
 pub(crate) fn parse_presentation(bytes: &[u8]) -> Result<Presentation> {
     let mut pkg = Package::open(bytes, Format::Pptx)?;
@@ -283,6 +289,7 @@ pub(crate) fn parse_presentation(bytes: &[u8]) -> Result<Presentation> {
         layouts: RefCell::default(),
         media: RefCell::default(),
         notices: RefCell::default(),
+        tree_depth: std::cell::Cell::new(0),
     };
     let mut slides = Vec::with_capacity(ids.len());
     for (index, (_, rid)) in ids.iter().enumerate() {
@@ -461,6 +468,19 @@ impl<'b> Loader<'b> {
     }
 
     pub fn tree(&self, s: &Scope<'_>, tree: &Node, map: &Map, group_fill: &Fill) -> Result<Vec<Element>> {
+        // The part's own tree is depth 1, so groups may nest MAX_GROUP_DEPTH levels below it.
+        let depth = self.tree_depth.get();
+        if depth > MAX_GROUP_DEPTH {
+            self.notice(format!("groups nested deeper than {MAX_GROUP_DEPTH} levels are not shown"));
+            return Ok(Vec::new());
+        }
+        self.tree_depth.set(depth + 1);
+        let out = self.tree_children(s, tree, map, group_fill);
+        self.tree_depth.set(depth);
+        out
+    }
+
+    fn tree_children(&self, s: &Scope<'_>, tree: &Node, map: &Map, group_fill: &Fill) -> Result<Vec<Element>> {
         let mut out = Vec::new();
         for child in &tree.children {
             if s.origin != Origin::Slide && placeholder_of(child).is_some() {

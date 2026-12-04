@@ -338,8 +338,8 @@ pub(crate) fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         (Body::Text { .. }, _) => label(format!("Read only, over {}", format_bytes(EDITABLE_MAX)), T::Caption, Tone::Muted).into(),
         _ => Space::new().into(),
     };
-    let toggle = previewable(&doc.path).then(|| matches!(doc.body, Body::Text { .. })).filter(|text| *text)
-        .map(|_| text_button(if doc.preview.is_some() { "Edit" } else { "Preview" }, ButtonKind::Secondary, Some(own(Msg::TogglePreview(id.to_owned())))));
+    let toggle = (previewable(&doc.path) && matches!(doc.body, Body::Text { .. }))
+        .then(|| text_button(if doc.preview.is_some() { "Edit" } else { "Preview" }, ButtonKind::Secondary, Some(own(Msg::TogglePreview(id.to_owned())))));
     let header = row![
         tinted(Icon::FileText, T::Body, Tone::Muted),
         label(doc.path.display().to_string(), T::Caption, Tone::Muted).width(Fill),

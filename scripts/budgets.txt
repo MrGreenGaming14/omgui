@@ -15,9 +15,9 @@ budget omgui-mcp          2400
 budget omgui-remote       2500
 budget omgui-sandbox      2450
 budget omgui-sandbox-stub  250
-budget omgui-surfaces     9060
+budget omgui-surfaces    18937
 budget omgui-trust        1500
 budget omgui-p2p          3300
 budget omgui-projects     1700
 budget omgui-updater      2450
-budget omgui            27872
+budget omgui            29595

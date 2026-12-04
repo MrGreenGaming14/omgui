@@ -1,15 +1,19 @@
+mod anim;
 mod chart;
+mod draw_chart;
+mod geometry;
 pub mod model;
 mod parse;
 mod render;
 mod table;
 mod text;
+mod text_layout;
 mod theme;
 mod timing;
 mod xml;
 
 use crate::docs::raster::Fonts;
-use crate::docs::{DataQuery, PageLink, PageSize, Paged, RenderOpts, Result, Rgba, json, page_at};
+use crate::docs::{DataQuery, PageAnimation, PageLink, PageSize, Paged, RenderOpts, Result, Rgba, TextBox, json, page_at};
 use model::{Element, ElementKind, LinkTarget, Presentation, SlideModel};
 use std::fmt::Write as _;
 
@@ -31,6 +35,8 @@ pub struct Slide {
     pub section: Option<String>,
     /// Why the slide could not be read.
     pub error: Option<String>,
+    /// Summaries of the effects each click step runs, in order.
+    pub builds: Vec<Vec<String>>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -144,6 +150,7 @@ fn slide_view(model: &Presentation, slide: &SlideModel) -> Slide {
         hidden: slide.hidden,
         section: slide.section.and_then(|i| model.sections.get(i)).map(|s| s.name.clone()),
         error: slide.error.clone(),
+        builds: anim::SlideAnimation::new(model, slide).steps().into_iter().map(|s| s.summary).collect(),
     }
 }
 
@@ -220,9 +227,30 @@ impl Paged for PptxDoc {
         })
     }
 
+    /// The slide as edited: every shape shown, no animation applied.
     fn render(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts) -> Result<Rgba> {
         let slide = page_at(&self.model.slides, index)?;
-        render::render_slide(&self.model, slide, scale, fonts, opts)
+        render::render_slide(&self.model, slide, scale, fonts, opts, &|_| model::ShapeState::default(), &|_, _| None)
+    }
+
+    fn animation(&self, index: usize) -> Option<PageAnimation> {
+        let slide = self.model.slides.get(index)?;
+        let steps = anim::SlideAnimation::new(&self.model, slide).steps();
+        let transition = slide.transition.as_ref().map(|t| anim::transition(t).0);
+        (!steps.is_empty() || transition.is_some()).then_some(PageAnimation { steps, transition })
+    }
+
+    fn render_frame(&self, index: usize, scale: f32, fonts: &Fonts, opts: &RenderOpts, step: usize, elapsed_ms: u32) -> Result<Rgba> {
+        let slide = page_at(&self.model.slides, index)?;
+        let frame = anim::SlideAnimation::new(&self.model, slide).frame(step, elapsed_ms);
+        render::render_slide(&self.model, slide, scale, fonts, opts, &|id| frame.shape(id), &|id, i| frame.paragraph(id, i))
+    }
+
+    fn text_boxes(&self, index: usize) -> Vec<TextBox> {
+        let Some(slide) = self.model.slides.get(index) else { return Vec::new() };
+        // Same faces the viewer renders with, loaded once per process.
+        static FONTS: std::sync::LazyLock<Fonts> = std::sync::LazyLock::new(Fonts::system);
+        render::text_boxes(&self.model, slide, &FONTS)
     }
 
     fn links(&self, index: usize) -> Vec<PageLink> {
@@ -243,7 +271,16 @@ impl Paged for PptxDoc {
 
     fn notices(&self, index: usize) -> Vec<String> {
         let Some(slide) = self.model.slides.get(index) else { return Vec::new() };
-        slide.error.iter().map(|e| format!("slide could not be read: {e}")).chain(slide.unsupported.iter().cloned()).collect()
+        let transition = slide.transition.as_ref().and_then(|t| anim::transition(t).1);
+        slide
+            .error
+            .iter()
+            .map(|e| format!("slide could not be read: {e}"))
+            .chain(slide.unsupported.iter().cloned())
+            .chain(render::notices(slide))
+            .chain(transition)
+            .chain(anim::SlideAnimation::new(&self.model, slide).notices())
+            .collect()
     }
 }
 

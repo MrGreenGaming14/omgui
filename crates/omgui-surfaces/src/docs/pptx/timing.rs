@@ -59,7 +59,9 @@ fn time_node(node: &Node, colors: Colors<'_>) -> Option<TimeNode> {
 fn behavior(node: &Node, colors: Colors<'_>) -> Option<Behavior> {
     let bhvr = node.child("cBhvr")?;
     let point = |name: &str| {
+        // `<p:from><p:pt x y/></p:from>`
         let p = node.child(name)?;
+        let p = p.child("pt").unwrap_or(p);
         Some((p.num("x").unwrap_or(100_000.0) as f32 / 100_000.0, p.num("y").unwrap_or(100_000.0) as f32 / 100_000.0))
     };
     let angle = |name: &str| node.num(name).map(|v| v as f32 / 60_000.0);

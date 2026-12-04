@@ -485,3 +485,32 @@ fn a_broken_slide_becomes_an_error_page_and_unsupported_content_is_listed() {
         assert_eq!((page.width, page.height), (180, 135));
     }
 }
+
+#[test]
+fn deeply_nested_groups_are_capped_with_a_notice() {
+    let nest = |levels: usize| {
+        let open = r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#.repeat(levels);
+        let inner = sp(2, "Inner", "", &xfrm(0, 0, 9144000, 6858000), "");
+        let inner = inner.replace("</p:spPr>", r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr>"#);
+        let deck = zip_parts(&[
+            ("ppt/presentation.xml", presentation(1, "")),
+            ("ppt/_rels/presentation.xml.rels", presentation_rels(1)),
+            ("ppt/slides/slide1.xml", tree("sld", &format!("{open}{inner}{}", "</p:grpSp>".repeat(levels)))),
+        ]);
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let doc = PptxDoc::parse(&deck).unwrap();
+                let page = doc.render_page(0, 0.1, &Fonts::none()).unwrap();
+                (doc.notices(0), page.pixel(page.width / 2, page.height / 2))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let (notices, _) = nest(300);
+    assert_eq!(notices, [format!("groups nested deeper than {} levels are not shown", parse::MAX_GROUP_DEPTH)]);
+    let (notices, pixel) = nest(10);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(pixel, Some([255, 0, 0, 255]));
+}

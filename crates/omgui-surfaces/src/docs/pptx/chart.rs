@@ -38,7 +38,8 @@ pub(crate) fn parse_chart(root: &Node, colors: Colors<'_>) -> Chart {
             position: a.child("axPos").and_then(|p| p.attr("val")).unwrap_or("b").to_owned(),
         })
         .collect();
-    Chart { title, legend, plots, axes }
+    let text_size = root.path(&["txPr", "p", "pPr", "defRPr"]).and_then(|d| d.int("sz")).map(|sz| sz as f32 / 100.0);
+    Chart { title, legend, plots, axes, text_size }
 }
 
 fn rich_text(title: &Node) -> String {
@@ -86,6 +87,9 @@ fn accent(colors: Colors<'_>, i: usize) -> Color {
     colors.scheme(&format!("accent{}", i % 6 + 1))
 }
 
+/// Most points kept per data reference; `ptCount`/`idx` beyond it are ignored rather than allocated.
+const MAX_POINTS: usize = 100_000;
+
 /// Cached points of a data reference (`strRef`/`numRef`/`multiLvlStrRef`/literals), by `idx`.
 fn cache(source: Option<&Node>) -> Vec<Option<String>> {
     let Some(source) = source else { return Vec::new() };
@@ -97,12 +101,16 @@ fn cache(source: Option<&Node>) -> Vec<Option<String>> {
         _ => None,
     });
     let Some(data) = data else { return Vec::new() };
-    let pts: Vec<(usize, String)> =
-        data.all("pt").filter_map(|p| Some((p.int("idx")?.max(0) as usize, p.child("v")?.text.trim().to_owned()))).collect();
+    let pts: Vec<(usize, String)> = data
+        .all("pt")
+        .filter_map(|p| Some((usize::try_from(p.int("idx")?.max(0)).ok()?, p.child("v")?.text.trim().to_owned())))
+        .filter(|(i, _)| *i < MAX_POINTS)
+        .collect();
     let count = data
         .child("ptCount")
         .and_then(|c| c.int("val"))
-        .map_or(0, |c| c.max(0) as usize)
+        .map_or(0, |c| usize::try_from(c.max(0)).unwrap_or(MAX_POINTS))
+        .min(MAX_POINTS)
         .max(pts.iter().map(|(i, _)| i + 1).max().unwrap_or(0));
     let mut out = vec![None; count];
     for (i, v) in pts {
@@ -111,8 +119,9 @@ fn cache(source: Option<&Node>) -> Vec<Option<String>> {
     out
 }
 
+/// Cached numbers; non-finite values (`NaN`, `inf`) are treated as missing points.
 fn numbers(source: Option<&Node>) -> Vec<Option<f64>> {
-    cache(source).into_iter().map(|v| v.and_then(|v| v.parse().ok())).collect()
+    cache(source).into_iter().map(|v| v.and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite())).collect()
 }
 
 fn fill_color(sp_pr: Option<&Node>, colors: Colors<'_>) -> Option<Color> {
@@ -149,5 +158,29 @@ fn series(s: &Node, position: usize, vary: bool, colors: Colors<'_>) -> Series {
     } else {
         Vec::new()
     };
-    Series { name, categories, values, x_values, color, point_colors }
+    let line = s.child("spPr").and_then(|sp| sp.child("ln")).is_none_or(|ln| ln.child("noFill").is_none());
+    Series { name, categories, values, x_values, color, point_colors, line }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::xml::parse;
+    use super::*;
+
+    #[test]
+    fn cached_numbers_drop_non_finite_values_and_bound_point_counts() {
+        let pt = |i: u64, v: &str| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>");
+        let xml = format!(
+            "<c:val xmlns:c=\"c\"><c:numRef><c:numCache><c:ptCount val=\"999999999999\"/>{}{}{}{}{}</c:numCache></c:numRef></c:val>",
+            pt(0, "1.5"),
+            pt(1, "NaN"),
+            pt(2, "inf"),
+            pt(3, "1e999"),
+            pt(u64::MAX / 2, "7"),
+        );
+        let val = parse(&xml).unwrap();
+        let values = numbers(Some(&val));
+        assert_eq!(values.len(), MAX_POINTS);
+        assert_eq!(values[..5], [Some(1.5), None, None, None, None]);
+    }
 }

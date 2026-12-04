@@ -113,7 +113,8 @@ impl Code {
 
     fn load(&mut self, target: Target) -> Task<Message> {
         self.generation = self.generation.wrapping_add(1);
-        self.body = Body::Loading;
+        // Until the new part lands, switching back keeps the rendered view where it is, not on the old part's page.
+        (self.body, self.page) = (Body::Loading, None);
         let generation = self.generation;
         let done = move |loaded: Loaded| Message::Loaded(generation, Arc::new(loaded));
         let whole = |language, text: Result<String, String>| Loaded { parts: None, part: None, page: None, language, text: text.and_then(limit) };

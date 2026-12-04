@@ -1,5 +1,5 @@
 //! `a:tbl`: grid, merges, cell fills/borders/margins and table styles (`tableStyles.xml` or the
-//! built-in Medium Style 2 family).
+//! built-in Medium Style 2 and Medium Style 3 families).
 
 use super::model::*;
 use super::parse::{Loader, Scope, emu_attr, pt};
@@ -48,6 +48,47 @@ fn medium_style_2(accent: &str) -> Node {
     xml::parse(&xml).expect("the built-in table style is well-formed")
 }
 
+/// Built-in "Medium Style 3" ids and the scheme colour each is drawn in.
+const MEDIUM_STYLE_3: [(&str, &str); 7] = [
+    ("{8EC20E35-A176-4012-BC5E-935CFFF8708E}", "dk1"),
+    ("{6E25E649-3F16-4E02-A733-19D2CDBF48F0}", "accent1"),
+    ("{85BE263C-DBD7-4A20-BB59-AAB30ACAA65A}", "accent2"),
+    ("{EB344D84-9AFB-497E-A393-DC336BA19D2E}", "accent3"),
+    ("{EB9631B5-78F2-41C9-869B-9F39066F8104}", "accent4"),
+    ("{74C1A8A3-306A-4EB7-A6B1-4F7E0EB9C5D6}", "accent5"),
+    ("{2A488322-F2BA-4B5B-9748-0D474271808F}", "accent6"),
+];
+
+/// Office's Medium Style 3 definition: white body with dk1 table rules, grey bands, `ACC` header
+/// and first/last columns.
+fn medium_style_3(accent: &str) -> Node {
+    let ln = |w: u32| format!(r#"<a:ln w="{w}" cmpd="sng"><a:solidFill><a:schemeClr val="dk1"/></a:solidFill></a:ln>"#);
+    let fill = |color: &str| format!(r#"<a:fill><a:solidFill>{color}</a:solidFill></a:fill>"#);
+    let strong = r#"<a:tcTxStyle b="on"><a:fontRef idx="minor"><a:prstClr val="black"/></a:fontRef><a:schemeClr val="lt1"/></a:tcTxStyle>"#;
+    let band = format!(r#"<a:tcStyle><a:tcBdr/>{}</a:tcStyle>"#, fill(r#"<a:schemeClr val="dk1"><a:tint val="20000"/></a:schemeClr>"#));
+    let accent_fill = fill(r#"<a:schemeClr val="ACC"/>"#);
+    let xml = format!(
+        concat!(
+            r#"<a:tblStyle xmlns:a="a"><a:wholeTbl><a:tcTxStyle><a:fontRef idx="minor"><a:prstClr val="black"/></a:fontRef><a:schemeClr val="dk1"/></a:tcTxStyle>"#,
+            r#"<a:tcStyle><a:tcBdr><a:top>{rule}</a:top><a:bottom>{rule}</a:bottom></a:tcBdr>{whole}</a:tcStyle></a:wholeTbl>"#,
+            r#"<a:band1H>{band}</a:band1H><a:band2H><a:tcStyle><a:tcBdr/></a:tcStyle></a:band2H>"#,
+            r#"<a:band1V>{band}</a:band1V><a:band2V><a:tcStyle><a:tcBdr/></a:tcStyle></a:band2V>"#,
+            r#"<a:lastCol>{strong}<a:tcStyle><a:tcBdr/>{solid}</a:tcStyle></a:lastCol>"#,
+            r#"<a:firstCol>{strong}<a:tcStyle><a:tcBdr/>{solid}</a:tcStyle></a:firstCol>"#,
+            r#"<a:lastRow><a:tcTxStyle b="on"/><a:tcStyle><a:tcBdr><a:top>{thick}</a:top></a:tcBdr>{whole}</a:tcStyle></a:lastRow>"#,
+            r#"<a:firstRow>{strong}<a:tcStyle><a:tcBdr><a:bottom>{rule}</a:bottom></a:tcBdr>{solid}</a:tcStyle></a:firstRow></a:tblStyle>"#
+        ),
+        rule = ln(25400),
+        thick = ln(50800),
+        whole = fill(r#"<a:schemeClr val="lt1"/>"#),
+        band = band,
+        strong = strong,
+        solid = accent_fill,
+    )
+    .replace("ACC", accent);
+    xml::parse(&xml).expect("the built-in table style is well-formed")
+}
+
 struct Region<'n> {
     style: &'n Node,
     rows: (usize, usize),
@@ -64,7 +105,11 @@ impl Loader<'_> {
         if let Some(found) = self.table_styles.as_ref().and_then(|t| t.all("tblStyle").find(|s| s.attr("styleId") == Some(&id))) {
             return Some(found.clone());
         }
-        MEDIUM_STYLE_2.iter().find(|(i, _)| i.eq_ignore_ascii_case(&id)).map(|(_, accent)| medium_style_2(accent))
+        MEDIUM_STYLE_2
+            .iter()
+            .find(|(i, _)| i.eq_ignore_ascii_case(&id))
+            .map(|(_, accent)| medium_style_2(accent))
+            .or_else(|| MEDIUM_STYLE_3.iter().find(|(i, _)| i.eq_ignore_ascii_case(&id)).map(|(_, accent)| medium_style_3(accent)))
     }
 
     pub(crate) fn table(&self, s: &Scope<'_>, tbl: &Node) -> Table {
@@ -218,4 +263,35 @@ impl Loader<'_> {
 /// `Loader::line` reads `a:ln` children of property nodes; wrap a bare line in one.
 fn wrap_ln(ln: &Node) -> Node {
     Node { name: "spPr".into(), children: vec![Node { name: "ln".into(), ..ln.clone() }], ..Node::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::PptxDoc;
+    use super::*;
+
+    #[test]
+    fn medium_style_3_fills_header_bands_and_rules() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pptx/tables.pptx");
+        let doc = PptxDoc::parse(&std::fs::read(path).unwrap()).unwrap();
+        let table = doc.model().slides[0]
+            .elements
+            .iter()
+            .find_map(|e| if let ElementKind::Table(t) = &e.kind { Some(t) } else { None })
+            .expect("slide 1 has a table");
+        let solid = |r: usize, c: usize| match &table.rows[r].cells[c].fill {
+            Fill::Solid(Color(rgba)) => Some(*rgba),
+            _ => None,
+        };
+        // dk1 header with white bold text, grey first band, white second band, the explicit fill kept.
+        let header = &table.rows[0].cells[0];
+        assert_eq!(solid(0, 0), Some([0, 0, 0, 255]));
+        assert!(header.text.paragraphs[0].runs[0].props.bold && header.text.paragraphs[0].runs[0].props.color == Color([255, 255, 255, 255]));
+        let band = solid(1, 3).unwrap();
+        assert!(band[0] > 180 && band[0] < 255 && band[0] == band[1], "{band:?}");
+        assert_eq!(solid(2, 3), Some([255, 255, 255, 255]));
+        assert_eq!(solid(4, 3), Some([0xFF, 0xE0, 0x80, 255]));
+        // Table rules: under the header and along the bottom edge.
+        assert!(header.borders[3].is_some() && table.rows[4].cells[0].borders[3].is_some() && table.rows[2].cells[3].borders[0].is_none());
+    }
 }

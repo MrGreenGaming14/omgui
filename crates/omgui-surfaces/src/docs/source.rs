@@ -53,6 +53,9 @@ pub fn part_text(format: Format, bytes: &[u8], part: &str) -> Result<String> {
             }
             let mut package = Package::open(bytes, format)?;
             let data = package.read(part)?.ok_or_else(|| missing(format, part))?;
+            if data.len() > MAX_TEXT {
+                return Err(too_big(part, data.len()));
+            }
             let xml = std::str::from_utf8(&data).map_err(|_| invalid(format, format!("{part} is not UTF-8 XML")))?;
             pretty_xml(xml).map_err(|m| invalid(format, format!("{part}: {m}")))?
         }
@@ -99,10 +102,14 @@ fn missing(format: Format, part: &str) -> Error {
 
 fn limit(part: &str, text: String) -> Result<String> {
     if text.len() > MAX_TEXT {
-        let size = text.len() as f64 / f64::from(1 << 20);
-        return Err(request(format!("{part} is {size:.1} MiB of text, more than the {} MiB limit", MAX_TEXT >> 20)));
+        return Err(too_big(part, text.len()));
     }
     Ok(text)
+}
+
+fn too_big(part: &str, len: usize) -> Error {
+    let size = len as f64 / f64::from(1 << 20);
+    request(format!("{part} is {size:.1} MiB of text, more than the {} MiB limit", MAX_TEXT >> 20))
 }
 
 fn is_xml(name: &str) -> bool {
@@ -168,6 +175,8 @@ fn natural(name: &str) -> Vec<(String, u64)> {
 }
 
 /// Re-indents XML with two spaces per level, keeping markup, attributes, namespaces and text verbatim.
+/// Stops once the output passes `MAX_TEXT`, so deep nesting cannot blow up the indentation quadratically;
+/// the caller's `limit` then rejects the over-long result.
 fn pretty_xml(xml: &str) -> std::result::Result<String, String> {
     let mut reader = xml_reader(xml);
     let mut out = String::with_capacity(xml.len() + xml.len() / 4);
@@ -183,6 +192,9 @@ fn pretty_xml(xml: &str) -> std::result::Result<String, String> {
         out.extend(std::iter::repeat_n("  ", depth));
     };
     loop {
+        if out.len() > MAX_TEXT {
+            return Ok(out);
+        }
         let event = reader.read_event().map_err(|e| e.to_string())?;
         if !matches!(event, Event::Text(_)) && !matches!(event, Event::End(_)) {
             pending_space.clear();
@@ -386,6 +398,19 @@ pub(crate) mod tests {
         assert!(error.msg.contains("8 MiB"), "{error}");
         assert!(!has_source(Format::Png) && has_source(Format::Pdf));
         assert_eq!(parts(Format::Png, b"").unwrap_err().code, Errc::InvalidArgument);
+    }
+
+    #[test]
+    fn pretty_printing_deep_nesting_is_bounded() {
+        // 200k nested elements: 1.4 MiB of XML that would indent to ~40 GiB.
+        let n = 200_000;
+        let xml = format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+        let out = pretty_xml(&xml).unwrap();
+        assert!(out.len() <= MAX_TEXT + 2 * n + 8, "{}", out.len());
+        let docx = zip_parts(&[("word/document.xml", xml.into_bytes())]);
+        let error = part_text(Format::Docx, &docx, "word/document.xml").unwrap_err();
+        assert_eq!(error.code, Errc::InvalidArgument);
+        assert!(error.msg.contains("8 MiB"), "{error}");
     }
 
     /// A one-page PDF whose page content is an array of a FlateDecode stream and a plain one.
