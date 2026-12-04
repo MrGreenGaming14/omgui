@@ -1,6 +1,6 @@
 //! What the root app plugs into the profiles feature: registered in the [`App`] state map by the root.
 
-use crate::app::App;
+use omgui_ui_core::app::App;
 
 pub struct Hooks {
     /// Drops the button editor's drafts after the profile's buttons changed.

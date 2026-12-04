@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::text_editor::{Action, Position};
 
-use crate::app::Message;
-use crate::editor::*;
+use omgui_ui_core::app::Message;
+use omgui_ui_surfaces::editor::*;
+use omgui_ui_session::chat::FileRef;
 use crate::app::tests::TestApp;
 use crate::shell::tiles;
 
@@ -43,10 +44,10 @@ fn buffer(test: &TestApp, id: &str) -> String {
 fn banner(test: &TestApp, id: &str) -> Option<Banner> { test.app.editor().docs[id].banner }
 fn send(test: &mut TestApp, msg: Msg) { test.send(Message::from(msg)) }
 fn type_x(test: &mut TestApp, id: &str) { send(test, Msg::Edit(id.into(), Action::Edit(Edit::Insert('x')))) }
-fn tick(test: &mut TestApp) { test.send(Message::Shell(crate::shell::Msg::CheckProfile)) }
+fn tick(test: &mut TestApp) { test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile)) }
 fn tile_close(test: &mut TestApp, id: &str) {
     let (pane, index) = test.app.shell.tiles.find(id).expect("the tab is open");
-    test.send(Message::Shell(crate::shell::Msg::Tiles(tiles::Msg::Close(pane, index))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Tiles(omgui_ui_core::shell::tiles::Msg::Close(pane, index))));
 }
 
 #[test]
@@ -161,7 +162,7 @@ fn layout_reset_keeps_only_dirty_buffers() {
     open(&mut test, &dirty, None, None, false);
     open(&mut test, &clean, None, None, false);
     type_x(&mut test, &dirty_id);
-    test.send(Message::Shell(crate::shell::Msg::Tiles(tiles::Msg::Reset)));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Tiles(omgui_ui_core::shell::tiles::Msg::Reset)));
     assert!(!test.app.shell.tiles.holds(&dirty_id) && !test.app.shell.tiles.holds(&clean_id));
     tick(&mut test);
     assert!(test.app.shell.tiles.holds(&dirty_id));

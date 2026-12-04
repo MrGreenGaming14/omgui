@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::app::App;
+use omgui_ui_core::app::App;
 
 /// Whether a delegated child's finished result still has to wake its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

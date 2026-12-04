@@ -16,7 +16,7 @@ use omgui_util::error::Error;
 use crate::app::{App, Message};
 use crate::hooks::hooks;
 use crate::commands::Command;
-use crate::kit::theme::{Variant, resolve, set_active};
+use omgui_ui_kit::theme::{Variant, resolve, set_active};
 use keymap::{Keymap, Platform};
 use windows::Windows;
 
@@ -112,7 +112,7 @@ impl Shell {
         self.sidebar.pins = saved.pinned.iter().cloned().collect();
         self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
         self.set_layout_locked(saved.layout_locked);
-        crate::kit::motion::set_preference(saved.reduce_motion);
+        omgui_ui_kit::motion::set_preference(saved.reduce_motion);
     }
 
     /// Enters or leaves layout lock. Locking closes any open pane menu and cancels an in-flight tile drag.
@@ -136,7 +136,7 @@ impl Shell {
     pub fn refresh_theme(&mut self) -> Vec<Error> {
         let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
         let (set, errors) = resolve(&self.appearance, preferred);
-        let missing = crate::kit::theme::missing_fonts(&set);
+        let missing = omgui_ui_kit::theme::missing_fonts(&set);
         self.font_notice = Self::font_notice_view(&mut self.font_notice_dismissed, (!missing.is_empty()).then(|| theme_notices(missing)));
         self.theme = set.theme();
         set_active(set);
@@ -181,7 +181,7 @@ pub fn clear_project(app: &mut App) { let clear = hooks(app).clear_project; clea
 pub fn forget_project(app: &mut App, project: &str) { let forget = hooks(app).forget_project; forget(app, project) }
 
 /// A labelled picker chip with a custom menu (root-implemented, see [`crate::hooks::Hooks::picker_with`]).
-pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: crate::kit::icons::Icon, label: String, compact: bool, menu: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
+pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: omgui_ui_kit::icons::Icon, label: String, compact: bool, menu: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
     (hooks(app).picker_with)(app, id, glyph, label, compact, menu)
 }
 
@@ -228,8 +228,8 @@ pub fn themes_dir(app: &App) -> std::path::PathBuf {
 /// Rescans the user themes folder, refreshes the active theme and loads any new theme fonts.
 pub fn rescan_themes(app: &mut App) -> Task<Message> {
     let dir = themes_dir(app);
-    let mut notices = crate::kit::theme::scan_themes(&dir);
-    app.shell.themes_stamp = crate::kit::theme::themes_stamp(&dir);
+    let mut notices = omgui_ui_kit::theme::scan_themes(&dir);
+    app.shell.themes_stamp = omgui_ui_kit::theme::themes_stamp(&dir);
     // Start the font loads first so the refresh doesn't report a theme's own fonts as missing.
     let fonts = load_theme_fonts(app, &mut notices);
     let errors = app.shell.refresh_theme();
@@ -241,7 +241,7 @@ pub fn rescan_themes(app: &mut App) -> Task<Message> {
 /// Loads every user theme font file that is new or changed since it was last loaded.
 /// Finishes with `ProfileFontsLoaded`, which refreshes the theme once the fonts are in.
 pub fn load_theme_fonts(app: &mut App, notices: &mut Vec<String>) -> Task<Message> {
-    let mut files = crate::kit::theme::theme_font_files();
+    let mut files = omgui_ui_kit::theme::theme_font_files();
     files.sort_unstable();
     let mut loads = Vec::new();
     app.shell.theme_fonts.retain(|path, _| files.binary_search(path).is_ok());
@@ -259,7 +259,7 @@ pub fn load_theme_fonts(app: &mut App, notices: &mut Vec<String>) -> Task<Messag
         }
     }
     if loads.is_empty() { return Task::none() }
-    crate::kit::fonts::begin_load();
+    omgui_ui_kit::fonts::begin_load();
     Task::batch(loads).collect().map(|results| {
         let errors: Vec<_> = results.into_iter().flatten().collect();
         Message::Shell(Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))

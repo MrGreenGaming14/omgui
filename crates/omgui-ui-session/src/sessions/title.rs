@@ -8,7 +8,7 @@ use omgui_core::{Dom, Draft, Value, attr};
 use omgui_util::error::{Errc, Error, Result};
 
 use super::{Msg, Session, maybe_restart};
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 
 // Only explicit stopped-session edits create this marker. Include the desktop
 // identity so a copied journal cannot initiate a rename of its source.

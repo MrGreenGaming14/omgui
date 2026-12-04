@@ -1,11 +1,11 @@
 //! Full-app tests of `omgui_ui_settings::settings::projects`.
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 use omgui_projects::model::{Ideas, ProjectOverview, ProjectSettings};
 use omgui_util::fs::Snapshot;
-use crate::app::Message;
-use crate::settings::projects::*;
+use omgui_ui_core::app::Message;
+use omgui_ui_settings::settings::projects::*;
 
 #[test]
 fn project_page_saves_ideas_separately_and_leaves_external_edits_alone() {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use omgui_remote::RemoteService;
 
-use crate::app::App;
+use omgui_ui_core::app::App;
 
 pub struct Hooks {
     /// The remote service remote shells connect through (owned by the tools feature).

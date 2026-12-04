@@ -1,12 +1,12 @@
 //! Full-app tests of `omgui_ui_settings::settings::buttons`.
 
-use crate::profiles::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use iced::widget::text_editor;
-use crate::app::Message;
-use crate::script;
-use crate::settings::buttons::*;
+use omgui_ui_core::app::Message;
+use omgui_ui_profiles::script;
+use omgui_ui_settings::settings::buttons::*;
 use crate::app::tests::TestApp;
-use crate::shell::palette::CommandId;
+use omgui_ui_core::shell::palette::CommandId;
 use omgui_settings::app::Origin;
 
 fn send(test: &mut TestApp, msg: Msg) { test.send(own(msg)); }
@@ -31,7 +31,7 @@ fn button_editor_updates_bindings_palette_and_bar_membership_live() {
     let command = CommandId::new("button.review-changes".to_owned());
     let chord = test.app.shell.keymap.chord_for(&command).expect("live shortcut");
     assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review-changes"]);
-    assert!(crate::commands::palette(&test.app).iter().any(|row| row.id == command && row.title == "Button: Review Changes"));
+    assert!(omgui_ui_core::commands::palette(&test.app).iter().any(|row| row.id == command && row.title == "Button: Review Changes"));
 
     send(&mut test, Msg::Keys("ctrl+shift+".into()));
     assert_eq!(test.app.shell.keymap.chord_for(&command), Some(chord));
@@ -64,7 +64,7 @@ fn script_cursor_motion_does_not_dirty_profile() {
 
 #[test]
 fn imported_editor_test_and_shortcut_require_confirmation() {
-    use crate::shell::windows::Overlay;
+    use omgui_ui_core::shell::windows::Overlay;
     use iced::keyboard::{Event, Key, Location, Modifiers, key::{Named, NativeCode, Physical}};
     use text_editor::{Action, Edit};
 
@@ -98,6 +98,6 @@ fn imported_editor_test_and_shortcut_require_confirmation() {
     assert!(!test.app.shell.palette.is_open());
     test.send(press(Key::Named(Named::Escape), Modifiers::empty()));
     assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
-    assert!(crate::chat::draft_text(&test.app, None).is_empty());
+    assert!(omgui_ui_session::chat::draft_text(&test.app, None).is_empty());
     assert!(test.harness.seen().prompts.is_empty());
 }

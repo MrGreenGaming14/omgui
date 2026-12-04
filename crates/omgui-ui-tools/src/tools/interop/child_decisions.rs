@@ -1,8 +1,8 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
-use crate::decisions::{self, Decision};
-use crate::sessions::{self, Change};
+use omgui_ui_session::decisions::{self, Decision};
+use omgui_ui_session::sessions::{self, Change};
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, Value, attr};
@@ -60,7 +60,7 @@ pub fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
 }
 
 pub fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
-    let (tools, sessions) = app.states_mut::<crate::tools::State, crate::sessions::State>();
+    let (tools, sessions) = app.states_mut::<crate::tools::State, omgui_ui_session::sessions::State>();
     let child = tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
     if !request.has_listener() { return Err("question_cancelled"); }
     if child.question.as_ref().is_some_and(|(_, previous)| previous.has_listener()) { return Err("question_already_waiting"); }
@@ -98,7 +98,7 @@ pub fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>
 }
 
 pub(in crate::tools) fn answer_card(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    let (tools, sessions) = app.states_mut::<crate::tools::State, crate::sessions::State>();
+    let (tools, sessions) = app.states_mut::<crate::tools::State, omgui_ui_session::sessions::State>();
     let session = sessions.get(id.as_str())?;
     let writer = session.writer.as_ref()?;
     let owned = writer.with_dom(|dom| dom.get(decision).is_some_and(|node| {

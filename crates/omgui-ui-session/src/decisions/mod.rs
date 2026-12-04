@@ -17,11 +17,11 @@ use omgui_contracts::harness::Answer;
 use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{card as panel, label, plain, section_header, text_button};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{card as panel, label, plain, section_header, text_button};
 use crate::sessions::{Change, Session};
 use card::{Card, Cx};
 
@@ -59,8 +59,8 @@ pub enum Msg {
     Close,
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -77,20 +77,20 @@ pub struct State {
     notify_failed: bool,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn decisions(&self) -> &State;
     fn decisions_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn decisions(&self) -> &State { self.state() }
     fn decisions_mut(&mut self) -> &mut State { self.state_mut() }
 }
 
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| crate::shell::show_screen(app, "decisions")),
+    Command::new("decisions.settings", "Unattended prompt settings", "Settings", |app, _| omgui_ui_core::shell::show_screen(app, "decisions")),
     Command::new("decisions.unattended.on", "", "Settings", |app, _| update(app, Msg::Enabled(true)))
         .each(|app| if enabled(&app.decisions().policy) { vec![] } else { vec![(String::new(), "Unattended prompts: deny approvals and reject plans after 5 min".to_owned())] }),
     Command::new("decisions.unattended.off", "", "Settings", |app, _| update(app, Msg::Enabled(false)))
@@ -155,7 +155,7 @@ fn sync_cards(session: &mut Session) -> Vec<Decision> {
 
 fn sync(app: &mut App, session: &SessionId) -> Task<Message> {
     // A focused detached tile must not hide the pending prompt while the main window sits in the tray.
-    let background = crate::shell::windows::in_tray(app) || crate::shell::windows::background(app);
+    let background = omgui_ui_core::shell::windows::in_tray(app) || omgui_ui_core::shell::windows::background(app);
     let Some(open) = app.sessions_mut().get_mut(session.as_str()) else { return Task::none() };
     let fresh = sync_cards(open);
     if !background || !open.is_local() {
@@ -352,9 +352,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let fresh = |answer: &str| DecisionDefault { timeout_secs: timeout, answer: answer.to_owned(), reason: None };
     match msg {
         Msg::Card(key, msg) => return card_msg(app, key, msg),
-        Msg::Key(key) if !crate::shell::confirming_script(app) => return shortcut(app, key),
+        Msg::Key(key) if !omgui_ui_core::shell::confirming_script(app) => return shortcut(app, key),
         Msg::Key(_) => return Task::none(),
-        Msg::Close => return crate::shell::close_screen(app, "decisions"),
+        Msg::Close => return omgui_ui_core::shell::close_screen(app, "decisions"),
         Msg::Tick(now) => {
             let mut due = Vec::new();
             let (decisions, sessions) = app.states_mut::<State, crate::sessions::State>();
@@ -409,7 +409,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) | Change::Loaded(id) => sync(app, id),
         #[cfg(windows)]
-        Change::TurnEnded { session, .. } if crate::shell::windows::in_tray(app) => {
+        Change::TurnEnded { session, .. } if omgui_ui_core::shell::windows::in_tray(app) => {
             let Some(open) = app.sessions().get(session.as_str()).filter(|s| s.is_local()) else { return Task::none() };
             let title = open.summary().map_or("A session", |s| s.title.as_str());
             notification(session, &format!("{title} finished a turn"), "")
@@ -428,7 +428,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let keys = if focused(app) && !crate::shell::confirming_script(app) {
+    let keys = if focused(app) && !omgui_ui_core::shell::confirming_script(app) {
         keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k))))
     } else {
         Subscription::none()

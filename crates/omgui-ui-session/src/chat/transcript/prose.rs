@@ -7,9 +7,9 @@ use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
 use iced::widget::{checkbox, column, container, row, scrollable, space, span};
 use iced::{Color, Element, Fill, Padding};
-use crate::kit::style::{self as kit, Surface, Tone};
-use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
-use crate::kit::widgets::label;
+use omgui_ui_kit::style::{self as kit, Surface, Tone};
+use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
+use omgui_ui_kit::widgets::label;
 use std::cell::Cell;
 use std::fmt::Write as _;
 
@@ -87,7 +87,7 @@ pub struct Look {
 
 impl Look {
     pub fn new(t: &TokenSet) -> Self {
-        Self { markdown: kit::markdown(t), text_color: t.color(crate::kit::theme::ColorRole::Text), generation: generation() }
+        Self { markdown: kit::markdown(t), text_color: t.color(omgui_ui_kit::theme::ColorRole::Text), generation: generation() }
     }
 }
 
@@ -182,7 +182,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         container(heading).padding(Padding::ZERO.top(if index == 0 { 0.0 } else { settings.text_size.0 / 2.0 })).into()
     }
     fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> Element<'a, Message> {
-        let line = settings.text_size.0 * crate::kit::theme::line(LineRole::Prose);
+        let line = settings.text_size.0 * omgui_ui_kit::theme::line(LineRole::Prose);
         let inner = Settings { spacing: settings.spacing * 0.5, ..settings };
         column(bullets.iter().map(|bullet| {
             let (mark, items): (Element<'a, Message>, _) = match bullet {
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn code_selection_and_copy_exclude_line_numbers() {
         let raw = "fn main() {\n    let café = \"🦀 Unicode and trailing spaces remain intact while this long string makes the code block scroll horizontally beside its fixed gutter\";  \n\n    println!(\"{café}\");\n}\n";
-        let look = Look::new(&crate::kit::theme::builtin_tokens(crate::kit::theme::Variant::Dark));
+        let look = Look::new(&omgui_ui_kit::theme::builtin_tokens(omgui_ui_kit::theme::Variant::Dark));
         for (language, source, raw) in [
             ("rust", format!("```rust\n{raw}"), raw),
             ("rust", format!("```rust\n{raw}```"), raw),

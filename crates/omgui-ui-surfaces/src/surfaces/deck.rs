@@ -4,10 +4,10 @@
 mod transition;
 
 use super::{document_palette, hint, warning};
-use crate::kit::Tone;
-use crate::kit::style::{self, ButtonKind, Surface as Look};
-use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole, for_theme, pad_x, sp};
-use crate::kit::widgets::{field, label, plain};
+use omgui_ui_kit::Tone;
+use omgui_ui_kit::style::{self, ButtonKind, Surface as Look};
+use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, SpaceRole as Sp, TextRole, for_theme, pad_x, sp};
+use omgui_ui_kit::widgets::{field, label, plain};
 use bytes::Bytes;
 use iced::keyboard::{self, key::Named};
 use iced::widget::canvas::{self, Action, Event, Stroke};

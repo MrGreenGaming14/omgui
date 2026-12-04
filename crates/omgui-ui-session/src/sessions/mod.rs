@@ -28,8 +28,8 @@ use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, No
 use omgui_session::hooks::TurnHooks;
 use omgui_util::error::{Errc, Error, fail};
 
-use crate::app::{App, Message};
-use crate::commands::Command;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
 use crate::{chat, decisions, harness};
 pub use feed::Feed;
 pub use ops::{reserve_notice, resume, send_notice, send_recovered};
@@ -91,8 +91,8 @@ pub enum Msg {
     Notify(Result<String, String>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -236,6 +236,7 @@ impl Session {
         let send_pending = self.sent && self.harness.as_ref().is_none_or(|harness| harness.state() != SessionState::Closed);
         send_pending || self.running()
     }
+    #[doc(hidden)]
     pub fn rewind_block(&self) -> Option<&'static str> {
         if self.rewinding { Some("Wait for the rewind to finish") }
         else { self.rewind_recovery.as_ref().and_then(rewind::Recovery::block_reason) }
@@ -305,13 +306,13 @@ pub struct State {
     roles: roles::Cache,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn sessions(&self) -> &State;
     fn sessions_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn sessions(&self) -> &State { self.state() }
     fn sessions_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -441,7 +442,7 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     Task::batch(tasks)
 }
 
-fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions_mut().get_mut(id.as_str()).is_some_and(Session::resummarize) { crate::shell::sidebar::reorder(app) } }
+fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions_mut().get_mut(id.as_str()).is_some_and(Session::resummarize) { omgui_ui_core::shell::sidebar::reorder(app) } }
 
 fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
@@ -508,7 +509,7 @@ pub fn sync_project_tabs(app: &mut App) {
         session.tabbed = true;
     }
     for project in fresh {
-        crate::shell::workspace::add_project_tab(app, &project);
+        omgui_ui_core::shell::workspace::add_project_tab(app, &project);
     }
 }
 

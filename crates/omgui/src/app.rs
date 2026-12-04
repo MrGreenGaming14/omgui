@@ -1,20 +1,32 @@
-use crate::decisions::StateAccess as _;
-use crate::sessions::StateAccess as _;
-use crate::settings::harness::StateAccess as _;
+use omgui_ui_session::decisions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_session::harness::StateAccess as _;
 use iced::keyboard::key::Named;
 use iced::keyboard::Modifiers;
 use iced::widget::operation;
 use iced::widget::pane_grid;
 use iced::{Element, Subscription, Task, Theme, window};
 
-use crate::commands::{Command, unknown};
+use omgui_ui_core::commands::{Command, unknown};
 use omgui_ui_core::hooks::Hooks;
-pub use omgui_ui_core::app::{App, FeatureMsg, Message, Routed, fallible, task};
-use crate::services::Services;
-use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
-use crate::shell::tiles::{self};
-use crate::shell::{self, Shell};
-use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
+use omgui_ui_core::app::{App, Message, Routed};
+use omgui_ui_core::services::Services;
+use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+use crate::shell::tiles;
+use crate::shell;
+use omgui_ui_core::shell::Shell;
+use omgui_ui_session::chat;
+use omgui_ui_session::decisions;
+use omgui_ui_panels::panels;
+use omgui_ui_profiles::profiles;
+use omgui_ui_sandbox::sandbox;
+use omgui_ui_profiles::script;
+use omgui_ui_session::sessions;
+use omgui_ui_settings::settings;
+use omgui_ui_surfaces::surfaces;
+use omgui_ui_terminal::terminal;
+use omgui_ui_tools::tools;
+use omgui_ui_usage::usage;
 
 pub fn sync_config(app: &mut App) {
     let stamp = app.services.config.stamp();
@@ -114,7 +126,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         subagents_send: panels::subagents::send,
         subagents_can_send: panels::subagents::can_send,
         open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
-        open_ref: crate::editor::open_ref,
+        open_ref: omgui_ui_surfaces::editor::open_ref,
         follow: terminal::follow,
         #[cfg(windows)]
         open_notification: |app, session| {
@@ -132,14 +144,14 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         Err(error) => (Default::default(), Some(error)),
     };
     let themes = services.dirs.data.join("themes");
-    let mut theme_notices = crate::kit::theme::scan_themes(&themes);
+    let mut theme_notices = omgui_ui_kit::theme::scan_themes(&themes);
     let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
     let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
     let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
     let (mut shell, setup) = Shell::new(&saved, crate::commands::ALL);
-    shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
+    shell.themes_stamp = omgui_ui_kit::theme::themes_stamp(&themes);
     (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
-    let harness = settings::harness::State::new(services.harnesses.default_id());
+    let harness = omgui_ui_session::harness::State::new(services.harnesses.default_id());
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
     app.insert_state(session_hooks());
@@ -173,7 +185,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(surfaces::State::default());
     app.insert_state(terminal::State::default());
     app.insert_state(panels::files::State::default());
-    app.insert_state(crate::editor::State::default());
+    app.insert_state(omgui_ui_surfaces::editor::State::default());
     app.insert_state(panels::diff::State::default());
     app.insert_state(usage::State::default());
     app.insert_state(settings::appearance::State::default());
@@ -183,7 +195,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
-        settings::harness::boot(&mut app),
+        omgui_ui_session::harness::boot(&mut app),
         sessions::boot(&mut app),
         panels::agents::boot(&mut app),
         tools::boot(&mut app),
@@ -200,7 +212,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         panels::diff::boot(&mut app),
         usage::boot(&mut app),
         // Before the profile boots so its theme refresh sees the theme fonts as loading.
-        shell::load_theme_fonts(&mut app, &mut theme_notices),
+        omgui_ui_core::shell::load_theme_fonts(&mut app, &mut theme_notices),
         profiles::boot(&mut app),
     ];
     shell::boot(&mut app);
@@ -219,7 +231,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Key(event) => shell::key(app, event),
         Message::Window(id, event) => shell::windows::event(app, id, event),
         Message::Tick => Task::none(),
-        Message::Run(id) => crate::commands::run(app, &id),
+        Message::Run(id) => omgui_ui_core::commands::run(app, &id),
         Message::Notice(notice) => {
             app.notify(notice);
             Task::none()
@@ -278,51 +290,51 @@ const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
 
 fn tile_menu(app: &mut App, axis: Option<pane_grid::Axis>) -> Task<Message> {
     let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-    tiles::update(app, tiles::Msg::Menu(pane, axis))
+    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Menu(pane, axis))
 }
 
 fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
     let Some(pane) = app.shell.tiles.focus.and_then(|pane| app.shell.tiles.grid.adjacent(pane, direction)) else { return Task::none() };
-    tiles::update(app, tiles::Msg::Focus(pane))
+    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Focus(pane))
 }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
-    Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
+    Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, omgui_ui_core::shell::tiles::Msg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
     Command::new("tile.close", "Close active tile", "Commands", |app, _| {
         let Some(pane) = app.shell.tiles.focus.filter(|&pane| app.shell.tiles.can_close(pane)) else { return Task::none() };
         let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
         let active = stack.active;
-        tiles::update(app, tiles::Msg::Close(pane, active))
+        tiles::update(app, omgui_ui_core::shell::tiles::Msg::Close(pane, active))
     }),
     Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Vertical))),
     Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Horizontal))),
     Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
     Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
         let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-        tiles::update(app, tiles::Msg::Maximize(pane))
+        tiles::update(app, omgui_ui_core::shell::tiles::Msg::Maximize(pane))
     }),
     Command::new("tile.focus.left", "Focus pane to the left", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Left)).keys(&[(N(Named::ArrowLeft), FOCUS_MODS)]),
     Command::new("tile.focus.right", "Focus pane to the right", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Right)).keys(&[(N(Named::ArrowRight), FOCUS_MODS)]),
     Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
     Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
-    Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, tiles::Msg::Reset)),
-    Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleLock))
+    Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, omgui_ui_core::shell::tiles::Msg::Reset)),
+    Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, omgui_ui_core::shell::tiles::Msg::ToggleLock))
         .keys(&[(C('l'), PRIMARY.union(SHIFT))])
         .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
-    Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
-    Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
+    Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
+    Command::new(omgui_ui_core::shell::TAB_COMMAND, "", "Commands", shell::open_tab)
         .each(|app| tiles::kinds(app).filter(|(id, ..)| id.as_ref() != "agents").map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
-        if !crate::kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
+        if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);
         }
-        shell::update(app, shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
+        shell::update(app, omgui_ui_core::shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
     })
-    .each(|_| crate::kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
+    .each(|_| omgui_ui_kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
     Command::new("appearance.open", "Appearance settings", "Commands", |app, _| settings::appearance::open(app)),
     Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| settings::appearance::update(app, settings::appearance::Msg::Export)),
     Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| settings::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
@@ -332,14 +344,14 @@ pub const COMMANDS: &[Command] = &[
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
     Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
-    Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
+    Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(omgui_ui_core::shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
     Command::new("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()).keys(&[(N(Named::Tab), NONE)]),
     Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
-    Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
+    Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
     Command::new("sidebar.tools", "Show tools", "Commands", |app, _| tools::open(app)),
     Command::new("sidebar.peers", "Show peers", "Commands", |app, _| settings::peers::open(app)),
     Command::new("session.goto.", "", "Sessions", |app, n| match n.parse::<usize>() {
-        Ok(index) => match shell::sidebar::order(app).get(index.wrapping_sub(1)).cloned() {
+        Ok(index) => match omgui_ui_core::shell::sidebar::order(app).get(index.wrapping_sub(1)).cloned() {
             Some(session) => shell::sidebar::open_session(app, session),
             None => {
                 app.notify(format!("There is no session {n} in the sidebar"));
@@ -350,10 +362,10 @@ pub const COMMANDS: &[Command] = &[
     })
     .each(|app| {
         let title = |id: &str| app.sessions().summary(id).map_or(id.to_owned(), |s| s.title.clone());
-        shell::sidebar::order(app).iter().enumerate().map(|(i, id)| ((i + 1).to_string(), format!("Go to session: {}", title(id)))).collect()
+        omgui_ui_core::shell::sidebar::order(app).iter().enumerate().map(|(i, id)| ((i + 1).to_string(), format!("Go to session: {}", title(id)))).collect()
     }),
     Command::new("sidebar.pin", "", "Session", |app, _| match app.sessions().active.clone() {
-        Some(id) => shell::sidebar::update(app, shell::sidebar::Msg::TogglePin(id.to_string())),
+        Some(id) => shell::sidebar::update(app, omgui_ui_core::shell::sidebar::Msg::TogglePin(id.to_string())),
         None => {
             app.notify("Open a session to pin it");
             Task::none()

@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,14 +17,14 @@ use omgui_trust::{Action, Resource};
 use omgui_util::error::{Errc, Error};
 use tokio::sync::broadcast;
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, tokens, width};
-use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
-use crate::sessions::{self, Change, Target};
-use crate::watch::{PtrKey, watch};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, tokens, width};
+use omgui_ui_kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
+use omgui_ui_session::sessions::{self, Change, Target};
+use omgui_ui_core::watch::{PtrKey, watch};
 
 /// A tool row in the tools page; sandbox contributes its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +52,8 @@ pub enum Msg {
     PeerFailed(String, String),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -103,13 +103,13 @@ pub struct State {
     draft: Draft,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn sandbox(&self) -> &State;
     fn sandbox_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn sandbox(&self) -> &State { self.state() }
     fn sandbox_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -202,7 +202,7 @@ fn probe(app: &mut App) -> Task<Message> {
 
 fn show_settings(app: &mut App) -> Task<Message> {
     app.sandbox_mut().settings_shown = true;
-    crate::shell::open_tab(app, TAB)
+    omgui_ui_core::shell::open_tab(app, TAB)
 }
 
 pub fn tool_info(app: &App) -> ToolInfo {
@@ -221,7 +221,7 @@ fn event(app: &mut App, event: SandboxEvent) -> Task<Message> {
     sessions::release_worker(app, &worker);
     if !patch || !app.sessions().is_active(&parent) { return Task::none() }
     (app.sandbox_mut().settings_shown, app.sandbox_mut().selected) = (false, Some(run));
-    crate::shell::open_tab(app, TAB)
+    omgui_ui_core::shell::open_tab(app, TAB)
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {

@@ -1,8 +1,8 @@
 use super::Message;
 use iced::widget::{container, svg};
 use iced::{Color, Element, Fill, Padding};
-use crate::kit::theme::TextRole as T;
-use crate::kit::widgets::plain;
+use omgui_ui_kit::theme::TextRole as T;
+use omgui_ui_kit::widgets::plain;
 use pulldown_cmark::{Event, Options, Parser};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};

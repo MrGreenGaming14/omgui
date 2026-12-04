@@ -12,7 +12,7 @@ use omgui_settings::models::selector::Selector;
 use omgui_util::error::{Errc, Error, fail};
 
 use super::Msg;
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 
 type Roles = Vec<RoleAssignment>;
 

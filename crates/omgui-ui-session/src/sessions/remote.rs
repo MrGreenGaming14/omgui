@@ -11,12 +11,12 @@ use omgui_p2p::{RemoteSession, RemoteView};
 use omgui_trust::Action;
 
 use super::{Change, Session, Source, Stored, react};
-use crate::app::{App, Message};
-use crate::kit::icons::Icon;
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{icon_button, label, text_button};
-use crate::shell;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::widgets::{icon_button, label, text_button};
+use omgui_ui_core::shell;
 
 const PREFIX: &str = "peer:";
 const SCREEN: &str = "peers";

@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use omgui_settings::app::{Appearance, Button, Config, Profile, ProfileStamp, ProfileStore, valid_slug};
 
-use crate::app::{App, Message};
-use crate::shell::sync_config;
-use crate::shell::keymap::Platform;
-use crate::{commands, script};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::sync_config;
+use omgui_ui_core::shell::keymap::Platform;
+use crate::script;
+use omgui_ui_core::commands;
 
 #[doc(hidden)]
 pub mod assets;
@@ -32,13 +33,13 @@ pub struct State {
     assets: assets::State,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn profiles(&self) -> &State;
     fn profiles_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn profiles(&self) -> &State { self.state() }
     fn profiles_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -122,7 +123,7 @@ pub fn apply(app: &mut App, profile: Profile, structural: Vec<String>) -> Task<M
     app.shell.appearance.clone_from(&profile.appearance);
     crate::hooks::reset_appearance(app);
     app.shell.screen = None;
-    let layout = crate::shell::apply_layout(app, &profile.layout);
+    let layout = omgui_ui_core::shell::apply_layout(app, &profile.layout);
     let duplicates = app.shell.tiles.take_duplicates();
     if !duplicates.is_empty() { notices.push(format!("Duplicate tiles removed: {}", duplicates.join(", "))); }
     app.profiles_mut().layout_revision = app.shell.tiles.layout_revision();
@@ -151,8 +152,8 @@ fn notify(app: &mut App, notices: &mut Vec<String>) {
 }
 
 pub fn fonts_loaded(app: &mut App, warning: Option<String>) -> Task<Message> {
-    crate::kit::fonts::end_load();
-    crate::kit::fonts::rescan();
+    omgui_ui_kit::fonts::end_load();
+    omgui_ui_kit::fonts::rescan();
     // Parse errors were already reported when the appearance changed.
     app.shell.refresh_theme();
     if let Some(warning) = warning {
@@ -179,7 +180,7 @@ pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     change(&mut app.shell.appearance);
     if app.shell.appearance.theme != previous { crate::hooks::clear_appearance_drafts(app); }
     let errors = app.shell.refresh_theme();
-    if !errors.is_empty() { app.notify(crate::shell::theme_notices(errors)); }
+    if !errors.is_empty() { app.notify(omgui_ui_core::shell::theme_notices(errors)); }
     mark_dirty(app);
 }
 
@@ -274,7 +275,7 @@ pub fn snapshot(app: &App) -> Profile {
         name: profile.name.clone(),
         origin: profile.origin.clone(),
         appearance: app.shell.appearance.clone(),
-        layout: app.shell.tiles.to_layout(crate::editor::is_tab),
+        layout: app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab),
         bars: profile.bars.clone(),
         buttons: profile.buttons.clone(),
     }

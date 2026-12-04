@@ -7,9 +7,9 @@ mod selection;
 use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
-use crate::kit::style::{self as kit, ButtonKind};
-use crate::kit::widgets::{Heights, VirtualList, plain};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::style::{self as kit, ButtonKind};
+use omgui_ui_kit::widgets::{Heights, VirtualList, plain};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
 use std::cell::OnceCell;
@@ -188,7 +188,7 @@ impl State {
         if let Some((_, width)) = self.width.get().filter(|(cached, _)| *cached == generation) {
             return Some(width);
         }
-        let avg = crate::kit::text::measure_text_width(LINE_CHARS_SAMPLE, ts(T::Body), tokens().font(T::Body)) / LINE_CHARS_SAMPLE.len() as f32;
+        let avg = omgui_ui_kit::text::measure_text_width(LINE_CHARS_SAMPLE, ts(T::Body), tokens().font(T::Body)) / LINE_CHARS_SAMPLE.len() as f32;
         let width = avg * f32::from(chars);
         self.width.set(Some((generation, width)));
         Some(width)
@@ -301,7 +301,7 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::scrollbar_width()).scroller_width(crate::kit::widgets::scrollbar_width());
+        let bar = scrollable::Scrollbar::new().width(omgui_ui_kit::widgets::scrollbar_width()).scroller_width(omgui_ui_kit::widgets::scrollbar_width());
         let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });

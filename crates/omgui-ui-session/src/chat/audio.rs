@@ -15,10 +15,10 @@ use omgui_util::error::{Errc, Error};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::Key;
-use crate::app::{App, Message};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::label;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::widgets::label;
 use crate::sessions::{self, Change};
 
 #[derive(Clone, Debug)]

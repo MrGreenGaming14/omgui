@@ -12,8 +12,9 @@ use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
 use super::{Change, Feed, How, Msg, Session, Source, Started, Stored, Target, Turns, apply, derive, hooks, react, turns};
-use crate::app::{App, Message, fallible};
-use crate::{chat, shell};
+use omgui_ui_core::app::{App, Message, fallible};
+use crate::chat;
+use omgui_ui_core::shell;
 
 pub type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
 

@@ -1,23 +1,24 @@
 //! Full-app tests of profiles (`omgui_ui_profiles::profiles`).
 
-use crate::profiles::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use omgui_settings::app::{Bar, Button, ConfigStore, Layout, Origin, Place, ThemeRef, Tile, WindowTab};
 
-use crate::profiles::*;
+use omgui_ui_profiles::profiles::*;
 use crate::app::sync_config;
-use crate::script;
+use omgui_ui_profiles::script;
 use omgui_settings::app::{Profile, ProfileStore};
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 use std::time::{Duration, Instant};
 use crate::app::tests::TestApp;
-use crate::shell::{self, windows::Detached};
-use crate::shell::palette::CommandId;
+use crate::shell;
+use omgui_ui_core::shell::windows::Detached;
+use omgui_ui_core::shell::palette::CommandId;
 
-fn tick(test: &mut TestApp) { test.send(Message::Shell(shell::Msg::CheckProfile)); }
+fn tick(test: &mut TestApp) { test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile)); }
 
 fn age(app: &mut App) { app.profiles_mut().dirty = Some(Instant::now() - DEBOUNCE); }
 
@@ -66,7 +67,7 @@ fn key_button(id: &str) -> Button {
 }
 fn pending_run(app: &App) -> u64 {
     match app.shell.windows.overlay.as_ref() {
-        Some(shell::windows::Overlay::ConfirmScript { run }) => *run,
+        Some(omgui_ui_core::shell::windows::Overlay::ConfirmScript { run }) => *run,
         other => panic!("expected a ConfirmScript overlay, got {other:?}"),
     }
 }
@@ -167,7 +168,7 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     assert_ne!(recovered(&test.app).layout, Layout::default());
     dirty_edit(&mut test);
     tick(&mut test);
-    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout(crate::editor::is_tab));
+    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab));
 
     // Recovery write failure: leave disk untouched and park the switch.
     let mut test = crate::app::tests::TestApp::test("profile-recovery-io");
@@ -285,7 +286,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     tick(&mut test);
     let app = &mut test.app;
     app.shell.tiles.open("usage", true);
-    shell::edit_appearance(app, |appearance| appearance.theme = ThemeRef("light".into()));
+    omgui_ui_profiles::profiles::edit_appearance(app, |appearance| appearance.theme = ThemeRef("light".into()));
     observe_layout(app);
     app.profiles_mut().dirty = Some(Instant::now() + Duration::from_secs(60));
     let dirty = app.profiles().dirty;
@@ -312,7 +313,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     fn run_font_loads(test: &mut TestApp, expected: &[&[u8]]) {
         use iced::futures::{StreamExt, executor::block_on};
         use iced_runtime::{Action, task::into_stream};
-        let before = crate::kit::theme::generation();
+        let before = omgui_ui_kit::theme::generation();
         let mut stream = into_stream(check(&mut test.app)).unwrap();
         let mut actual = Vec::new();
         let mut messages = Vec::new();
@@ -320,7 +321,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
             while let Some(action) = stream.next().await {
                 match action {
                     Action::LoadFont { bytes, channel } => {
-                        assert_eq!(crate::kit::theme::generation(), before);
+                        assert_eq!(omgui_ui_kit::theme::generation(), before);
                         actual.push(bytes.into_owned());
                         channel.send(Ok(())).unwrap();
                     }
@@ -331,9 +332,9 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
         });
         actual.sort();
         assert_eq!(actual, expected.iter().map(|bytes| bytes.to_vec()).collect::<Vec<_>>());
-        assert_eq!(crate::kit::theme::generation(), before);
+        assert_eq!(omgui_ui_kit::theme::generation(), before);
         for message in messages { test.send(message); }
-        assert_eq!(crate::kit::theme::generation(), before + 1);
+        assert_eq!(omgui_ui_kit::theme::generation(), before + 1);
     }
     let mut test = crate::app::tests::TestApp::test("profile-font");
     let fonts = test.app.profiles().store.dir("default").join("fonts");
@@ -344,7 +345,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     fs::write(fonts.join("another.otf"), "another font").unwrap();
     fs::write(fonts.join("readme.txt"), "ignore").unwrap();
     run_font_loads(&mut test, &[b"another font", b"caps ttc", b"first font"]);
-    shell::edit_appearance(&mut test.app, |appearance| appearance.theme = ThemeRef("light".into()));
+    omgui_ui_profiles::profiles::edit_appearance(&mut test.app, |appearance| appearance.theme = ThemeRef("light".into()));
     test.app.profiles_mut().dirty = Some(Instant::now() + Duration::from_secs(60));
     let live = snapshot(&test.app);
     let dirty = test.app.profiles().dirty;
@@ -390,7 +391,7 @@ fn script_stamp_falls_back_to_case_insensitive_keys_on_windows() {
         (PathBuf::from("Scripts/one.rhai"), (SystemTime::UNIX_EPOCH, 3)),
         (PathBuf::from("two.rhai"), (SystemTime::UNIX_EPOCH, 4)),
     ]);
-    let stamp = |path: &str| crate::profiles::assets::script_stamp(&scripts, &PathBuf::from(path));
+    let stamp = |path: &str| omgui_ui_profiles::profiles::assets::script_stamp(&scripts, &PathBuf::from(path));
     assert_eq!(stamp("Scripts/one.rhai"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("scripts/one.rhai"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("SCRIPTS/ONE.RHAI"), Some(&(SystemTime::UNIX_EPOCH, 3)));
@@ -417,7 +418,7 @@ fn button_editor_adds_renames_rejects_and_removes() {
     assert_eq!(edit_button(&mut test.app, Some("review"), renamed, &["main".into()]), Ok(()));
     assert!(test.app.profiles().profile.buttons.iter().any(|b| b.id == "three"));
     assert_eq!(test.app.profiles().profile.bars[0].buttons, ["three", "two"]);
-    assert!(test.app.profiles().programs.get("review").is_none());
+    assert!(!test.app.profiles().programs.contains_key("review"));
     assert!(test.app.profiles().programs["three"].is_ok());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.review")).is_none());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.three")).is_some());
@@ -437,7 +438,7 @@ fn button_editor_adds_renames_rejects_and_removes() {
     remove_button(&mut test.app, "two");
     assert!(!test.app.profiles().profile.buttons.iter().any(|b| b.id == "two"));
     assert!(test.app.profiles().profile.bars[0].buttons.is_empty());
-    assert!(test.app.profiles().programs.get("two").is_none());
+    assert!(!test.app.profiles().programs.contains_key("two"));
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.two")).is_none());
     remove_button(&mut test.app, "two");
     assert_eq!(test.app.profiles().profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["keep", "three", "exists"]);

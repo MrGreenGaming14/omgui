@@ -1,5 +1,6 @@
-use crate::chat::StateAccess as _;
-use crate::sessions::StateAccess as _;
+use omgui_ui_core::shell::windows::*;
+use omgui_ui_session::chat::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 
 use iced::widget::{column, container, opaque, row, rule, scrollable, space, text, text_input};
@@ -7,17 +8,19 @@ use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, w
 use omgui_bus::SessionId;
 use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Layout, ThemeRef, WindowTab};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use crate::shell::tiles::Tiles;
-use crate::{script, settings, tools, usage};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
+use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use omgui_ui_core::shell::tiles::Tiles;
+use omgui_ui_profiles::script;
+use omgui_ui_settings::settings;
+use omgui_ui_tools::tools;
+use omgui_ui_usage::usage;
 
 #[cfg(windows)]
 pub(crate) mod effects;
-pub use omgui_ui_core::shell::windows::*;
 
 /// Applies the active theme's window effects to the main and every detached
 /// window whose last applied state differs. Idempotent; cheap when nothing
@@ -26,7 +29,7 @@ pub use omgui_ui_core::shell::windows::*;
 /// async startup error does not swallow it); if a newer notice evicts it, it is
 /// brought back until the user dismisses the slot.
 pub(crate) fn sync_effects(app: &mut App) -> Task<Message> {
-    let tokens = crate::kit::theme::tokens();
+    let tokens = omgui_ui_kit::theme::tokens();
     let desired = desired_effects(&tokens);
     if let Some(notice) = unsupported_notice(&tokens, cfg!(windows)) {
         let add = {
@@ -103,7 +106,7 @@ fn window_icon() -> window::Icon {
         .expect("bundled OMP icon should have valid RGBA dimensions")
 }
 
-fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
+fn own(msg: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Window(msg)) }
 
 pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = settings_for(Size::new(width(LayoutRole::MainWidth), width(LayoutRole::MainHeight)));
@@ -111,7 +114,7 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = window::Settings { exit_on_close_request: false, ..settings };
     let (id, open) = window::open(settings);
     (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
-    let desired = desired_effects(&crate::kit::theme::tokens());
+    let desired = desired_effects(&omgui_ui_kit::theme::tokens());
     app.shell.windows.effects.applied.insert(id, desired);
     #[cfg(windows)]
     if close_to_tray(app) {
@@ -120,10 +123,9 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     open.then(move |opened| open_effects(opened, desired))
 }
 
-pub use crate::script::close_overlay;
 
 fn replace_overlay(app: &mut App, overlay: Overlay) {
-    close_overlay(app);
+    omgui_ui_profiles::script::close_overlay(app);
     app.shell.windows.overlay = Some(overlay);
 }
 
@@ -262,7 +264,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::CloseOverlay => {
-            close_overlay(app);
+            omgui_ui_profiles::script::close_overlay(app);
             Task::none()
         }
         Msg::Detach(tab) => {
@@ -287,7 +289,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
             let found = app.shell.tiles.find(&tab);
-            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || crate::editor::close_blocked(app, &tab) {
+            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || omgui_ui_surfaces::editor::close_blocked(app, &tab) {
                 return Task::none();
             }
             if let Some((pane, index)) = found {
@@ -329,7 +331,7 @@ fn parse_chat_line_length(draft: &str) -> Option<u16> {
 fn chat_line_apply(app: &mut App) -> Task<Message> {
     let Some(length) = app.shell.windows.chat_line_draft.as_deref().and_then(parse_chat_line_length) else { return Task::none() };
     if app.edit_config("settings", |config| config.chat_line_length = Some(length)).is_none() { return Task::none() }
-    crate::chat::set_line_length(app, Some(length));
+    omgui_ui_session::chat::set_line_length(app, Some(length));
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = Some(length);
     Task::none()
@@ -337,7 +339,7 @@ fn chat_line_apply(app: &mut App) -> Task<Message> {
 
 fn chat_line_reset(app: &mut App) -> Task<Message> {
     if app.edit_config("settings", |config| config.chat_line_length = None).is_none() { return Task::none() }
-    crate::chat::set_line_length(app, None);
+    omgui_ui_session::chat::set_line_length(app, None);
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = None;
     Task::none()
@@ -367,12 +369,12 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
                 _ => closed,
             };
             // A tab back from its own window draws at the main window's scale.
-            Task::batch([closed, crate::surfaces::rescaled(app)])
+            Task::batch([closed, omgui_ui_surfaces::surfaces::rescaled(app)])
         }
         window::Event::Opened { .. } => window::scale_factor(id).map(move |factor| Message::Window(id, window::Event::Rescaled(factor))),
         window::Event::Rescaled(factor) => {
             app.shell.windows.scales.insert(id, factor);
-            crate::surfaces::rescaled(app)
+            omgui_ui_surfaces::surfaces::rescaled(app)
         }
         window::Event::Resized(size) => {
             resized(app, id, size);
@@ -382,12 +384,12 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
                 settings::profiles::import_path(app, path)
             } else {
-                crate::chat::file_dropped(app, path)
+                omgui_ui_session::chat::file_dropped(app, path)
             }
         }
         window::Event::Focused => {
             app.shell.windows.focused = Some(id);
-            crate::kit::motion::refresh_system();
+            omgui_ui_kit::motion::refresh_system();
             Task::none()
         }
         window::Event::Unfocused => {
@@ -408,7 +410,7 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     }
     let (id, open) = window::open(detached_settings(&what, size));
     app.shell.windows.detached.push((id, what));
-    let desired = desired_effects(&crate::kit::theme::tokens());
+    let desired = desired_effects(&omgui_ui_kit::theme::tokens());
     app.shell.windows.effects.applied.insert(id, desired);
     let open: Task<Message> = open.then(move |opened| open_effects(opened, desired));
     if app.shell.windows.tray { open.chain(window::set_mode(id, window::Mode::Hidden)) } else { open }
@@ -448,7 +450,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
         app.shell.tiles.touch();
     }
     let closed = match &what {
-        Detached::Transcript(key) if !app.sessions().is_active(key.as_str()) && app.sessions().get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
+        Detached::Transcript(key) if !app.sessions().is_active(key.as_str()) && app.sessions().get(key.as_str()).is_some_and(|s| matches!(s.source, omgui_ui_session::sessions::Source::Copy { .. })) => omgui_ui_session::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
     };
     (Some(what), closed)
@@ -505,7 +507,7 @@ fn detached_title(app: &App, what: &Detached) -> String {
         Detached::Tab(tab) => crate::shell::tiles::title(app, tab).map(|title| title.to_owned()).unwrap_or_else(|| tab.clone()),
         Detached::Transcript(key) => {
             let session = app.sessions().get(key.as_str());
-            let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
+            let named = session.and_then(|s| if let omgui_ui_session::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
             named.cloned().or_else(|| session.and_then(|s| Some(s.summary()?.title.clone()))).unwrap_or_else(|| "Subagent transcript".to_owned())
         }
     }
@@ -529,7 +531,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
             crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
-        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
+        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => omgui_ui_session::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
     let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];
@@ -569,7 +571,7 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
             let detail = if agents > 0 { format!("{agents} {noun} still running. Quit anyway?") }
                 else if turns == 1 { "A session is still running. Quit anyway?".into() }
                 else { format!("{turns} sessions are still running. Quit anyway?") };
-            dialog_frame(crate::kit::widgets::confirm(detail, "Quit OMGUI", "Keep running",
+            dialog_frame(omgui_ui_kit::widgets::confirm(detail, "Quit OMGUI", "Keep running",
                 Some(own(Msg::QuitConfirmed)), own(Msg::CloseOverlay)))
         }
     }
@@ -670,9 +672,9 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
 
 fn general_settings(app: &App) -> Element<'_, Message> {
     let current = app.shell.appearance.theme.as_str();
-    let choices = crate::kit::theme::theme_choices().into_iter().map(|(id, name)| {
+    let choices = omgui_ui_kit::theme::theme_choices().into_iter().map(|(id, name)| {
         let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
-        text_button(name, kind, Some(Message::Shell(crate::shell::Msg::SetTheme(ThemeRef(id)))))
+        text_button(name, kind, Some(Message::Shell(omgui_ui_core::shell::Msg::SetTheme(ThemeRef(id)))))
     });
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
@@ -855,8 +857,8 @@ mod tests {
 
     mod effect_state {
         use super::*;
-        use crate::kit::theme::{Paint, TokenSet, Variant, builtin_tokens};
-        use crate::kit::theme::{Backdrop, ChromePaint};
+        use omgui_ui_kit::theme::{Paint, TokenSet, Variant, builtin_tokens};
+        use omgui_ui_kit::theme::{Backdrop, ChromePaint};
         use iced::Color;
 
         fn dark() -> TokenSet { (*builtin_tokens(Variant::Dark)).clone() }
@@ -926,7 +928,7 @@ mod tests {
                 tokens.window.backdrop = Backdrop::Acrylic;
                 tokens
             };
-            crate::kit::theme::set_active(tokens);
+            omgui_ui_kit::theme::set_active(tokens);
 
             // An async startup peer bind error occupies the notice slot when the first
             // effect sync runs: the backdrop warning joins it instead of being

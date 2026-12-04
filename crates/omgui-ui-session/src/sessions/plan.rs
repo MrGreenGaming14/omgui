@@ -5,11 +5,11 @@ use omgui_contracts::harness::{Answer, Feature, Prompt};
 use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode, answer, attr};
 use omgui_session::plan::{self as plan_mode, Outcome, Verdict};
 
-use crate::app::{App, Message, fallible};
-use crate::commands::Command;
-use crate::kit::icons::Icon;
-use crate::kit::text::capitalized;
-use crate::shell::picker::{Choice, picker};
+use omgui_ui_core::app::{App, Message, fallible};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::text::capitalized;
+use omgui_ui_core::shell::picker::{Choice, picker};
 use super::Session;
 
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.mode.normal", "", "", |app, _| pick_mode(app, SessionMode::Normal)).hidden().slash("normal", "Leave plan mode"),
     Command::new("composer.mode.", "", "Composer", |app, mode| match SessionMode::parse(mode) {
         Some(mode) => pick_mode(app, mode),
-        None => crate::commands::unknown(app, "composer.mode.", mode),
+        None => omgui_ui_core::commands::unknown(app, "composer.mode.", mode),
     })
     .each(|app| match app.sessions().active {
         Some(_) => SessionMode::ALL.iter().map(|mode| (mode.as_str().to_owned(), format!("Mode: {}", mode.as_str()))).collect(),

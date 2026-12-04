@@ -1,9 +1,9 @@
-use crate::kit::widgets::{Field, Form, action, card, check, errors, field, form_view, label, labeled, list_editor, move_item, pick, reorder, scroll, section};
+use omgui_ui_kit::widgets::{Field, Form, action, card, check, errors, field, form_view, label, labeled, list_editor, move_item, pick, reorder, scroll, section};
 use iced::widget::{Column, column, container, row};
 use iced::{Alignment, Element, Fill};
 use omgui_settings::models::settings::{AuthMode, CustomProvider, FieldKind, FieldValue, ModelOverride, ModelSettings, OVERRIDE_FIELDS, OverrideField, RoleChain, ValidationError, is_env_var_name, is_provider_id};
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 

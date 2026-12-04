@@ -18,8 +18,8 @@ use iced::widget::image::Handle;
 use iced::widget::{canvas as canvas_widget, container, space, stack};
 use iced::{Background, Color, Degrees, Element, Fill, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
 
-use crate::app::{App, Message};
-use crate::kit::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation, tokens};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation, tokens};
 
 /// Longest side kept after decoding; larger images are downscaled once.
 pub const MAX_SIDE: u32 = 3840;
@@ -315,7 +315,7 @@ pub enum Msg {
     Decoded(u64, Outcome),
 }
 
-impl crate::app::FeatureMsg for Msg {
+impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut App) -> Task<Message> {
         match self {
             Msg::Decoded(ticket, outcome) => decoded(app, ticket, outcome),
@@ -328,7 +328,7 @@ impl crate::app::FeatureMsg for Msg {
 /// (path or mtime) changed and refreshes the contrast verdict.
 pub(crate) fn sync(app: &mut App) -> Task<Message> {
     let t = tokens();
-    for notice in crate::kit::icons::icon_notices() { app.add_notice(notice); }
+    for notice in omgui_ui_kit::icons::icon_notices() { app.add_notice(notice); }
     let wanted = t.active_ground().and_then(|g| g.image.clone()).map(|path| {
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         (path, stamp)

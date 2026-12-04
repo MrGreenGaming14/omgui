@@ -5,8 +5,8 @@ use iced::{advanced::graphics::text::Paragraph, advanced::text::{self, Paragraph
 use iced::{theme::palette::mix, widget::canvas::{self, Action, Event, Frame, Geometry, Stroke}, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, color};
 
 use super::{GridSize, Msg, Tab, ViewportCell};
-use crate::app::Message;
-use crate::kit::theme::{AlphaRole, ColorRole as C, LineRole, for_theme, line};
+use omgui_ui_core::app::Message;
+use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, LineRole, for_theme, line};
 
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// Cell geometry for a font, size and `line.terminal` height; a change to any of them compares unequal.

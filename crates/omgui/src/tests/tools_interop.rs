@@ -1,7 +1,8 @@
 //! Full-app tests of the tools feature's interop (`omgui_ui_tools::tools::interop`).
 
-use crate::sessions::StateAccess as _;
-use crate::tools::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_tools::tools::StateAccess as _;
+use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,9 +16,9 @@ use omgui_contracts::tools::CallCtx;
 use omgui_util::LockExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::app::{App, Message};
-use crate::sessions::{self, Change};
-use crate::tools::interop::*;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_session::sessions::{self, Change};
+use omgui_ui_tools::tools::interop::*;
 use omgui_contracts::harness::{Capabilities, McpTransport};
 use omgui_harness::testing::ScriptedAdapter;
 
@@ -32,7 +33,7 @@ fn call(writer: &SessionWriter, args: &Json) -> NodeId {
 fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<Reply>) {
     let (reply, recv) = oneshot::channel();
     let request = Request { session: session.to_owned(), operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
-    (Message::from(crate::tools::Msg::Interop(request)), recv)
+    (Message::from(omgui_ui_tools::tools::Msg::Interop(request)), recv)
 }
 
 /// Registers a scripted omp adapter pinned to a missing executable, so tool discovery never launches
@@ -99,12 +100,12 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
         assert!(ui.find("omp · test-model").is_ok(), "the parent shows the delegated tab and target");
     }
-    assert!(!crate::panels::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
-    test.send(Message::from(crate::panels::subagents::Msg::Select(Some(child.clone()))));
-    assert!(crate::panels::subagents::showing_child(&test.app));
+    assert!(!omgui_ui_session::sessions::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
+    test.send(Message::from(omgui_ui_panels::panels::subagents::Msg::Select(Some(child.clone()))));
+    assert!(omgui_ui_session::sessions::subagents::showing_child(&test.app));
     let in_recents = |app: &App| crate::shell::sidebar::recents(app).iter().any(|row| row.id == child);
     assert!(!in_recents(&test.app));
-    test.send(Message::Shell(crate::shell::Msg::Sidebar(crate::shell::sidebar::Msg::ShowDelegated(true))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::ShowDelegated(true))));
     assert!(in_recents(&test.app));
     let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
     test.run(completion);
@@ -125,7 +126,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
         assert!(retry.as_mut().now_or_never().is_none());
         let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
-        test.send(Message::from(crate::tools::Msg::Interop(request)));
+        test.send(Message::from(omgui_ui_tools::tools::Msg::Interop(request)));
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
@@ -261,7 +262,7 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
         ui.into_messages()
     };
     for message in messages { test.send(message); }
-    assert!(crate::panels::subagents::showing_child(&test.app));
+    assert!(omgui_ui_session::sessions::subagents::showing_child(&test.app));
 
     let writer = test.app.sessions().get(&child).unwrap().writer.clone().unwrap();
     let turn = writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
@@ -354,7 +355,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             let decision = dom.iter().find(|node| node.is_waiting_decision()).unwrap();
             (decision.id, decision.parent, dom.root().unwrap().id)
         });
-        assert!(crate::decisions::is_open(test.app.sessions().get(&child).unwrap(), decision));
+        assert!(omgui_ui_session::decisions::is_open(test.app.sessions().get(&child).unwrap(), decision));
         let (message, mut reply) = request(&parent, Operation::Status(child.clone()));
         test.send(message);
         let Reply::Status(Ok(polled)) = reply.try_recv().unwrap() else { panic!("expected status") };
@@ -399,11 +400,11 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             assert!(matches!(answer_request(&mut test, &parent, decision, "Blue"), Ok(value) if value["status"] == "answered"));
         } else {
             assert_eq!(test.harness.seen().prompts, ["Parent prompt"]);
-            let open = crate::panels::subagents::open_child(&mut test.app, child.clone());
+            let open = omgui_ui_panels::panels::subagents::open_child(&mut test.app, child.clone());
             test.run(open);
-            assert!(crate::decisions::focused(&test.app));
-            test.send(Message::from(crate::decisions::Msg::Key(crate::decisions::Shortcut::Pick(1))));
-            test.send(Message::from(crate::decisions::Msg::Key(crate::decisions::Shortcut::Confirm)));
+            assert!(omgui_ui_session::decisions::focused(&test.app));
+            test.send(Message::from(omgui_ui_session::decisions::Msg::Key(omgui_ui_session::decisions::Shortcut::Pick(1))));
+            test.send(Message::from(omgui_ui_session::decisions::Msg::Key(omgui_ui_session::decisions::Shortcut::Confirm)));
         }
         assert_eq!(answer_request(&mut test, &parent, decision, "Red"), Err(if parent_answers { "decision_not_waiting" } else { "parent_answer_not_enabled" }));
         child_writer.with_dom(|dom| {
@@ -443,7 +444,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let (message, mut reply) = request(&child, ask());
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
-    test.until("the tool question has a decision card", |app| crate::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
+    test.until("the tool question has a decision card", |app| omgui_ui_session::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
 
     let (message, mut reply) = request(&parent, Operation::Answer(serde_json::from_value(
         json!({"id":child,"decision":decision,"answer":"JSON"})
@@ -506,7 +507,7 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
 
 #[test]
 fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
-    use crate::panels::agents;
+    use omgui_ui_panels::panels::agents;
     let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
     let parent = test.session("Start delegated work");
@@ -535,7 +536,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     }
     test.send(Message::from(agents::Msg::Transcript(job)));
     let window = test.app.shell.windows.detached.iter().find_map(|(window, shown)| {
-        matches!(shown, crate::shell::windows::Detached::Transcript(id) if id.as_str() == child).then_some(*window)
+        matches!(shown, omgui_ui_core::shell::windows::Detached::Transcript(id) if id.as_str() == child).then_some(*window)
     }).unwrap();
     test.send(Message::Window(window, iced::window::Event::Closed));
     assert!(is_active_child(&test.app, &parent, &child));
@@ -586,7 +587,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
 
 #[test]
 fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
-    use crate::tools::interop::session_tools::{Answer, Operation as Session};
+    use omgui_ui_tools::tools::interop::session_tools::{Answer, Operation as Session};
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
@@ -647,7 +648,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
 
 #[test]
 fn follow_up_turns_share_capacity_and_keep_their_parent() {
-    use crate::tools::interop::session_tools::Operation as Session;
+    use omgui_ui_tools::tools::interop::session_tools::Operation as Session;
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
@@ -689,7 +690,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut question) = request(first, Operation::Question(ask));
     test.send(message);
     let decision = test.app.tools().interop.live[first].question.as_ref().unwrap().0;
-    test.until("follow-up has a question card", |app| crate::decisions::is_open(app.sessions().get(first).unwrap(), decision));
+    test.until("follow-up has a question card", |app| omgui_ui_session::decisions::is_open(app.sessions().get(first).unwrap(), decision));
     for (caller, allowed) in [(second, false), (&parent, true)] {
         let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
         let (message, mut reply) = request(caller, Operation::Answer(args));
@@ -746,7 +747,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let adapter = ScriptedAdapter::new("claude").capabilities(capabilities.clone());
     test.app.services.harnesses.add_adapter(Arc::new(adapter), "claude", true, None, None);
     let id = SessionId::from("child");
-    let target = crate::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
+    let target = omgui_ui_session::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
     let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
     test.app.tools().interop.register(&mut config, &target, None, store);
     assert_eq!(config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["loa"]);
@@ -764,9 +765,9 @@ fn a_user_mcp_server_cannot_take_the_loa_name() {
     let _entered = test.runtime.enter();
     test.app.services.node.mcp.add(spec).unwrap();
     let id = SessionId::from("child");
-    let target = crate::sessions::Target { session: &id, harness: "claude", capabilities: Capabilities::builder().mcp_servers().build(), resume: false };
+    let target = omgui_ui_session::sessions::Target { session: &id, harness: "claude", capabilities: Capabilities::builder().mcp_servers().build(), resume: false };
     let mut config = SessionConfig::default();
-    crate::tools::contribute(&test.app, &mut config, &target);
+    omgui_ui_tools::tools::contribute(&test.app, &mut config, &target);
     assert!(config.mcp_servers.iter().all(|server| server.name != "loa"));
 }
 
@@ -912,6 +913,6 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
             std::fs::read_to_string(&log).unwrap().lines().any(|line| line.contains(prefix))
         }); }
         assert_eq!(std::fs::read_to_string(log).unwrap().lines().filter(|line| line.contains(prefix)).count(), usize::from(!withdraw));
-        assert!(crate::chat::draft_text(&test.app, Some(&parent_id)).is_empty());
+        assert!(omgui_ui_session::chat::draft_text(&test.app, Some(&parent_id)).is_empty());
     }
 }

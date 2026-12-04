@@ -2,10 +2,10 @@
 
 use super::{hint, warning};
 use crate::editor::VIEW_MAX;
-use crate::kit::style::{self, ButtonKind};
-use crate::kit::text::format_bytes;
-use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::plain;
+use omgui_ui_kit::style::{self, ButtonKind};
+use omgui_ui_kit::text::format_bytes;
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp, text_size, tokens};
+use omgui_ui_kit::widgets::plain;
 use iced::widget::text_editor::{Action, Content};
 use iced::widget::{button, column, container, row, rule, scrollable, text_editor};
 use iced::{Element, Fill, Task};

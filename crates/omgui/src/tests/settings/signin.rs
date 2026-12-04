@@ -1,11 +1,11 @@
 //! Full-app tests of `omgui_ui_settings::settings::models::signin`.
 
 use omgui_settings::models::login::{Auth, Credential, LoginUpdate, ProviderEntry, ProviderKey, Removal};
-use crate::settings::models::{Load, Msg as ModelsMsg, own};
-use crate::kit::style::Tone;
+use omgui_ui_settings::settings::models::{Load, Msg as ModelsMsg, own};
+use omgui_ui_kit::style::Tone;
 use crate::app::Lifecycle as _;
-use crate::settings::models::StateAccess as _;
-use crate::settings::models::signin::*;
+use omgui_ui_settings::settings::models::StateAccess as _;
+use omgui_ui_settings::settings::models::signin::*;
 use omgui_util::error::{Errc, Error};
 
 fn key() -> ProviderKey { ProviderKey::new("omp", "anthropic") }

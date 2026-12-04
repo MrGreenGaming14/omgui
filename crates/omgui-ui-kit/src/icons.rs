@@ -133,7 +133,7 @@ fn handles() -> std::sync::Arc<[Handle]> {
 pub fn icon_notices() -> Vec<String> {
     ICON_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().map_or(true, |c| c.generation != crate::theme::generation()) {
+        if cache.as_ref().is_none_or(|c| c.generation != crate::theme::generation()) {
             let (handles, notices) = build_handles();
             *cache = Some(IconCache { generation: crate::theme::generation(), handles, notices });
         }

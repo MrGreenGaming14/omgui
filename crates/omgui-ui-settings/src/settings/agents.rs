@@ -9,14 +9,14 @@ use omgui_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSour
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_util::error::{Errc, Error, Result};
 
-use crate::kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row};
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 
 use omgui_harness::omp::HARNESS as OMP;
-use super::harness::{OMP_ONLY, is_omp};
+use omgui_ui_session::harness::{OMP_ONLY, is_omp};
 const MODEL_DEFAULT: &str = "(omp default)";
 const THINKING_DEFAULT: &str = "(default)";
 
@@ -28,8 +28,8 @@ pub enum Msg {
     Save, Toggle, Delete, Confirm, Cancel, Close,
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -52,13 +52,13 @@ pub struct State {
     errors: Vec<FieldError>, pending: Option<Pending>, show_errors: bool,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn agents(&self) -> &State;
     fn agents_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn agents(&self) -> &State { self.state() }
     fn agents_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -87,11 +87,11 @@ pub fn listed(app: &App) -> impl Iterator<Item = (&str, bool)> { app.agents().fi
 
 fn tool_choices(app: &App) -> (Vec<String>, Option<String>) {
     let defaults = |reason: String| (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), Some(format!("Showing omp's default tools: {reason}")));
-    match crate::tools::omp_tool_names(app) {
+    match omgui_ui_tools::tools::omp_tool_names(app) {
         Some(Ok(tools)) if !tools.is_empty() => (tools, None),
         Some(Ok(_)) => defaults("omp reported no tools".to_owned()),
         Some(Err(error)) => defaults(error),
-        None if crate::tools::omp(app).is_none() => defaults("omp isn't available".to_owned()),
+        None if omgui_ui_tools::tools::omp(app).is_none() => defaults("omp isn't available".to_owned()),
         None => (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), None),
     }
 }
@@ -104,7 +104,7 @@ fn open_for(app: &mut App, load: Load) -> Task<Message> {
         return Task::none();
     }
     let read = read(app, load);
-    Task::batch([crate::shell::show_screen(app, "agents"), read, crate::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
+    Task::batch([omgui_ui_core::shell::show_screen(app, "agents"), read, omgui_ui_tools::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
 }
 
 pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents().ready).then(|| app.agents().body(app)) }
@@ -128,7 +128,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return task;
         }
         Msg::Loaded { load, result: Err(error) } => (load != Load::Refresh).then_some(error),
-        Msg::Close => return crate::shell::close_screen(app, "agents"),
+        Msg::Close => return omgui_ui_core::shell::close_screen(app, "agents"),
         Msg::Save => {
             (s.pending, s.show_errors) = (None, true);
             s.save(&cwd, &tools)
@@ -198,7 +198,7 @@ fn loaded(app: &mut App, load: Load, data: Data) -> (Option<String>, Task<Messag
         Load::New => { drop(s.fill(None, false)); None }
     };
     if let Some(name) = miss {
-        let close = if crate::shell::screen_is(app, "agents") { crate::shell::close_screen(app, "agents") } else { Task::none() };
+        let close = if omgui_ui_core::shell::screen_is(app, "agents") { omgui_ui_core::shell::close_screen(app, "agents") } else { Task::none() };
         return (Some(format!("No agent named {name}")), close);
     }
     let notice = (!data.broken.is_empty()).then(|| format!("Some agent files can't be read: {}", data.broken.join("; ")));
@@ -396,7 +396,7 @@ impl State {
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth));
-        let form = scrollable(container(self.form(app)).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(app)).padding(omgui_ui_kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 

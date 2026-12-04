@@ -8,7 +8,7 @@ use omgui_settings::app::Place;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
-use crate::kit::icons::Icon;
+use omgui_ui_kit::icons::Icon;
 use crate::shell::picker::Choice;
 
 pub struct Hooks {

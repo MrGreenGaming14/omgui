@@ -6,11 +6,12 @@ use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, QueueKind};
 use omgui_session::rewind::DraftAttachments;
 
-use crate::app::{App, Lifecycle as _, Message as AppMessage};
-use crate::chat::Key;
-use crate::chat::composer::*;
-use crate::sessions::{self, StateAccess as _};
-use crate::settings::harness;
+use crate::app::Lifecycle as _;
+use omgui_ui_core::app::{App, Message as AppMessage};
+use omgui_ui_session::chat::Key;
+use omgui_ui_session::chat::composer::*;
+use omgui_ui_session::sessions::{self, StateAccess as _};
+use omgui_ui_session::harness;
 
 #[test]
 fn detached_jobs_leave_the_parent_indicator_and_quit_count() {
@@ -34,7 +35,7 @@ fn detached_jobs_leave_the_parent_indicator_and_quit_count() {
 }
 
 fn open_upload(app: &mut App, key: &Key) -> u64 {
-    drop(app.update(crate::shell::picker::picked(own(key, Message::UploadFile))));
+    drop(app.update(omgui_ui_core::shell::picker::picked(own(key, Message::UploadFile))));
     composer(app, key).unwrap().file_picker.unwrap()
 }
 
@@ -43,11 +44,11 @@ fn upload_selection_follows_the_original_draft_across_tabs() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let first = Some(SessionId::from(test.session("first")));
     let second = Some(SessionId::from(test.session("second")));
-    test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(first.as_ref().unwrap().to_string())));
+    test.send(AppMessage::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.as_ref().unwrap().to_string())));
     let ticket = open_upload(&mut test.app, &first);
     test.send(own(&first, Message::Edit(Action::Edit(Edit::Insert('x')))));
-    test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(second.as_ref().unwrap().to_string())));
-    test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+    test.send(AppMessage::Shell(omgui_ui_core::shell::Msg::OpenRecent(second.as_ref().unwrap().to_string())));
+    test.send(omgui_ui_core::shell::picker::toggle_message(ATTACH_PICKER));
     test.send(own(&first, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
     let state = composer(&mut test.app, &first).unwrap();
     assert_eq!(state.draft(), "x @\"my notes.txt\" ");
@@ -62,7 +63,7 @@ fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
     let key = Some(SessionId::from(test.session("first")));
     for picker in ["project", ATTACH_PICKER] {
         let ticket = open_upload(&mut test.app, &key);
-        test.send(crate::shell::picker::toggle_message(picker));
+        test.send(omgui_ui_core::shell::picker::toggle_message(picker));
         let task = test.app.update(own(&key, Message::FileChosen(ticket, Ok(Some("notes.txt".into())))));
         assert_eq!(task.units(), 0);
         assert_eq!(test.app.shell.picker, Some(picker));
@@ -80,7 +81,7 @@ fn cancelling_an_upload_preserves_the_prediction_and_the_active_picker() {
     let generation = state.ghost_gen;
     let ticket = open_upload(&mut test.app, &first);
     let second = Some(SessionId::from(test.session("second")));
-    test.send(crate::shell::picker::toggle_message(ATTACH_PICKER));
+    test.send(omgui_ui_core::shell::picker::toggle_message(ATTACH_PICKER));
     test.send(own(&first, Message::FileChosen(ticket, Ok(None))));
     let state = composer(&mut test.app, &first).unwrap();
     assert!(state.file_picker.is_none());
@@ -119,7 +120,7 @@ fn a_replacement_picker_accepts_only_its_own_image() {
     let state = composer(&mut test.app, &key).unwrap();
     assert_eq!(state.draft_attachments(&state.draft()).images, [(1, image)].into());
     let stale = open_upload(&mut test.app, &key);
-    let _ = crate::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
+    let _ = omgui_ui_session::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
     test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.txt".into())))));
     assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "restored\n\n[Image #1] ");
 }
@@ -132,7 +133,7 @@ fn reopening_the_same_session_does_not_reuse_its_pending_picker() {
     let stale = open_upload(&mut test.app, &key);
     let close = sessions::close(&mut test.app, &id, false);
     test.run(close);
-    test.send(AppMessage::Shell(crate::shell::Msg::OpenRecent(id)));
+    test.send(AppMessage::Shell(omgui_ui_core::shell::Msg::OpenRecent(id)));
     let current = open_upload(&mut test.app, &key);
     test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.png".into())))));
     let state = composer(&mut test.app, &key).unwrap();
@@ -190,7 +191,7 @@ fn queued_followup_promotion_requires_the_current_access_binding() {
     assert_eq!(test.harness.seen().removed, [(QueueKind::FollowUp, "follow-up".into())]);
 
     let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
-    let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    let complete = omgui_ui_session::decisions::answer(&mut test.app, id.clone(), decision, answer);
     test.run(complete);
     test.until("the old process detaches", |app| app.sessions().active().unwrap().harness.is_none());
     test.prompt("resume");
@@ -208,9 +209,9 @@ fn queued_followup_promotion_requires_the_current_access_binding() {
 fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
     let mut test = crate::app::tests::TestApp::test("omp");
     composer(&mut test.app, &None).unwrap().set_text("ultrathink");
-    crate::kit::motion::set_preference(Some(false));
+    omgui_ui_kit::motion::set_preference(Some(false));
     assert_eq!(subscription(&test.app).units(), 1, "the keyword shimmer ticks");
-    crate::kit::motion::set_preference(Some(true));
+    omgui_ui_kit::motion::set_preference(Some(true));
     assert_eq!(subscription(&test.app).units(), 0, "Reduce motion schedules no ticks");
-    crate::kit::motion::set_preference(None);
+    omgui_ui_kit::motion::set_preference(None);
 }

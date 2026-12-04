@@ -1,8 +1,8 @@
 use omgui_core::{ElementKind, attr};
 
-use crate::app::App;
-use crate::decisions::*;
-use crate::sessions::StateAccess as _;
+use omgui_ui_core::app::App;
+use omgui_ui_session::decisions::*;
+use omgui_ui_session::sessions::StateAccess as _;
 
 #[test]
 fn approval_cards_answer_by_key_and_the_policy_toggles_and_saves() {

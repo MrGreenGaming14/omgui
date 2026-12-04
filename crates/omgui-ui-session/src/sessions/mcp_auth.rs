@@ -8,10 +8,10 @@ use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, McpAuthChallenge, McpAuthStatus, SessionState};
 use omgui_util::error::Result;
 
-use crate::app::{App, Message};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{action, field, label};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{action, field, label};
 use super::{Change, Session};
 
 #[derive(Default)]

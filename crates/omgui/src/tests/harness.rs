@@ -1,5 +1,5 @@
-use crate::sessions::StateAccess as _;
-use crate::settings::harness::*;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_session::harness::*;
 
 #[test]
 fn switching_to_an_unknown_or_starting_harness_says_why() {

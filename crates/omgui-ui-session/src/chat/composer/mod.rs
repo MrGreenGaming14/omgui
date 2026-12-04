@@ -21,11 +21,11 @@ use omgui_settings::app::Place;
 use omgui_util::error::{Errc, Error};
 
 use super::Key;
-use crate::app::{App, Message as AppMessage};
-use crate::kit::icons::{Icon, colored, icon, muted};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{label, plain, popover, tip, width_responsive};
+use omgui_ui_core::app::{App, Message as AppMessage};
+use omgui_ui_kit::icons::{Icon, colored, icon, muted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{label, plain, popover, tip, width_responsive};
 use crate::sessions;
 use crate::harness;
 use iced::widget::tooltip::Position::Top;
@@ -608,7 +608,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
     let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
     let rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
-            let mut rows: Vec<(String, String)> = crate::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
+            let mut rows: Vec<(String, String)> = omgui_ui_core::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
             let dom = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).map(|s| &s.dom);
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
                 if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
@@ -622,7 +622,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
             crate::hooks::files_paths(app).into_iter().map(|path| (path, String::new())).collect()
         }
     };
-    let hits = crate::kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
+    let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
     let matches: Vec<(String, String)> = hits.into_iter().map(|i| rows[i].clone()).collect();
     if let Some(state) = composer(app, key) {
         state.popup = Some(Popup { selected: selected.min(matches.len().saturating_sub(1)), trigger, matches });
@@ -633,10 +633,10 @@ fn refresh_popup(app: &mut App, key: &Key) {
 pub fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
     if sessions::busy(app, key.as_ref()) { return Task::none() }
     let active = key == &app.sessions().active;
-    let commands = crate::commands::table(app);
+    let commands = omgui_ui_core::commands::table(app);
     let Some(state) = composer(app, key) else { return Task::none() };
     if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
-        .is_some_and(|item| crate::commands::is_slash(commands, &item.text))
+        .is_some_and(|item| omgui_ui_core::commands::is_slash(commands, &item.text))
     {
         return Task::none();
     }
@@ -667,7 +667,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     }
     let native_title = recovered && key.as_ref().and_then(|id| app.sessions().get(id.as_str()))
         .and_then(|session| session.harness_id()).is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
-    if let Some((command, args)) = crate::commands::find_slash(app, text)
+    if let Some((command, args)) = omgui_ui_core::commands::find_slash(app, text)
         && !(native_title && command.id == "sessions.rename")
     {
         if recovered && let Some(id) = key { sessions::rewind::remember_draft(app, id); }
@@ -715,7 +715,7 @@ pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let busy = sessions::busy(app, key.as_ref());
     let steer = busy && sessions::steerable(app, key.as_ref());
     let plain = !text.starts_with(['!', '/']);
-    let immediate = crate::commands::find_slash(app, text).is_some_and(|(command, _)| command.when.is_some());
+    let immediate = omgui_ui_core::commands::find_slash(app, text).is_some_and(|(command, _)| command.when.is_some());
     if busy && (!steer || !plain) && !immediate {
         if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
         return Task::none();
@@ -746,7 +746,7 @@ pub fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage>
 
 fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
     let Some(editor) = editor.filter(|_| key == &app.sessions().active) else { return Task::none() };
-    crate::shell::picker::close(app);
+    omgui_ui_core::shell::picker::close(app);
     w::operation::focus(editor)
 }
 
@@ -811,7 +811,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
     let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
-        crate::shell::picker::close(app);
+        omgui_ui_core::shell::picker::close(app);
     }
     let edited = matches!(msg, Message::Edit(Action::Edit(_)) | Message::Undo | Message::Redo | Message::PopupAccept(_)
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
@@ -901,7 +901,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             state.file_picker = Some(ticket);
             let cwd = app.shell.workspace.cwd.clone();
             let key = key.clone();
-            Task::perform(async move { crate::kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(ticket, result)))
+            Task::perform(async move { omgui_ui_kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(ticket, result)))
         }
         Message::FileChosen(ticket, result) => {
             if state.file_picker != Some(ticket) { return Task::none() }
@@ -1055,7 +1055,7 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
 pub fn subscription(app: &App) -> Subscription<AppMessage> {
     let keyword = app.chat().convs.values().any(|c| c.composer.keyword());
     let working = app.chat().convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
-    let tick = working::tick_every(!crate::shell::windows::main_blurred(app), keyword, working);
+    let tick = working::tick_every(!omgui_ui_core::shell::windows::main_blurred(app), keyword, working);
     Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::from(super::Msg::Shimmer(now)))))
 }
 
@@ -1105,9 +1105,9 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
     let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
-    let confirming = crate::shell::confirming_script(app);
+    let confirming = omgui_ui_core::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
-    let phase = if state.keyword() && !crate::kit::motion::reduced() { chat.shimmer } else { 0 };
+    let phase = if state.keyword() && !omgui_ui_kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
@@ -1131,25 +1131,25 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     });
     let controls = if local {
         let open = app.shell.picker == Some(ATTACH_PICKER);
-        let anchor = container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
+        let anchor = container(mention.on_press(omgui_ui_core::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
         let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
         let menu = open.then(|| {
             let action = |content, message| {
                 button(content).width(Length::Fill).padding(sp(Sp::S))
-                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(crate::shell::picker::picked(own(message)))
+                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(omgui_ui_core::shell::picker::picked(own(message)))
             };
             let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
             let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
             container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
         });
-        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(crate::shell::Msg::PickerClosed));
+        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(omgui_ui_core::shell::Msg::PickerClosed));
         let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
         let chips = [harness::chip(app), crate::hooks::model_chip(app), crate::hooks::workflow_chip(app), crate::hooks::effort_chip(app), harness::access_chip(app), crate::hooks::workflow_rules(app)];
         controls.extend(chips.into_iter().flatten())
     } else {
         row![].align_y(Center)
     };
-    let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
+    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
     let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
     let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
@@ -1162,7 +1162,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         _ => None,
     };
     // Reduce motion stops the shimmer ticks that refresh `chat.now`; the 1 s busy tick still redraws, so read the clock here.
-    let now = if crate::kit::motion::reduced() { omgui_util::time::now_ms() } else { chat.now };
+    let now = if omgui_ui_kit::motion::reduced() { omgui_util::time::now_ms() } else { chat.now };
     let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
@@ -1172,7 +1172,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(crate::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(crate::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        row![].push(crate::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
@@ -1197,7 +1197,7 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
         let thumbnail = iced::widget::image(iced::widget::image::Handle::from_path(&image.path)).width(Length::Fill).height(sp(Sp::Xl) * 2.5).content_fit(ContentFit::Contain);
         let size = image.size.map_or_else(String::new, |(w, h)| format!("{w}x{h}"));
         let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
-        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: crate::kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
+        container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: omgui_ui_kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
     });
     container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }

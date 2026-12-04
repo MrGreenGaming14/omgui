@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_harness::plugins as catalog;
 
 use super::{Msg, Section};
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 
 /// Harnesses #611 lists read-only plugin inventories for.
 pub const HARNESSES: [&str; 3] = ["codex", "claude", "omp"];

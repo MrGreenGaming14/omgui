@@ -1,6 +1,6 @@
 //! Orderly exit: stop child processes before iced drops its tokio runtime, whose shutdown waits for their pipe reads.
-use crate::sessions::StateAccess as _;
-use crate::app::{App, Message};
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_core::app::{App, Message};
 use iced::Task;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

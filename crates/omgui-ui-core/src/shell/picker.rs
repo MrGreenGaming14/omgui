@@ -4,10 +4,10 @@ use iced::{Element, Length};
 
 use super::Msg;
 use crate::app::{App, Message};
-use crate::kit::icons::{Icon, icon};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
-use crate::kit::widgets::{popover, label, plain};
+use omgui_ui_kit::icons::{Icon, icon};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
+use omgui_ui_kit::widgets::{popover, label, plain};
 
 pub struct Choice {
     pub label: String,

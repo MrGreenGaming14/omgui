@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use omgui_settings::app::{ProfileStamps, Stamp};
 
-use crate::app::{App, Message};
-use crate::{script, shell};
+use omgui_ui_core::app::{App, Message};
+use crate::script;
+use omgui_ui_core::shell;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -56,13 +57,13 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
     if loads.is_empty() {
         return if removed {
             // `fonts_loaded` ends a load batch, so this refresh counts as one.
-            crate::kit::fonts::begin_load();
+            omgui_ui_kit::fonts::begin_load();
             Task::done(Message::Shell(shell::Msg::ProfileFontsLoaded(None)))
         } else {
             Task::none()
         };
     }
-    crate::kit::fonts::begin_load();
+    omgui_ui_kit::fonts::begin_load();
     Task::batch(loads).collect().map(|results| {
         let errors: Vec<_> = results.into_iter().flatten().collect();
         Message::Shell(shell::Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))

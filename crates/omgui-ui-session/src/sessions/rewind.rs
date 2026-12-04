@@ -9,10 +9,10 @@ use omgui_contracts::harness::{DeliveryError, Feature, RewindBinding, RewindOutc
 use omgui_core::{Dom, MemorySink, NodeId, PatchSink};
 use omgui_session::{library::Live, rewind as journal};
 
-use crate::app::{App, Message};
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{label, text_button};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{label, text_button};
 use super::{Msg, Spawn, SpawnStart, Target, branch, ops};
 
 #[derive(Clone)]
@@ -244,10 +244,12 @@ fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, dra
     task
 }
 
+#[doc(hidden)]
 pub fn has_draft(app: &App, id: &SessionId) -> bool {
     app.sessions().get(id.as_str()).is_some_and(|session| session.rewind_draft.is_some())
 }
 
+#[doc(hidden)]
 pub fn remember_draft(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions().get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };

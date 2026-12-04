@@ -1,7 +1,7 @@
 //! Full-app tests of the tools feature (`omgui_ui_tools`).
 
-use crate::tools::StateAccess as _;
-use crate::tools::{self, Msg, Section, page};
+use omgui_ui_tools::tools::StateAccess as _;
+use omgui_ui_tools::tools::{self, Msg, Section, page};
 use omgui_harness::plugins::{Inventory, Listing, Plugin};
 
 use crate::app::tests::TestApp;
@@ -25,7 +25,7 @@ fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
         assert_eq!(test.app.shell.tiles.close(pane, index).as_deref(), Some("tools"));
     }
     assert!(!test.app.shell.tiles.contains("tools"));
-    drop(crate::commands::run(&mut test.app, "tools.plugins"));
+    drop(omgui_ui_core::commands::run(&mut test.app, "tools.plugins"));
     assert!(test.app.shell.tiles.rendered("tools"));
     assert_eq!(generations(&test), [1, 1, 1]);
     assert_eq!(test.app.tools().plugins.cwd, test.app.shell.workspace.cwd);

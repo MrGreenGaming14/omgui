@@ -12,11 +12,11 @@ use omgui_sandbox::Availability;
 use omgui_settings::app::RemoteHost;
 
 use super::{Limits, Msg, OMP, Section, Server, ServerAction, State, ToolId, ToolInfo, remote};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, tab_scroll};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, tab_scroll};
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
@@ -113,7 +113,7 @@ impl State {
 
 fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>)> {
     let (t, harnesses) = (&app.tools(), &app.services.harnesses);
-    let harness = crate::harness::current(app);
+    let harness = omgui_ui_session::harness::current(app);
     let title = harness.map_or_else(|| "Harness tools".into(), |id| format!("Harness tools · {}", harnesses.label(id)));
     let harness: Result<Vec<ToolInfo>, String> = match harness {
         None => Err("No harness is available".to_owned()),
@@ -218,7 +218,7 @@ fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message>
     ];
     let details = expanded.then(|| {
         let details = info.details.iter().map(|d| {
-            let name = label(crate::sandbox::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
+            let name = label(omgui_ui_sandbox::sandbox::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
             row![dot(detail_tone(d.availability)), name, label(d.detail.clone(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
         });
         let content = Column::new().push(label(info.description.clone(), T::Caption, Tone::Muted)).extend(details).spacing(sp(Sp::Xs));
@@ -423,7 +423,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
 fn prompt_card(p: &PromptView) -> Element<'_, Message> {
     let answers = remote::decision_options(&p.prompt).1.iter().map(|value| {
         let danger = matches!(*value, remote::REJECT | omgui_core::answer::DENY);
-        let shown = crate::decisions::answer_label(value).unwrap_or(*value);
+        let shown = omgui_ui_session::decisions::answer_label(value).unwrap_or(*value);
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });
@@ -447,7 +447,7 @@ fn card<'a>(rows: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a,
 fn form_card<'a>(title: &'a str, trailing: Option<Element<'a, Message>>, content: Element<'a, Message>, on_submit: Msg, on_cancel: Msg) -> Element<'a, Message> {
     let head = row![plain(title, T::Label).font(bold()), space().width(Fill), trailing].align_y(Alignment::Center);
     let buttons = row![primary("Add", Some(on_submit)), ghost("Cancel", None).on_press(m(on_cancel))].spacing(sp(Sp::S));
-    crate::kit::widgets::card(column![head, content, buttons].spacing(sp(Sp::S))).width(Fill).into()
+    omgui_ui_kit::widgets::card(column![head, content, buttons].spacing(sp(Sp::S))).width(Fill).into()
 }
 
 fn inset<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

@@ -1,9 +1,9 @@
 //! Full-app tests of the script runtime (`omgui_ui_profiles::script`).
 
 use crate::app::Lifecycle as _;
-use crate::profiles::StateAccess as _;
-use crate::sessions::StateAccess as _;
-use crate::settings::harness::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_session::harness::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::text_editor::{Action, Edit, Motion};
@@ -11,11 +11,12 @@ use omgui_bus::SessionId;
 use omgui_core::ElementKind;
 use omgui_settings::app::{Button, Origin, Profile};
 
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 use crate::app::tests::TestApp;
-use crate::chat::{self, composer};
-use crate::shell::windows::{self, Overlay};
-use crate::{script, sessions, shell};
+use omgui_ui_session::chat::{self, composer};
+use omgui_ui_core::shell::windows::Overlay;
+use omgui_ui_profiles::script;
+use omgui_ui_session::sessions;
 
 fn button(id: &str, steps: &[&str]) -> Button {
     Button {
@@ -32,7 +33,7 @@ fn save_profile(app: &App, slug: &str, origin: Origin, buttons: Vec<Button>) {
 fn setup(origin: Origin, buttons: Vec<Button>) -> TestApp {
     let mut test = crate::app::tests::TestApp::test("fake");
     save_profile(&test.app, "default", origin, buttons);
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     test
 }
 
@@ -71,7 +72,7 @@ fn session_new_sends_only_to_the_new_session() {
     let mut test = crate::app::tests::TestApp::test("fake");
     let first = SessionId::from(test.session("first"));
     save_profile(&test.app, "default", Origin::Local, vec![button("send", &["session.new", "prompt: hi"])]);
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
 
     test.command("button.send");
 
@@ -90,7 +91,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
         button("append", &["insert: World"]),
         button("send", &["prompt: queued by script"]),
     ]);
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     test.prompt("ask");
     test.until("an approval is waiting", |app| app.sessions().active().and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
     test.send(paste(&test.app, "Hello "));
@@ -104,7 +105,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     assert_eq!(draft(&test.app), "Hello ");
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
     test.command("session.new");
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.clone())));
     assert_eq!(draft(&test.app), "Hello ");
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
 
@@ -116,7 +117,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
         by: "user".into(),
         ..Default::default()
     };
-    let task = crate::decisions::answer(&mut test.app, first.clone(), decision, answer);
+    let task = omgui_ui_session::decisions::answer(&mut test.app, first.clone(), decision, answer);
     test.run(task);
     test.until("the queued prompt is sent in its original session", |app| has_message(app, &first, "queued by script"));
     assert_eq!(test.harness.seen().prompts, ["first", "ask", "queued by script"]);
@@ -194,15 +195,15 @@ fn a_session_round_trip_invalidates_the_shell_continuation() {
     let mut test = setup(Origin::Local, vec![button("wait", &[SHELL_WITH_SIDE_EFFECT, "insert: stale tail"])]);
     let first = test.session("first");
     let second = test.session("second");
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.clone())));
     let side_effect = test.app.shell.workspace.cwd.join("button-side-effect.txt");
     let shell = script::run(&mut test.app, "wait");
     assert!(script::is_shell_running(&test.app, "wait"));
 
-    test.send(Message::Shell(shell::Msg::OpenRecent(second)));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(second)));
     assert!(!script::is_shell_running(&test.app, "wait"));
     assert_ne!(test.app.sessions().active.as_ref().unwrap().as_str(), first);
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.clone())));
     assert_eq!(test.app.sessions().active.as_ref().unwrap().as_str(), first);
     test.run(shell);
 
@@ -285,7 +286,7 @@ fn source_approval_persists_and_recollects_only_on_later_launches() {
     assert!(test.app.shell.windows.overlay.is_none());
     test.until("the same source generated a different prompt", |app| has_message(app, &active, "first and later"));
 
-    crate::profiles::edit_button(&mut test.app, Some("generate"), button("generate", &["prompt: changed"]), &[]).unwrap();
+    omgui_ui_profiles::profiles::edit_button(&mut test.app, Some("generate"), button("generate", &["prompt: changed"]), &[]).unwrap();
     let edited = request_confirmation(&mut test, "generate");
     assert_eq!(script::pending(&test.app, edited).unwrap().1, [script::Action::Prompt("changed".into())]);
 }
@@ -304,15 +305,15 @@ fn old_source_approval_does_not_transfer_across_file_mode_contents_or_button_id(
         let digest = test.app.profiles().programs[id].as_ref().unwrap().digest().to_owned();
         test.app.edit_config("script approval", |config| config.approved_scripts.insert(digest)).unwrap();
         if let Some(edited) = edited {
-            crate::profiles::edit_button(&mut test.app, Some(id), edited, &[]).unwrap();
+            omgui_ui_profiles::profiles::edit_button(&mut test.app, Some(id), edited, &[]).unwrap();
         } else {
             std::fs::write(&path, "prompt(\"changed text\");").unwrap();
-            test.send(Message::Shell(shell::Msg::CheckProfile));
+            test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
         }
         id = new_id;
         let run = request_confirmation(&mut test, id);
         assert_eq!(script::pending(&test.app, run).unwrap().1, [script::Action::Prompt(expected.into())]);
-        test.send(Message::Shell(shell::Msg::Window(windows::Msg::CloseOverlay)));
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
         assert!(test.harness.seen().prompts.is_empty());
     }
 }
@@ -366,7 +367,7 @@ fn confirm_requires_the_current_overlay_and_cannot_replay_a_cancelled_run() {
     let first = request_confirmation(&mut test, "one");
     assert_eq!(request_confirmation(&mut test, "one"), first);
     assert_eq!(request_confirmation(&mut test, "two"), first);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::CloseOverlay)));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
     assert!(script::pending(&test.app, first).is_none());
     let second = request_confirmation(&mut test, "two");
     confirm(&mut test, first, true);
@@ -385,7 +386,7 @@ fn replacing_program_or_committing_context_discards_pending_actions() {
     let run = request_confirmation(&mut test, "send");
     script::program_replaced(&mut test.app, Some("other"));
     assert_eq!(test.app.shell.windows.overlay, Some(Overlay::ConfirmScript { run }));
-    crate::profiles::edit_button(&mut test.app, Some("send"), button("send", &["prompt: changed"]), &[]).unwrap();
+    omgui_ui_profiles::profiles::edit_button(&mut test.app, Some("send"), button("send", &["prompt: changed"]), &[]).unwrap();
     assert!(test.app.shell.windows.overlay.is_none());
     confirm(&mut test, run, true);
     let changed = request_confirmation(&mut test, "send");

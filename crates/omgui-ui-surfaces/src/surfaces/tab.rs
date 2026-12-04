@@ -2,10 +2,10 @@ use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Vie
 use super::code::{self, Code, Origin};
 use super::deck::{self, Deck};
 use super::{body, hint, warning};
-use crate::kit::widgets::{badge, plain};
-use crate::kit::Tone;
-use crate::kit::style::{self, ButtonKind, Surface as Look};
-use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
+use omgui_ui_kit::widgets::{badge, plain};
+use omgui_ui_kit::Tone;
+use omgui_ui_kit::style::{self, ButtonKind, Surface as Look};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
 use futures::Stream;
 use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};

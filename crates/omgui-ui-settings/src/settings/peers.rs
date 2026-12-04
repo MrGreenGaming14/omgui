@@ -13,17 +13,17 @@ use omgui_settings::app::{Relay, TailscaleMode, TailscaleSettings};
 use omgui_trust::{GrantId, Resource};
 use omgui_util::error::{Errc, Error, Result};
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::text::format_bytes;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{card, icon_button, label, text_button};
-use crate::sessions::{self, Change};
-use crate::shell;
-use crate::watch::watch;
-use crate::decisions;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::text::format_bytes;
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{card, icon_button, label, text_button};
+use omgui_ui_session::sessions::{self, Change};
+use omgui_ui_core::shell;
+use omgui_ui_core::watch::watch;
+use omgui_ui_session::decisions;
 use panel::{Confirm, Edit, Panel, TailscaleForm};
 
 #[doc(hidden)]
@@ -72,8 +72,8 @@ pub enum Msg {
     CloseFolder,
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -94,13 +94,13 @@ pub struct State {
     folder: Option<Browser>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn peers(&self) -> &State;
     fn peers_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn peers(&self) -> &State { self.state() }
     fn peers_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -198,7 +198,7 @@ pub struct NodeStatus {
     pub local: bool,
 }
 
-pub use omgui_ui_session::sessions::remote::peer_name as name;
+use omgui_ui_session::sessions::remote::peer_name as name;
 
 pub fn node(app: &App, key: &str) -> NodeStatus {
     nodes(app).into_iter().find(|n| n.key == key).unwrap_or_else(|| NodeStatus { key: key.to_owned(), name: name(app, key), online: false, local: false })
@@ -217,7 +217,7 @@ fn resources(app: &mut App) -> Task<Message> {
     if app.services.peer.get().is_none() {
         return Task::none();
     }
-    let hosts: Vec<String> = crate::tools::hosts(app).cloned().collect();
+    let hosts: Vec<String> = omgui_ui_tools::tools::hosts(app).cloned().collect();
     let mcp = app.services.node.mcp.clone();
     Task::perform(async move {
         let labelled = |resource: Resource| { let label = omgui_p2p::resource_label(&resource); (resource, label) };
@@ -251,7 +251,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
             task = sessions::remote::opened(app, view, name);
         }
         Outcome::Forked(id) => {
-            task = crate::shell::open_session(app, id);
+            task = omgui_ui_core::shell::open_session(app, id);
             app.notify("Forked into a session on this node; it runs on this node's harness and keys");
         }
         Outcome::Folder { peer, folder, entries, can_write } => {
@@ -271,7 +271,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
             Task::none()
         }
         NodeEvent::PromptRequested { peer, session, text } => {
-            let opened = crate::shell::open_session(app, session.clone());
+            let opened = omgui_ui_core::shell::open_session(app, session.clone());
             let notice = format!("{} sent a prompt to this session", app.peers().panel.data.peer_name(peer));
             let sent = sessions::send(app, SessionId::from(session), Prompt { text, by: peer.to_string(), ..Default::default() });
             app.notify(notice);

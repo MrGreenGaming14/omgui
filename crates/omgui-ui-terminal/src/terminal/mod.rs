@@ -21,11 +21,11 @@ use tokio::sync::mpsc;
 
 use self::canvas::{CanvasEvent, Metrics, TermPalette};
 use self::pty::{GridSize, PtyChannel};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size, tokens, width};
-use crate::kit::widgets::label;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size, tokens, width};
+use omgui_ui_kit::widgets::label;
 
 const TAB: &str = "terminal";
 pub const SHELL_TAB: &str = "remote-shell";
@@ -58,8 +58,8 @@ pub enum Msg {
     Output(u64, Result<ShellRead, String>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -192,13 +192,13 @@ impl Pane {
 
 pub struct State { local: Pane, remote: Pane, next: u64, cwd: PathBuf }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn terminal(&self) -> &State;
     fn terminal_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn terminal(&self) -> &State { self.state() }
     fn terminal_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -233,7 +233,7 @@ fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
 }
 
 pub fn open_remote(app: &mut App, host: String) -> Task<Message> {
-    let shown = crate::shell::open_tab(app, SHELL_TAB);
+    let shown = omgui_ui_core::shell::open_tab(app, SHELL_TAB);
     Task::batch([shown, open(app, true, Target::Remote(host))])
 }
 

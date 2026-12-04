@@ -3,7 +3,7 @@ pub mod settings;
 #[doc(hidden)]
 pub mod signin;
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -22,16 +22,16 @@ use omgui_settings::models::settings::{ModelSettings, ValidationError};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result};
 
-use crate::app::{App, Message};
-use crate::commands::unknown;
-use crate::kit::text::{capitalized, has_terms};
-use crate::commands::Command;
-use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
-use crate::kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
-use crate::sessions::{Change, Target};
-use crate::shell::{self, picker::{Choice, picker}, picker_with};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::unknown;
+use omgui_ui_kit::text::{capitalized, has_terms};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
+use omgui_ui_kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
+use omgui_ui_session::sessions::{Change, Target};
+use omgui_ui_core::shell::{self, picker::{Choice, picker}, picker_with};
 
 const COMPOSER_MODELS: usize = 12;
 const PRE_SESSION_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -73,8 +73,8 @@ pub enum Msg {
     Saved(Result<ModelSettings, Vec<ValidationError>>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -95,7 +95,7 @@ enum Row { Role(usize), Model(usize) }
 
 struct Picker { catalog: Catalog, ids: HashMap<ModelRef, String>, current: Option<ModelRef>, hay: Vec<String>, rank: Vec<usize>, query: String, rows: Vec<Row>, selected: usize }
 
-pub use omgui_ui_session::sessions::ModelPick as Pending;
+use omgui_ui_session::sessions::ModelPick as Pending;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Current { pub model: Option<String>, pub role: Option<String> }
@@ -117,13 +117,13 @@ pub struct State {
     effort_drag: Option<u8>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn models(&self) -> &State;
     fn models_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn models(&self) -> &State { self.state() }
     fn models_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -180,7 +180,7 @@ fn read_providers(app: &mut App) -> Task<Message> {
 }
 
 fn harness_id(app: &App) -> &str {
-    super::harness::current(app).unwrap_or_else(|| app.services.harnesses.roles_id())
+    omgui_ui_session::harness::current(app).unwrap_or_else(|| app.services.harnesses.roles_id())
 }
 
 fn has_roles(app: &App, harness: &str) -> bool { app.services.harnesses.traits(harness).has_roles }
@@ -293,10 +293,10 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
     let knob = track / 2.0 + sp(SpaceRole::Xs) / 2.0;
     let dot = sp(SpaceRole::Xs) + 2.0;
     let mut heading = column![label(title, TextRole::Heading, Tone::Accent)].spacing(sp(SpaceRole::Xs) / 2.0).align_x(Alignment::Center).width(Fill);
-    let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), crate::kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
+    let name = row![label(model_label(app), TextRole::Caption, Tone::Muted), omgui_ui_kit::icons::muted(Icon::ChevronRight, text_size(TextRole::Caption))].spacing(sp(SpaceRole::Xs) / 2.0).align_y(Alignment::Center);
     let toggle = shell::picker::toggle_message("model");
     heading = heading.push(button(name).padding(style::button_padding(ButtonKind::Ghost, pad_x(SpaceRole::Xs))).style(style::button(ButtonKind::Ghost)).on_press(toggle));
-    let header = row![crate::kit::icons::muted(Icon::Brain, text_size(TextRole::Body)), heading, Space::new().width(text_size(TextRole::Body))].align_y(Alignment::Center);
+    let header = row![omgui_ui_kit::icons::muted(Icon::Brain, text_size(TextRole::Body)), heading, Space::new().width(text_size(TextRole::Body))].align_y(Alignment::Center);
     let value = u8::try_from(shown.unwrap_or(0)).unwrap_or(u8::MAX);
     let last = u8::try_from(levels.len().saturating_sub(1)).unwrap_or(u8::MAX);
     let bar = slider(0..=last, value, |v| own(Msg::EffortSlid(v))).step(1u8).on_release(own(Msg::EffortReleased)).height(track + 6.0).style(style::effort_slider(track, knob));
@@ -365,11 +365,11 @@ pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
 
 pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
     if app.sessions().active().is_some_and(|s| s.harness.is_some()) {
-        return crate::commands::run(app, &format!("sessions.role.{role}"));
+        return omgui_ui_core::commands::run(app, &format!("sessions.role.{role}"));
     }
-    let candidates = match crate::sessions::roles_candidates(app, &role) {
-        None => return Task::batch([crate::sessions::locate_roles(app), Task::done(Message::Notice("omp's config.yml isn't located yet".to_owned()))]),
-        Some(Err(error)) => return Task::batch([crate::sessions::locate_roles(app), Task::done(Message::Notice(error))]),
+    let candidates = match omgui_ui_session::sessions::roles_candidates(app, &role) {
+        None => return Task::batch([omgui_ui_session::sessions::locate_roles(app), Task::done(Message::Notice("omp's config.yml isn't located yet".to_owned()))]),
+        Some(Err(error)) => return Task::batch([omgui_ui_session::sessions::locate_roles(app), Task::done(Message::Notice(error))]),
         Some(Ok(candidates)) => candidates,
     };
     let Some(candidate) = candidates.first() else { return Task::done(Message::Notice(format!("No model for model role {role}"))) };

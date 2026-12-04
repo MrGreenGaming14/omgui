@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -6,12 +6,12 @@ use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_util::time::{ago, now_ms};
 use serde_json::Value;
-use crate::app::{App, Message};
-use crate::kit::icons::Icon;
-use crate::kit::text::capitalized;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
-use crate::kit::widgets::{card, collapsible, icon_button, label, meter as bar, section_header, text_button};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::text::capitalized;
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
+use omgui_ui_kit::widgets::{card, collapsible, icon_button, label, meter as bar, section_header, text_button};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageMeter {
@@ -73,13 +73,13 @@ fn until(ms: i64) -> String {
 #[derive(Default)]
 pub struct State { usage: Option<Result<Usage, String>>, loading: bool, open: BTreeSet<String>, spending: Option<String> }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn usage(&self) -> &State;
     fn usage_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn usage(&self) -> &State { self.state() }
     fn usage_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -87,8 +87,8 @@ impl StateAccess for crate::app::App {
 #[derive(Clone, Debug)]
 pub enum Msg { Refresh, Loaded(Result<Usage, String>), Toggle(String), Spend(String), Spent(Result<(), String>), Close }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
@@ -112,7 +112,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::perform(async move { omp(program, args).await.map(drop) }, |r| Message::from(Msg::Spent(r)));
         }
         Msg::Spent(result) => return { (s.spending, s.usage) = (None, result.err().map(Err).or(s.usage.take())); refresh(app) },
-        Msg::Close => crate::script::close_overlay(app),
+        Msg::Close => omgui_ui_profiles::script::close_overlay(app),
     }
     Task::none()
 }

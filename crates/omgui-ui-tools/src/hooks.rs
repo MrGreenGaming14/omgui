@@ -2,7 +2,7 @@
 
 use omgui_contracts::tools::ToolSpec;
 
-use crate::app::App;
+use omgui_ui_core::app::App;
 
 pub struct Hooks {
     /// The surface tools the app hosts, listed among the built-in tools.

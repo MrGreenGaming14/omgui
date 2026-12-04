@@ -11,12 +11,12 @@ use iced::widget::text_editor::{Action, Binding, Content, Cursor, KeyPress, Posi
 use iced::widget::{Space, column, container, markdown, row, scrollable, svg, text_editor};
 use iced::{Alignment, Element, Fill, Font, Task};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::text::format_bytes;
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, syntax_color, text_size as ts, tokens};
-use crate::kit::widgets::{label, plain, text_button};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::text::format_bytes;
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, syntax_color, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{label, plain, text_button};
 
 pub const PREFIX: &str = "editor:";
 /// Larger text files open read-only; larger still get no text view.
@@ -28,7 +28,7 @@ pub fn is_tab(id: &str) -> bool { id.starts_with(PREFIX) }
 #[doc(hidden)]
 pub fn tab_id(path: &Path) -> String { format!("{PREFIX}{}", path.display()) }
 
-pub use omgui_ui_session::chat::FileRef;
+use omgui_ui_session::chat::FileRef;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -46,8 +46,8 @@ pub enum Msg {
     Link(String, markdown::Uri),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -59,13 +59,13 @@ pub struct State {
     pub docs: HashMap<String, Doc>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn editor(&self) -> &State;
     fn editor_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn editor(&self) -> &State { self.state() }
     fn editor_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -211,7 +211,7 @@ pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
         goto(content, line, file.column.unwrap_or(1));
     }
     let focus = text_editor_id(&id);
-    Task::batch([crate::shell::open_tab(app, &id), iced::widget::operation::focus(focus)])
+    Task::batch([omgui_ui_core::shell::open_tab(app, &id), iced::widget::operation::focus(focus)])
 }
 
 fn text_editor_id(id: &str) -> iced::widget::Id { iced::widget::Id::from(format!("omgui-{id}")) }
@@ -304,7 +304,7 @@ fn preview_link(app: &mut App, id: &str, uri: &str) -> Task<Message> {
 
 fn close(app: &mut App, id: &str) -> Task<Message> {
     app.editor_mut().docs.remove(id);
-    crate::shell::close_tab(app, id)
+    omgui_ui_core::shell::close_tab(app, id)
 }
 
 /// Writes the buffer back (temp file and rename); whether it is now saved.

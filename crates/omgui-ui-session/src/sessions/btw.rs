@@ -3,7 +3,7 @@
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Feature;
 
-use crate::app::App;
+use omgui_ui_core::app::App;
 use crate::sessions::StateAccess as _;
 
 pub fn available(app: &App) -> bool {

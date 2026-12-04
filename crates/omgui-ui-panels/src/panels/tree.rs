@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::Wrapping;
@@ -7,18 +7,18 @@ use iced::{Center, Element, Fill, Task};
 use omgui_bus::SessionId;
 use omgui_core::{NodeId, attr};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, muted};
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{badge, icon_button, label, plain, text_button};
-use crate::sessions::{self, Change};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, muted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{badge, icon_button, label, plain, text_button};
+use omgui_ui_session::sessions::{self, Change};
 
 #[derive(Clone, Debug)]
 pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize) }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -37,13 +37,13 @@ pub struct State {
     layout: Vec<(u16, Slot)>, visible: Vec<usize>, collapsed: HashSet<String>, selected: Option<usize>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn tree(&self) -> &State;
     fn tree_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn tree(&self) -> &State { self.state() }
     fn tree_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -90,7 +90,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Activated(_) | Change::Closed(_) => refresh(app),
         Change::Loaded(id) if app.sessions().is_delegated(id.as_str()) => refresh(app),
         Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions().is_active(id.as_str()) => refresh(app),
-        Change::Patch(id, patch) if app.sessions().is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove { .. }) => refresh(app),
+        Change::Patch(id, patch) if app.sessions().is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove) => refresh(app),
         _ => Task::none(),
     }
 }

@@ -1,5 +1,5 @@
 use crate::app::sync_config;
-use crate::chat::StateAccess as _;
+use omgui_ui_session::chat::StateAccess as _;
 
 #[test]
 fn sync_config_adopts_external_chat_line_length() {

@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -11,8 +11,8 @@ use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, No
 use omgui_util::time::now_ms;
 use omgui_remote::{Action, Approval, Audit, AuditRecord, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteHttp, RemoteService, RemoteServiceConfig, host_name};
 
-use crate::app::App;
-use crate::sessions;
+use omgui_ui_core::app::App;
+use omgui_ui_session::sessions;
 
 const REQUEST_PREFIX: &str = "remote:";
 pub const TRUST: &str = "Trust";

@@ -1,19 +1,19 @@
 //! Manage profiles and portable profile archives.
 
-use crate::profiles::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Element, Fill, Task};
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::dialogs;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{action, badge, confirm, field, label, plain, scroll, section, section_header};
-use crate::profiles;
-use crate::shell;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::dialogs;
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::widgets::{action, badge, confirm, field, label, plain, scroll, section, section_header};
+use omgui_ui_profiles::profiles;
+use omgui_ui_core::shell;
 use omgui_settings::app::valid_slug;
 
 const EXTENSION: &str = "omgui-profile";
@@ -28,13 +28,13 @@ pub struct State {
     pub imported: Option<(String, String)>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn profile_ui(&self) -> &State;
     fn profile_ui_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn profile_ui(&self) -> &State { self.state() }
     fn profile_ui_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -62,8 +62,8 @@ pub enum Msg {
     CancelDelete,
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
             };
             (arg, format!("Profile: {name}"))
         }).collect()),
-    Command::new("button.", "", "Buttons", |app, id| crate::script::run(app, id))
+    Command::new("button.", "", "Buttons", omgui_ui_profiles::script::run)
         .each(button_rows),
 ];
 
@@ -225,12 +225,12 @@ pub fn export_after_choice(app: &App, choice: impl Future<Output = Result<Option
 }
 
 fn import(app: &App) -> Task<Message> {
-    crate::app::task(dialogs::open_file(app.shell.workspace.cwd.clone(), PATTERN), |path| own(Msg::ImportChosen(path)))
+    omgui_ui_core::app::task(dialogs::open_file(app.shell.workspace.cwd.clone(), PATTERN), |path| own(Msg::ImportChosen(path)))
 }
 
 pub fn import_path(app: &mut App, path: PathBuf) -> Task<Message> {
     let store = app.profiles().store.clone();
-    crate::app::task(async move {
+    omgui_ui_core::app::task(async move {
         tokio::task::spawn_blocking(move || store.import(&path).map_err(|error| format!("Can't import {}: {error}", path.display())))
             .await.map_err(|error| format!("Can't import profile: {error}"))?
     }, |result| own(Msg::Imported(result)))
@@ -268,13 +268,13 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     let active = slug == app.profiles().slug;
     let title = row![plain(name, TextRole::Body)];
     let title = if active { title.push(badge("Active", Tone::Ok)) } else { title };
-    if let Some((renaming, draft)) = &app.profile_ui().renaming {
-        if renaming == slug {
-            let input = field("Name", draft, move |value| own(Msg::Rename(slug.to_owned(), value)));
-            let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename(slug.to_owned(), draft.clone()))));
-            let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelRename)));
-            return row![title.width(Fill), input, save, cancel].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into();
-        }
+    if let Some((renaming, draft)) = &app.profile_ui().renaming
+        && renaming == slug
+    {
+        let input = field("Name", draft, move |value| own(Msg::Rename(slug.to_owned(), value)));
+        let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename(slug.to_owned(), draft.clone()))));
+        let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelRename)));
+        return row![title.width(Fill), input, save, cancel].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into();
     }
     let mut actions = vec![action("Duplicate", ButtonKind::Ghost, Some(own(Msg::Duplicate(slug.to_owned())))).into()];
     if !active { actions.insert(0, action("Switch", ButtonKind::Secondary, Some(own(Msg::Switch(slug.to_owned())))).into()); }

@@ -1,5 +1,5 @@
 use super::tab::{Message, PixelMode, PointerInput};
-use crate::kit::theme::{AlphaRole, ColorRole as C, SpaceRole, for_theme};
+use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, SpaceRole, for_theme};
 use bytes::{Bytes, BytesMut};
 use iced::keyboard::{self, Key, key};
 use iced::widget::canvas::{self, Action, Event, Path, Stroke};

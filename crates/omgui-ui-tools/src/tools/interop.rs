@@ -3,7 +3,7 @@ pub mod child_decisions;
 #[doc(hidden)]
 pub mod session_tools;
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::app::{App, Message};
-use crate::sessions::{self, Change, Spawn, SpawnStart, Target};
-use crate::watch::{PtrKey, Source};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_session::sessions::{self, Change, Spawn, SpawnStart, Target};
+use omgui_ui_core::watch::{PtrKey, Source};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +37,7 @@ pub enum Mode { #[default] Wait, Async }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[doc(hidden)]
 pub struct Delegate {
     pub task: String,
     pub harness: String,
@@ -63,7 +64,7 @@ pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>),
 #[derive(Clone, Debug)]
 pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
 
-pub use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
+use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -138,6 +139,7 @@ pub fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
 
 pub fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled" | "detached")) }
 
+#[doc(hidden)]
 pub async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, mode: Mode, timeout: Duration) -> Json {
     if matches!(mode, Mode::Async) {
         let current = status.borrow();
@@ -281,7 +283,7 @@ impl Interop {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let recv = Arc::clone(&self.recv);
-        crate::watch::watch(PtrKey(&self.recv), move || Requests(recv), |request| Some(Message::from(super::Msg::Interop(request))))
+        omgui_ui_core::watch::watch(PtrKey(&self.recv), move || Requests(recv), |request| Some(Message::from(super::Msg::Interop(request))))
     }
 }
 
@@ -309,6 +311,7 @@ pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLeve
     }
 }
 
+#[doc(hidden)]
 pub fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
     let caller = app.tools().interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
     let session = app.sessions().get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
@@ -465,6 +468,7 @@ pub fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_setti
 
 // The app update loop serializes the capacity check and the move into the running set.
 // The opening delegation owns its result and wake. Explicit later sends own separate turns.
+#[doc(hidden)]
 pub fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
     let Some(session) = app.sessions().get(id) else { return Ok(()) };
     if let Some(reason) = session.binding_send_block() { return Err(reason); }
@@ -545,6 +549,7 @@ pub fn prior_request(dom: &Dom, request_id: &str) -> Option<String> {
     job.str_attr(attr::SESSION).map(str::to_owned)
 }
 
+#[doc(hidden)]
 pub fn delegations(dom: &Dom) -> impl Iterator<Item = &Node> {
     dom.iter().filter(|node| node.kind == ElementKind::Job && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
         && node.str_attr(attr::DELEGATED_ACCESS).is_some())
@@ -624,6 +629,7 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
     Ok(())
 }
 
+#[doc(hidden)]
 pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
 pub fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
@@ -692,6 +698,7 @@ pub fn finish(app: &mut App, id: &str, status: JobStatus, mut text: String) -> T
     wake
 }
 
+#[doc(hidden)]
 pub fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Delivery>>) -> Task<Message> {
     if *delivery.locked() != Delivery::Wake || app.tools().interop.live.get(id).is_some_and(|child| !child.follow_up)
         || app.sessions().get(parent).is_none()
@@ -705,6 +712,7 @@ pub fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<D
     release_results(app, &SessionId::from(parent))
 }
 
+#[doc(hidden)]
 pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
     if let Some(task) = child_decisions::release(app, parent) { return task; }
     let Some(session) = app.sessions().get(parent.as_str()) else { return Task::none() };
@@ -883,6 +891,7 @@ pub fn active_children(app: &App, parent: &str) -> Vec<String> {
     })
 }
 
+#[doc(hidden)]
 pub fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel) -> Result<(Json, Task<Message>), &'static str> {
     let mut tasks = vec![(parent.to_owned(), id.to_owned())];
     let mut seen = HashSet::from([parent.to_owned()]);

@@ -1,10 +1,10 @@
 //! Full-app tests of `omgui_ui_settings::settings::appearance`.
 
-use crate::app::Message;
-use crate::kit::theme::{self, ColorRole, TextRole};
+use omgui_ui_core::app::Message;
+use omgui_ui_kit::theme::{self, ColorRole, TextRole};
 use crate::app::tests::TestApp;
-use crate::kit::theme::Variant;
-use crate::settings::appearance::Msg;
+use omgui_ui_kit::theme::Variant;
+use omgui_ui_settings::settings::appearance::Msg;
 
 fn send(test: &mut TestApp, msg: Msg) {
     test.send(Message::from(msg));
@@ -43,7 +43,7 @@ fn save_as_theme_writes_file_moves_keys_and_keeps_resolved_set() {
     let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
     send(&mut test, Msg::SaveName("My Theme".to_owned()));
     send(&mut test, Msg::Save);
-    let file = crate::shell::themes_dir(&test.app).join("my-theme.toml");
+    let file = omgui_ui_core::shell::themes_dir(&test.app).join("my-theme.toml");
     assert!(file.exists(), "theme file created");
     assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
     assert!(theme::override_value(&test.app.shell.appearance.overrides, "color.accent").is_none());
@@ -71,21 +71,21 @@ fn save_without_sizing_keeps_scale_as_an_override() {
 #[test]
 fn theme_fonts_and_sizing_show_as_from_theme() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    let dir = crate::shell::themes_dir(&test.app);
+    let dir = omgui_ui_core::shell::themes_dir(&test.app);
     std::fs::create_dir_all(&dir).expect("themes dir");
     std::fs::write(dir.join("serif.toml"), "name = \"Serif\"\nbase = \"dark\"\nfont.ui = \"Georgia\"\nscale.space = 1.5\nscale.text = 3.0\nline.height = 0.8\n").expect("theme written");
-    let fonts = crate::shell::rescan_themes(&mut test.app);
+    let fonts = omgui_ui_core::shell::rescan_themes(&mut test.app);
     test.run(fonts);
     send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("serif".to_owned())));
     assert_eq!(test.app.shell.appearance.theme.as_str(), "serif");
     let overrides = &test.app.shell.appearance.overrides;
     assert!(overrides.is_empty());
     let set = theme::tokens();
-    assert_eq!(crate::settings::appearance::font_choice(&set, "font.ui"), "Georgia");
-    assert!(crate::settings::appearance::from_theme(overrides, "serif", "font.ui"));
-    assert!(crate::settings::appearance::from_theme(overrides, "serif", "scale.space"));
+    assert_eq!(omgui_ui_settings::settings::appearance::font_choice(&set, "font.ui"), "Georgia");
+    assert!(omgui_ui_settings::settings::appearance::from_theme(overrides, "serif", "font.ui"));
+    assert!(omgui_ui_settings::settings::appearance::from_theme(overrides, "serif", "scale.space"));
     {
-        let mut ui = iced_test::Simulator::new(crate::settings::appearance::view(&test.app));
+        let mut ui = iced_test::Simulator::new(omgui_ui_settings::settings::appearance::view(&test.app));
         for value in ["1.50", "300%", "0.80", "From theme"] {
             assert!(ui.find(value).is_ok(), "{value} must be shown");
         }
@@ -93,10 +93,10 @@ fn theme_fonts_and_sizing_show_as_from_theme() {
     // An override wins and is no longer "from theme".
     send(&mut test, Msg::Font("font.ui".to_owned(), "Default".to_owned()));
     let overrides = &test.app.shell.appearance.overrides;
-    assert_eq!(crate::settings::appearance::font_choice(&theme::tokens(), "font.ui"), "Default");
-    assert!(!crate::settings::appearance::from_theme(overrides, "serif", "font.ui"));
+    assert_eq!(omgui_ui_settings::settings::appearance::font_choice(&theme::tokens(), "font.ui"), "Default");
+    assert!(!omgui_ui_settings::settings::appearance::from_theme(overrides, "serif", "font.ui"));
     send(&mut test, Msg::Reset("font.ui".to_owned()));
-    assert_eq!(crate::settings::appearance::font_choice(&theme::tokens(), "font.ui"), "Georgia");
+    assert_eq!(omgui_ui_settings::settings::appearance::font_choice(&theme::tokens(), "font.ui"), "Georgia");
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_missing_font_override_gives_one_notice() {
 fn color_rows_are_labeled_with_role_names() {
     let mut test = crate::app::tests::TestApp::test("fake");
     send(&mut test, Msg::ToggleColors);
-    let mut ui = iced_test::Simulator::new(crate::settings::appearance::view(&test.app));
+    let mut ui = iced_test::Simulator::new(omgui_ui_settings::settings::appearance::view(&test.app));
     for role in ColorRole::ALL.iter() {
         assert!(ui.find(role.as_str()).is_ok(), "{role} not labeled");
     }
@@ -120,15 +120,15 @@ fn color_rows_are_labeled_with_role_names() {
 #[test]
 fn theme_switch_replaces_invalid_color_draft_in_the_view() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    let dir = crate::shell::themes_dir(&test.app);
+    let dir = omgui_ui_core::shell::themes_dir(&test.app);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("switch.toml"), "base = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
-    let task = crate::shell::rescan_themes(&mut test.app);
+    let task = omgui_ui_core::shell::rescan_themes(&mut test.app);
     test.run(task);
     send(&mut test, Msg::ToggleColors);
     send(&mut test, Msg::Color(ColorRole::Accent, "#unfinished".to_owned()));
     test.command("theme.switch");
-    let mut ui = iced_test::Simulator::new(crate::settings::appearance::view(&test.app));
+    let mut ui = iced_test::Simulator::new(omgui_ui_settings::settings::appearance::view(&test.app));
     assert!(ui.find("#1276ab").is_ok(), "the new theme's colour is shown");
     assert!(ui.find("#unfinished").is_err(), "the old draft is discarded");
 }
@@ -153,13 +153,13 @@ fn deleting_active_theme_switches_to_system_and_removes_file() {
     assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
     send(&mut test, Msg::DeleteTheme("my-theme".to_owned()));
     assert_eq!(test.app.shell.appearance.theme.as_str(), "system");
-    assert!(!crate::shell::themes_dir(&test.app).join("my-theme.toml").exists());
+    assert!(!omgui_ui_core::shell::themes_dir(&test.app).join("my-theme.toml").exists());
 }
 
 #[test]
 fn step_text_clamps_at_three() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    let _ = crate::settings::appearance::step_text(&mut test.app, 10.0);
+    let _ = omgui_ui_settings::settings::appearance::step_text(&mut test.app, 10.0);
     assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").and_then(|v| v.as_float()), Some(3.0));
 }
 
@@ -169,10 +169,10 @@ fn reduce_motion_choice_is_saved_and_applied() {
     for choice in [Some(true), Some(false), None] {
         send(&mut test, Msg::ReduceMotion(choice));
         assert_eq!(test.app.services.config.load().unwrap().reduce_motion, choice);
-        assert_eq!(crate::kit::motion::preference(), choice);
+        assert_eq!(omgui_ui_kit::motion::preference(), choice);
     }
     send(&mut test, Msg::ReduceMotion(Some(true)));
-    assert!(crate::kit::motion::reduced());
+    assert!(omgui_ui_kit::motion::reduced());
     send(&mut test, Msg::ReduceMotion(None));
 }
 
@@ -190,10 +190,10 @@ fn plain_background_writes_the_window_plain_override() {
 #[test]
 fn extending_saves_a_child_and_deleting_the_parent_names_it() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    let dir = crate::shell::themes_dir(&test.app);
+    let dir = omgui_ui_core::shell::themes_dir(&test.app);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("parent.toml"), "name = \"Parent\"\nbase = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
-    let task = crate::shell::rescan_themes(&mut test.app);
+    let task = omgui_ui_core::shell::rescan_themes(&mut test.app);
     test.run(task);
     send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
     send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
@@ -202,9 +202,9 @@ fn extending_saves_a_child_and_deleting_the_parent_names_it() {
     send(&mut test, Msg::Save);
     let child = theme::user_themes().into_iter().find(|t| t.id == "child").expect("the child theme");
     assert_eq!(child.extends.as_deref(), Some("parent"));
-    let question = crate::settings::appearance::delete_question("parent", &theme::theme_children("parent"));
+    let question = omgui_ui_settings::settings::appearance::delete_question("parent", &theme::theme_children("parent"));
     assert!(question.contains("Child") && question.contains("Parent"), "{question}");
-    assert_eq!(crate::settings::appearance::delete_question("child", &theme::theme_children("child")), "Delete this theme?");
+    assert_eq!(omgui_ui_settings::settings::appearance::delete_question("child", &theme::theme_children("child")), "Delete this theme?");
 
     send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
     send(&mut test, Msg::ExtendTheme(false));

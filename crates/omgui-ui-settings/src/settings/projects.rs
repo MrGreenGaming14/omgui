@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,16 +20,16 @@ use omgui_util::fs::Snapshot;
 use omgui_util::time::ago;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{action, check, confirm, editor, field, label, list_editor, scroll, section};
-use crate::sessions::{self, Change, Target};
-use crate::watch::{PtrKey, watch};
-use crate::shell::picker::{Choice, picker};
-use crate::shell::{self, sidebar};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_kit::widgets::{action, check, confirm, editor, field, label, list_editor, scroll, section};
+use omgui_ui_session::sessions::{self, Change, Target};
+use omgui_ui_core::watch::{PtrKey, watch};
+use omgui_ui_core::shell::picker::{Choice, picker};
+use omgui_ui_core::shell::{self, sidebar};
 
 const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";
@@ -73,8 +73,8 @@ pub enum Msg {
     HistoryDeleted(String, Answer<()>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -105,13 +105,13 @@ pub struct State {
     busy: HashSet<String>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn projects(&self) -> &State;
     fn projects_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn projects(&self) -> &State { self.state() }
     fn projects_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -128,7 +128,7 @@ pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |ap
     }
     match arg.strip_prefix(OPEN_COMMAND) {
         Some(project) => open(app, project.to_owned()),
-        None => crate::commands::unknown(app, "projects.", arg),
+        None => omgui_ui_core::commands::unknown(app, "projects.", arg),
     }
 })
 .each(|app| {
@@ -195,14 +195,14 @@ pub fn shown(app: &App) -> Option<&str> {
 }
 
 pub fn open(app: &mut App, project: String) -> Task<Message> {
-    if crate::script::in_transition(app) {
+    if omgui_ui_profiles::script::in_transition(app) {
         let problem = match app.projects().projects.iter().find(|summary| summary.name == project) {
             None => Some(format!("No project named `{project}`")),
             Some(row) => row.cwd.as_deref().filter(|cwd| !std::path::Path::new(cwd).is_dir())
                 .map(|cwd| format!("Project `{project}` folder `{cwd}` is missing")),
         };
         if let Some(problem) = problem {
-            crate::script::transition_failed(app, &problem);
+            omgui_ui_profiles::script::transition_failed(app, &problem);
             return Task::none();
         }
     }
@@ -211,7 +211,7 @@ pub fn open(app: &mut App, project: String) -> Task<Message> {
 }
 
 fn open_in(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message> {
-    let activated = crate::shell::activate_project(app, project.clone(), cwd);
+    let activated = omgui_ui_core::shell::activate_project(app, project.clone(), cwd);
     Task::batch([activated, show(app, project)])
 }
 
@@ -253,7 +253,7 @@ pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<
 }
 
 fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
-    crate::app::task(crate::kit::dialogs::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
+    omgui_ui_core::app::task(omgui_ui_kit::dialogs::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
 }
 
 fn save(app: &mut App) -> Task<Message> {
@@ -319,7 +319,7 @@ fn claim(app: &mut App, project: &str) -> bool {
 
 fn claim_row(app: &mut App, id: &str) -> Option<(String, PathBuf, ProjectSession)> {
     let project = shown(app)?.to_owned();
-    let (folder, row) = (app.projects().history_folder.clone()?, history_row(&app.projects(), id)?.clone());
+    let (folder, row) = (app.projects().history_folder.clone()?, history_row(app.projects(), id)?.clone());
     claim(app, &project).then_some((project, folder, row))
 }
 
@@ -403,7 +403,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         OpenSession(id) if app.projects().page.as_ref().and_then(|p| p.overview.as_ref()).is_some_and(|o| o.sessions.iter().any(|s| s.id == id)) => {
             let closed = shell::close_screen(app, "projects");
-            return Task::batch([closed, crate::shell::open_session(app, id)]);
+            return Task::batch([closed, omgui_ui_core::shell::open_session(app, id)]);
         }
         Context(project, result) => if let Some(context) = app.report(&format!("Can't build the context of project {project}"), result) {
             app.projects_mut().contexts.insert(project, context);
@@ -419,7 +419,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Activate(project) => {
             let cwd = folder(app, &project);
-            return crate::shell::activate_project(app, project, cwd);
+            return omgui_ui_core::shell::activate_project(app, project, cwd);
         }
         Picked(project) => {
             if let Some(session) = app.sessions().active.clone() {
@@ -427,7 +427,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             match project {
                 Some(project) => return update(app, Activate(project)),
-                None => crate::shell::clear_project(app),
+                None => omgui_ui_core::shell::clear_project(app),
             }
         }
         ChangeFolder => if let Some(page) = &app.projects().page {
@@ -455,7 +455,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 app.projects_mut().page = None;
                 tasks.push(shell::close_screen(app, "projects"));
             }
-            crate::shell::forget_project(app, &project);
+            omgui_ui_core::shell::forget_project(app, &project);
             tasks.push(list(app));
             return Task::batch(tasks);
         }
@@ -498,7 +498,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         FolderSet(project, result) => {
             app.projects_mut().busy.remove(&project);
             let Some(folder) = app.report(&format!("Can't change the folder of {project}"), result) else { return Task::none() };
-            let activated = if app.shell.workspace.project.as_deref() == Some(project.as_str()) { crate::shell::activate_project(app, project.clone(), Some(folder)) } else { Task::none() };
+            let activated = if app.shell.workspace.project.as_deref() == Some(project.as_str()) { omgui_ui_core::shell::activate_project(app, project.clone(), Some(folder)) } else { Task::none() };
             if shown(app) == Some(project.as_str()) {
                 set_history(app, None, None);
             }
@@ -516,7 +516,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let mut tasks = Vec::new();
             if scan == app.projects().history_scan && shown(app).is_some() {
                 tasks.push(shell::close_screen(app, "projects"));
-                tasks.push(crate::shell::open_session(app, id));
+                tasks.push(omgui_ui_core::shell::open_session(app, id));
             }
             tasks.extend([rescan_history(app), list(app)]);
             return Task::batch(tasks);
@@ -647,6 +647,7 @@ pub struct Page {
 impl Page {
     pub fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
+    #[doc(hidden)]
     pub fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
         let same_ideas = overview.ideas.as_ref().is_ok_and(|ideas| ideas.text == self.ideas.text());
         let keep_ideas = !self.ideas_reloading && !same_ideas && (self.ideas_edit().is_some() || self.pending_ideas.is_some());
@@ -717,6 +718,7 @@ impl Page {
 
     pub fn model(&self) -> Option<&str> { Some(self.digest_model.trim()).filter(|m| !m.is_empty()) }
     pub fn stored_ideas(&self) -> Option<&str> { self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).map(|i| i.text.as_str()) }
+    #[doc(hidden)]
     pub fn ideas_conflict(&self) -> bool {
         self.original_ideas.as_ref().is_some_and(|base| {
             !self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).is_some_and(|current| current.file.contents() == base.contents())
@@ -797,6 +799,7 @@ impl Page {
         Some((self.draft(), notes))
     }
 
+    #[doc(hidden)]
     pub fn reload_ideas(&mut self) -> bool {
         if self.ideas_reloading {
             return false;

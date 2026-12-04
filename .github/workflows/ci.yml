@@ -53,6 +53,7 @@ jobs:
       - name: Remote video (default-off feature)
         run: |
           cargo test -p omgui-surfaces --features remote-video --profile ci
+          xvfb-run -a cargo test -p omgui-ui-surfaces --features remote-video --profile ci
           xvfb-run -a cargo test -p omgui --features remote-video --profile ci surface
 
       - name: Stage and validate app release archive

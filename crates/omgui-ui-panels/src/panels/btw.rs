@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
@@ -7,11 +7,11 @@ use iced::{Alignment, Element, Fill, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{BtwRecord, BtwTurn, HarnessSession};
 
-use crate::app::{App, Message};
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use crate::kit::widgets::{badge, card, label, text_button};
-use crate::shell;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{badge, card, label, text_button};
+use omgui_ui_core::shell;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -23,14 +23,14 @@ pub enum Msg {
     Asked { session: SessionId, question: String, target: Option<String>, clear: bool, result: Result<(), String> },
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
-pub use omgui_ui_session::sessions::btw::{available, blocked_start};
+use omgui_ui_session::sessions::btw::available;
 
 fn active_harness(app: &App) -> Option<Arc<dyn HarnessSession>> {
     let session = app.sessions().active().filter(|_| available(app))?;
@@ -83,7 +83,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::Cancel(id) => match active_harness(app) {
-            Some(harness) => crate::app::fallible(async move { harness.btw_cancel(Some(id)).await.map(drop) }),
+            Some(harness) => omgui_ui_core::app::fallible(async move { harness.btw_cancel(Some(id)).await.map(drop) }),
             None => Task::none(),
         },
         Msg::Asked { session, question, target, clear, result } => {

@@ -5,11 +5,11 @@ use iced::alignment::Vertical;
 use iced::widget::{Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, TodoState, attr};
-use crate::kit::icons::{self, Icon};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::text::{format_bytes, format_duration};
-use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{code, label, plain};
+use omgui_ui_kit::icons::{self, Icon};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::{format_bytes, format_duration};
+use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{code, label, plain};
 use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
@@ -469,7 +469,7 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
         let (shown, left_out) = leading(&part.text);
         col = col.push(label.size(ts(T::Caption))).push(block(shown, left_out, error));
         if apps.contains(&part.id) {
-            col = col.push(crate::kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
+            col = col.push(omgui_ui_kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
         }
     }
     let silent = call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();

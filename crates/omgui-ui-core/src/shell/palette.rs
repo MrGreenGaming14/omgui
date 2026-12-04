@@ -1,12 +1,12 @@
 use iced::keyboard::{self, key::Named};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, scrollable, space, span, text, text_input};
 use iced::{Element, Fill, Font, Padding, Subscription, Task, font};
-use crate::kit::icons::tinted;
-use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::{Matcher, highlight_runs};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{label, scroll_target};
+use omgui_ui_kit::icons::tinted;
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::{Matcher, highlight_runs};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{label, scroll_target};
 use std::{borrow::Cow, cmp::Reverse, ops::Range};
 
 const ROW_HEIGHT: f32 = 35.0;

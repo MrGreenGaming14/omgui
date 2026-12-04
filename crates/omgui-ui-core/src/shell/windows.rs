@@ -5,7 +5,7 @@ use iced::window;
 use omgui_bus::SessionId;
 use omgui_settings::app::InteropSettings;
 
-use crate::kit::theme::{Backdrop, ChromePaint};
+use omgui_ui_kit::theme::{Backdrop, ChromePaint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
@@ -220,7 +220,7 @@ pub fn opacity_alpha(opacity: f32) -> u8 {
 }
 
 /// The effect snapshot `tokens` wants. A theme that sets no window key yields `AppliedEffects::default()`.
-pub fn desired_effects(tokens: &crate::kit::theme::TokenSet) -> AppliedEffects {
+pub fn desired_effects(tokens: &omgui_ui_kit::theme::TokenSet) -> AppliedEffects {
     let colorref = |p: ChromePaint| tokens.chrome(p).map(color_to_colorref);
     let (caption_bg, caption_fg, border) = (colorref(tokens.window.caption_bg), colorref(tokens.window.caption_fg), colorref(tokens.window.border));
     let opted_in = caption_bg.is_some() || caption_fg.is_some() || border.is_some();
@@ -236,7 +236,7 @@ pub fn desired_effects(tokens: &crate::kit::theme::TokenSet) -> AppliedEffects {
 }
 
 /// The one notice a theme earns for effects this build cannot show, if any.
-pub fn unsupported_notice(tokens: &crate::kit::theme::TokenSet, windows: bool) -> Option<&'static str> {
+pub fn unsupported_notice(tokens: &omgui_ui_kit::theme::TokenSet, windows: bool) -> Option<&'static str> {
     let backdrop = tokens.window_backdrop() != Backdrop::None;
     let faded = tokens.window_opacity() < 1.0;
     if !windows && (backdrop || faded) {

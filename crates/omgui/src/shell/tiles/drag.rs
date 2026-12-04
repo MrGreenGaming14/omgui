@@ -4,18 +4,19 @@
 //! local positions; the root frame tracks the cursor in one shared frame so
 //! movement is comparable across panes.
 
+use omgui_ui_core::shell::tiles::drag::*;
 use iced::advanced::{Clipboard, Shell, layout, overlay, renderer, widget::{Operation, Tree, Widget}};
 use iced::widget::pane_grid::{Axis, Edge, Pane};
 use iced::widget::{Space, column, container, mouse_area, row, sensor, stack};
 use iced::{Element, Event, Fill, FillPortion, Length, Rectangle, Renderer, Size, Task, Theme, Vector, mouse, touch};
 
-use crate::app::{App, Message};
-use crate::kit::theme::{AlphaRole, ColorRole, Paint, for_theme};
-use crate::kit::widgets::Tab;
-use crate::shell::windows::{self, Detached};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::theme::{AlphaRole, ColorRole, Paint, for_theme};
+use omgui_ui_kit::widgets::Tab;
+use crate::shell::windows;
+use omgui_ui_core::shell::windows::Detached;
 
 use super::Stack;
-pub use omgui_ui_core::shell::tiles::drag::*;
 
 fn own(msg: Msg) -> Message { super::msg(super::Msg::Drag(msg)) }
 
@@ -198,7 +199,7 @@ pub(super) fn tab_strip<'a>(
         (Some(tab), Some(index)) => tab.from == pane && index > tab.index,
         _ => false,
     };
-    crate::kit::widgets::tab_strip_tracked(
+    omgui_ui_kit::widgets::tab_strip_tracked(
         tabs,
         move |index| own(Msg::TabPress(pane, index)),
         move |index| own(Msg::HoverTab(pane, index)),
@@ -259,7 +260,7 @@ mod tests {
         let (chat, _) = test.app.shell.tiles.find("chat").unwrap();
         send(&mut test, [Msg::Resized(chat, Size::new(700.0, 400.0)), Msg::TabPress(from, 0), Msg::Pointer(chat, Point::new(630.0, 200.0)), Msg::Release]);
         assert!(test.app.shell.tiles.grid.get(from).is_none());
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, split(LayoutAxis::Row, 0.5, stack(&["chat"], 0), stack(&["files"], 0)));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, split(LayoutAxis::Row, 0.5, stack(&["chat"], 0), stack(&["files"], 0)));
     }
 
     #[test]
@@ -267,13 +268,13 @@ mod tests {
         let mut test = fixture(stack(&["diff", "files", "chat"], 0));
         let (pane, _) = test.app.shell.tiles.find("files").unwrap();
         send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["files", "diff", "chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["files", "diff", "chat"], 0));
         // Adjacent forward move: files onto diff (the next tab) lands after it.
         send(&mut test, [Msg::TabPress(pane, 0), Msg::HoverTab(pane, 1), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["diff", "files", "chat"], 1));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["diff", "files", "chat"], 1));
         // Drop onto the last tab: files onto chat lands at the last index.
         send(&mut test, [Msg::TabPress(pane, 1), Msg::HoverTab(pane, 2), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["diff", "chat", "files"], 2));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["diff", "chat", "files"], 2));
         // Same-stack center drop appends: drag diff into the body center.
         send(&mut test, [
             Msg::Move(Point::new(0.0, 0.0)),
@@ -283,12 +284,12 @@ mod tests {
             Msg::Pointer(pane, Point::new(350.0, 200.0)),
             Msg::Release,
         ]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat", "files", "diff"], 2));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat", "files", "diff"], 2));
         // below-threshold movement selects even when hover changed
         let mut test = fixture(stack(&["a", "b", "c"], 0));
         let (pane, _) = test.app.shell.tiles.find("a").unwrap();
         send(&mut test, [Msg::Move(Point::new(10.0, 10.0)), Msg::TabPress(pane, 1), Msg::HoverTab(pane, 0), Msg::Move(Point::new(15.0, 10.0)), Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["a", "b", "c"], 1));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["a", "b", "c"], 1));
     }
 
     #[test]
@@ -296,7 +297,7 @@ mod tests {
         let mut test = fixture(stack(&["chat"], 0));
         let (pane, _) = test.app.shell.tiles.find("chat").unwrap();
         send(&mut test, [Msg::TabPress(pane, 0), Msg::Outside, Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat"], 0));
         assert!(test.app.shell.tiles.windows.is_empty());
     }
 
@@ -305,7 +306,7 @@ mod tests {
         let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
         let (pane, _) = test.app.shell.tiles.find("files").unwrap();
         send(&mut test, [Msg::Grid(pane_grid::DragEvent::Dropped { pane, target: pane_grid::Target::Edge(Edge::Top) })]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, split(LayoutAxis::Column, 0.5, stack(&["files", "diff"], 0), stack(&["chat"], 0)));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, split(LayoutAxis::Column, 0.5, stack(&["files", "diff"], 0), stack(&["chat"], 0)));
     }
 
     #[test]
@@ -316,9 +317,9 @@ mod tests {
         send(&mut test, outside.clone());
         assert!(cancel(&mut test.app.shell.tiles.drag));
         send(&mut test, [Msg::Release]);
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat", "files"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat", "files"], 0));
         send(&mut test, outside.into_iter().chain([Msg::Release]));
-        assert_eq!(test.app.shell.tiles.to_layout(crate::editor::is_tab).main, stack(&["chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat"], 0));
         assert!(test.app.shell.windows.is_detached("files"));
     }
 }

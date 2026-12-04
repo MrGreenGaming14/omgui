@@ -185,7 +185,7 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
             }
         }
         if let Some((start, end)) = self.group.gesture().range(self.block, state.end()) {
-            let color = crate::kit::theme::for_theme(theme).color(crate::kit::theme::ColorRole::Accent).scale_alpha(0.45);
+            let color = omgui_ui_kit::theme::for_theme(theme).color(omgui_ui_kit::theme::ColorRole::Accent).scale_alpha(0.45);
             for run in state.paragraph.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
                 let from = if run.line_i == start.line { start.index } else { 0 };
                 let to = if run.line_i == end.line { end.index } else { run.text.len() };

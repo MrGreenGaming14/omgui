@@ -5,13 +5,12 @@ use std::sync::Arc;
 use omgui_p2p::Endpoint;
 use omgui_settings::app::TailscaleMode;
 use omgui_util::error::Result;
-use crate::app::{App, Message};
-use crate::sessions::{self};
-use crate::shell;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_session::sessions;
 use panel::Edit;
-use crate::settings::peers::panel;
+use omgui_ui_settings::settings::peers::panel;
 use crate::app::Lifecycle as _;
-use crate::settings::peers::*;
+use omgui_ui_settings::settings::peers::*;
 
 #[test]
 fn peer_ids_and_recents_route_to_peers() {
@@ -20,7 +19,7 @@ fn peer_ids_and_recents_route_to_peers() {
     }
     let mut test = crate::app::tests::TestApp::test("omp");
     assert!(nodes(&test.app).iter().any(|n| n.local && n.key == test.app.services.node.key), "this machine is listed");
-    test.send(Message::Shell(shell::Msg::Sidebar(crate::shell::sidebar::Msg::Delete("peer:node:session".into()))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::Delete("peer:node:session".into()))));
     assert!(test.app.shell.notice.as_deref().unwrap_or_default().starts_with("A peer's session is deleted on its own node"));
 }
 

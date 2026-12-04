@@ -9,8 +9,8 @@ use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, attr};
 use omgui_session::Compaction;
 use omgui_session::library::Library;
 
-use crate::app::{App, Message, fallible};
-use crate::commands::Command;
+use omgui_ui_core::app::{App, Message, fallible};
+use omgui_ui_core::commands::Command;
 use super::{Spawn, SpawnStart};
 
 pub enum Branching { Tree, Compacts(SessionId) }
@@ -74,7 +74,7 @@ impl Branch {
 pub(super) fn activated(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some((_, branching)) = app.sessions_mut().branching.take_if(|(new, _)| new == id) else { return Task::none() };
     match branching {
-        Branching::Tree => crate::shell::reveal_tab(app, "session"),
+        Branching::Tree => omgui_ui_core::shell::reveal_tab(app, "session"),
         Branching::Compacts(old) => {
             if let Some(session) = app.sessions_mut().get_mut(old.as_str()) {
                 session.harness = None;

@@ -7,10 +7,10 @@ use omgui_settings::models::login::{Auth, Credential, LoginUpdate, ProviderEntry
 use omgui_util::error::Result;
 
 use super::{Load, Msg as ModelsMsg, own};
-use crate::kit::widgets::{action, dot, field, label, mono_block, scroll, section};
-use crate::app::{App, Message};
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::widgets::{action, dot, field, label, mono_block, scroll, section};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {

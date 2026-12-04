@@ -1,11 +1,11 @@
 //! Full-app tests of `omgui_ui_settings::settings::models`.
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use omgui_contracts::harness::HarnessModel;
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
-use crate::app::Message;
+use omgui_ui_core::app::Message;
 use crate::app::Lifecycle as _;
-use crate::settings::models::*;
+use omgui_ui_settings::settings::models::*;
 
 #[test]
 fn refreshing_models_discards_late_provider_results_for_delegation() {

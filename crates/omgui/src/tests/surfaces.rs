@@ -6,10 +6,10 @@ use std::sync::Arc;
 use omgui_contracts::surface::SurfaceUri;
 use omgui_surfaces::{HubConfig, HubEvent, SurfaceHub, visible_to};
 
-use crate::app::{App, Message};
-use crate::sessions::Change;
-use crate::sessions::StateAccess as _;
-use crate::surfaces::*;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_session::sessions::Change;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_surfaces::surfaces::*;
 
 #[test]
 fn surfaces_record_into_owner_and_filter_panel_tabs_by_session() {
@@ -22,7 +22,7 @@ fn surfaces_record_into_owner_and_filter_panel_tabs_by_session() {
     let s1 = test.session("one");
     let s2 = test.session("two");
     assert_ne!(s1, s2);
-    assert_eq!(active_id(&test.app.sessions()), Some(s2.as_str()));
+    assert_eq!(active_id(test.app.sessions()), Some(s2.as_str()));
 
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let img = |name: &str| {
@@ -194,7 +194,7 @@ fn decks_show_a_rail_notes_and_follow_links() {
         ui.into_messages().filter(|msg| matches!(msg.feature::<Msg>(), Some(Msg::Tab(_, tab::Message::Deck(deck::Message::Key(_)))))).count()
     };
     assert_eq!(keys(&test), 1);
-    drop(test.app.shell.palette.update(crate::shell::palette::Message::Open));
+    drop(test.app.shell.palette.update(omgui_ui_core::shell::palette::Message::Open));
     assert!(test.app.shell.palette.is_open());
     assert_eq!(keys(&test), 0, "deck keys don't act while the palette is open");
 }
@@ -222,7 +222,7 @@ fn agents_show_files_now_or_when_their_session_activates_and_changed_files_reloa
     assert!(shown(&test.app, &later).is_none(), "a background session's file waits");
 
     png(&now, 9);
-    test.send(Message::Shell(crate::shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     assert_eq!(hub.opened(&uri).unwrap().surface.info().width, 9, "the tick reloads a changed file");
 
     test.app.sessions_mut().active = Some(s1.clone().into());

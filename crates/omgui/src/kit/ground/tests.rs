@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::tests::TestApp;
-use crate::kit::theme::{GroundGradient, GroundPattern, Paint, Variant, builtin_tokens, set_active};
+use omgui_ui_kit::theme::{GroundGradient, GroundPattern, Paint, Variant, builtin_tokens, set_active};
 
 const WHITE: Color = Color::WHITE;
 const BLACK: Color = Color::BLACK;

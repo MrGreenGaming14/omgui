@@ -1,17 +1,18 @@
-use crate::profiles::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::widget::{column, radio, row, text_editor};
 use iced::{Element, Task};
 use omgui_settings::app::{Bar, Button, Place, valid_control_id};
 
-use crate::app::{App, Message};
-use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, tokens, width};
-use crate::kit::widgets::{self as form, action, label, two_line_row};
-use crate::shell::keymap::parse_key;
-use crate::{profiles, script};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, tokens, width};
+use omgui_ui_kit::widgets::{self as form, action, label, two_line_row};
+use omgui_ui_core::shell::keymap::parse_key;
+use omgui_ui_profiles::profiles;
+use omgui_ui_profiles::script;
 
 #[derive(Default)]
 pub struct State {
@@ -22,13 +23,13 @@ pub struct State {
     bar_error: Option<String>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn buttons(&self) -> &State;
     fn buttons_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn buttons(&self) -> &State { self.state() }
     fn buttons_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -80,8 +81,8 @@ pub enum Msg {
     BarId(String), BarPlace(Placement), AddBar, RemoveBar(String), MoveBar(String, Placement),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -165,7 +166,7 @@ impl Draft {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let (profiles, state) = app.states_mut::<crate::profiles::State, State>();
+    let (profiles, state) = app.states_mut::<omgui_ui_profiles::profiles::State, State>();
     let profile = &mut profiles.profile;
     match msg {
         Msg::New => state.draft = Some(Draft::new(None, &profile.bars)),

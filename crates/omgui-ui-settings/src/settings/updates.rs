@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,13 +13,13 @@ use omgui_settings::app::UpdateChannel;
 use omgui_util::error::Result;
 use semver::Version;
 
-use crate::kit::widgets::{action, badge, card, dot, errors, label, labeled, scroll, section};
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::sessions::Change;
+use omgui_ui_kit::widgets::{action, badge, card, dot, errors, label, labeled, scroll, section};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_session::sessions::Change;
 
 const DETAIL_LINES: usize = 12;
 const NOTE_LINES: usize = 16;
@@ -39,8 +39,8 @@ pub enum Msg {
     Channel(UpdateChannel),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -55,13 +55,13 @@ pub struct State {
     channel: UpdateChannel,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn updates(&self) -> &State;
     fn updates_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn updates(&self) -> &State { self.state() }
     fn updates_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -167,7 +167,7 @@ fn check_all(app: &mut App) -> Task<Message> {
 }
 
 fn instant(app: &mut App, id: String, change: impl FnOnce(&Updater, &str) -> Option<String>) -> Task<Message> {
-    let Some(updater) = idle_updater(&app.updates(), &id) else { return Task::none() };
+    let Some(updater) = idle_updater(app.updates(), &id) else { return Task::none() };
     let note = change(&updater, &id);
     Task::done(own(Msg::Done(Some(id), note)))
 }
@@ -194,7 +194,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::CheckAll => return check_all(app),
         Msg::Run(id, s) => return step(app, id, s),
         Msg::Choose(id, choice) => {
-            let Some(updater) = idle_updater(&app.updates(), &id) else { return Task::none() };
+            let Some(updater) = idle_updater(app.updates(), &id) else { return Task::none() };
             let turns = Arc::clone(&app.updates().turns);
             let done = id.clone();
             app.updates_mut().busy.insert(id.clone(), Step::Swap);
@@ -221,7 +221,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(note) = note {
                 app.notify(note);
             }
-            return super::harness::probe_all(app);
+            return omgui_ui_session::harness::probe_all(app);
         }
         Msg::Channel(channel) => {
             if channel == app.updates().channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
@@ -256,7 +256,7 @@ pub fn count(app: &App) -> usize {
 }
 
 pub fn open(app: &mut App) -> Task<Message> {
-    let task = crate::shell::show_screen(app, "updates");
+    let task = omgui_ui_core::shell::show_screen(app, "updates");
     refresh(app);
     task
 }
@@ -427,7 +427,7 @@ fn peers_view(app: &App) -> Element<'_, Message> {
     };
     let rows = s.peers.iter().map(|p| {
         let (tone, standing) = standing(p);
-        let name = p.name.clone().unwrap_or_else(|| super::peers::name(app, &p.node));
+        let name = p.name.clone().unwrap_or_else(|| omgui_ui_session::sessions::remote::peer_name(app, &p.node));
         let shared = p.protocols.iter().map(|s| s.shared.map_or_else(|| format!("{} none", s.family), |v| format!("{} {v}", s.family))).collect::<Vec<_>>().join(" · ");
         let version = p.app_version.as_ref().map_or_else(|| "unknown".to_owned(), ToString::to_string);
         row![dot(tone), label(name, TextRole::Label, Tone::Normal), label(version, TextRole::Mono, Tone::Normal), label(standing, TextRole::Label, tone), label(shared, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::M)).align_y(Alignment::Center).into()

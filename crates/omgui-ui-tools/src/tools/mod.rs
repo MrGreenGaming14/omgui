@@ -1,13 +1,12 @@
 #[doc(hidden)]
 pub mod interop;
-pub use interop::DelegatedSend;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
 pub mod plugins;
 mod remote;
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,11 +27,11 @@ use omgui_util::text::first_line;
 
 use self::page::Draft;
 use self::remote::Remote;
-use crate::app::{App, Message, task};
-use crate::commands::Command;
-use crate::sessions::{Change, Target};
-use crate::watch::{PtrKey, watch};
-use crate::shell;
+use omgui_ui_core::app::{App, Message, task};
+use omgui_ui_core::commands::Command;
+use omgui_ui_session::sessions::{Change, Target};
+use omgui_ui_core::watch::{PtrKey, watch};
+use omgui_ui_core::shell;
 
 const TAB: &str = "tools";
 use omgui_harness::omp::HARNESS as OMP;
@@ -41,7 +40,8 @@ const ROW_CHARS: usize = 160;
 pub struct Shared<T>(pub Arc<T>);
 impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(Arc::clone(&self.0)) } }
 impl<T> std::fmt::Debug for Shared<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(std::any::type_name::<T>()) } }
-pub use omgui_ui_sandbox::sandbox::ToolInfo;
+use omgui_ui_sandbox::sandbox::ToolInfo;
+use omgui_ui_session::sessions::delegation::DelegatedSend;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section { #[default] Builtin, Plugins, Servers, Hosts, Peers }
@@ -106,8 +106,8 @@ pub enum Msg {
     Done(Result<Option<String>, String>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -140,13 +140,13 @@ pub struct State {
     pub plugins: plugins::Plugins,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn tools(&self) -> &State;
     fn tools_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn tools(&self) -> &State { self.state() }
     fn tools_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -183,7 +183,7 @@ pub fn omp(app: &App) -> Option<PathBuf> {
 
 fn app_tools(app: &App) -> Vec<ToolInfo> {
     let surfaces = crate::hooks::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
-    surfaces.chain([crate::sandbox::tool_info(app)]).collect()
+    surfaces.chain([omgui_ui_sandbox::sandbox::tool_info(app)]).collect()
 }
 
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {
@@ -197,7 +197,7 @@ pub fn relist_omp_tools(app: &mut App) -> Task<Message> {
 
 pub fn load_omp_tools(app: &mut App) -> Task<Message> {
     let tools = &app.tools();
-    if tools.omp_loading || tools.omp_tools.is_some() || !crate::harness::is_omp(app) { return Task::none() }
+    if tools.omp_loading || tools.omp_tools.is_some() || !omgui_ui_session::harness::is_omp(app) { return Task::none() }
     let Some(program) = omp(app) else { return Task::none() };
     app.tools_mut().omp_loading = true;
     let mut config = OmpBridgeConfig::new(app.shell.workspace.cwd.clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
@@ -239,7 +239,7 @@ fn refresh_servers(app: &mut App) {
     }));
     match issued {
         Ok(issued) => {
-            let listed = peers(&issued, &app.tools().servers, &app.tools().hosts, omgui_util::time::now_ms(), |key| crate::sessions::remote::peer_name(app, key));
+            let listed = peers(&issued, &app.tools().servers, &app.tools().hosts, omgui_util::time::now_ms(), |key| omgui_ui_session::sessions::remote::peer_name(app, key));
             app.tools_mut().peers = listed;
         }
         Err(error) => {
@@ -385,7 +385,7 @@ pub const COMMANDS: &[Command] = &[
         import_ssh_hosts(app);
         show(app, Section::Hosts)
     }),
-    Command::new("tools.shell.", "", "Tools", |app, host| crate::terminal::open_remote(app, host.to_owned()))
+    Command::new("tools.shell.", "", "Tools", |app, host| omgui_ui_terminal::terminal::open_remote(app, host.to_owned()))
         .each(|app| hosts(app).map(|host| (host.clone(), format!("Open a shell on {host}"))).collect()),
 ];
 
@@ -508,7 +508,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             });
         }
         Msg::CancelLimits => tools.limits = None,
-        Msg::OpenShell(host) => return crate::terminal::open_remote(app, host),
+        Msg::OpenShell(host) => return omgui_ui_terminal::terminal::open_remote(app, host),
         Msg::ShowAudit(host) => {
             tools.audit = Some((host.clone(), Vec::new()));
             let read = tools.remote.audit(host.clone());

@@ -8,8 +8,9 @@ pub(crate) mod quit;
 pub mod tray;
 pub mod workspace;
 
-use crate::sessions::StateAccess as _;
-use crate::settings::appearance::StateAccess as _;
+use omgui_ui_core::shell::*;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_settings::settings::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
@@ -17,15 +18,19 @@ use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
 use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
-use crate::{chat, decisions, panels, profiles, sessions, settings};
-use windows::Overlay;
-pub use omgui_ui_core::shell::*;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, width_responsive};
+use omgui_ui_session::chat;
+use omgui_ui_session::decisions;
+use omgui_ui_panels::panels;
+use omgui_ui_profiles::profiles;
+use omgui_ui_session::sessions;
+use omgui_ui_settings::settings;
+use omgui_ui_core::shell::windows::Overlay;
 
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
@@ -39,7 +44,7 @@ pub fn boot(app: &mut App) {
 
 pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
-        return windows::update(app, windows::Msg::Show(id.to_owned()));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()));
     }
     if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
@@ -75,7 +80,7 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
-        return windows::update(app, windows::Msg::Show(id));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id));
     }
     if let Some((pane, index)) = app.shell.tiles.find(&id) {
         app.shell.tiles.select(pane, index);
@@ -99,7 +104,7 @@ pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
         app.shell.tiles.close(pane, index);
     }
     if app.shell.windows.is_detached(&id) {
-        return windows::update(app, windows::Msg::Dismiss(id));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Dismiss(id));
     }
     Task::none()
 }
@@ -107,10 +112,9 @@ pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
 pub fn chat_hidden(app: &App) -> bool {
     let shell = &app.shell;
     shell.screen.is_some()
-        || panels::subagents::showing_child(app)
+        || omgui_ui_session::sessions::subagents::showing_child(app)
         || (!shell.windows.is_detached("chat") && !shell.tiles.rendered("chat"))
 }
-pub use crate::profiles::edit_appearance;
 
 fn refresh_theme(app: &mut App) {
     let errors = app.shell.refresh_theme();
@@ -118,13 +122,13 @@ fn refresh_theme(app: &mut App) {
 }
 
 pub fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
-    let fonts = if rescan || crate::kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
+    let fonts = if rescan || omgui_ui_kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
         app.appearance_mut().clear_drafts();
         rescan_themes(app)
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app), crate::surfaces::check(app)])
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), omgui_ui_surfaces::editor::check(app), omgui_ui_surfaces::surfaces::check(app)])
 }
 
 
@@ -135,7 +139,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Palette(msg) => return palette_update(app, msg),
         Msg::Window(msg) => return windows::update(app, msg),
         Msg::CancelScript => {
-            if confirming_script(app) { windows::close_overlay(app); }
+            if confirming_script(app) { omgui_ui_profiles::script::close_overlay(app); }
         }
         Msg::Tiles(msg) => return tiles::update(app, msg),
         Msg::TabsWheel(id, delta) => {
@@ -145,7 +149,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             };
             return if x == 0.0 { Task::none() } else { operation::scroll_by(id, AbsoluteOffset { x, y: 0.0 }) };
         }
-        Msg::SetTheme(theme) => edit_appearance(app, |appearance| appearance.theme = theme),
+        Msg::SetTheme(theme) => omgui_ui_profiles::profiles::edit_appearance(app, |appearance| appearance.theme = theme),
         Msg::SystemTheme(mode) => {
             shell.system = mode;
             if shell.appearance.theme.as_str() == "system" { refresh_theme(app); }
@@ -178,14 +182,14 @@ fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {
     if confirming_script(app) { return Task::none() }
     let opening = matches!(msg, palette::Message::Open | palette::Message::OpenShortcuts) || matches!(msg, palette::Message::Toggle) && !app.shell.palette.is_open();
     if opening {
-        let commands = crate::commands::palette(app);
+        let commands = omgui_ui_core::commands::palette(app);
         if app.shell.palette.commands() != commands.as_slice() {
             app.shell.palette.set_commands(commands);
         }
     }
     let (task, event) = app.shell.palette.update(msg);
     let run = match event {
-        Some(palette::Event::Run(id)) => crate::commands::run(app, id.as_str()),
+        Some(palette::Event::Run(id)) => omgui_ui_core::commands::run(app, id.as_str()),
         _ => Task::none(),
     };
     Task::batch([task.map(|m| Message::Shell(Msg::Palette(m))), run])
@@ -198,14 +202,14 @@ fn is_escape(event: &keyboard::Event) -> bool {
 
 pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
     if confirming_script(app) {
-        if is_escape(&event) { windows::close_overlay(app); }
+        if is_escape(&event) { omgui_ui_profiles::script::close_overlay(app); }
         return Task::none();
     }
     if is_escape(&event) {
         return escape(app);
     }
     match app.shell.keymap.resolve(&event).cloned() {
-        Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => crate::commands::run(app, id.as_str()),
+        Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => omgui_ui_core::commands::run(app, id.as_str()),
         _ => Task::none(),
     }
 }
@@ -286,7 +290,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
-        let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(windows::Msg::CloseOverlay)));
+        let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
         layers = layers.push(scrim).push(windows::overlay_view(app, overlay));
     }
     if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
@@ -319,7 +323,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
 }
 
 fn ask_view(ask: &Ask) -> Element<'_, Message> {
-    let confirm = crate::kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
+    let confirm = omgui_ui_kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
     container(confirm).padding([sp(Sp::Xs), sp(Sp::Xl)]).into()
 }
 
@@ -339,7 +343,7 @@ fn view_screen<'a>(app: &'a App, screen: &str) -> Element<'a, Message> {
 
 fn start_view(app: &App, split: bool) -> Element<'_, Message> {
     let project = app.shell.workspace.project.as_deref();
-    let place = project.map_or_else(|| workspace::describe(&app.shell.workspace.cwd).path, str::to_owned);
+    let place = project.map_or_else(|| omgui_ui_core::shell::workspace::describe(&app.shell.workspace.cwd).path, str::to_owned);
     let now = now_ms();
     let recents = sidebar::recents(app).into_iter().filter(|s| project.is_none_or(|project| s.project.as_deref() == Some(project)));
     let rows: Vec<Element<'_, Message>> = recents
@@ -373,8 +377,8 @@ fn topbar(app: &App) -> Element<'_, Message> {
     let status = app.sessions().active().and_then(|session| sessions::turn_status(&session.dom));
     let status = status.map(|status| container(label(status, T::Caption, Tone::Faint).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)));
     let dock_hidden = s.tiles.dock().is_none();
-    let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(tiles::Msg::ToggleDock))));
-    let full = s.tiles.find("chat").map(|(pane, _)| icon_button(Icon::Maximize, "Full screen chat", Some(shell(Msg::Tiles(tiles::Msg::Maximize(pane))))));
+    let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(omgui_ui_core::shell::tiles::Msg::ToggleDock))));
+    let full = s.tiles.find("chat").map(|(pane, _)| icon_button(Icon::Maximize, "Full screen chat", Some(shell(Msg::Tiles(omgui_ui_core::shell::tiles::Msg::Maximize(pane))))));
     let crumbs = width_responsive(move |width| breadcrumb(app, width));
     let bar = row![crumbs].extend(button_bars::controls(app, Place::Topbar)).push(status).push(toggle).push(full).spacing(sp(Sp::S)).align_y(Alignment::Center);
     container(bar.padding(pad_x(Sp::M))).style(style::container(Surface::Ground)).width(Fill).center_y(width(LayoutRole::BarHeight)).clip(true).into()
@@ -400,7 +404,7 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
             left = left.push(tip_if_cut(label(shown.clone(), T::Body, Tone::Muted).wrapping(text::Wrapping::None).into(), &shown, "New session"));
         }
         (None, Some(session)) => {
-            let node = crate::settings::peers::node(app, &session.node);
+            let node = omgui_ui_settings::settings::peers::node(app, &session.node);
             let place = match &session.project {
                 Some(project) => Some((Some(project.as_str()), if node.local { project.clone() } else { format!("{project} on {}", node.name) })),
                 None => (!node.local).then(|| (None, format!("on {}", node.name))),
@@ -438,7 +442,7 @@ fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<
     if shown == full {
         return el;
     }
-    crate::kit::widgets::tip(el, full.to_owned(), tooltip::Position::Bottom)
+    omgui_ui_kit::widgets::tip(el, full.to_owned(), tooltip::Position::Bottom)
 }
 
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

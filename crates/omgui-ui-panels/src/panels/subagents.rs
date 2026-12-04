@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,13 +9,14 @@ use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscri
 use omgui_core::{ElementKind, JobKind, JobStatus, Op, attr};
 use omgui_util::error::Errc;
 
-use super::agents::{job_label, job_status, subagent};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{Tab, badge, card, label, tab_scroll, tab_strip};
-use crate::sessions::{self, Change, Session};
+use super::agents::subagent;
+use omgui_ui_session::sessions::jobs::{job_label, job_status};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{Tab, badge, card, label, tab_scroll, tab_strip};
+use omgui_ui_session::sessions::{self, Change, Session};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -25,23 +26,23 @@ pub enum Msg {
     Cancelled { parent: String, child: String, result: Result<bool, String> },
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
-pub use omgui_ui_session::sessions::subagents::{Tabs, decision_session, showing_child};
+use omgui_ui_session::sessions::subagents::Tabs;
 use omgui_ui_session::sessions::subagents::{Child, is_delegation, selected};
 
 #[derive(Default)]
 pub struct State { next_generation: u64 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn subagents(&self) -> &State;
     fn subagents_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn subagents(&self) -> &State { self.state() }
     fn subagents_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -122,7 +123,7 @@ fn restore(app: &mut App, parent: &str) {
     let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::ID)?.to_owned();
         let mut child = Child::new(id, Some(job));
-        if child.live() && !crate::tools::starting_delegation(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
+        if child.live() && !omgui_ui_tools::tools::starting_delegation(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
         Some(child)
     }).collect();
     for child in children { track(app, parent, child); }
@@ -135,7 +136,7 @@ pub fn open_child(app: &mut App, id: String) -> Task<Message> {
         return sessions::open(app, SessionId::from(id.as_str()));
     }
     let mut child = Child::new(id.clone(), job);
-    if child.delegated && child.live() && !crate::tools::starting_delegation(app, &id) { child.status = Some(JobStatus::Cancelled); }
+    if child.delegated && child.live() && !omgui_ui_tools::tools::starting_delegation(app, &id) { child.status = Some(JobStatus::Cancelled); }
     let Some(tabs) = tabs_mut(app, &parent) else { return Task::none() };
     tabs.dismissed.remove(&id);
     tabs.selected = Some(id.clone());
@@ -164,7 +165,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if child(app, &parent, &id).is_some_and(|tab| tab.delegated)
                 || subagent(app, |job| job.str_attr(attr::ID) == Some(id.as_str()) && job.attr(attr::DELEGATED_ACCESS).is_some()).is_some()
             {
-                return crate::tools::cancel_delegation(app, &parent, &id);
+                return omgui_ui_tools::tools::cancel_delegation(app, &parent, &id);
             }
             let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
             let addressable = child(app, &parent, &id).is_some_and(|c| c.addressable);
@@ -206,10 +207,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tab.addressable_stale = tab.loading;
             if let Err((closed, _)) = &result { tab.addressable &= !closed }
             let after = match result {
-                Ok(()) => crate::chat::release(app, &key),
+                Ok(()) => omgui_ui_session::chat::release(app, &key),
                 Err((_, error)) => {
                     app.notify(error);
-                    crate::chat::unsent(app, Some(&key), &text)
+                    omgui_ui_session::chat::unsent(app, Some(&key), &text)
                 }
             };
             Task::batch([after, fetch(app, &parent, &id)])
@@ -244,7 +245,7 @@ pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
     let ready = can_send(app, key);
     let Some(harness) = capability(app, &parent, Feature::SubagentMessages).filter(|_| ready.is_ok()) else {
         if let Err(reason) = ready && !reason.is_empty() { app.notify(reason) }
-        return crate::chat::unsent(app, Some(key), &prompt.text);
+        return omgui_ui_session::chat::unsent(app, Some(key), &prompt.text);
     };
     let Some(generation) = child(app, &parent, &id).map(|t| t.generation) else { return Task::none() };
     if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = true }
@@ -321,7 +322,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 pub fn detach(app: &mut App, reference: String) -> Task<Message> {
     let job = subagent(app, |n| n.str_attr(attr::SESSION) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
     match sessions::open_copy(app, &reference, job) {
-        Ok((id, loaded)) => Task::batch([loaded, crate::shell::detach_transcript(app, id)]),
+        Ok((id, loaded)) => Task::batch([loaded, omgui_ui_core::shell::detach_transcript(app, id)]),
         Err(error) => {
             app.notify(error);
             Task::none()
@@ -385,7 +386,7 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
         .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
-        Some(key) => crate::chat::view(app, Some(key)),
+        Some(key) => omgui_ui_session::chat::view(app, Some(key)),
         None if readable || c.delegated => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };

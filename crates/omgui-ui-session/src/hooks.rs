@@ -10,7 +10,7 @@ use omgui_contracts::tools::ToolSpec;
 use omgui_core::{JobStatus, NodeId};
 use omgui_updater::Updater;
 
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 use crate::chat::FileRef;
 use crate::sessions::delegation::DelegatedSend;
 use crate::sessions::{Change, Target};

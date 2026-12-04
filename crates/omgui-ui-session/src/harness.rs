@@ -7,14 +7,14 @@ use iced::widget::{column, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts::harness::{Availability, AvailabilityStatus};
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp, tokens};
-use crate::kit::widgets::{card, label, section_header, text_button};
-use crate::shell::picker::{Choice, picker};
-use crate::services::Harness;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
+use omgui_ui_kit::widgets::{card, label, section_header, text_button};
+use omgui_ui_core::shell::picker::{Choice, picker};
+use omgui_ui_core::services::Harness;
 use crate::sessions::{self, Change, Session};
 
 pub const TAB: &str = "harnesses";
@@ -43,8 +43,8 @@ pub enum Msg {
     SaveExecutable(String),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -60,13 +60,13 @@ pub struct State {
     drafts: HashMap<String, String>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn harness(&self) -> &State;
     fn harness_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn harness(&self) -> &State { self.state() }
     fn harness_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -80,7 +80,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("harness.", "", "Harness", |app, id| switch(app, id.to_owned()))
         .each(|app| app.services.harnesses.list.iter().filter(|h| h.available).map(|h| (h.id.clone(), format!("Switch harness: {}", h.label))).collect()),
     Command::new("harness.recheck", "Recheck harness availability", "Harness", |app, _| {
-        let open = crate::shell::open_tab(app, TAB);
+        let open = omgui_ui_core::shell::open_tab(app, TAB);
         Task::batch([open, probe_all(app)])
     }),
 ];

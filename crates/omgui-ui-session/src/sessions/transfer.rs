@@ -7,12 +7,12 @@ use omgui_bus::SessionId;
 use omgui_harness::native::{self, NativeSession};
 use omgui_util::time::ago;
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use crate::kit::widgets::{badge, card, label, section_header, text_button};
-use crate::services::Harnesses;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
+use omgui_ui_kit::widgets::{badge, card, label, section_header, text_button};
+use omgui_ui_core::services::Harnesses;
 
 
 const LISTED: usize = 200;
@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
 fn show(app: &mut App) -> Task<Message> {
     app.sessions_mut().transfer.found = native::discover(&app.services.home);
     app.sessions_mut().transfer.status = None;
-    crate::shell::show_screen(app, "sessions")
+    omgui_ui_core::shell::show_screen(app, "sessions")
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -46,7 +46,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Path(path) => state.path = path,
         Msg::ExportPath(path) => state.export_path = path,
         Msg::Refresh => state.found = native::discover(&services.home),
-        Msg::Close => return crate::shell::close_screen(app, "sessions"),
+        Msg::Close => return omgui_ui_core::shell::close_screen(app, "sessions"),
         Msg::ImportPath => {
             let path = PathBuf::from(state.path.trim());
             return import(app, &path);

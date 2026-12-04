@@ -3,8 +3,8 @@
 use omgui_core::{ElementKind, JobStatus, attr};
 use omgui_ui_session::sessions::subagents::selected;
 
-use crate::panels::subagents::*;
-use crate::sessions::StateAccess as _;
+use omgui_ui_panels::panels::subagents::*;
+use omgui_ui_session::sessions::StateAccess as _;
 
 #[test]
 fn resumed_job_drives_open_tab_polling_after_an_old_job_patch() {

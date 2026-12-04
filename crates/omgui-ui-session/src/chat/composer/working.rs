@@ -6,10 +6,10 @@ use iced::widget::text::{Span, Wrapping};
 use iced::widget::{container, rich_text, row, span, svg};
 use iced::{Color, Element, Font, Length, Padding, Radians, Subscription, font};
 use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
-use crate::kit::icons::{Icon, icon};
-use crate::kit::style::Tone;
-use crate::kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use crate::kit::widgets::label;
+use omgui_ui_kit::icons::{Icon, icon};
+use omgui_ui_kit::style::Tone;
+use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::label;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Message;
@@ -33,7 +33,7 @@ pub(super) fn frame() -> Duration { Duration::from_millis(u64::from(tokens().mot
 
 /// How often the app ticks, if at all: never under Reduce motion, slowly when unfocused.
 pub(super) fn tick_every(focused: bool, keyword: bool, working: bool) -> Option<Duration> {
-    if crate::kit::motion::reduced() { return None }
+    if omgui_ui_kit::motion::reduced() { return None }
     match (focused, keyword) {
         (true, true) => Some(every_step()),
         (true, false) => working.then(frame),
@@ -109,7 +109,7 @@ fn sweep(title: &str, progress: f32, band: f32, palette: [Color; 3], reduced: bo
 }
 
 pub(super) fn view<'a>(title: String, trailer: Option<String>, phase: u8) -> Element<'a, Message> {
-    let reduced = crate::kit::motion::reduced();
+    let reduced = omgui_ui_kit::motion::reduced();
     let t = tokens();
     let progress = progress(phase);
     let loader = t.color(ColorRole::Loader);
@@ -141,9 +141,9 @@ fn runs(label: &str, center: f32, band: f32) -> Vec<(Range<usize>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kit::theme::{Variant, builtin_tokens, set_active};
+    use omgui_ui_kit::theme::{Variant, builtin_tokens, set_active};
 
-    fn with_motion(change: impl FnOnce(&mut crate::kit::theme::MotionSpec)) {
+    fn with_motion(change: impl FnOnce(&mut omgui_ui_kit::theme::MotionSpec)) {
         let mut set = (*builtin_tokens(Variant::Dark)).clone();
         change(&mut set.motion);
         set_active(set);
@@ -186,12 +186,12 @@ mod tests {
 
     #[test]
     fn reduced_motion_schedules_no_ticks() {
-        crate::kit::motion::set_preference(Some(false));
+        omgui_ui_kit::motion::set_preference(Some(false));
         assert_eq!(tick_every(true, true, false), Some(every_step()));
         assert_eq!(tick_every(true, false, true), Some(frame()));
         assert_eq!(tick_every(false, false, true), Some(UNFOCUSED));
         assert_eq!(tick_every(true, false, false), None);
-        crate::kit::motion::set_preference(Some(true));
+        omgui_ui_kit::motion::set_preference(Some(true));
         for (focused, keyword, working) in [(true, true, true), (true, false, true), (false, false, true), (true, true, false)] {
             assert_eq!(tick_every(focused, keyword, working), None);
         }

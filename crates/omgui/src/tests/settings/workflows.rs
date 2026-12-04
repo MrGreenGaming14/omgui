@@ -1,8 +1,8 @@
 //! Full-app tests of `omgui_ui_settings::settings::workflows`.
 
 use omgui_contracts::harness::SessionConfig;
-use crate::sessions::Target;
-use crate::settings::workflows::*;
+use omgui_ui_session::sessions::Target;
+use omgui_ui_settings::settings::workflows::*;
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Capabilities;
 

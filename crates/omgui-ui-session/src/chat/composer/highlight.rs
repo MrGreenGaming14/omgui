@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use iced::advanced::text::highlighter::{self, Format};
 use iced::{Color, Font, Theme, font};
-use crate::kit::theme::{ColorRole, TextRole as T, for_theme, tokens};
+use omgui_ui_kit::theme::{ColorRole, TextRole as T, for_theme, tokens};
 
 use super::working;
 
@@ -200,5 +200,5 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
         _ => (chroma, 0.0, x),
     };
     let m = lightness - chroma / 2.0;
-    crate::kit::theme::rgb(r + m, g + m, b + m)
+    omgui_ui_kit::theme::rgb(r + m, g + m, b + m)
 }

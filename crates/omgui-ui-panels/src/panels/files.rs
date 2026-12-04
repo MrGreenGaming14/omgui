@@ -3,11 +3,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Fill, Task};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, icon, muted};
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use crate::kit::widgets::{label, plain};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, icon, muted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
+use omgui_ui_kit::widgets::{label, plain};
 
 fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     let walk = ignore::WalkBuilder::new(dir).max_depth(Some(1)).hidden(false).require_git(false).parents(true).filter_entry(|e| e.file_name() != ".git").build();
@@ -25,8 +25,8 @@ fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
 #[derive(Clone, Debug)]
 pub enum Msg { Click(usize) }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 #[derive(Default)]
@@ -36,13 +36,13 @@ fn root_node() -> Node { Node { is_dir: true, expanded: true, ..Node::default() 
 enum Row { Node(usize), Error(usize) }
 pub struct State { root: PathBuf, nodes: Vec<Node>, rows: Vec<Row>, selected: Option<usize> }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn files(&self) -> &State;
     fn files_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn files(&self) -> &State { self.state() }
     fn files_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -118,7 +118,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Click(i) = msg;
     let Some(path) = app.files_mut().click(i) else { return Task::none() };
     let os = app.shell.modifiers.command();
-    crate::editor::open_ref(app, crate::editor::FileRef { path, line: None, column: None }, os)
+    omgui_ui_surfaces::editor::open_ref(app, omgui_ui_session::chat::FileRef { path, line: None, column: None }, os)
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {

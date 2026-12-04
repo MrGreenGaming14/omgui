@@ -14,13 +14,13 @@ use iced::{Element, Fill, Padding, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Prompt;
 
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::style::{self, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::label;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::style::{self, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_kit::widgets::label;
 use crate::sessions::{self, Change, Source};
-use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 
 pub type Key = Option<SessionId>;
 
@@ -41,8 +41,8 @@ pub enum Msg {
     Composing(bool),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -66,13 +66,13 @@ pub struct State {
     audio: audio::State,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn chat(&self) -> &State;
     fn chat_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn chat(&self) -> &State { self.state() }
     fn chat_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -111,20 +111,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     }
                 },
             },
-            msg => match app.states_mut::<State, crate::sessions::State>() {
-                (chat, sessions) => {
-                    let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
-                    let task = conv.transcript.update(msg);
-                    if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
-                        session.scroll = conv.transcript.saved_scroll();
-                    }
-                    task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
+            msg => {
+                let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+                let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
+                let task = conv.transcript.update(msg);
+                if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
+                    session.scroll = conv.transcript.saved_scroll();
                 }
-            },
+                task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
+            }
         },
         Msg::Shimmer(now) => {
             app.chat_mut().now = now;
-            if !crate::shell::windows::main_blurred(app) {
+            if !omgui_ui_core::shell::windows::main_blurred(app) {
                 app.chat_mut().shimmer = composer::phase_at(now);
             }
             Task::none()
@@ -200,7 +199,7 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
         (Some(composer), true) => {
             let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
             let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
-            let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(crate::kit::widgets::scrollbar_width()));
+            let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(omgui_ui_kit::widgets::scrollbar_width()));
             stack![container(transcript).height(Fill), overlay].into()
         }
     }
@@ -329,6 +328,7 @@ pub fn has_editor_history(app: &App, id: &SessionId) -> bool {
     app.chat().convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
 }
 
+#[doc(hidden)]
 pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
     let editor = &app.chat().convs.get(&Some(id.clone()))?.composer;
     let text = editor.draft();
@@ -336,6 +336,7 @@ pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_sess
     Some((text, files))
 }
 
+#[doc(hidden)]
 pub fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
@@ -350,6 +351,7 @@ pub fn finish_image_delivery(app: &mut App, id: &SessionId) {
     if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
 }
 
+#[doc(hidden)]
 pub fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
     if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) {
         if conv.composer.draft() != text { conv.composer.set_text(text); }

@@ -215,7 +215,7 @@ pub struct KeyContext {
     pub ghost: bool,
 }
 
-pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> crate::app::Message) -> Option<Binding<crate::app::Message>> {
+pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }

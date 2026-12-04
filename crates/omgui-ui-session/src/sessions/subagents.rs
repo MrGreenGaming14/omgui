@@ -6,9 +6,9 @@ use iced::Element;
 use omgui_core::{ElementKind, JobKind, JobStatus, Node, NodeId, attr};
 
 use super::jobs::{job_label, job_status};
-use crate::app::{App, Message};
-use crate::kit::style::Tone;
-use crate::kit::widgets::badge;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::Tone;
+use omgui_ui_kit::widgets::badge;
 use crate::sessions::StateAccess as _;
 
 pub struct Child {

@@ -7,7 +7,7 @@ mod pixel;
 #[doc(hidden)]
 pub mod tab;
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,15 +22,15 @@ use omgui_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
 use omgui_surfaces::{CaptureMode, HubConfig, HubEvent, Listed, McpEndpoint, Opened, SurfaceHub, dom, visible_to};
 use omgui_util::error::Context;
 
-use crate::app::{App, Message, task};
-use crate::commands::Command;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, action, badge, field, label, plain, row_button, section, tab_scroll, tab_strip};
-use crate::sessions::{self, Change, Target};
-use crate::watch::{PtrKey, watch};
-use crate::tools::Shared;
+use omgui_ui_core::app::{App, Message, task};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
+use omgui_ui_kit::widgets::{Tab, action, badge, field, label, plain, row_button, section, tab_scroll, tab_strip};
+use omgui_ui_session::sessions::{self, Change, Target};
+use omgui_ui_core::watch::{PtrKey, watch};
+use omgui_ui_tools::tools::Shared;
 
 #[doc(hidden)]
 pub const TAB: &str = "surfaces";
@@ -67,8 +67,8 @@ pub enum Msg {
     Encoders(Arc<omgui_surfaces::proto::video::LiveVideo>),
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -106,13 +106,13 @@ pub struct State {
     shows: Vec<(String, PathBuf)>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn surfaces(&self) -> &State;
     fn surfaces_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn surfaces(&self) -> &State { self.state() }
     fn surfaces_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -129,7 +129,7 @@ pub const COMMANDS: &[Command] = &[
 
 fn launcher(app: &mut App) -> Task<Message> {
     app.surfaces_mut().active = None;
-    crate::shell::open_tab(app, TAB)
+    omgui_ui_core::shell::open_tab(app, TAB)
 }
 
 pub fn boot(app: &mut App) -> Task<Message> {
@@ -175,7 +175,7 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     let uri = opened.info.uri.clone();
     if !app.sessions().open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
     let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
-    let foreground = visible_to(opened.owner.as_deref(), active_id(&app.sessions()));
+    let foreground = visible_to(opened.owner.as_deref(), active_id(app.sessions()));
     let s = app.surfaces_mut();
     s.pending = None;
     if foreground { s.active = Some(uri.clone()); }
@@ -232,14 +232,14 @@ fn file_url(path: &Path) -> String {
 /// in the browser: focuses the tab already showing it to the active session, or opens it.
 pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
     let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
-    let active = active_id(&app.sessions());
+    let active = active_id(app.sessions());
     if let Some(tab) = app.surfaces().tabs.iter().find(|tab| tab.path.as_deref() == Some(path.as_path()) && visible_to(tab.owner.as_deref(), active)) {
         app.surfaces_mut().active = Some(tab.state.uri().clone());
-        return crate::shell::open_tab(app, TAB);
+        return omgui_ui_core::shell::open_tab(app, TAB);
     }
     let owner = app.sessions().active.as_ref().map(|id| id.to_string());
     (app.surfaces_mut().pending, app.surfaces_mut().error) = (Some(format!("Opening {}", path.display())), None);
-    let reveal = crate::shell::open_tab(app, TAB);
+    let reveal = omgui_ui_core::shell::open_tab(app, TAB);
     let html = is_html(&path);
     let open = Task::perform(async move {
         let opened = if html { hub.open_browser(&file_url(&path), owner).await } else { hub.open_document(&path, owner).await };
@@ -249,7 +249,7 @@ pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
 }
 
 fn show_file(app: &mut App, path: PathBuf) -> Task<Message> {
-    crate::editor::open_ref(app, crate::editor::FileRef { path, line: None, column: None }, false)
+    crate::editor::open_ref(app, omgui_ui_session::chat::FileRef { path, line: None, column: None }, false)
 }
 
 /// The profile tick: reloads a document or page opened from a file once the file changes on disk.
@@ -360,7 +360,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             match &msg {
                 tab::Message::Code(code::Message::OpenInEditor) => {
                     let Some(path) = s.tabs[index].state.code().and_then(|code| code.file()).cloned() else { return Task::none() };
-                    return crate::editor::open_ref(app, crate::editor::FileRef { path, line: Some(1), column: None }, false);
+                    return crate::editor::open_ref(app, omgui_ui_session::chat::FileRef { path, line: Some(1), column: None }, false);
                 }
                 tab::Message::Deck(deck::Message::Link(omgui_surfaces::docs::LinkTarget::Url(url))) => {
                     app.open_link(url);
@@ -427,7 +427,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 if tab.path.is_none() && is_html(&path) { tab.state.set_source(code::Origin::File(path.clone())) }
                 (tab.stamp, tab.path) = (crate::editor::stamp(&path), Some(path));
             }
-            if visible_to(opened.owner.as_deref(), active_id(&app.sessions())) { app.surfaces_mut().active = Some(opened.info.uri.clone()) }
+            if visible_to(opened.owner.as_deref(), active_id(app.sessions())) { app.surfaces_mut().active = Some(opened.info.uri.clone()) }
             return Task::batch([shown, list(app)]);
         }
         Msg::Document(_, Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
@@ -438,7 +438,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let reveal = if s.tabs.iter().any(|t| t.state.uri() == &info.uri) || !visible_to(opened.owner.as_deref(), owner.as_deref()) {
                 Task::none()
             } else {
-                crate::shell::open_tab(app, TAB)
+                omgui_ui_core::shell::open_tab(app, TAB)
             };
             return Task::batch([reveal, show(app, &opened), list(app)]);
         }
@@ -519,7 +519,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
     if let Some(view) = mcp_app::view(app) { return Some(view) }
-    let (s, active) = (&app.surfaces(), active_id(&app.sessions()));
+    let (s, active) = (&app.surfaces(), active_id(app.sessions()));
     let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active))) {
         Some(t) => {
             let uri = t.state.uri().clone();

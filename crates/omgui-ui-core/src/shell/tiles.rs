@@ -49,17 +49,17 @@ pub fn shown_ids(app: &crate::app::App) -> Vec<String> {
         if maximized.is_some_and(|m| m != *pane) {
             continue;
         }
-        if let Some(id) = stack.tabs.get(stack.active) {
-            if !ids.iter().any(|shown| shown == id) {
-                ids.push(id.clone());
-            }
+        if let Some(id) = stack.tabs.get(stack.active)
+            && !ids.iter().any(|shown| shown == id)
+        {
+            ids.push(id.clone());
         }
     }
     for (_, what) in &app.shell.windows.detached {
-        if let crate::shell::windows::Detached::Tab(tab) = what {
-            if !ids.iter().any(|shown| shown == tab) {
-                ids.push(tab.clone());
-            }
+        if let crate::shell::windows::Detached::Tab(tab) = what
+            && !ids.iter().any(|shown| shown == tab)
+        {
+            ids.push(tab.clone());
         }
     }
     ids

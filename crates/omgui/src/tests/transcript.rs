@@ -1,7 +1,8 @@
-use crate::app::{Lifecycle as _, Message as AppMsg};
-use crate::chat::{self, transcript::*};
-use crate::sessions::{Change, StateAccess as _};
-use crate::settings::models::{Msg as ModelsMsg, Page};
+use crate::app::Lifecycle as _;
+use omgui_ui_core::app::Message as AppMsg;
+use omgui_ui_session::chat::{self, transcript::*};
+use omgui_ui_session::sessions::{Change, StateAccess as _};
+use omgui_ui_settings::settings::models::{Msg as ModelsMsg, Page};
 use iced::keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}};
 
 #[test]
@@ -50,7 +51,7 @@ fn scroll_position_survives_screen_close_and_session_switch() {
 fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
     let mut test = crate::app::tests::TestApp::test("fake");
     let id = test.session("first");
-    let key: crate::chat::Key = Some(id.clone().into());
+    let key: omgui_ui_session::chat::Key = Some(id.clone().into());
     let scrolled = |test: &mut crate::app::tests::TestApp, offset: f32| test.app.update(AppMsg::from(chat::Msg::Transcript(key.clone(), Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content: 1000.0 }))));
     let _ = scrolled(&mut test, 400.0);
     let _ = scrolled(&mut test, 120.0);

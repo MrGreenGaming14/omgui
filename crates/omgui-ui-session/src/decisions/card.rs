@@ -6,10 +6,10 @@ use omgui_core::{DecisionKind as K, DecisionStatus, Dom, ElementKind, Node, Node
 
 use super::form::{FieldType, FieldValue, Form};
 use super::{CardMsg, FieldInput, TIMEOUT_BY};
-use crate::kit::icons::{Icon, icon};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use crate::kit::widgets::{code, label, plain};
+use omgui_ui_kit::icons::{Icon, icon};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{code, label, plain};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
@@ -389,7 +389,7 @@ impl Card {
 }
 
 fn action<'a>(label: &'a str, on: Option<CardMsg>, primary: bool) -> button::Button<'a, CardMsg> {
-    crate::kit::widgets::action(label, if primary { ButtonKind::Accent } else { ButtonKind::Secondary }, on).padding([sp(Sp::Xs), sp(Sp::M)])
+    omgui_ui_kit::widgets::action(label, if primary { ButtonKind::Accent } else { ButtonKind::Secondary }, on).padding([sp(Sp::Xs), sp(Sp::M)])
 }
 
 fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {

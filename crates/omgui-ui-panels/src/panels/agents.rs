@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -7,13 +7,13 @@ use iced::widget::{Column, Row, button, container, row, rule, scrollable, toolti
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, icon};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::text::{format_count, format_duration};
-use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use crate::kit::widgets::{badge, code, label, plain, text_button, tip};
-use crate::sessions::{self, Change};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, icon};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::{format_count, format_duration};
+use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{badge, code, label, plain, text_button, tip};
+use omgui_ui_session::sessions::{self, Change};
 
 const TAIL_LINES: usize = 200;
 /// Long commands / preview lines are cut here (≈ a few wrapped lines); the full title stays in a tooltip.
@@ -25,21 +25,21 @@ const PREVIEW_LINES: u16 = 2;
 #[derive(Clone, Debug)]
 pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
 #[derive(Default)]
 pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn jobs(&self) -> &State;
     fn jobs_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn jobs(&self) -> &State { self.state() }
     fn jobs_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -52,7 +52,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-pub use omgui_ui_session::sessions::jobs::{job_label, job_status};
+use omgui_ui_session::sessions::jobs::{job_label, job_status};
 use omgui_ui_session::sessions::jobs::job_kind;
 fn detached(job: &Node) -> bool { job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) }
 fn attr_of<'a>(node: &'a Node, name: &str) -> Option<&'a str> { node.str_attr(name).filter(|s| !s.is_empty()) }
@@ -61,7 +61,7 @@ fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
 
-pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions().active()?.dom, JobKind::Subagent).filter(|n| f(n)).max_by_key(|n| n.id) }
+pub fn subagent(app: &App, f: impl Fn(&Node) -> bool) -> Option<&Node> { jobs(&app.sessions().active()?.dom, JobKind::Subagent).filter(|n| f(n)).max_by_key(|n| n.id) }
 
 fn node(app: &App, n: NodeId) -> Option<&Node> { app.sessions().active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
 
@@ -79,7 +79,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(parent) = app.sessions().active.clone()
                 && let Some(id) = node(app, n).and_then(|job| attr_of(job, attr::SESSION)).map(str::to_owned)
             {
-                return crate::tools::detach_delegation(app, parent.as_str(), &id);
+                return omgui_ui_tools::tools::detach_delegation(app, parent.as_str(), &id);
             }
         }
         Msg::Transcript(n) => {
@@ -115,8 +115,8 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         return Task::none();
     }
     match app.sessions().get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
-        Some(JobKind::Shell) => crate::shell::reveal_tab(app, "jobs"),
-        Some(JobKind::Subagent) => crate::shell::reveal_tab(app, "agents"),
+        Some(JobKind::Shell) => omgui_ui_core::shell::reveal_tab(app, "jobs"),
+        Some(JobKind::Subagent) => omgui_ui_core::shell::reveal_tab(app, "agents"),
         None => Task::none(),
     }
 }

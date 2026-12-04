@@ -8,8 +8,8 @@ use omgui_contracts::harness::SessionEvent;
 use omgui_core::Dom;
 
 use super::Msg;
-use crate::app::{App, Message};
-use crate::watch::{PtrKey, Source, watch};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::watch::{PtrKey, Source, watch};
 
 const FRAME: Duration = Duration::from_millis(16);
 const FEED_CAPACITY: usize = 4096;

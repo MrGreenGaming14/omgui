@@ -1,5 +1,5 @@
 use crate::profiles::StateAccess as _;
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 
 use iced::Task;
@@ -8,11 +8,12 @@ use omgui_contracts::harness::{Feature, Prompt};
 use omgui_settings::app::Origin;
 
 use super::{Action, Context, process};
-use crate::app::{App, Message};
-use crate::chat::{self, composer};
-use crate::shell::{self, tiles};
-use crate::shell::windows::Overlay;
-use crate::{commands, sessions};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_session::chat::{self, composer};
+use omgui_ui_core::shell::{self, tiles};
+use omgui_ui_core::shell::windows::Overlay;
+use omgui_ui_core::commands;
+use omgui_ui_session::sessions;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -20,8 +21,8 @@ pub enum Msg {
     Resume { run: u64, result: Result<Option<String>, String> },
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -36,13 +37,13 @@ pub struct State {
     failure: Option<String>,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn script(&self) -> &State;
     fn script_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn script(&self) -> &State { self.state() }
     fn script_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -176,6 +177,7 @@ pub fn cancel_pending(app: &mut App) {
     }
 }
 
+#[doc(hidden)]
 pub fn program_replaced(app: &mut App, id: Option<&str>) {
     if app.script().pending.as_ref().is_some_and(|pending| id.is_none_or(|id| pending.run.button == id)) {
         cancel_pending(app);
@@ -393,7 +395,7 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
         Action::Set(key, value) => {
             let parsed = format!("value = {value}").parse::<toml::Table>().ok()
                 .and_then(|mut table| table.remove("value")).unwrap_or_else(|| toml::Value::String(value));
-            crate::profiles::edit_appearance(app, |appearance| crate::kit::theme::set_override(&mut appearance.overrides, &key, Some(parsed)));
+            crate::profiles::edit_appearance(app, |appearance| omgui_ui_kit::theme::set_override(&mut appearance.overrides, &key, Some(parsed)));
             Task::none()
         }
         Action::Notify(text) => { app.notify(text); Task::none() }
@@ -413,7 +415,7 @@ fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
     let (command, arg) = commands::find(commands::table(app), id).ok_or_else(|| format!("Unknown command `{id}`"))?;
     if command.id == "button." { return Err("Nested button commands are not allowed".to_owned()) }
     match command.id {
-        "theme." if !crate::kit::theme::theme_choices().iter().any(|(theme, _)| theme == arg) => return Err(format!("No theme named `{arg}`")),
+        "theme." if !omgui_ui_kit::theme::theme_choices().iter().any(|(theme, _)| theme == arg) => return Err(format!("No theme named `{arg}`")),
         "tab." if shell::tile_title(app, arg).is_none() && !app.shell.tiles.contains(arg) && !app.shell.windows.is_detached(arg) =>
             return Err(format!("There is no `{arg}` tab")),
         "session.goto." if arg.parse::<usize>().ok().is_none_or(|index| index == 0 || index > shell::sidebar::order(app).len()) =>

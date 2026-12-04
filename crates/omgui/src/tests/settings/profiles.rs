@@ -1,11 +1,11 @@
 //! Full-app tests of `omgui_ui_settings::settings::profiles`.
 
-use crate::profiles::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use std::path::PathBuf;
-use crate::app::{App, Message};
-use crate::profiles;
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_profiles::profiles;
 use crate::app::Lifecycle as _;
-use crate::settings::profiles::*;
+use omgui_ui_settings::settings::profiles::*;
 use crate::app::tests::TestApp;
 use iced::Size;
 use omgui_contracts::harness::UrlOpener;
@@ -33,7 +33,7 @@ fn profiles_tile_creates_from_current_and_switches() {
     let mut test = crate::app::tests::TestApp::test("fake");
     let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Default::default() }).unwrap();
     assert_eq!(slug, "other");
-    crate::profiles::refresh_rows(&mut test.app);
+    omgui_ui_profiles::profiles::refresh_rows(&mut test.app);
     test.command("profiles.open");
     tap(&mut test, "Switch");
     assert_eq!(test.app.profiles().slug, "other", "notice: {}", notice(&test));
@@ -50,7 +50,7 @@ fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette
         test.app.profiles().store.save(slug, &Profile { name: name.clone(), ..Profile::default() }).unwrap();
         profiles::refresh_rows(&mut test.app);
         let title = format!("Profile: {name}");
-        let rows = crate::commands::palette(&test.app);
+        let rows = omgui_ui_core::commands::palette(&test.app);
         let row = rows.iter().find(|row| row.title == title).expect("the legacy profile is listed");
         test.command(row.id.as_str());
         assert_eq!(test.app.profiles().slug, slug);
@@ -87,7 +87,7 @@ fn export_keeps_the_live_snapshot_and_drop_offers_an_explicit_switch() {
 
 #[test]
 fn imported_folder_theme_registers_its_font_in_fresh_data_dir() {
-    use crate::kit::{fonts, theme::{self, TextRole}};
+    use omgui_ui_kit::{fonts, theme::{self, TextRole}};
     use omgui_settings::app::{Appearance, ProfileStore, ThemeRef};
 
     const FAMILY: &str = "KaTeX_Main";
@@ -132,7 +132,7 @@ fn imported_folder_theme_registers_its_font_in_fresh_data_dir() {
     assert!(!notice.contains(FAMILY), "{notice}");
     assert_eq!(notice.matches(UNKNOWN).count(), 1, "{notice}");
 
-    test.send(Message::from(crate::settings::appearance::Msg::RescanFonts));
+    test.send(Message::from(omgui_ui_settings::settings::appearance::Msg::RescanFonts));
     assert_eq!(count_faces(), before + 1, "rescan does not reload unchanged fonts");
     assert_eq!(test.app.shell.font_notice.as_deref().unwrap_or_default().matches(UNKNOWN).count(), 1);
 }

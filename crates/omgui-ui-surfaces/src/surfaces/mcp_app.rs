@@ -1,12 +1,12 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use crate::surfaces::StateAccess as _;
 use super::{Msg as SurfacesMsg, TAB, body, code, hint, m, tab, warning};
-use crate::app::{App, Message};
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole, sp, tokens};
-use crate::kit::widgets::{action, label};
-use crate::tools::Shared;
-use crate::watch::{PtrKey, watch};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, sp, tokens};
+use omgui_ui_kit::widgets::{action, label};
+use omgui_ui_tools::tools::Shared;
+use omgui_ui_core::watch::{PtrKey, watch};
 use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
@@ -113,7 +113,7 @@ fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
         BrowserApp::open(config, &snapshot, dark).await.map(|browser| Shared(Arc::new(browser)))
             .map_err(|_| "Chrome could not start the isolated MCP app view".to_owned())
     }, move |result| msg(Msg::Opened(generation, result)));
-    Task::batch([crate::shell::open_tab(app, TAB), open])
+    Task::batch([omgui_ui_core::shell::open_tab(app, TAB), open])
 }
 
 pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {

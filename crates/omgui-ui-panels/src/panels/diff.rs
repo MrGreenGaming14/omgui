@@ -3,24 +3,24 @@ use iced::widget::{Id, button, column, container, operation, row, rule, scrollab
 use iced::{Alignment, Element, Fill, Task};
 use omgui_util::exec::NoWindow;
 use omgui_ui_sandbox::patch::{FileDiff, Row, Tag, parse, row_height, row_view, sized};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, muted};
-use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, sp, text_size as ts, tokens};
-use crate::kit::widgets::{label, plain};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, muted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{label, plain};
 
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
 
 pub struct State { root: PathBuf, files: Vec<FileDiff>, selected: usize, split: bool, rows: Vec<Row>, offset: f32, height: f32, collapsed: bool, note: Option<String>, scroll: Id }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn diff(&self) -> &State;
     fn diff_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn diff(&self) -> &State { self.state() }
     fn diff_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -31,8 +31,8 @@ impl Default for State {
 #[derive(Clone, Debug)]
 pub enum Msg { Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 fn file_row_height() -> f32 { ts(T::Label) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
@@ -70,7 +70,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Scrolled(offset, height) => (s.offset, s.height) = (offset, height),
         Msg::Read(Some(Err(error))) => app.notify(format!("Can't read the working tree diff: {error}")),
         Msg::Read(read) => {
-            let folder = crate::shell::workspace::describe(&s.root).path;
+            let folder = omgui_ui_core::shell::workspace::describe(&s.root).path;
             (s.note, s.files) = read.map_or_else(|| (Some(format!("No git changes to show: {folder} isn't a git repository with a commit")), Vec::new()), |r| (None, r.unwrap_or_default()));
             return select(s, 0);
         }

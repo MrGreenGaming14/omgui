@@ -1,29 +1,29 @@
 //! The root command table; the command machinery lives in `omgui_ui_core::commands`.
 
-pub use omgui_ui_core::commands::*;
 
+use omgui_ui_core::commands::*;
 use omgui_settings::app::Button;
-use crate::shell::keymap::{Keymap, Platform};
+use omgui_ui_core::shell::keymap::{Keymap, Platform};
 
 pub const ALL: Table = &[
     crate::app::COMMANDS,
-    crate::chat::COMMANDS,
-    crate::sessions::COMMANDS,
-    crate::sessions::branch::COMMANDS,
-    crate::sessions::plan::COMMANDS,
-    crate::sessions::transfer::COMMANDS,
-    crate::decisions::COMMANDS,
-    crate::settings::harness::COMMANDS,
-    crate::settings::models::COMMANDS,
-    crate::settings::agents::COMMANDS,
-    crate::settings::workflows::COMMANDS,
-    crate::settings::projects::COMMANDS,
-    crate::settings::peers::COMMANDS,
-    crate::settings::profiles::COMMANDS,
-    crate::settings::updates::COMMANDS,
-    crate::tools::COMMANDS,
-    crate::sandbox::COMMANDS,
-    crate::surfaces::COMMANDS,
+    omgui_ui_session::chat::COMMANDS,
+    omgui_ui_session::sessions::COMMANDS,
+    omgui_ui_session::sessions::branch::COMMANDS,
+    omgui_ui_session::sessions::plan::COMMANDS,
+    omgui_ui_session::sessions::transfer::COMMANDS,
+    omgui_ui_session::decisions::COMMANDS,
+    omgui_ui_session::harness::COMMANDS,
+    omgui_ui_settings::settings::models::COMMANDS,
+    omgui_ui_settings::settings::agents::COMMANDS,
+    omgui_ui_settings::settings::workflows::COMMANDS,
+    omgui_ui_settings::settings::projects::COMMANDS,
+    omgui_ui_settings::settings::peers::COMMANDS,
+    omgui_ui_settings::settings::profiles::COMMANDS,
+    omgui_ui_settings::settings::updates::COMMANDS,
+    omgui_ui_tools::tools::COMMANDS,
+    omgui_ui_sandbox::sandbox::COMMANDS,
+    omgui_ui_surfaces::surfaces::COMMANDS,
 ];
 
 pub fn find(id: &str) -> Option<(&'static Command, &str)> { omgui_ui_core::commands::find(ALL, id) }

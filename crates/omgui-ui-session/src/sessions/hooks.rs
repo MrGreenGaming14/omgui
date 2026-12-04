@@ -9,7 +9,7 @@ use omgui_core::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 
 use super::Msg;
-use crate::app::{App, Message};
+use omgui_ui_core::app::{App, Message};
 
 fn rules(app: &App, cwd: &Path) -> Option<String> { hooks::rules_context(&hooks::discover_rules(cwd, &app.services.home)) }
 

@@ -3,7 +3,8 @@
 use std::process::ExitCode;
 
 use iced::Font;
-use omgui::app::{self, App};
+use omgui::app;
+use omgui_ui_core::app::App;
 #[cfg(windows)]
 use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;

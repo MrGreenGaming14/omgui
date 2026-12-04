@@ -1,4 +1,4 @@
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use iced::widget::{button, column, container, radio, row, scrollable, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts::harness::SessionConfig;
@@ -7,15 +7,15 @@ use omgui_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBl
 use omgui_util::error::{Errc, Error, Result};
 
 use super::models::{self, Page, frame};
-use crate::kit::widgets::{action, confirm, editor, errors, field, label, move_item, plain, reorder, status, tip, two_line_row};
-use crate::app::{App, Message};
-use crate::commands::Command;
-use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use crate::sessions::Target;
-use crate::shell::picker::{Choice, picker};
-use super::harness::{OMP_ONLY, is_omp};
+use omgui_ui_kit::widgets::{action, confirm, editor, errors, field, label, move_item, plain, reorder, status, tip, two_line_row};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
+use omgui_ui_session::sessions::Target;
+use omgui_ui_core::shell::picker::{Choice, picker};
+use omgui_ui_session::harness::{OMP_ONLY, is_omp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access { Allow, Disallow, Unspecified }
@@ -35,8 +35,8 @@ pub enum Msg {
     CopyFrom(String), Text(text_editor::Action), Save, Delete, ConfirmDelete, CancelDelete,
 }
 
-impl crate::app::FeatureMsg for Msg {
-    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
 
@@ -55,13 +55,13 @@ pub struct State {
     text: (text_editor::Content, bool), blocks: Vec<(text_editor::Content, bool)>, error: Option<Error>, confirming_delete: bool,
 }
 
-/// Reaches this feature's state in [`App`](crate::app::App).
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
     fn workflows(&self) -> &State;
     fn workflows_mut(&mut self) -> &mut State;
 }
 
-impl StateAccess for crate::app::App {
+impl StateAccess for omgui_ui_core::app::App {
     fn workflows(&self) -> &State { self.state() }
     fn workflows_mut(&mut self) -> &mut State { self.state_mut() }
 }
@@ -100,7 +100,7 @@ fn read(app: &App, load: Load) -> Task<Message> {
 pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::Open) }
 
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
-    let screen = crate::shell::show_screen(app, "workflows");
+    let screen = omgui_ui_core::shell::show_screen(app, "workflows");
     if app.workflows().busy.is_some() {
         return screen;
     }
@@ -128,7 +128,7 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     let current = models::current(app).role;
     let shown = app.workflows().workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
     if !is_omp(app) {
-        let content = row![crate::kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), plain(shown, TextRole::Label)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+        let content = row![omgui_ui_kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), plain(shown, TextRole::Label)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY, tooltip::Position::Top));
     }
     let choices = app.workflows().workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
@@ -160,7 +160,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let new_screen = matches!(&msg, Msg::New) && crate::shell::screen_is(app, "workflows");
+    let new_screen = matches!(&msg, Msg::New) && omgui_ui_core::shell::screen_is(app, "workflows");
     let s = app.workflows_mut();
     match msg {
         Msg::Open => open_for(app, Load::Open),

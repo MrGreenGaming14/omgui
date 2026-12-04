@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
+use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 
 pub const CHIP_ID: &str = "omgui-composer-workspace";
 

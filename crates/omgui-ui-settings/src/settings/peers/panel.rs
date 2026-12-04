@@ -1,8 +1,8 @@
 use super::Msg as M;
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind as B, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as S, TextRole as T, sp, width};
-use crate::kit::widgets::{action, badge, check, confirm, dot, field, label, menu_row, pick, scroll, section};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind as B, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as S, TextRole as T, sp, width};
+use omgui_ui_kit::widgets::{action, badge, check, confirm, dot, field, label, menu_row, pick, scroll, section};
 use iced::widget::{Column, button, column, row, rule};
 use iced::{Alignment, Element, Fill};
 use omgui_p2p::{Availability, DiscoverySource, Endpoint, BuiltinTailscaleState, GrantDirection, GrantInfo, KeySource, NearbyPeer, NearbySource, Node, NodeId, NodeStatus, PeerInfo, RemoteSession, SharedFolder, TransportKind};
@@ -74,7 +74,7 @@ impl Snapshot {
 
     fn resource_label(&self, resource: &Resource) -> String {
         if let Some((_, label)) = self.resources.iter().find(|(r, _)| r == resource) { return label.clone(); }
-        if let Resource::Session { id } = resource { return self.remote.iter().find(|s| s.id == *id).map_or_else(|| format!("Session {id}"), crate::sessions::remote::title); }
+        if let Resource::Session { id } = resource { return self.remote.iter().find(|s| s.id == *id).map_or_else(|| format!("Session {id}"), omgui_ui_session::sessions::remote::title); }
         omgui_p2p::resource_label(resource)
     }
 
@@ -512,7 +512,7 @@ impl Panel {
             let open = action(if s.actions.contains(&Action::Drive) { "Open and drive" } else { "Open" }, B::Ghost, up.then(|| M::OpenRemote { peer: peer.clone(), session: session.clone() }));
             let fork = s.actions.contains(&Action::Fork).then(|| action("Fork to this node", B::Ghost, up.then(|| M::ForkRemote { peer, session })));
             let access = if s.actions.is_empty() { "some prompts".into() } else { s.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ") };
-            let title = crate::sessions::remote::title(s);
+            let title = omgui_ui_session::sessions::remote::title(s);
             item(up, title, column![caption(format!("{} · {} · {access}", self.data.peer_name(s.peer), s.harness)), row![open, fork].spacing(sp(S::Xs))])
         });
         section(None, "Shared with you", Column::with_children(rows).push(self.data.remote.is_empty().then(|| caption("No peer has shared a session with this node"))).spacing(sp(S::S)))
@@ -604,6 +604,7 @@ fn remaining(ms: i64) -> String {
     format!("{}{name}", n.div_ceil(unit))
 }
 
+#[doc(hidden)]
 pub fn transport_badge<'a>(transport: Option<TransportKind>) -> Element<'a, M> {
     let text = match transport {
         Some(TransportKind::Quic) => "direct (QUIC)",
