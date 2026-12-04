@@ -66,14 +66,16 @@ Rust code is.
 omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
 omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
 omgui-trust → omgui-net (daemon supervisor) → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
-omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-chat, omgui-ui-decisions, omgui-ui-terminal, omgui-ui-sandbox,
-  omgui-ui-tools, omgui-ui-surfaces, omgui-ui-panels, omgui-ui-profiles, omgui-ui-settings, omgui-ui-usage } → omgui (root binary)
+omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-lifecycle, omgui-ui-chat, omgui-ui-decisions,
+  omgui-ui-terminal, omgui-ui-sandbox, omgui-ui-tools, omgui-ui-surfaces, omgui-ui-panels, omgui-ui-profiles,
+  omgui-ui-settings, omgui-ui-usage } → omgui (root binary)
 ```
 
 - **GUI = a thin root `omgui` over the `omgui-ui-*` crates** (issue #640), with the same end-to-end interactions
-  as commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`. The feature crates in braces
-  form one flat layer: each depends only on kit, core and session, so an edit in a feature rebuilds that crate
-  and the root only.
+  as commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`. The feature crates and
+  `omgui-ui-lifecycle` form one flat layer: each depends only on kit, core and session, so an edit in a leaf
+  rebuilds that crate and the root only. Behaviour that changes often lives in a leaf; shared layers hold types,
+  queries and thin hook wrappers.
 - No library crate depends on `iced`.
 
 ### 4.1 GUI design (`omgui`)
@@ -90,27 +92,23 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-chat, omgui-u
    `close_overlay`, tabs, screens) and `omgui_ui_session::hooks::Hooks` for feature upcalls (delegation, omp tools,
    script runs, chat and decisions), one row per layer, each field with a same-named wrapper; the root fills both
    when it builds `App`. `Message` has `Shell`, `Feature`, `Key`, `Window`, `Tick`, `Run(String)` and `Notice(String)`.
-2. **Sessions: one purpose, one owner, one place.** `src/sessions/` holds every session the app knows (local, on
-   disk, a peer's mirror, a subagent's transcript, a read-only copy, a sandbox worker), runs its lifecycle and
-   answers every question about it; `app.sessions` is the only place a `Dom`, a `SessionWriter`, a feed, a
-   `SessionSummary` list or a map keyed by session id lives. `State { open: HashMap<SessionId, Session>, active,
-   starting, stored }` (`stored`: sessions on disk and peers' shared sessions, as sidebar rows and fork links).
-   `Session { source, writer, dom, harness, sent, summary, … }` holds one field per feature's per-session type
-   (composer draft, decision cards, plan, role switch, turn hooks, subagent tabs, tree turn rows, model pick,
-   recorded surfaces); closing a session drops all of it, so no feature keeps `forget`/`closed` cleanup. Busy
-   (`dom busy || sent`), status, waiting decisions, mode, cwd and harness are read from the DOM. Other modules read
-   `app.sessions` and call `sessions::*` (`ops`: `start`, `open`, `send`, `interrupt`, `close`, `replace`,
-   `delete`, `spawn`, restart on access change; `branch`: fork, rewind, compact; `transfer`: import, export;
-   `plan`, `roles`, `hooks`, `remote`); they never copy session facts. `omgui-ui-session` holds `sessions/`,
-   `harness.rs`, `decision/` (the decision model and form), `tool_info.rs` and its `hooks.rs`; `decisions/` (`omgui-ui-decisions`) and `chat/` (`omgui-ui-chat`) sit side by side
-   above it, neither naming the other, and are reached through its `Hooks` (the `changed_chat`/`changed_decisions`
-   fan-out, the chat upcalls and `card` for the transcript's decision cards); the per-session decision cards live in the session as an opaque `sessions::Cards` slot. `feed.rs` is the one feed reader for every
-   session with a writer (`FRAME` 16 ms, `FEED_CAPACITY` 4096); `react` hands each `Change` (`Activated`,
-   `Loaded`, `Patch`, `TurnStarted`, `TurnEnded`, `DecisionWaiting`, `DecisionAnswered`, `Compaction`, `Closed`)
-   to the reactors by name; appended text goes only to the transcripts and subagent tabs, a session not run here
-   only to its transcript and cards. New-session defaults live with their owners: project and cwd in
-   `shell::workspace`, harness and approval mode in `settings::harness`. `chat/` (composer, transcript) and
-   `panels/` (agents, subagents, tree, files, diff) are views over `app.sessions` with UI state only.
+2. **Sessions: stable state, lifecycle leaf.** `omgui-ui-session` owns every session the app knows (local, on
+   disk, a peer's mirror, a subagent's transcript, a read-only copy, a sandbox worker). It holds `State`,
+   `Session`, `Source`, per-session slots, the decision model, harness settings state, `ToolInfo`, read-only
+   queries and the hooks row. `app.sessions` is the only place a `Dom`, a `SessionWriter`, a feed, a
+   `SessionSummary` list or a map keyed by session id lives. The session hooks row has same-path thin wrappers
+   for each lifecycle operation, so feature callers continue to call `sessions::start`, `sessions::send`,
+   `sessions::close`, `sessions::branch::fork_at`, etc. `Msg` stays in session because features construct it;
+   its `FeatureMsg::update` dispatches through the lifecycle hook.
+   `omgui-ui-lifecycle` owns the frequently edited behaviour: session ops, rewind, branch, plan, roles, turn
+   hooks, remote, transfer, MCP auth, feeds, titles, harness behaviour and screens, `react`, `boot`,
+   `subscription` and the session command tables. Only the root depends on this leaf and registers its
+   functions. `react` keeps the existing fan-out order: appended text goes only to transcripts and subagent
+   tabs, and sessions not run here only to their transcript and cards. The root also registers lifecycle's
+   `COMMANDS`, boot and subscription. Busy, status, mode, cwd, harness and stored rows remain queries over
+   the stable session state. Other features read `app.sessions` and call its wrappers; they never copy session
+   facts. New-session defaults live with their owners: project and cwd in `shell::workspace`, harness and
+   approval mode in harness settings.
 3. **Session config is one function.** `sessions::config(app, &Target, dom) -> SessionConfig` calls the
    contributors (`plan`, `tools`, `surfaces`, `models`, `projects`, `updater`, `workflows`) and host-tool providers
    (`tools`, `surfaces`, `projects`, `sandbox`) by name. `sessions::send` rewrites the prompt with the role note,
@@ -125,7 +123,7 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-chat, omgui-u
    its `theme`. `kit::ground` (the theme background) stays in the root.
 8. **Tests.** The root's `TestApp::test()` on temp dirs with `omgui_harness::testing::ScriptedAdapter`, driving
    `app.update(msg)`; tests that need the whole app live in the root, the rest in their crate. Crates with
-   per-thread test state (`omgui-ui-kit`, `omgui-ui-session`) expose a `testing` feature the root's tests enable.
+   per-thread test state (`omgui-ui-kit`, `omgui-ui-lifecycle`) expose a `testing` feature the root's tests enable.
 
 | Path | Budget (lines, tests included) |
 |---|---|

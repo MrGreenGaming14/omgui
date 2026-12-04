@@ -1,6 +1,6 @@
 [package]
 name = "omgui-ui-session"
-description = "GUI sessions: the agent session layer on top of the GUI core"
+description = "GUI sessions: stable state, types, queries and lifecycle hooks"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -16,20 +16,13 @@ omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-session = { path = "../omgui-session" }
-omgui-projects = { path = "../omgui-projects" }
 omgui-trust = { path = "../omgui-trust" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-sandbox = { path = "../omgui-sandbox" }
 omgui-remote = { path = "../omgui-remote" }
 tokio.workspace = true
-futures.workspace = true
-semver = "1"
 serde_json = { workspace = true, features = ["preserve_order"] }
-
-[features]
-# Test builds of dependent crates: no small-model title generation.
-testing = []
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

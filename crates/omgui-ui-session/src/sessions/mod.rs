@@ -1,44 +1,117 @@
 pub mod branch;
 pub mod btw;
 pub mod delegation;
-pub mod feed;
-mod hooks;
 pub mod jobs;
 pub mod mcp_auth;
-mod ops;
-mod title;
+pub mod title;
 pub mod plan;
 pub mod remote;
 pub mod rewind;
-mod roles;
-pub use roles::{candidates as roles_candidates, locate_if_missing as locate_roles};
+pub mod roles;
 pub mod subagents;
 pub mod transfer;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
-use iced::{Subscription, Task};
+use iced::Task;
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, NoticeSender, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts::session::SessionSummary;
-use omgui_contracts::tools::ToolSpec;
-use omgui_core::{DecisionStatus, Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Op, Patch, PatchSink, SessionMode, TurnStatus, attr};
+use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
+use omgui_session::library::Library;
+use omgui_settings::models::selector::Selector;
 use omgui_util::error::{Errc, Error, fail};
 
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_core::commands::Command;
-use crate::harness;
-pub use feed::Feed;
-pub use ops::{reserve_notice, resume, send_notice, send_recovered};
-pub use ops::start_from_center;
-pub use ops::{Spawn, SpawnStart, close, delete, interrupt, journal, load_child, new_session_id, open, open_copy, read_turns, release_worker, replace, restart_for_access, scan, spawn, start};
-#[doc(hidden)]
-pub use ops::activate;
-pub use ops::interrupt_and_close;
+use crate::hooks::lifecycle;
 
+/// What a session's journal feed delivers: a fresh snapshot, a batch of events, or its end.
+#[derive(Clone, Debug)]
+pub enum Feed {
+    Synced(Arc<Dom>),
+    Events(Vec<Event>),
+    Ended,
+}
+
+pub type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
+
+/// A session to start in the background: its id, harness, how to start it and its first prompt.
+#[derive(Clone)]
+pub struct Spawn {
+    pub id: SessionId,
+    pub harness: String,
+    pub start: SpawnStart,
+    pub prompt: Option<Prompt>,
+    pub delegated: Option<(SessionConfig, String)>,
+}
+
+pub fn new_session_id() -> String { omgui_util::text::unique("omgui") }
+
+pub fn journal(app: &App) -> impl Fn(&str) -> omgui_util::error::Result<Arc<SessionWriter>> + Send + Sync + 'static {
+    use omgui_util::error::Context;
+    let library = Arc::clone(&app.services.library);
+    move |id: &str| {
+        let live = library.create(id).with_context(|| format!("can't create the worker session {id}"))?;
+        Ok(live.writer)
+    }
+}
+
+pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<String>) {
+    let (mut rows, mut problems, mut empty) = (Vec::new(), Vec::new(), Vec::new());
+    let keeps_history = |dom: &Dom| turns(dom).next().is_some() || omgui_session::rewind::has_recovery_state(dom)
+        || dom.root().is_some_and(|root| root.attr(omgui_core::attr::PARENT_SESSION).is_some());
+    let listings = match library.store().list() {
+        Ok(listings) => listings,
+        Err(error) => return (rows, vec![format!("Can't list sessions: {error}")], empty),
+    };
+    for listing in listings {
+        let info = match listing {
+            omgui_bus::Listing::Session(info) => info,
+            omgui_bus::Listing::Unreadable { id, error } => { problems.push(format!("Session {id} can't be read: {error}")); continue }
+        };
+        match library.load(&info.id) {
+            Ok(dom) => match SessionSummary::from_dom(&dom).filter(|_| keeps_history(&dom)) {
+                Some(summary) => rows.push((SessionId::from(info.id), Stored::of(&dom, summary))),
+                None => empty.push(info.id),
+            },
+            Err(error) => problems.push(format!("Session {} can't be read: {error}", info.id)),
+        }
+    }
+    (rows, problems, empty)
+}
+
+pub fn update(app: &mut App, msg: Msg) -> Task<Message> { let f = lifecycle(app).update; f(app, msg) }
+pub fn react(app: &mut App, change: &Change) -> Task<Message> { let f = lifecycle(app).react; f(app, change) }
+pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> { let f = lifecycle(app).send; f(app, id, prompt) }
+pub fn rewind(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> { let f = lifecycle(app).rewind; f(app, id, node) }
+pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { let f = lifecycle(app).start; f(app, prompt) }
+pub fn start_from_center(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { let f = lifecycle(app).start_from_center; f(app, prompt) }
+pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> { let f = lifecycle(app).spawn; f(app, spawn) }
+pub fn open(app: &mut App, id: SessionId) -> Task<Message> { let f = lifecycle(app).open; f(app, id) }
+pub fn open_copy(app: &mut App, id: &str, title: Option<String>) -> Result<(SessionId, Task<Message>), String> { let f = lifecycle(app).open_copy; f(app, id, title) }
+pub fn load_child(app: &mut App, key: &SessionId, parent: &SessionId, dom: Dom) -> Task<Message> { let f = lifecycle(app).load_child; f(app, key, parent, dom) }
+#[doc(hidden)]
+pub fn activate(app: &mut App, id: Option<SessionId>) -> Task<Message> { let f = lifecycle(app).activate; f(app, id) }
+pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> { let f = lifecycle(app).resume; f(app, id, prompt) }
+pub fn reserve_notice(app: &mut App, id: &SessionId) -> Result<NoticeSender, Task<Message>> { let f = lifecycle(app).reserve_notice; f(app, id) }
+pub fn send_notice(app: &mut App, id: SessionId, prompt: Prompt, send: NoticeSender) -> Task<Message> { let f = lifecycle(app).send_notice; f(app, id, prompt, send) }
+pub fn send_recovered(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> { let f = lifecycle(app).send_recovered; f(app, id, prompt) }
+pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> { let f = lifecycle(app).interrupt; f(app, id) }
+pub fn interrupt_and_close(app: &mut App, id: &str) -> Task<Message> { let f = lifecycle(app).interrupt_and_close; f(app, id) }
+pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { let f = lifecycle(app).close; f(app, id, delete) }
+pub fn replace(app: &mut App, id: &str, successor: Option<SessionId>, delete: bool) -> Task<Message> { let f = lifecycle(app).replace; f(app, id, successor, delete) }
+pub fn delete(app: &mut App, id: &str) -> Task<Message> { let f = lifecycle(app).delete; f(app, id) }
+pub fn release_worker(app: &mut App, id: &str) { let f = lifecycle(app).release_worker; f(app, id) }
+pub fn read_turns(app: &mut App, ids: Vec<SessionId>) -> Task<Message> { let f = lifecycle(app).read_turns; f(app, ids) }
+pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>) { let f = lifecycle(app).restart_for_access; f(app, adapter) }
+#[doc(hidden)]
+pub fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> { let f = lifecycle(app).maybe_restart; f(app, id) }
+pub fn locate_roles(app: &App) -> Task<Message> { (lifecycle(app).locate_roles)(app) }
+pub fn roles_candidates(app: &App, role: &str) -> Option<Result<Vec<Selector>, String>> { (lifecycle(app).roles_candidates)(app, role) }
 #[derive(Clone, Debug)]
 pub enum Change {
     Activated(Option<SessionId>),
@@ -55,9 +128,10 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How { New, Spawned, RecoveryFork, Delegated, Resumed }
 
-type Started = Result<Arc<dyn HarnessSession>, Error>;
+pub type Started = Result<Arc<dyn HarnessSession>, Error>;
 
 pub type Turns = Vec<(NodeId, u64, String)>;
+pub type TurnRows = Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>;
 
 #[derive(Clone)]
 pub enum Msg {
@@ -75,7 +149,7 @@ pub enum Msg {
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
-    Turns(Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>),
+    Turns(TurnRows),
     ConfigLocated(Result<PathBuf, String>),
     McpAuth(mcp_auth::Msg),
     RoleSet { session: SessionId, result: Result<(String, omgui_session::RoleSelected), String> },
@@ -94,7 +168,6 @@ pub enum Msg {
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
-
 
 impl std::fmt::Debug for Msg { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("sessions::Msg") } }
 
@@ -120,17 +193,17 @@ pub struct Stored {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub delegated: bool,
-    attached_delegation: bool,
+    pub attached_delegation: bool,
     pub turns: Option<Turns>,
 }
 
-fn attached_delegation(dom: &Dom) -> bool {
+pub fn attached_delegation(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()
         && root.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
 }
 
 impl Stored {
-    fn of(dom: &Dom, summary: SessionSummary) -> Self {
+    pub fn of(dom: &Dom, summary: SessionSummary) -> Self {
         let root = dom.root();
         let parent = root.and_then(|r| r.str_attr(attr::PARENT_SESSION)).map(str::to_owned);
         let forked_at = root.and_then(|r| r.int_attr(attr::FORKED_AT)).and_then(|s| u64::try_from(s).ok());
@@ -169,7 +242,7 @@ pub struct Session {
     pub feed_generation: u64,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
-    mcp_auth: mcp_auth::State,
+    pub mcp_auth: mcp_auth::State,
     pub events: Option<Events>,
     pub queue: Queue,
     pub dictation: Option<Dictation>,
@@ -178,21 +251,21 @@ pub struct Session {
     pub btw_target: Option<String>,
     pub restart_for_access: bool,
     pub sent: bool,
-    pending_renames: usize,
-    waiting_to_notify: bool,
+    pub pending_renames: usize,
+    pub waiting_to_notify: bool,
     pub stop: bool,
     #[doc(hidden)]
     pub rewinding: bool,
-    rewind_recovery: Option<rewind::Recovery>,
-    rewind_draft: Option<NodeId>,
-    draft_delivery: Option<rewind::Delivery>,
-    summary: Option<SessionSummary>,
-    attached_delegation: bool,
+    pub rewind_recovery: Option<rewind::Recovery>,
+    pub rewind_draft: Option<NodeId>,
+    pub draft_delivery: Option<rewind::Delivery>,
+    pub summary: Option<SessionSummary>,
+    pub attached_delegation: bool,
     pub scroll: Option<f32>,
     pub cards: Cards,
     pub plan: Option<plan::Plan>,
     pub role: roles::Role,
-    hooks: Option<TurnHooks>,
+    pub hooks: Option<TurnHooks>,
     pub subagents: subagents::Tabs,
     pub turns: Option<Vec<(NodeId, u64)>>,
     pub tabbed: bool,
@@ -222,7 +295,8 @@ pub fn harness_instance(harness: &Arc<dyn HarnessSession>) -> usize { Arc::as_pt
 pub struct ModelPick { pub harness: String, pub model: Option<(String, Option<String>)>, pub effort: Option<String> }
 
 impl Session {
-    fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
+    #[doc(hidden)]
+    pub fn new(source: Source, writer: Option<Arc<SessionWriter>>, dom: Dom) -> Self {
         static NEXT_FEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let feed_generation = NEXT_FEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let summary = SessionSummary::from_dom(&dom);
@@ -266,7 +340,7 @@ impl Session {
     /// The session's `cwd` attribute, when it names one.
     pub fn cwd_attr(&self) -> Option<&str> { self.dom.root()?.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()) }
     pub fn mode(&self) -> SessionMode { self.dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal) }
-    fn is_delegated(&self) -> bool { self.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
+    pub fn is_delegated(&self) -> bool { self.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
     pub fn is_local(&self) -> bool { matches!(self.source, Source::Local) }
     pub fn commit(&self, draft: Draft) -> omgui_util::error::Result<Patch> { self.writer.as_ref().map_or_else(|| fail(Errc::Unsupported, "this session is read only"), |w| w.commit(draft)) }
     pub fn with_journal<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { if let Some(writer) = &self.writer { writer.with_dom(read) } else { read(&self.dom) } }
@@ -303,7 +377,7 @@ impl Session {
             None => record.answer.push_str(delta),
         }
     }
-    fn resummarize(&mut self) -> bool {
+    pub fn resummarize(&mut self) -> bool {
         let summary = SessionSummary::from_dom(&self.dom);
         let attached = attached_delegation(&self.dom);
         let was_attached = std::mem::replace(&mut self.attached_delegation, attached);
@@ -316,10 +390,10 @@ pub struct State {
     pub active: Option<SessionId>,
     pub starting: Option<SessionId>,
     pub stored: HashMap<SessionId, Stored>,
-    starting_hooks: Option<TurnHooks>,
-    branching: Option<(SessionId, branch::Branching)>,
+    pub starting_hooks: Option<TurnHooks>,
+    pub branching: Option<(SessionId, branch::Branching)>,
     pub transfer: transfer::State,
-    roles: roles::Cache,
+    pub roles: roles::Cache,
 }
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
@@ -332,7 +406,6 @@ impl StateAccess for omgui_ui_core::app::App {
     fn sessions(&self) -> &State { self.state() }
     fn sessions_mut(&mut self) -> &mut State { self.state_mut() }
 }
-
 
 impl Default for State {
     fn default() -> Self {
@@ -393,156 +466,8 @@ pub fn turn_status(dom: &Dom) -> Option<&'static str> {
     }
 }
 
-fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<Change> {
-    let session = session.clone();
-    let node = dom.get(patch.node)?;
-    let status = || node.str_attr(attr::STATUS);
-    match (&patch.op, node.kind) {
-        (Op::Insert { .. }, ElementKind::Turn) => Some(Change::TurnStarted { session, turn: node.id }),
-        (Op::Set { name, .. }, ElementKind::Compaction) if name != attr::STATUS => None,
-        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Compaction) if status().is_none_or(|s| s == JobStatus::Done.as_str()) => Some(Change::Compaction { session, node: node.id }),
-        (Op::Set { name, .. }, ElementKind::Decision) if name != attr::STATUS => None,
-        (Op::Insert { .. } | Op::Set { .. }, ElementKind::Decision) => match status().and_then(DecisionStatus::parse)? {
-            DecisionStatus::Waiting => Some(Change::DecisionWaiting { session, decision: node.id }),
-            DecisionStatus::Answered => Some(Change::DecisionAnswered { session, decision: node.id }),
-            DecisionStatus::Expired | DecisionStatus::Cancelled => None,
-        },
-        (Op::Set { name, .. }, ElementKind::Turn) if name == attr::STATUS => match status().and_then(TurnStatus::parse)? {
-            status @ (TurnStatus::Done | TurnStatus::Error | TurnStatus::Cancelled) => Some(Change::TurnEnded { session, turn: node.id, status }),
-            TurnStatus::Running | TurnStatus::Waiting => None,
-        },
-        _ => None,
-    }
-}
-
-fn apply(dom: &mut Dom, event: Event) -> omgui_util::error::Result<Option<Arc<Patch>>> {
-    let seq = dom.seq();
-    match event {
-        Event::Patch(patch) if patch.seq <= seq => Ok(None),
-        Event::Patch(patch) => dom.apply(&patch).map(|()| Some(patch)),
-        Event::Appends(appends) if appends.last_seq <= seq => Ok(None),
-        Event::Appends(appends) => {
-            let patch = Patch { seq: appends.first_seq, node: appends.node, ts: appends.ts, op: Op::Append { text: appends.text } };
-            dom.apply(&patch)?;
-            for seq in appends.first_seq + 1..=appends.last_seq {
-                dom.apply(&Patch { seq, node: patch.node, ts: patch.ts, op: Op::Append { text: String::new() } })?;
-            }
-            Ok(Some(Arc::new(patch)))
-        }
-        Event::Lagged { .. } => Ok(None),
-    }
-}
-
-pub fn react(app: &mut App, change: &Change) -> Task<Message> {
-    if let Change::Patch(_, patch) = change
-        && matches!(patch.op, Op::Append { .. })
-    {
-        let mut tasks = crate::hooks::changed_chat(app, change);
-        tasks.extend(crate::hooks::changed_appended(app, change));
-        return Task::batch(tasks);
-    }
-    let id = match change {
-        Change::Activated(_) => None,
-        Change::Loaded(id) | Change::Patch(id, _) | Change::Closed(id) => Some(id),
-        Change::TurnStarted { session, .. } | Change::TurnEnded { session, .. } | Change::DecisionWaiting { session, .. } | Change::DecisionAnswered { session, .. } | Change::Compaction { session, .. } => Some(session),
-    };
-    if let Change::Loaded(id) | Change::Patch(id, _) | Change::Activated(Some(id)) = change { sync_summary(app, id) }
-    if id.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|s| !s.is_local()) {
-        let mut tasks = crate::hooks::changed_chat(app, change);
-        tasks.extend(crate::hooks::changed_decisions(app, change));
-        return Task::batch(tasks);
-    }
-    if let Change::Activated(Some(_)) = change { app.shell.screen = None }
-    let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change)];
-    tasks.extend(crate::hooks::changed_chat(app, change));
-    tasks.extend(crate::hooks::changed_panels(app, change));
-    tasks.extend(crate::hooks::changed_decisions(app, change));
-    tasks.extend(crate::hooks::changed(app, change));
-    tasks.push(harness::changed(app, change));
-    Task::batch(tasks)
-}
-
-fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions_mut().get_mut(id.as_str()).is_some_and(Session::resummarize) { omgui_ui_core::shell::sidebar::reorder(app) } }
-
-fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    match change {
-        Change::Activated(Some(id)) => {
-            plan::restore(app);
-            Task::batch([maybe_restart(app, id), roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
-        }
-        Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
-        Change::Loaded(id) if app.sessions().is_active(id.as_str()) => {
-            plan::restore(app);
-            follow_active(app)
-        }
-        Change::Patch(id, patch) => {
-            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == id) && cancellable_subagents(app, id).next().is_none() {
-                app.shell.ask = None;
-            }
-            if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
-                && let Some(session) = app.sessions_mut().get_mut(id.as_str())
-                && session.dom.root().is_some_and(|root| root.id == *parent)
-                && let Some(turns) = session.turns.as_mut().filter(|t| !t.iter().any(|(n, _)| *n == patch.node))
-            {
-                turns.push((patch.node, patch.seq));
-            }
-            if matches!(&patch.op, Op::Set { name, .. } if name == "x-advisor-cost") {
-                return branch::refresh_stats(app, id);
-            }
-            Task::none()
-        }
-        Change::DecisionWaiting { session, decision } => plan::gate(app, session, *decision),
-        Change::TurnStarted { session, .. } => {
-            if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == session) {
-                app.shell.ask = None;
-            }
-            Task::none()
-        }
-        Change::TurnEnded { session, turn, status } => {
-            let stopped = app.sessions_mut().get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
-            let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
-            let role = roles::turn_ended(app, session);
-            let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
-            if *status == TurnStatus::Cancelled && stopped { ask_stop_subagents(app, session) }
-            Task::batch([plan, role, advise, branch::refresh_stats(app, session)])
-        }
-        _ => Task::none(),
-    }
-}
-
 pub fn folder(app: &App, id: Option<&str>) -> PathBuf {
     id.and_then(|id| app.sessions().get(id)).and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone())
-}
-
-fn follow_active(app: &mut App) -> Task<Message> {
-    let cwd = folder(app, app.sessions().active.as_ref().map(SessionId::as_str));
-    sync_project_tabs(app);
-    crate::hooks::follow(app, cwd)
-}
-
-/// Opens a project tab for every newly opened session that names a project.
-pub fn sync_project_tabs(app: &mut App) {
-    let mut fresh = Vec::new();
-    for session in app.sessions_mut().open.values_mut().filter(|s| !s.tabbed) {
-        let Some(root) = session.dom.root() else { continue };
-        fresh.extend(root.str_attr(attr::PROJECT).filter(|project| !project.is_empty()).map(str::to_owned));
-        session.tabbed = true;
-    }
-    for project in fresh {
-        omgui_ui_core::shell::workspace::add_project_tab(app, &project);
-    }
-}
-
-pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
-    match app.sessions().get(id.as_str()).map(|s| &s.source) {
-        None | Some(Source::Local) => ops::send(app, id, prompt),
-        Some(Source::Remote(_)) => remote::send(app, &id, prompt),
-        Some(Source::Child { .. }) => crate::hooks::subagents_send(app, &id, prompt),
-        Some(Source::Copy { .. }) => {
-            app.notify("This transcript is a read-only copy");
-            crate::hooks::unsent(app, Some(&id), &prompt.text)
-        }
-    }
 }
 
 pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
@@ -576,17 +501,6 @@ pub fn rewindable(app: &App, session: &Session) -> impl Fn(NodeId) -> bool {
     move |node| remote || adapter.as_ref().is_some_and(|adapter| adapter.can_rewind_message(&session.dom, node))
 }
 
-pub fn rewind(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
-    match app.sessions().get(id.as_str()).map(|s| &s.source) {
-        Some(Source::Local) => rewind::start(app, id, node),
-        Some(Source::Remote(_)) => {
-            app.notify("Only the owner rewinds this session; fork it to rewind a copy on this node");
-            Task::none()
-        }
-        _ => Task::none(),
-    }
-}
-
 pub const COMMANDS_EXT: &str = "available_commands_update";
 
 pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
@@ -602,70 +516,7 @@ pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
 }
 
 pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfig {
-    let workspace = &app.shell.workspace;
-    let attr = |name| dom.and_then(Dom::root).and_then(|root| root.str_attr(name));
-    let access = harness::configured_access(app, target.harness);
-    let base = SessionConfig {
-        session_id: target.session.to_string(),
-        node: app.services.node.key.clone(),
-        cwd: attr(attr::CWD).map_or_else(|| workspace.cwd.clone(), PathBuf::from),
-        project: attr(attr::PROJECT).map(str::to_owned).or_else(|| workspace.project.clone()),
-        executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
-        approval_mode: access.map(|pref| pref.mode.clone()),
-        approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
-        ..SessionConfig::default()
-    };
-    if let Some(access) = attr(attr::DELEGATED_ACCESS) {
-        let mut config = SessionConfig {
-            delegated_access: Some(omgui_contracts::harness::AccessLevel::parse(access).unwrap_or(omgui_contracts::harness::AccessLevel::ReadOnly)),
-            approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
-            named: true, ..base
-        };
-        crate::hooks::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
-        return config;
-    }
-    let projected = attr(attr::MODE).and_then(SessionMode::parse);
-    let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
-    let mut c = SessionConfig { mode, ..base.clone() };
-    crate::hooks::contribute(app, &mut c, target);
-    let host: Vec<ToolSpec> = crate::hooks::host_tools(app, &base, target).collect();
-    c.host_tools.extend(host);
-    c
-}
-
-pub fn boot(app: &mut App) -> Task<Message> { Task::batch([roles::locate(app), ops::read_stored(app)]) }
-
-pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    match msg {
-        Msg::ConfigLocated(result) => roles::located(app, result),
-        Msg::McpAuth(msg) => mcp_auth::update(app, msg),
-        Msg::RoleSet { session, result } => roles::set(app, session, result),
-        Msg::Advised { session, turn, result } => hooks::advised(app, &session, turn, result),
-        Msg::Plan(msg) => plan::update(app, msg),
-        Msg::Transfer(msg) => transfer::update(app, msg),
-        Msg::Remote(msg) => remote::update(app, msg),
-        Msg::Rewound { session, writer, result } => rewind::finished(app, session, writer, result),
-        Msg::RecoverRewind { session, fork } => rewind::recover_to_new(app, session, fork),
-        Msg::ResolveDraftDelivery { session, restore } => rewind::resolve_delivery(app, &session, restore),
-        Msg::StatsLoaded { session, result } => {
-            if let (Ok(stats), Some(open)) = (result, app.sessions_mut().get_mut(session.as_str())) {
-                open.stats = Some(stats);
-            }
-            Task::none()
-        }
-        Msg::Notify(result) => {
-            app.notify(match result { Ok(msg) | Err(msg) => msg });
-            Task::none()
-        }
-        msg => ops::update(app, msg),
-    }
-}
-
-fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
-    roles::before_send(app, session, prompt);
-    hooks::before_send(app, session, prompt);
-    plan::before_send(app, session, prompt);
-    crate::hooks::before_send(app, session, prompt);
+    (lifecycle(app).config)(app, target, dom)
 }
 
 fn running_job(job: &Node) -> bool { job.kind == ElementKind::Job && job.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) }
@@ -678,90 +529,8 @@ pub fn allows_cancel(job: &Node) -> bool { job.bool_attr(attr::CANCELLABLE) != S
 
 pub fn can_stop_job(job: &Node) -> bool { running_job(job) && allows_cancel(job) }
 
-enum StopTarget<'a> {
-    Native(&'a Arc<dyn HarnessSession>, &'a str),
-    Delegated(&'a str),
-}
-
-fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterator<Item = StopTarget<'a>> {
-    let session = app.sessions().get(parent.as_str());
-    let native = session.and_then(Session::live_harness).filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent));
-    session.into_iter().flat_map(|session| running_jobs(&session.dom, JobKind::Subagent)).filter(|job| allows_cancel(job)).filter_map(move |job| {
-        if job.attr(attr::DELEGATED_ACCESS).is_some() {
-            let id = job.str_attr(attr::SESSION)?;
-            crate::hooks::is_active_child(app, parent.as_str(), id).then_some(StopTarget::Delegated(id))
-        } else {
-            let id = job.str_attr(attr::ID).filter(|id| !id.is_empty())?;
-            Some(StopTarget::Native(native?, id))
-        }
-    })
-}
-
-fn ask_stop_subagents(app: &mut App, id: &SessionId) {
-    let running = cancellable_subagents(app, id).count();
-    if running == 0 || !app.sessions().is_active(id.as_str()) {
-        return;
-    }
-    let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
-    app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::from(Msg::StopSubagents(id.clone())));
-}
-
-fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
-    if app.sessions().get(id.as_str()).is_some_and(|session| session.restart_for_access) {
-        return maybe_restart(app, id);
-    }
-    if app.sessions().is_active(id.as_str()) && roles::hold(app) { return Task::none() }
-    let queued = crate::hooks::release(app, id);
-    Task::batch([queued, crate::hooks::release_delegation_results(app, id)])
-}
-
-#[doc(hidden)]
-pub fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
-    let Some(retire) = ops::retire_for_access(app, id) else { return Task::none() };
-    Task::batch([retire, crate::hooks::release(app, id), crate::hooks::release_delegation_results(app, id)])
-}
-
-fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
-    if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = false }
-    app.notify(notice);
-    let restored = crate::hooks::unsent_prompt(app, Some(id), prompt);
-    Task::batch([restored, maybe_restart(app, id)])
-}
-
-const SMALL_MODEL: &str = "@smol";
-
-fn small_model_available() -> bool { !cfg!(any(test, feature = "testing")) && omgui_util::exec::which("omp").is_some() }
-
-pub fn subscription(app: &App) -> Subscription<Message> {
-    Subscription::batch([feed::subscription(app), feed::events(app), mcp_auth::subscription(app)])
-}
-
 /// Whether a session is open: the `shown` predicate of commands that act on the active session.
 pub fn has_active(app: &App) -> bool { app.sessions().active.is_some() }
-
-pub const COMMANDS: &[Command] = &[
-    Command::new("sessions.model", "", "", |app, model| {
-        if model.is_empty() {
-            app.notify("Name the model: /model <provider/model>, or pick one in the model picker");
-            return Task::none();
-        }
-        crate::hooks::set_model(app, model)
-    })
-    .hidden()
-    .slash("model", "Switch this session's model: /model <provider/model>"),
-    Command::new("sessions.rename", "", "", ops::rename_active).hidden().slash("rename", "Rename this session: /rename <name>"),
-    Command::new("sessions.clear", "Clear context", "Session", |app, _| ops::clear_context(app))
-        .shown(|app| ops::active_has(app, Feature::ClearContext))
-        .slash("clear", "Clear the conversation context in place"),
-    Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
-    Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).shown(crate::sessions::has_active),
-    Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
-    Command::new("sessions.btw.", "", "", crate::hooks::btw_ask)
-        .hidden()
-        .when(crate::sessions::btw::available)
-        .slash("btw", "Ask a side question about this session: /btw <question>"),
-    Command::new("sessions.option.", "", "Session options", ops::set_option).each(ops::option_rows),
-];
 
 /// The harness that hosts a session's MCP apps: a live local one.
 pub fn mcp_app_harness(session: &Session) -> Option<&Arc<dyn HarnessSession>> {

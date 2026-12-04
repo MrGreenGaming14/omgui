@@ -87,6 +87,7 @@ fn core_hooks() -> Hooks {
 /// The session feature's upcalls; the fan-out slices keep the order the features ran in before the split.
 fn session_hooks() -> omgui_ui_session::hooks::Hooks {
     omgui_ui_session::hooks::Hooks {
+        lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
         changed_chat: &[chat::changed],
         changed_decisions: &[decisions::changed],
         changed_appended: &[panels::subagents::changed],
@@ -228,8 +229,8 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
-        omgui_ui_session::harness::boot(&mut app),
-        sessions::boot(&mut app),
+        omgui_ui_lifecycle::harness::boot(&mut app),
+        omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
         tools::boot(&mut app),
         surfaces::boot(&mut app),
@@ -283,7 +284,7 @@ pub fn theme(app: &App) -> Theme { app.shell.theme.clone() }
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         shell::subscription(app),
-        sessions::subscription(app),
+        omgui_ui_lifecycle::sessions::subscription(app),
         chat::subscription(app),
         panels::agents::subscription(app),
         panels::subagents::subscription(app),

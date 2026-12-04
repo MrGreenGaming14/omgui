@@ -6,16 +6,18 @@ use std::sync::Arc;
 
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts::harness::{Answer, HarnessSession, NoticeSender, Prompt, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::{JobStatus, NodeId};
+use omgui_core::{Dom, JobStatus, NodeId};
+use omgui_p2p::{RemoteSession, RemoteView};
 use omgui_session::rewind::DraftAttachments;
 use omgui_remote::RemoteService;
+use omgui_settings::models::selector::Selector;
 use omgui_updater::Updater;
 
 use omgui_ui_core::app::{App, Message};
 use crate::sessions::delegation::DelegatedSend;
-use crate::sessions::{Change, Session, Target};
+use crate::sessions::{Change, Msg, Session, Spawn, Target};
 use crate::tool_info::ToolInfo;
 
 /// A file to open, with an optional 1-based line and column to put the cursor on.
@@ -33,8 +35,65 @@ type Chip = fn(&App) -> Option<Element<'_, Message>>;
 type HostTools = fn(&App, &SessionConfig, &Target<'_>) -> Vec<ToolSpec>;
 type OmpToolNames = fn(&App) -> Option<Result<Vec<String>, String>>;
 type AnswerCard = fn(&mut App, &SessionId, NodeId, &Answer) -> Option<Result<(), String>>;
+type View = fn(&App) -> Element<'_, Message>;
+type McpAuthView = for<'a, 'b, 'c> fn(&'b App, &'a Session, &'c SessionId) -> Option<Element<'a, Message>>;
+type RemoteOpened = fn(&mut App, Arc<RemoteView>, String) -> Task<Message>;
+type OpenCopy = fn(&mut App, &str, Option<String>) -> Result<(SessionId, Task<Message>), String>;
+type RoleCandidates = fn(&App, &str) -> Option<Result<Vec<Selector>, String>>;
+
+/// The session behaviour the lifecycle leaf implements; each function has a same-path wrapper in this crate.
+pub struct Lifecycle {
+    pub update: fn(&mut App, Msg) -> Task<Message>,
+    pub react: Changed,
+    pub send: fn(&mut App, SessionId, Prompt) -> Task<Message>,
+    pub rewind: fn(&mut App, &SessionId, NodeId) -> Task<Message>,
+    pub config: fn(&App, &Target<'_>, Option<&Dom>) -> SessionConfig,
+    pub start: fn(&mut App, Option<Prompt>) -> Task<Message>,
+    pub start_from_center: fn(&mut App, Option<Prompt>) -> Task<Message>,
+    pub spawn: fn(&mut App, Spawn) -> Task<Message>,
+    pub open: fn(&mut App, SessionId) -> Task<Message>,
+    pub open_copy: OpenCopy,
+    pub load_child: fn(&mut App, &SessionId, &SessionId, Dom) -> Task<Message>,
+    pub activate: fn(&mut App, Option<SessionId>) -> Task<Message>,
+    pub resume: fn(&mut App, SessionId, Option<Prompt>) -> Task<Message>,
+    pub reserve_notice: fn(&mut App, &SessionId) -> Result<NoticeSender, Task<Message>>,
+    pub send_notice: fn(&mut App, SessionId, Prompt, NoticeSender) -> Task<Message>,
+    pub send_recovered: fn(&mut App, SessionId, Prompt) -> Task<Message>,
+    pub interrupt: fn(&mut App, &SessionId) -> Task<Message>,
+    pub interrupt_and_close: fn(&mut App, &str) -> Task<Message>,
+    pub close: fn(&mut App, &str, bool) -> Task<Message>,
+    pub replace: fn(&mut App, &str, Option<SessionId>, bool) -> Task<Message>,
+    pub delete: fn(&mut App, &str) -> Task<Message>,
+    pub release_worker: fn(&mut App, &str),
+    pub read_turns: fn(&mut App, Vec<SessionId>) -> Task<Message>,
+    pub restart_for_access: fn(&mut App, &str) -> (bool, Task<Message>),
+    pub maybe_restart: fn(&mut App, &SessionId) -> Task<Message>,
+    pub locate_roles: fn(&App) -> Task<Message>,
+    pub roles_candidates: RoleCandidates,
+    pub remember_draft: fn(&mut App, &SessionId),
+    pub fork_at: fn(&mut App, &str, NodeId) -> Task<Message>,
+    pub plan_chip: View,
+    pub answer_plan: fn(&mut App, SessionId, NodeId, Answer) -> Task<Message>,
+    pub transfer_screen: View,
+    pub mcp_auth_view: McpAuthView,
+    pub remote_list: fn(&mut App, &[RemoteSession]),
+    pub remote_show: fn(&mut App, &str) -> Option<Task<Message>>,
+    pub remote_opened: RemoteOpened,
+    pub remote_close: fn(&mut App) -> Task<Message>,
+    pub remote_answer: fn(&mut App, NodeId, Answer) -> Task<Message>,
+    pub remote_view: Chip,
+    pub harness_boot: fn(&mut App) -> Task<Message>,
+    pub probe_all: fn(&mut App) -> Task<Message>,
+    pub set_access: fn(&mut App, String) -> Task<Message>,
+    pub harness_update: fn(&mut App, crate::harness::Msg) -> Task<Message>,
+    pub access_chip: Chip,
+    pub harness_chip: Chip,
+    pub harness_tab: for<'a, 'b> fn(&'a App, &'b str) -> Option<Element<'a, Message>>,
+}
 
 pub struct Hooks {
+    /// The session behaviour, implemented by the lifecycle leaf.
+    pub lifecycle: Lifecycle,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
     /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
@@ -146,23 +205,26 @@ pub struct Hooks {
 
 fn hooks(app: &App) -> &Hooks { app.state::<Hooks>() }
 
-pub(crate) fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
-pub(crate) fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }
-pub(crate) fn changed_appended(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_appended; fan_out(app, change, all) }
-pub(crate) fn changed_panels(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_panels; fan_out(app, change, all) }
-pub(crate) fn changed(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed; fan_out(app, change, all) }
+/// The lifecycle row, for the same-path wrappers over the session behaviour.
+pub(crate) fn lifecycle(app: &App) -> &Lifecycle { &hooks(app).lifecycle }
+
+pub fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
+pub fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }
+pub fn changed_appended(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_appended; fan_out(app, change, all) }
+pub fn changed_panels(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_panels; fan_out(app, change, all) }
+pub fn changed(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed; fan_out(app, change, all) }
 
 fn fan_out(app: &mut App, change: &Change, all: &[Changed]) -> Vec<Task<Message>> { all.iter().map(|changed| changed(app, change)).collect() }
 
-pub(crate) fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
+pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     for contribute in hooks(app).contribute { contribute(app, config, target) }
 }
 
-pub(crate) fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> impl Iterator<Item = ToolSpec> {
+pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> impl Iterator<Item = ToolSpec> {
     hooks(app).host_tools.iter().flat_map(move |tools| tools(app, base, target))
 }
 
-pub(crate) fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
+pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     for before in hooks(app).before_send { before(app, session, prompt) }
 }
 

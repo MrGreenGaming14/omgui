@@ -8,6 +8,7 @@ publish.workspace = true
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
+omgui-ui-lifecycle = { path = "../omgui-ui-lifecycle" }
 omgui-ui-decisions = { path = "../omgui-ui-decisions" }
 omgui-ui-chat = { path = "../omgui-ui-chat" }
 omgui-ui-terminal = { path = "../omgui-ui-terminal" }
@@ -71,7 +72,7 @@ sandbox-vm = ["omgui-ui-sandbox/sandbox-vm"]
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
-omgui-ui-session = { path = "../omgui-ui-session", features = ["testing"] }
+omgui-ui-lifecycle = { path = "../omgui-ui-lifecycle", features = ["testing"] }
 async-trait.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
 iced_runtime = "0.14"

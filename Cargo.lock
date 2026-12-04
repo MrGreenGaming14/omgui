@@ -4952,6 +4952,7 @@ dependencies = [
  "omgui-ui-core",
  "omgui-ui-decisions",
  "omgui-ui-kit",
+ "omgui-ui-lifecycle",
  "omgui-ui-panels",
  "omgui-ui-profiles",
  "omgui-ui-sandbox",
@@ -5393,6 +5394,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-updater",
+ "omgui-util",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "omgui-ui-panels"
 version = "0.1.0"
 dependencies = [
@@ -5456,14 +5485,12 @@ dependencies = [
 name = "omgui-ui-session"
 version = "0.1.0"
 dependencies = [
- "futures",
  "iced",
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
  "omgui-harness",
  "omgui-p2p",
- "omgui-projects",
  "omgui-remote",
  "omgui-sandbox",
  "omgui-session",
@@ -5473,7 +5500,6 @@ dependencies = [
  "omgui-ui-kit",
  "omgui-updater",
  "omgui-util",
- "semver",
  "serde_json",
  "tempfile",
  "tokio",
