@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, button, container, row, rule, scrollable, space, tooltip};
+use iced::widget::{Column, Row, button, container, row, rule, scrollable, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
@@ -144,7 +144,7 @@ fn agent_details<'a>(dom: &'a Dom, job: &'a Node) -> Option<Element<'a, Message>
     let cost = usage.and_then(|u| u.attr(attr::COST)?.as_float()).filter(|&c| c > 0.0).map(|c| label(format!("${c:.3}"), T::Caption, Tone::Muted).into());
     let tool = (job_status(job) == JobStatus::Running).then(|| job.str_attr(attr::CURRENT_TOOL)).flatten().map(|t| label(t, T::Caption, Tone::Muted).into());
     let parts: Vec<Element<'a, Message>> = [model, tokens, context, cost, tool].into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| row![space().width(sp(Sp::Xl)), Row::from_vec(parts).spacing(sp(Sp::M)).wrap()].into())
+    (!parts.is_empty()).then(|| Row::from_vec(parts).spacing(sp(Sp::M)).wrap().into())
 }
 
 fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, wait: bool, open_local: bool) -> Element<'a, Message> {
