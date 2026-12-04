@@ -93,16 +93,14 @@ const REVIEW_PARALLEL: usize = 4;
 
 async fn review_changelog(summarize: &Summarize, notes: &str) -> Result<ChangelogReview> {
     use futures::{StreamExt, TryStreamExt};
-    let reviews: Vec<ChangelogReview> = futures::stream::iter(changelog_chunks(notes, REVIEW_CHUNK))
-        .map(|chunk| async move { parse_review(&summarize(REVIEW_PROMPT.to_owned(), chunk.to_owned()).await?) })
-        .buffered(REVIEW_PARALLEL)
-        .try_collect()
-        .await?;
-    Ok(reviews.into_iter().fold(ChangelogReview::default(), |mut all, r| {
-        all.breaking.extend(r.breaking);
-        all.removed.extend(r.removed);
-        all
-    }))
+    let requests: Vec<_> = changelog_chunks(notes, REVIEW_CHUNK).into_iter().map(|chunk| summarize(REVIEW_PROMPT.to_owned(), chunk.to_owned())).collect();
+    let replies: Vec<String> = futures::stream::iter(requests).buffered(REVIEW_PARALLEL).try_collect().await?;
+    replies.iter().try_fold(ChangelogReview::default(), |mut all, reply| {
+        let review = parse_review(reply)?;
+        all.breaking.extend(review.breaking);
+        all.removed.extend(review.removed);
+        Ok(all)
+    })
 }
 
 /// Splits `changelog_text` output at release headings into chunks of at most
