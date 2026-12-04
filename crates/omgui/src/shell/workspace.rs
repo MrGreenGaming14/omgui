@@ -1,52 +1,25 @@
+use omgui_ui_core::shell::workspace::*;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 
 use iced::Alignment::Center;
 use iced::widget::{button, container, row, text};
 use iced::{Element, Fill, Task};
-use omgui_core::attr;
 
 use super::Msg;
-use super::picker::{Choice, menu, toggle};
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, icon, tinted};
-use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
-use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{Tab, label, plain, tab_strip, width_responsive};
-use crate::{panels, sessions, settings, terminal};
-
-const CHIP_ID: &str = "omgui-composer-workspace";
-const PROJECT_TABS_ID: &str = "omgui-project-tabs";
-const PROJECT_TABS_HEIGHT: f32 = 34.0;
-
-#[derive(Default)]
-pub struct Workspace {
-    pub project: Option<String>,
-    pub cwd: PathBuf,
-    pub recent: Vec<PathBuf>,
-    pub project_tabs: bool,
-    pub open_projects: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Chip {
-    pub path: String,
-    pub full: String,
-    pub branch: Option<String>,
-}
-
-pub fn describe(cwd: &Path) -> Chip {
-    let full = cwd.display().to_string();
-    let path = match omgui_util::fs::home().and_then(|home| cwd.strip_prefix(home).ok().map(Path::to_owned)) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => full.clone(),
-    };
-    Chip { path, full, branch: git_branch(cwd) }
-}
+use omgui_ui_core::shell::picker::{Choice, menu, toggle};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, icon, tinted};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{Tab, label, plain, tab_strip, width_responsive};
+use omgui_ui_panels::panels;
+use omgui_ui_session::sessions;
+use omgui_ui_settings::settings;
+use omgui_ui_terminal::terminal;
 
 pub fn chip(app: &App) -> Element<'_, Message> {
-    let cwd = sessions::folder(app, app.sessions.active.as_ref().map(|id| id.as_str()));
+    let cwd = sessions::folder(app, app.sessions().active.as_ref().map(|id| id.as_str()));
     let current = describe(&cwd);
     width_responsive(move |available| {
         let font = tokens().font(T::Label);
@@ -65,46 +38,13 @@ pub fn chip(app: &App) -> Element<'_, Message> {
         choices.push(Choice { label: "Show in Files".to_owned(), detail: None, current: false, on: Some(Message::Run("tab.files".into())) });
         let open = app.shell.picker == Some("folder");
         let chip = toggle(app, "folder", chip.into(), false, menu(choices, false, width(LayoutRole::ListWidth)));
-        let chip = if open { chip } else { crate::kit::widgets::tip(chip, current.full.clone(), iced::widget::tooltip::Position::Top) };
+        let chip = if open { chip } else { omgui_ui_kit::widgets::tip(chip, current.full.clone(), iced::widget::tooltip::Position::Top) };
         container(chip).id(CHIP_ID).max_width(available).clip(true).into()
     })
 }
 
-fn fit_folder_parts(chip: &Chip, available: f32, size: f32, font: iced::Font) -> (String, Option<String>) {
-    let budget = (available - 2.0 * sp(Sp::S) - sp(Sp::S) - ts(T::Caption) - ts(T::Body) - sp(Sp::S) - if chip.branch.is_some() { 2.0 * sp(Sp::S) + size } else { 0.0 }).max(0.0);
-    let path_w = measure_text_width(&chip.path, size, font);
-    let branch_w = chip.branch.as_deref().map_or(0.0, |b| measure_text_width(b, size, font));
-    if path_w + branch_w <= budget {
-        return (chip.path.clone(), chip.branch.clone());
-    }
-    match chip.branch.as_deref() {
-        None => (ellipsize_text(&chip.path, budget, size, font, EllipsisMode::Path), None),
-        Some(branch) => {
-            let path_budget = (budget - branch_w.min(budget * 0.35)).min(path_w).max(0.0);
-            let path = ellipsize_text(&chip.path, path_budget, size, font, EllipsisMode::Path);
-            let rest = (budget - measure_text_width(&path, size, font)).max(0.0);
-            (path, Some(ellipsize_text(branch, rest, size, font, EllipsisMode::End)))
-        }
-    }
-}
-
-pub fn git_branch(dir: &Path) -> Option<String> {
-    let git = dir.ancestors().map(|dir| dir.join(".git")).find(|git| git.exists())?;
-    let git_dir = if git.is_file() {
-        let target = PathBuf::from(std::fs::read_to_string(&git).ok()?.strip_prefix("gitdir:")?.trim());
-        if target.is_absolute() { target } else { git.parent()?.join(target) }
-    } else {
-        git
-    };
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    match head.trim().strip_prefix("ref: refs/heads/") {
-        Some(branch) => Some(branch.to_owned()),
-        None => head.trim().get(..7).map(str::to_owned),
-    }
-}
-
 pub fn browse(app: &App) -> Task<Message> {
-    crate::app::task(crate::kit::dialogs::pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(crate::shell::Msg::FolderChosen(chosen)))
+    omgui_ui_core::app::task(omgui_ui_kit::dialogs::pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(omgui_ui_core::shell::Msg::FolderChosen(chosen)))
 }
 
 pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
@@ -117,7 +57,7 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
         return Task::none();
     }
     let moved = set_folder(app, path);
-    let start = if app.sessions.active.is_some() { sessions::start(app, None) } else { Task::none() };
+    let start = if app.sessions().active.is_some() { sessions::start(app, None) } else { Task::none() };
     Task::batch([moved, start])
 }
 
@@ -125,11 +65,11 @@ pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     let moved = app.shell.workspace.cwd != path;
     if moved {
         app.shell.workspace.cwd = path.clone();
-        crate::script::context_changed(app);
+        omgui_ui_profiles::script::context_changed(app);
     }
     remember(app, &path);
     app.notify(format!("Working in {}", describe(&path).path));
-    let plugins = moved.then(|| crate::tools::plugins_cwd_changed(app)).unwrap_or_else(Task::none);
+    let plugins = if moved { omgui_ui_tools::tools::plugins_cwd_changed(app) } else { Task::none() };
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path), plugins])
 }
 
@@ -149,10 +89,10 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
     app.shell.workspace.project = Some(project.clone());
     let moved = app.shell.workspace.cwd != cwd;
     app.shell.workspace.cwd = cwd.clone();
-    crate::script::context_changed(app);
+    omgui_ui_profiles::script::context_changed(app);
     remember(app, &cwd);
-    crate::tools::project_activated(app, &project);
-    let plugins = moved.then(|| crate::tools::plugins_cwd_changed(app)).unwrap_or_else(Task::none);
+    omgui_ui_tools::tools::project_activated(app, &project);
+    let plugins = if moved { omgui_ui_tools::tools::plugins_cwd_changed(app) } else { Task::none() };
     let saved = omgui_settings::app::ActiveProject { name: project, cwd: cwd.clone() };
     app.edit_config("settings", |config| config.active_project = Some(saved));
     Task::batch([panels::files::set_root(app, cwd.clone()), panels::diff::refresh(app), terminal::follow(app, cwd), plugins])
@@ -160,23 +100,16 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
 
 pub fn clear_project(app: &mut App) {
     if app.shell.workspace.project.take().is_some() {
-        crate::script::context_changed(app);
+        omgui_ui_profiles::script::context_changed(app);
     }
     app.edit_config("settings", |config| config.active_project = None);
 }
 
 pub fn forget_project(app: &mut App, project: &str) {
     close_tab(app, project);
-    crate::shell::sidebar::save_pin(app, true, project, false);
+    omgui_ui_core::shell::sidebar::save_pin(app, true, project, false);
     if app.shell.workspace.project.as_deref() == Some(project) {
         clear_project(app);
-    }
-}
-
-fn add_project_tab(app: &mut App, project: &str) {
-    let open = &mut app.shell.workspace.open_projects;
-    if !open.iter().any(|open| open == project) {
-        open.push(project.to_owned());
     }
 }
 
@@ -198,27 +131,15 @@ pub fn strip(app: &App) -> Element<'_, Message> {
     container(super::scrolling_strip(PROJECT_TABS_ID, tabs)).style(kit::container(Surface::Side)).padding(pad_x(Sp::S)).center_y(PROJECT_TABS_HEIGHT).width(Fill).into()
 }
 
-pub fn sync_project_tabs(app: &mut App) {
-    let mut fresh = Vec::new();
-    for session in app.sessions.open.values_mut().filter(|s| !s.tabbed) {
-        let Some(root) = session.dom.root() else { continue };
-        fresh.extend(root.str_attr(attr::PROJECT).filter(|project| !project.is_empty()).map(str::to_owned));
-        session.tabbed = true;
-    }
-    for project in fresh {
-        add_project_tab(app, &project);
-    }
-}
-
 pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
     if !app.shell.workspace.project_tabs {
-        crate::script::transition_failed(app, "Project tabs are off; turn them on from the palette");
+        omgui_ui_profiles::script::transition_failed(app, "Project tabs are off; turn them on from the palette");
         app.notify("Project tabs are off; turn them on from the palette");
         return Task::none();
     }
     let tabs = &app.shell.workspace.open_projects;
     let Some(last) = tabs.len().checked_sub(1) else {
-        crate::script::transition_failed(app, "No project tabs are open");
+        omgui_ui_profiles::script::transition_failed(app, "No project tabs are open");
         app.notify("No project tabs are open");
         return Task::none();
     };

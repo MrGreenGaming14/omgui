@@ -1,3 +1,4 @@
+use omgui_ui_session::sessions::StateAccess as _;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -16,8 +17,9 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::windows::{self, Msg};
-use crate::app::{App, Message};
+use super::windows;
+use omgui_ui_core::shell::windows::Msg;
+use omgui_ui_core::app::{App, Message};
 
 /// Resolves a launch against the single-instance lock.
 pub enum Launch {
@@ -258,7 +260,7 @@ fn tooltip(count: usize) -> String {
 }
 
 fn busy_sessions(app: &App) -> usize {
-    app.sessions
+    app.sessions()
         .open
         .values()
         .filter(|s| s.is_local() && s.busy())
@@ -267,11 +269,11 @@ fn busy_sessions(app: &App) -> usize {
 
 pub(crate) fn active_work(app: &App) -> (usize, usize) {
     let agents = app
-        .sessions
+        .sessions()
         .open
         .values()
         .filter(|session| session.is_local() && session.harness.is_some())
-        .map(|session| crate::sessions::running_jobs(&session.dom, omgui_core::JobKind::Subagent).count())
+        .map(|session| omgui_ui_session::sessions::running_jobs(&session.dom, omgui_core::JobKind::Subagent).count())
         .sum();
     (busy_sessions(app), agents)
 }

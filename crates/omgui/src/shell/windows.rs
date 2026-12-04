@@ -1,280 +1,27 @@
+use omgui_ui_core::shell::windows::*;
+use omgui_ui_chat::chat::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, opaque, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSettings, Layout, ThemeRef, WindowTab};
+use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Layout, ThemeRef, WindowTab};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{Backdrop, ChromePaint, LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
-use crate::shell::tiles::Tiles;
-use crate::{script, settings, tools, usage};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
+use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use omgui_ui_core::shell::tiles::Tiles;
+use omgui_ui_profiles::script;
+use omgui_ui_profiles::screens;
+use omgui_ui_settings::settings;
+use omgui_ui_tools::tools;
+use omgui_ui_usage::usage;
 
 #[cfg(windows)]
 pub(crate) mod effects;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
-
-static CONFIGS: [(ConfigsTab, &str, Option<&str>, &str); 5] = [
-    (ConfigsTab::Models, "Model roles", Some("Models"), "Which model and effort each role runs on, and where a role falls back when its model fails."),
-    (ConfigsTab::Agents, "Agents", Some("Delegation"), "Agent definitions omp can delegate to. Each is a Markdown file with front matter."),
-    (ConfigsTab::Skills, "Skills", Some("Delegation"), "Skills load when a task matches their description."),
-    (ConfigsTab::Tools, "Tools & MCP", Some("Behavior"), "Built-in tools, MCP servers and remote hosts the harness may call."),
-    (ConfigsTab::Rules, "Rules", Some("Behavior"), "Instruction files loaded into every session, in this order."),
-];
-
-impl ConfigsTab {
-    fn places(self) -> &'static str {
-        match self {
-            ConfigsTab::Agents => ".omp/agents/ or ~/.omp/agent/agents/",
-            ConfigsTab::Skills => ".omp/skills/<name>/SKILL.md or ~/.omp/agent/skills/",
-            _ => "RULES.md, AGENTS.md or ~/.omp/agent/RULES.md",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Interop, Updates }
-
-const SETTINGS: [(SettingsTab, &str, Option<&str>); 5] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Updates, "Updates", None)];
-
-#[derive(Debug, Clone, Copy)]
-pub enum InteropLimit { Depth, Children, Live }
-
-impl InteropLimit {
-    const ALL: [Self; 3] = [Self::Depth, Self::Children, Self::Live];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Depth => "Maximum delegation depth",
-            Self::Children => "Maximum live children per parent",
-            Self::Live => "Maximum live delegated sessions",
-        }
-    }
-
-    fn value(self, settings: &InteropSettings) -> usize {
-        match self {
-            Self::Depth => settings.max_depth,
-            Self::Children => settings.max_children,
-            Self::Live => settings.max_live,
-        }
-    }
-
-    fn set(self, settings: &mut InteropSettings, value: usize) {
-        match self {
-            Self::Depth => settings.max_depth = value,
-            Self::Children => settings.max_children = value,
-            Self::Live => settings.max_live = value,
-        }
-    }
-}
-
-fn parse_limit(value: &str) -> Option<usize> { usize::try_from(value.trim().parse::<i64>().ok()?).ok() }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DocFile {
-    pub name: String,
-    pub path: PathBuf,
-    pub scope: &'static str,
-    pub text: String,
-}
-
-#[derive(Debug, Default)]
-pub struct Docs {
-    pub files: Vec<DocFile>,
-    pub selected: usize,
-    pub full: bool,
-}
-
-pub fn scan(tab: ConfigsTab, project: &Path, home: Option<&Path>) -> Vec<DocFile> {
-    let global = home.map(|home| home.join(".omp/agent"));
-    let list = |dir: &Path, skill: bool| -> Vec<(PathBuf, String)> {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
-        let mut files: Vec<_> = match skill {
-            true => entries.map(|path| path.join("SKILL.md")).filter(|path| path.is_file()).collect(),
-            false => entries.filter(|path| path.extension().is_some_and(|ext| ext == "md")).collect(),
-        };
-        files.sort();
-        let name = |path: &Path| if skill { path.parent().and_then(Path::file_name) } else { path.file_stem() }.map(|name| name.to_string_lossy().into_owned());
-        files.into_iter().map(|path| (path.clone(), name(&path).unwrap_or_default())).collect()
-    };
-    let mut found: Vec<(PathBuf, String, &'static str)> = Vec::new();
-    let mut add = |files: Vec<(PathBuf, String)>, scope| found.extend(files.into_iter().map(|(path, name)| (path, name, scope)));
-    match tab {
-        ConfigsTab::Agents | ConfigsTab::Skills => {
-            let (local, shared, skill) = if tab == ConfigsTab::Agents { (".omp/agents", "agents", false) } else { (".omp/skills", "skills", true) };
-            add(list(&project.join(local), skill), "This project");
-            if let Some(global) = &global {
-                add(list(&global.join(shared), skill), "All projects");
-            }
-        }
-        ConfigsTab::Rules => {
-            add(global.iter().map(|global| (global.join("RULES.md"), "RULES.md".to_owned())).collect(), "All projects");
-            add(["RULES.md", "AGENTS.md", "CLAUDE.md"].map(|name| (project.join(name), name.to_owned())).to_vec(), "This project");
-        }
-        ConfigsTab::Models | ConfigsTab::Tools => {}
-    }
-    found.into_iter().filter_map(|(path, name, scope)| Some(DocFile { text: std::fs::read_to_string(&path).ok()?, name, path, scope })).collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overlay { Usage, Configs(ConfigsTab), Settings(SettingsTab), ConfirmScript { run: u64 },
-    #[cfg(windows)]
-    ConfirmQuit,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Detached {
-    Tab(String),
-    Transcript(SessionId),
-}
-
-#[derive(Default)]
-pub struct Windows {
-    pub overlay: Option<Overlay>,
-    pub chat_line_draft: Option<String>,
-    pub chat_line_synced: Option<u16>,
-    pub docs: Docs,
-    interop_limits: [Option<String>; 3],
-    pub main: Option<window::Id>,
-    pub focused: Option<window::Id>,
-    pub detached: Vec<(window::Id, Detached)>,
-    pub tray: bool,
-    pub effects: Effects,
-    /// Device pixels per logical pixel, per open window.
-    scales: HashMap<window::Id, f32>,
-}
-
-impl Windows {
-    pub fn is_detached(&self, tab: &str) -> bool { self.detached.iter().any(|(_, what)| matches!(what, Detached::Tab(t) if t == tab)) }
-    fn find(&self, what: &Detached) -> Option<window::Id> { self.detached.iter().find(|(_, shown)| shown == what).map(|(id, _)| *id) }
-    /// Device pixels per logical pixel of the window showing `tab`: its own when detached, else the main one's.
-    pub fn scale_for(&self, tab: &str) -> f32 {
-        self.find(&Detached::Tab(tab.to_owned())).or(self.main).and_then(|id| self.scales.get(&id)).copied().unwrap_or(1.0)
-    }
-}
-/// Native window-effect state. Lets `sync_effects` skip windows whose last
-/// applied effect set already matches the active theme.
-#[derive(Debug, Default)]
-pub struct Effects {
-    applied: HashMap<window::Id, AppliedEffects>,
-    /// Where the unsupported-effects notice stands this session.
-    notice: EffectsNotice,
-}
-
-/// A resolved snapshot of the native effects a window should have right now.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AppliedEffects {
-    /// Whole-window opacity, 0.3–1.0.
-    pub opacity: f32,
-    /// System backdrop; `None` keeps the opaque surface.
-    pub backdrop: Backdrop,
-    /// Caption background as COLORREF; `None` (= system) restores the native colour.
-    pub caption_bg: Option<u32>,
-    /// Caption text as COLORREF; `None` restores the native colour.
-    pub caption_fg: Option<u32>,
-    /// Window border as COLORREF; `None` restores the native colour.
-    pub border: Option<u32>,
-    /// Whether the theme is dark (the immersive dark-mode toggle on Windows 10).
-    pub dark_mode: bool,
-}
-
-impl Default for AppliedEffects {
-    fn default() -> Self {
-        Self { opacity: 1.0, backdrop: Backdrop::None, caption_bg: None, caption_fg: None, border: None, dark_mode: false }
-    }
-}
-/// Where the unsupported-effects notice stands this session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum EffectsNotice {
-    /// Not shown yet; the next effect sync adds it.
-    #[default]
-    Waiting,
-    /// Shown once; the sync brings it back if a newer notice evicts it before
-    /// the user dismisses the slot.
-    Shown,
-    /// The slot emptied after the notice was in it (dismissed); never again.
-    Dismissed,
-}
-
-
-/// Whether the current renderer composites the window surface with alpha.
-///
-/// The phase 6 spike measured both wgpu backends iced_wgpu 0.14 uses: Vulkan
-/// (the default) offers `PreMultiplied` but shows no DWM backdrop, and DX12
-/// only offers `Opaque` (reaching `Dx12SwapchainKind::DxgiFromVisual` would
-/// need `InstanceDescriptor::with_env`, which iced does not expose). Until a
-/// positive native control proves otherwise, system backdrops stay disabled:
-/// a theme asking for one gets a notice and an opaque surface.
-pub(crate) fn backdrop_supported() -> bool {
-    false
-}
-
-/// Converts an iced colour to a Win32 COLORREF (`0x00BBGGRR`); DWM drops alpha.
-fn color_to_colorref(color: iced::Color) -> u32 {
-    let [r, g, b, _] = color.into_rgba8();
-    r as u32 | (g as u32) << 8 | (b as u32) << 16
-}
-
-/// Rounds whole-window opacity to the byte alpha `SetLayeredWindowAttributes` takes.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn opacity_alpha(opacity: f32) -> u8 {
-    (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-/// The effect snapshot `tokens` wants. A theme that sets no window key yields `AppliedEffects::default()`.
-fn desired_effects(tokens: &crate::kit::theme::TokenSet) -> AppliedEffects {
-    let colorref = |p: ChromePaint| tokens.chrome(p).map(color_to_colorref);
-    let (caption_bg, caption_fg, border) = (colorref(tokens.window.caption_bg), colorref(tokens.window.caption_fg), colorref(tokens.window.border));
-    let opted_in = caption_bg.is_some() || caption_fg.is_some() || border.is_some();
-    AppliedEffects {
-        opacity: tokens.window_opacity(),
-        backdrop: if backdrop_supported() { tokens.window_backdrop() } else { Backdrop::None },
-        caption_bg,
-        caption_fg,
-        border,
-        // Windows 10 only understands the dark-mode caption; apply it only for opted-in dark themes.
-        dark_mode: opted_in && tokens.is_dark(),
-    }
-}
-
-/// The one notice a theme earns for effects this build cannot show, if any.
-fn unsupported_notice(tokens: &crate::kit::theme::TokenSet, windows: bool) -> Option<&'static str> {
-    let backdrop = tokens.window_backdrop() != Backdrop::None;
-    let faded = tokens.window_opacity() < 1.0;
-    if !windows && (backdrop || faded) {
-        Some(match (backdrop, faded) {
-            (true, true) => "Theme: window backdrop and opacity are not supported on this platform",
-            (true, false) => "Theme: window backdrop is not supported on this platform",
-            (false, true) => "Theme: window opacity is not supported on this platform",
-            (false, false) => unreachable!("guarded by the outer condition"),
-        })
-    } else if backdrop && !backdrop_supported() {
-        Some("Theme: window backdrop is not supported by the renderer; the window shows without a system backdrop")
-    } else {
-        None
-    }
-}
-
-impl Effects {
-    /// Records `desired` for every id that does not already have it and returns those ids.
-    fn pending(&mut self, ids: impl IntoIterator<Item = window::Id>, desired: AppliedEffects) -> Vec<window::Id> {
-        let mut changed = Vec::new();
-        for id in ids {
-            if self.applied.get(&id) != Some(&desired) {
-                self.applied.insert(id, desired);
-                changed.push(id);
-            }
-        }
-        changed
-    }
-}
 
 /// Applies the active theme's window effects to the main and every detached
 /// window whose last applied state differs. Idempotent; cheap when nothing
@@ -283,7 +30,7 @@ impl Effects {
 /// async startup error does not swallow it); if a newer notice evicts it, it is
 /// brought back until the user dismisses the slot.
 pub(crate) fn sync_effects(app: &mut App) -> Task<Message> {
-    let tokens = crate::kit::theme::tokens();
+    let tokens = omgui_ui_kit::theme::tokens();
     let desired = desired_effects(&tokens);
     if let Some(notice) = unsupported_notice(&tokens, cfg!(windows)) {
         let add = {
@@ -331,43 +78,6 @@ fn open_effects(id: window::Id, desired: AppliedEffects) -> Task<Message> {
     if desired == AppliedEffects::default() { Task::none() } else { effects_task(id, desired) }
 }
 
-#[derive(Debug, Clone)]
-pub enum Msg {
-    OpenUsage,
-    OpenConfigs(ConfigsTab),
-    PickDoc(usize),
-    ToggleDocFull,
-    OpenSettings(SettingsTab),
-    InteropEnabled(bool),
-    InteropHarness { harness: String, injection: bool, enabled: bool },
-    EditInteropLimit(InteropLimit, String),
-    SaveInteropLimits,
-    CloseOverlay,
-    Detach(String),
-    Show(String),
-    Dismiss(String),
-    Remove(String),
-    ReattachTab(String),
-    Reattach(window::Id),
-    #[cfg(windows)]
-    TrayPoll,
-    #[cfg(windows)]
-    TrayReady(window::Id, Result<(), String>),
-    #[cfg(windows)]
-    TrayShown(Result<(), String>),
-    #[cfg(windows)]
-    TrayHint(bool),
-    #[cfg(windows)]
-    SetCloseToTray(bool),
-    #[cfg(windows)]
-    TrayQuit,
-    #[cfg(windows)]
-    QuitConfirmed,
-    ChatLineTyped(String),
-    ChatLineApply,
-    ChatLineReset,
-}
-
 fn settings_for(size: Size) -> window::Settings {
     window::Settings {
         size,
@@ -397,7 +107,7 @@ fn window_icon() -> window::Icon {
         .expect("bundled OMP icon should have valid RGBA dimensions")
 }
 
-fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
+fn own(msg: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Window(msg)) }
 
 pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = settings_for(Size::new(width(LayoutRole::MainWidth), width(LayoutRole::MainHeight)));
@@ -405,7 +115,7 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     let settings = window::Settings { exit_on_close_request: false, ..settings };
     let (id, open) = window::open(settings);
     (app.shell.windows.main, app.shell.windows.focused) = (Some(id), Some(id));
-    let desired = desired_effects(&crate::kit::theme::tokens());
+    let desired = desired_effects(&omgui_ui_kit::theme::tokens());
     app.shell.windows.effects.applied.insert(id, desired);
     #[cfg(windows)]
     if close_to_tray(app) {
@@ -414,27 +124,9 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     open.then(move |opened| open_effects(opened, desired))
 }
 
-pub fn main_blurred(app: &App) -> bool {
-    let w = &app.shell.windows;
-    w.main.is_some_and(|main| w.focused != Some(main))
-}
-
-pub fn background(app: &App) -> bool {
-    let w = &app.shell.windows;
-    w.focused.is_none() && (cfg!(windows) || w.main.is_some())
-}
-
-/// True while the main window is hidden in the system tray.
-pub fn in_tray(app: &App) -> bool { app.shell.windows.tray }
-
-pub fn close_overlay(app: &mut App) {
-    if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
-        script::cancel_pending(app);
-    }
-}
 
 fn replace_overlay(app: &mut App, overlay: Overlay) {
-    close_overlay(app);
+    omgui_ui_profiles::script::close_overlay(app);
     app.shell.windows.overlay = Some(overlay);
 }
 
@@ -446,10 +138,10 @@ fn can_reattach(app: &App, what: &Detached) -> bool {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     // Discard any draft based on a value replaced by an external config edit.
     if matches!(app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)))
-        && app.chat.line_length() != app.shell.windows.chat_line_synced
+        && app.chat().line_length() != app.shell.windows.chat_line_synced
     {
         app.shell.windows.chat_line_draft = None;
-        app.shell.windows.chat_line_synced = app.chat.line_length();
+        app.shell.windows.chat_line_synced = app.chat().line_length();
     }
     match msg {
         #[cfg(windows)]
@@ -539,7 +231,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 SettingsTab::General => {
                     app.shell.windows.chat_line_draft = None;
-                    app.shell.windows.chat_line_synced = app.chat.line_length();
+                    app.shell.windows.chat_line_synced = app.chat().line_length();
                     Task::none()
                 }
             };
@@ -573,7 +265,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::CloseOverlay => {
-            close_overlay(app);
+            omgui_ui_profiles::script::close_overlay(app);
             Task::none()
         }
         Msg::Detach(tab) => {
@@ -598,7 +290,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
             let found = app.shell.tiles.find(&tab);
-            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || crate::editor::close_blocked(app, &tab) {
+            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || omgui_ui_surfaces::editor::close_blocked(app, &tab) {
                 return Task::none();
             }
             if let Some((pane, index)) = found {
@@ -640,7 +332,7 @@ fn parse_chat_line_length(draft: &str) -> Option<u16> {
 fn chat_line_apply(app: &mut App) -> Task<Message> {
     let Some(length) = app.shell.windows.chat_line_draft.as_deref().and_then(parse_chat_line_length) else { return Task::none() };
     if app.edit_config("settings", |config| config.chat_line_length = Some(length)).is_none() { return Task::none() }
-    crate::chat::set_line_length(app, Some(length));
+    omgui_ui_chat::chat::set_line_length(app, Some(length));
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = Some(length);
     Task::none()
@@ -648,7 +340,7 @@ fn chat_line_apply(app: &mut App) -> Task<Message> {
 
 fn chat_line_reset(app: &mut App) -> Task<Message> {
     if app.edit_config("settings", |config| config.chat_line_length = None).is_none() { return Task::none() }
-    crate::chat::set_line_length(app, None);
+    omgui_ui_chat::chat::set_line_length(app, None);
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = None;
     Task::none()
@@ -678,12 +370,12 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
                 _ => closed,
             };
             // A tab back from its own window draws at the main window's scale.
-            Task::batch([closed, crate::surfaces::rescaled(app)])
+            Task::batch([closed, omgui_ui_surfaces::surfaces::rescaled(app)])
         }
         window::Event::Opened { .. } => window::scale_factor(id).map(move |factor| Message::Window(id, window::Event::Rescaled(factor))),
         window::Event::Rescaled(factor) => {
             app.shell.windows.scales.insert(id, factor);
-            crate::surfaces::rescaled(app)
+            omgui_ui_surfaces::surfaces::rescaled(app)
         }
         window::Event::Resized(size) => {
             resized(app, id, size);
@@ -691,14 +383,14 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         }
         window::Event::FileDropped(path) => {
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
-                settings::profiles::import_path(app, path)
+                screens::profiles::import_path(app, path)
             } else {
-                crate::chat::file_dropped(app, path)
+                omgui_ui_chat::chat::file_dropped(app, path)
             }
         }
         window::Event::Focused => {
             app.shell.windows.focused = Some(id);
-            crate::kit::motion::refresh_system();
+            omgui_ui_kit::motion::refresh_system();
             Task::none()
         }
         window::Event::Unfocused => {
@@ -719,7 +411,7 @@ fn spawn_at(app: &mut App, what: Detached, size: Size) -> Task<Message> {
     }
     let (id, open) = window::open(detached_settings(&what, size));
     app.shell.windows.detached.push((id, what));
-    let desired = desired_effects(&crate::kit::theme::tokens());
+    let desired = desired_effects(&omgui_ui_kit::theme::tokens());
     app.shell.windows.effects.applied.insert(id, desired);
     let open: Task<Message> = open.then(move |opened| open_effects(opened, desired));
     if app.shell.windows.tray { open.chain(window::set_mode(id, window::Mode::Hidden)) } else { open }
@@ -759,7 +451,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
         app.shell.tiles.touch();
     }
     let closed = match &what {
-        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) && app.sessions.get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
+        Detached::Transcript(key) if !app.sessions().is_active(key.as_str()) && app.sessions().get(key.as_str()).is_some_and(|s| matches!(s.source, omgui_ui_session::sessions::Source::Copy { .. })) => omgui_ui_session::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
     };
     (Some(what), closed)
@@ -815,8 +507,8 @@ fn detached_title(app: &App, what: &Detached) -> String {
     match what {
         Detached::Tab(tab) => crate::shell::tiles::title(app, tab).map(|title| title.to_owned()).unwrap_or_else(|| tab.clone()),
         Detached::Transcript(key) => {
-            let session = app.sessions.get(key.as_str());
-            let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
+            let session = app.sessions().get(key.as_str());
+            let named = session.and_then(|s| if let omgui_ui_session::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
             named.cloned().or_else(|| session.and_then(|s| Some(s.summary()?.title.clone()))).unwrap_or_else(|| "Subagent transcript".to_owned())
         }
     }
@@ -840,7 +532,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
             crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
-        Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
+        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => omgui_ui_chat::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
     let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];
@@ -849,7 +541,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     }
     let header = header.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
-    let content = container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
+    let content = container(column![header, rule::horizontal(1).style(style::rule), screens::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
     crate::kit::ground::detached(app, content)
 }
 
@@ -880,7 +572,7 @@ pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
             let detail = if agents > 0 { format!("{agents} {noun} still running. Quit anyway?") }
                 else if turns == 1 { "A session is still running. Quit anyway?".into() }
                 else { format!("{turns} sessions are still running. Quit anyway?") };
-            dialog_frame(crate::kit::widgets::confirm(detail, "Quit OMGUI", "Keep running",
+            dialog_frame(omgui_ui_kit::widgets::confirm(detail, "Quit OMGUI", "Keep running",
                 Some(own(Msg::QuitConfirmed)), own(Msg::CloseOverlay)))
         }
     }
@@ -905,7 +597,7 @@ fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
     })).spacing(sp(SpaceRole::M));
     let listing = scrollable(listing).height(Fill).style(style::scrollbar)
         .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
-    let confirm = |trust| Some(Message::Script(script::Msg::Confirm { run, trust }));
+    let confirm = |trust| Some(Message::from(script::Msg::Confirm { run, trust }));
     let choices = row![
         text_button("Run once", ButtonKind::Primary, confirm(false)),
         text_button("Trust this code", ButtonKind::Secondary, confirm(true)),
@@ -981,16 +673,16 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
 
 fn general_settings(app: &App) -> Element<'_, Message> {
     let current = app.shell.appearance.theme.as_str();
-    let choices = crate::kit::theme::theme_choices().into_iter().map(|(id, name)| {
+    let choices = omgui_ui_kit::theme::theme_choices().into_iter().map(|(id, name)| {
         let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
-        text_button(name, kind, Some(Message::Shell(crate::shell::Msg::SetTheme(ThemeRef(id)))))
+        text_button(name, kind, Some(Message::Shell(omgui_ui_core::shell::Msg::SetTheme(ThemeRef(id)))))
     });
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let chat_line = {
-        let current = app.chat.line_length();
+        let current = app.chat().line_length();
         let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
         let shown = draft.map_or_else(|| current.map_or_else(String::new, |n| n.to_string()), str::to_owned);
         let valid = draft.and_then(parse_chat_line_length).is_some();
@@ -1032,7 +724,6 @@ fn general_settings(app: &App) -> Element<'_, Message> {
 fn close_to_tray(app: &App) -> bool {
     app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
 }
-
 
 fn interop_settings(app: &App) -> Element<'_, Message> {
     let Ok(config) = app.services.config.load() else {
@@ -1098,7 +789,7 @@ mod tests {
 
     #[test]
     fn lock_blocks_detach_remove_and_reattach_for_tiles() {
-        let mut test = App::test("lockwin");
+        let mut test = crate::app::tests::TestApp::test("lockwin");
         test.app.shell.layout_locked = true;
         test.send(own(Msg::Detach("files".into())));
         assert!(!test.app.shell.windows.is_detached("files"), "locked detach is ignored");
@@ -1121,7 +812,7 @@ mod tests {
 
     #[test]
     fn close_request_minimizes_locked_detached_tiles_and_closes_otherwise() {
-        let mut test = App::test("closewin");
+        let mut test = crate::app::tests::TestApp::test("closewin");
         test.app.shell.tiles = Tiles::from_layout(&Layout {
             main: stack(&["chat", "files"], 0),
             hidden: vec![],
@@ -1144,7 +835,7 @@ mod tests {
 
     #[test]
     fn locked_transcript_can_reattach_only_to_an_existing_agents_tile() {
-        let mut test = App::test("transwin");
+        let mut test = crate::app::tests::TestApp::test("transwin");
         test.app.shell.tiles = Tiles::from_layout(&Layout { main: stack(&["chat"], 0), hidden: vec![], windows: vec![] });
         let session = omgui_bus::SessionId::from("s1");
         test.app.shell.set_layout_locked(true);
@@ -1167,8 +858,8 @@ mod tests {
 
     mod effect_state {
         use super::*;
-        use crate::kit::theme::{Paint, TokenSet, Variant, builtin_tokens};
-        use crate::kit::theme::{Backdrop, ChromePaint};
+        use omgui_ui_kit::theme::{Paint, TokenSet, Variant, builtin_tokens};
+        use omgui_ui_kit::theme::{Backdrop, ChromePaint};
         use iced::Color;
 
         fn dark() -> TokenSet { (*builtin_tokens(Variant::Dark)).clone() }
@@ -1232,13 +923,13 @@ mod tests {
 
         #[test]
         fn sync_notifies_once_and_tracks_windows() {
-            let mut test = App::test("effects");
+            let mut test = crate::app::tests::TestApp::test("effects");
             let tokens = {
                 let mut tokens = dark();
                 tokens.window.backdrop = Backdrop::Acrylic;
                 tokens
             };
-            crate::kit::theme::set_active(tokens);
+            omgui_ui_kit::theme::set_active(tokens);
 
             // An async startup peer bind error occupies the notice slot when the first
             // effect sync runs: the backdrop warning joins it instead of being
@@ -1274,7 +965,7 @@ mod tests {
 
     #[test]
     fn chat_line_length_saves_only_on_apply_and_resets_to_theme_default() {
-        let mut test = App::test("chatline");
+        let mut test = crate::app::tests::TestApp::test("chatline");
         test.send(own(Msg::OpenSettings(SettingsTab::General)));
 
         // Typing only drafts; nothing reaches the config per keystroke.
@@ -1292,7 +983,7 @@ mod tests {
         test.send(own(Msg::ChatLineTyped("100".into())));
         test.send(own(Msg::ChatLineApply));
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(100));
-        assert_eq!(test.app.chat.line_length(), Some(100));
+        assert_eq!(test.app.chat().line_length(), Some(100));
         assert!(test.app.shell.windows.chat_line_draft.is_none());
 
         for length in ["20", "240"] {
@@ -1303,13 +994,13 @@ mod tests {
 
         test.send(own(Msg::ChatLineReset));
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, None);
-        assert_eq!(test.app.chat.line_length(), None);
+        assert_eq!(test.app.chat().line_length(), None);
         assert!(test.app.shell.windows.chat_line_draft.is_none());
     }
 
     #[test]
     fn chat_line_length_drafts_clear_when_reopened_or_overridden_externally() {
-        let mut test = App::test("chatline2");
+        let mut test = crate::app::tests::TestApp::test("chatline2");
         test.send(own(Msg::OpenSettings(SettingsTab::General)));
 
         test.send(own(Msg::ChatLineTyped("150".into())));
@@ -1324,6 +1015,6 @@ mod tests {
         assert!(test.app.shell.windows.chat_line_draft.is_none(), "outside edits drop the stale draft");
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(90), "the stale draft is not applied");
         assert_eq!(test.app.shell.windows.chat_line_synced, Some(90));
-        assert_eq!(test.app.chat.line_length(), Some(90));
+        assert_eq!(test.app.chat().line_length(), Some(90));
     }
 }

@@ -1,0 +1,16 @@
+//! Full-app tests of the feature crates: they need the whole app [`crate::app::tests::TestApp`] builds.
+
+mod chat;
+mod composer;
+mod decisions;
+mod editor;
+mod harness;
+mod profiles;
+mod script;
+mod sessions;
+mod settings;
+mod subagents;
+mod surfaces;
+mod tools;
+mod tools_interop;
+mod transcript;

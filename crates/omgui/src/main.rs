@@ -3,7 +3,8 @@
 use std::process::ExitCode;
 
 use iced::Font;
-use omgui::app::App;
+use omgui::app;
+use omgui_ui_core::app::App;
 #[cfg(windows)]
 use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
@@ -40,10 +41,10 @@ fn main() -> ExitCode {
         }
     };
     log_to_file();
-    let result = iced::daemon(App::boot, App::update, App::view_window)
-        .title(App::title)
-        .theme(|app: &App, _| app.theme())
-        .subscription(App::subscription)
+    let result = iced::daemon(app::boot, app::update, app::view_window)
+        .title(app::title)
+        .theme(|app: &App, _| app::theme(app))
+        .subscription(app::subscription)
         .default_font(Font::with_name("Noto Sans"))
         .run();
     match result {

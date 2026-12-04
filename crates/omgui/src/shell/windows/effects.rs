@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{AppliedEffects, opacity_alpha};
-use crate::kit::theme::Backdrop;
+use omgui_ui_kit::theme::Backdrop;
 
 /// The HWND behind an iced window, if it is a Win32 surface.
 fn hwnd(window: &dyn Window) -> Option<HWND> {

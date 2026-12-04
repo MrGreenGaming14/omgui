@@ -1,0 +1,27 @@
+[package]
+name = "omgui-ui-sandbox"
+description = "GUI sandbox feature: sandboxed worker runs and their patches"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit" }
+omgui-ui-core = { path = "../omgui-ui-core" }
+omgui-ui-session = { path = "../omgui-ui-session" }
+omgui-util.workspace = true
+iced.workspace = true
+omgui-contracts.workspace = true
+omgui-bus = { path = "../omgui-bus" }
+omgui-settings = { path = "../omgui-settings" }
+omgui-p2p = { path = "../omgui-p2p" }
+omgui-trust = { path = "../omgui-trust" }
+omgui-sandbox = { path = "../omgui-sandbox" }
+tokio.workspace = true
+futures.workspace = true
+
+[features]
+sandbox-vm = ["omgui-sandbox/vm"]
+
+[dev-dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

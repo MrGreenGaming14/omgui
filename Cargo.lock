@@ -4923,7 +4923,6 @@ dependencies = [
 name = "omgui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "arboard",
  "async-trait",
  "bytes",
@@ -4945,15 +4944,26 @@ dependencies = [
  "omgui-models",
  "omgui-p2p",
  "omgui-projects",
- "omgui-remote",
- "omgui-sandbox",
  "omgui-session",
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
+ "omgui-ui-chat",
+ "omgui-ui-core",
+ "omgui-ui-decisions",
+ "omgui-ui-kit",
+ "omgui-ui-lifecycle",
+ "omgui-ui-panels",
+ "omgui-ui-profiles",
+ "omgui-ui-sandbox",
+ "omgui-ui-session",
+ "omgui-ui-settings",
+ "omgui-ui-surfaces",
+ "omgui-ui-terminal",
+ "omgui-ui-tools",
+ "omgui-ui-usage",
  "omgui-updater",
  "omgui-util",
- "portable-pty",
  "process-wrap",
  "pulldown-cmark",
  "ratex-katex-fonts",
@@ -4962,12 +4972,9 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "rhai",
- "schemars",
  "semver",
- "serde",
  "serde_json",
  "sha2 0.11.1",
- "similar",
  "tempfile",
  "tokio",
  "toml",
@@ -5295,6 +5302,318 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-chat"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "image",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "pulldown-cmark",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-svg",
+ "ratex-types",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-core"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-kit",
+ "omgui-util",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-decisions"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "notify-rust",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "serde_json",
+]
+
+[[package]]
+name = "omgui-ui-kit"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "iced",
+ "iced_graphics",
+ "iced_test",
+ "image",
+ "omgui-settings",
+ "omgui-util",
+ "similar",
+ "tempfile",
+ "tokio",
+ "toml",
+ "windows-sys 0.61.2",
+ "zip 9.7.2",
+]
+
+[[package]]
+name = "omgui-ui-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-updater",
+ "omgui-util",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-panels"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "ignore",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-profiles"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "process-wrap",
+ "rhai",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "omgui-ui-sandbox"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-p2p",
+ "omgui-sandbox",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-session"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-p2p",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-updater",
+ "omgui-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-settings"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-updater",
+ "omgui-util",
+ "semver",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-surfaces"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-mcp",
+ "omgui-settings",
+ "omgui-surfaces",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "bytes",
+ "futures",
+ "iced",
+ "omgui-remote",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "portable-pty",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-tools"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-usage"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-harness",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "serde_json",
 ]
 
 [[package]]

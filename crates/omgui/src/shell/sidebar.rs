@@ -1,83 +1,23 @@
-use std::collections::BTreeSet;
+use omgui_ui_core::shell::sidebar::*;
+use omgui_ui_session::sessions::StateAccess as _;
 
 use iced::widget::{Column, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts::session::SessionSummary;
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::has_terms;
-use crate::kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{label, meter, tip};
-use crate::settings::{self, peers::NodeStatus};
-use crate::shell::palette::CommandId;
-use crate::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::has_terms;
+use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
+use omgui_ui_kit::widgets::{label, meter, tip};
+use omgui_ui_settings::settings::{self, peers::NodeStatus};
+use omgui_ui_core::shell::palette::CommandId;
+use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
 
-pub const SEARCH_ID: &str = "omgui-sidebar-search";
-pub const RECENTS_PAGE: usize = 50;
-pub const PROJECT_SESSIONS: usize = 8;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum NodeFilter {
-    #[default]
-    All,
-    Node(String),
-}
-
-impl NodeFilter {
-    pub fn matches(&self, node: &str) -> bool { if let Self::Node(key) = self { key == node } else { true } }
-}
-
-#[derive(Debug, Default)]
-pub struct State {
-    pub pins: BTreeSet<String>,
-    pub pinned_projects: BTreeSet<String>,
-    query: String,
-    machine: Option<NodeFilter>,
-    filter: NodeFilter,
-    pinned_order: Vec<String>,
-    recent_order: Vec<String>,
-    recents_pages: usize,
-    show_delegated: bool,
-    machines_open: bool,
-    move_menu: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Msg {
-    Search(String),
-    OpenPeers,
-    ToggleMachines,
-    PickMachine(NodeFilter),
-    OpenSession(String),
-    TogglePin(String),
-    ToggleProjectPin(String),
-    ShowMoreRecents,
-    ShowDelegated(bool),
-    ToggleMoveMenu(String),
-    MoveTo { id: String, project: Option<String> },
-    Delete(String),
-    OpenProject(String),
-    NewProject,
-    NewChatIn(String),
-    AskDeleteProject(String),
-}
-
-fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions.summary(id)) }
+fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions().summary(id)) }
 
 pub fn recents(app: &App) -> Vec<&SessionSummary> { listed(app, &app.shell.sidebar.recent_order).collect() }
-
-impl State {
-    fn recents_limit(&self) -> usize { RECENTS_PAGE * (self.recents_pages + 1) }
-}
-
-pub fn save_pin(app: &mut App, project: bool, key: &str, on: bool) {
-    let set = |pins: &mut BTreeSet<String>| if on { pins.insert(key.to_owned()); } else { pins.remove(key); };
-    let s = &mut app.shell.sidebar;
-    set(if project { &mut s.pinned_projects } else { &mut s.pins });
-    app.edit_config("pins", |config| set(if project { &mut config.pinned_projects } else { &mut config.pinned }));
-}
 
 pub fn reorder(app: &mut App) {
     let nodes = settings::peers::nodes(app);
@@ -90,9 +30,9 @@ pub fn reorder(app: &mut App) {
     let s = &shared.shell.sidebar;
     let query = s.query.to_lowercase();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
-    for summary in shared.sessions.rows() {
-        if !s.show_delegated && shared.sessions.is_attached_delegation(&summary.id) { continue }
-        let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&settings::peers::name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
+    for summary in shared.sessions().rows() {
+        if !s.show_delegated && shared.sessions().is_attached_delegation(&summary.id) { continue }
+        let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&omgui_ui_session::sessions::remote::peer_name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
         if s.filter.matches(&summary.node) && has_terms(&hay, &query) {
             if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
         }
@@ -106,18 +46,13 @@ pub fn reorder(app: &mut App) {
     (s.pinned_order, s.recent_order) = orders;
 }
 
-pub fn order(app: &App) -> Vec<String> {
-    let s = &app.shell.sidebar;
-    s.pinned_order.iter().chain(&s.recent_order).cloned().collect()
-}
-
 pub fn step(app: &mut App, forward: bool) -> Task<Message> {
     let order = order(app);
     if order.is_empty() {
         app.notify("No sessions yet");
         return Task::none();
     }
-    let current = app.sessions.active.as_ref().and_then(|active| order.iter().position(|id| id == active.as_str()));
+    let current = app.sessions().active.as_ref().and_then(|active| order.iter().position(|id| id == active.as_str()));
     let len = order.len();
     let index = match (current, forward) {
         (Some(i), true) => (i + 1) % len,
@@ -142,7 +77,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::OpenSession(id) => {
             app.shell.windows.overlay = None;
-            return if crate::sessions::remote::is_remote(&id) { settings::peers::open_recent(app, id) } else { crate::sessions::open(app, omgui_bus::SessionId::from(id)) };
+            return if omgui_ui_session::sessions::remote::is_remote(&id) { settings::peers::open_recent(app, id) } else { omgui_ui_session::sessions::open(app, omgui_bus::SessionId::from(id)) };
         }
         Msg::TogglePin(id) => {
             let on = !s.pins.contains(&id);
@@ -166,11 +101,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.move_menu = None;
             return settings::projects::move_session(app, id, project);
         }
-        Msg::Delete(id) if crate::sessions::remote::is_remote(&id) => {
+        Msg::Delete(id) if omgui_ui_session::sessions::remote::is_remote(&id) => {
             app.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
             return Task::none();
         }
-        Msg::Delete(id) => return crate::sessions::delete(app, &id),
+        Msg::Delete(id) => return omgui_ui_session::sessions::delete(app, &id),
         Msg::OpenProject(project) => return settings::projects::open(app, project),
         Msg::NewProject => return settings::projects::new(app),
         Msg::NewChatIn(project) => return settings::projects::new_chat_in(app, project),
@@ -180,8 +115,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-fn own(msg: Msg) -> Message { Message::Shell(crate::shell::Msg::Sidebar(msg)) }
-fn window(msg: Window) -> Message { Message::Shell(crate::shell::Msg::Window(msg)) }
+fn own(msg: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Sidebar(msg)) }
+fn window(msg: Window) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Window(msg)) }
 
 pub fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
 
@@ -198,7 +133,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
-    let active_session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
+    let active_session = app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str()));
     let shown = settings::projects::shown(app).map(str::to_owned);
     let highlighted = shown.clone().or_else(|| app.shell.workspace.project.clone()).or_else(|| active_session.and_then(|a| a.project.clone()));
     let query = s.query.to_lowercase();
@@ -208,7 +143,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-        let running = app.sessions.rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
+        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
         let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
@@ -218,7 +153,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let row = |summary| session_row(app, summary, &projects, shown.is_some());
     if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
-    let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_attached_delegation(&session.id));
+    let delegated = app.sessions().rows().any(|session| s.filter.matches(&session.node) && app.sessions().is_attached_delegation(&session.id));
     lists = lists.push(header_row("Recents")).push((delegated || s.show_delegated).then(|| {
         container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions").font(tokens().font(T::Body))
             .on_toggle(|show| own(Msg::ShowDelegated(show)))).padding(Padding::from([sp(Sp::Xs), row_pad().left]))
@@ -235,7 +170,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(column![top, list, footer(app)].spacing(sp(Sp::Xs)).padding(sp(Sp::S))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
 }
 
-fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && crate::sessions::busy(app, Some(&omgui_bus::SessionId::from(s.id.as_str()))) }
+fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && omgui_ui_session::sessions::busy(app, Some(&omgui_bus::SessionId::from(s.id.as_str()))) }
 
 fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool) -> Column<'a, Message> {
     let s = &app.shell.sidebar;
@@ -262,7 +197,7 @@ fn describe(app: &App, nodes: &[NodeStatus], filter: &NodeFilter) -> (String, St
         NodeFilter::All => ("All machines".into(), "Recents from every machine".into(), true),
         NodeFilter::Node(key) => match nodes.iter().find(|n| n.key == *key) {
             Some(n) => (n.name.clone(), node_label(n).into(), n.local || n.online),
-            None => (settings::peers::name(app, key), "Unknown machine".into(), false),
+            None => (omgui_ui_session::sessions::remote::peer_name(app, key), "Unknown machine".into(), false),
         },
     }
 }
@@ -281,8 +216,8 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
     let filters = std::iter::once(NodeFilter::All).chain(nodes.iter().map(|n| NodeFilter::Node(n.key.clone())));
     let rows = filters.map(|filter| {
         let (name, sub, online) = describe(app, nodes, &filter);
-        let (count, waiting) = app.sessions.rows()
-            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions.is_attached_delegation(&each.id)))
+        let (count, waiting) = app.sessions().rows()
+            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions().is_attached_delegation(&each.id)))
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
@@ -296,7 +231,7 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
 fn footer(app: &App) -> Element<'_, Message> {
     let updates = settings::updates::count(app);
     let updates = (updates > 0).then(|| footer_item(Icon::ArrowUp, "Updates", Some(label(updates.to_string(), T::Caption, Tone::Warn).into()), Message::Run("updater.open".into())));
-    let meter = crate::usage::meter(app).map(|u| {
+    let meter = omgui_ui_usage::usage::meter(app).map(|u| {
         let f = u.fraction.clamp(0.0, 1.0);
         line(row![container(meter(f)).width(sp(Sp::Xl) * 2.0), label(format!("{} {:.0}%", u.label, f * 100.0), T::Caption, Tone::Faint)]).into()
     });
@@ -311,7 +246,7 @@ fn footer(app: &App) -> Element<'_, Message> {
 
 fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
-    let shown = app.sessions.is_active(&s.id) || (crate::shell::screen_is(app, "peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
+    let shown = app.sessions().is_active(&s.id) || (omgui_ui_core::shell::screen_is(app, "peers") && app.sessions().get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));

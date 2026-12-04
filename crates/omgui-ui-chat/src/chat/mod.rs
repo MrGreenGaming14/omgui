@@ -1,0 +1,406 @@
+pub mod audio;
+pub mod composer;
+pub mod transcript;
+
+use omgui_ui_session::sessions::StateAccess as _;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use iced::advanced::input_method;
+use iced::keyboard::key::Named;
+use iced::widget::{column, container, operation, space, stack};
+use iced::{Element, Fill, Padding, Subscription, Task};
+use omgui_bus::SessionId;
+use omgui_contracts::harness::Prompt;
+
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_kit::style::{self, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_kit::widgets::label;
+use omgui_ui_session::sessions::{self, Change, Source};
+use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
+
+pub type Key = Option<SessionId>;
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    Transcript(Key, transcript::Message),
+    Composer(Key, composer::Message),
+    Audio(audio::Msg),
+    Shimmer(i64),
+    Composing(bool),
+}
+
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
+}
+
+
+#[derive(Default)]
+struct Conv {
+    transcript: transcript::State,
+    composer: composer::State,
+}
+
+#[derive(Default)]
+pub struct State {
+    convs: HashMap<Key, Conv>,
+    carried: Option<composer::Draft>,
+    pending: bool,
+    shown: Key,
+    composing: bool,
+    shimmer: u8,
+    now: i64,
+    bar_width: Cell<f32>,
+    line_length: Option<u16>,
+    audio: audio::State,
+}
+
+/// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
+pub trait StateAccess {
+    fn chat(&self) -> &State;
+    fn chat_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for omgui_ui_core::app::App {
+    fn chat(&self) -> &State { self.state() }
+    fn chat_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
+impl State {
+    /// The configured chat transcript line length in characters; `None` uses the theme default.
+    pub fn line_length(&self) -> Option<u16> { self.line_length }
+}
+
+pub fn boot(app: &mut App) { app.chat_mut().convs.entry(None).or_default(); }
+
+pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    match msg {
+        Msg::Composer(key, msg) => composer::update(app, key, msg),
+        Msg::Audio(msg) => audio::update(app, msg),
+        Msg::Transcript(key, msg) => match msg {
+            transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
+            transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| omgui_ui_session::hooks::open_mcp_app(app, id, node)),
+            transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
+            transcript::Message::Link(link) => match transcript::file_link(&link) {
+                Some(Ok(file)) => {
+                    let os = app.shell.modifiers.command();
+                    omgui_ui_session::hooks::open_ref(app, file, os)
+                }
+                Some(Err(error)) => {
+                    app.notify(format!("Can't open the file: {error}"));
+                    Task::none()
+                }
+                // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
+                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(sessions::Session::is_local)) {
+                    Some(file) => omgui_ui_session::hooks::open_ref(app, file, false),
+                    None => {
+                        app.open_link(&link);
+                        Task::none()
+                    }
+                },
+            },
+            msg => {
+                let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+                let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
+                let task = conv.transcript.update(msg);
+                if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
+                    session.scroll = conv.transcript.saved_scroll();
+                }
+                task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
+            }
+        },
+        Msg::Shimmer(now) => {
+            app.chat_mut().now = now;
+            if !omgui_ui_core::shell::windows::main_blurred(app) {
+                app.chat_mut().shimmer = composer::phase_at(now);
+            }
+            Task::none()
+        }
+        Msg::Composing(composing) => {
+            app.chat_mut().composing = composing;
+            if composing {
+                composer::drop_ghost(app);
+            }
+            Task::none()
+        }
+    }
+}
+
+pub fn subscription(app: &App) -> Subscription<Message> {
+    let ime = iced::event::listen_with(|event, _, _| match event {
+        iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(Message::from(Msg::Composing(!content.is_empty()))),
+        iced::Event::InputMethod(input_method::Event::Closed) => Some(Message::from(Msg::Composing(false))),
+        _ => None,
+    });
+    Subscription::batch([ime, composer::subscription(app)])
+}
+
+pub fn view_composer<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    composer_opt(app, key, conv, sessions::can_send(app, key)).unwrap_or_else(|| space().into())
+}
+
+fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>) -> Option<Element<'a, Message>> {
+    match input {
+        Ok(()) => Some(composer::view(app, key, &conv.composer)),
+        Err(reason) if reason.is_empty() => None,
+        Err(reason) => Some(container(label(reason, TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
+    }
+}
+
+pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) -> Element<'a, Message> {
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions().get(id.as_str()))) else { return space().into() };
+    transcript(app, conv, id, session, inset)
+}
+
+fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
+    let cards = matches!(session.source, Source::Local | Source::Remote(_));
+    let owned = id.clone();
+    let apps = sessions::mcp_app_results(session);
+    // File links resolve on this machine, so only local sessions get a root.
+    let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
+    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+        if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
+    });
+    let auth = sessions::mcp_auth::view(app, session, id);
+    let recovery = sessions::rewind::view(session, id);
+    if auth.is_some() || recovery.is_some() {
+        column![auth, recovery, container(transcript).height(Fill)].into()
+    } else {
+        transcript
+    }
+}
+
+pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    let input = sessions::can_send(app, key);
+    let floating = input.is_ok();
+    let composer = composer_opt(app, key, conv, input);
+    let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
+    let Some(session) = app.sessions().get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
+    let inset = if floating { width(LayoutRole::ComposerInset) } else { 0.0 };
+    let transcript = transcript(app, conv, id, session, inset);
+    match (composer, floating) {
+        (None, _) => transcript,
+        (Some(line), false) => column![container(transcript).height(Fill), line].into(),
+        (Some(composer), true) => {
+            let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
+            let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
+            let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(omgui_ui_kit::widgets::scrollbar_width()));
+            stack![container(transcript).height(Fill), overlay].into()
+        }
+    }
+}
+
+fn ensure(app: &mut App, key: &Key) {
+    if app.chat().convs.contains_key(key) {
+        return;
+    }
+    let mut conv = Conv::default();
+    conv.transcript.set_line_length(app.chat().line_length, None);
+    if let Some(session) = key.as_ref().and_then(|id| app.sessions().get(id.as_str())) { conv.transcript.load(&session.dom) }
+    app.chat_mut().convs.insert(key.clone(), conv);
+}
+
+pub fn restore_scroll(app: &mut App) -> Task<Message> {
+    let key = app.sessions().active.clone();
+    let Some(saved) = app.sessions().active().map(|s| s.scroll) else { return Task::none() };
+    let Some(conv) = app.chat_mut().convs.get_mut(&key) else { return Task::none() };
+    conv.transcript.restore(saved).map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
+}
+
+#[doc(hidden)]
+pub fn active_saved_scroll(app: &App) -> Option<f32> {
+    app.chat().convs.get(&app.sessions().active).and_then(|c| c.transcript.saved_scroll())
+}
+
+fn shown(app: &mut App, key: &Key) -> Task<Message> {
+    ensure(app, key);
+    let left = std::mem::replace(&mut app.chat_mut().shown, key.clone());
+    if left != *key { restore_scroll(app) } else { Task::none() }
+}
+
+pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    let chat = changed_composer(app, change);
+    if matches!(change, Change::Activated(_) | Change::Loaded(_) | Change::Closed(_)) {
+        Task::batch([chat, audio::changed(app, change)])
+    } else {
+        chat
+    }
+}
+
+fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
+    match change {
+        Change::Activated(key) => {
+            let scroll = shown(app, key);
+            let queued = if key.is_some() && !sessions::busy(app, key.as_ref()) { composer::release(app, key) } else { Task::none() };
+            return Task::batch([scroll, queued]);
+        }
+        Change::Loaded(id) => {
+            let key = Some(id.clone());
+            ensure(app, &key);
+            let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&key), sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
+            if app.sessions().is_active(id.as_str()) { return shown(app, &key) }
+        }
+        Change::Patch(id, patch) => {
+            let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&Some(id.clone())), sessions.get(id.as_str())) {
+                conv.transcript.apply(patch, &session.dom);
+                if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
+                    && let Some(node) = session.dom.get(patch.node)
+                {
+                    let task = match node.str_attr(omgui_core::attr::TYPE) {
+                        Some("set_editor_text") => {
+                            conv.composer.set_text(&node.text);
+                            Task::none()
+                        }
+                        Some("restore_editor_text") => conv.composer.give_back(&node.text),
+                        _ => return Task::none(),
+                    };
+                    sessions::rewind::remember_draft(app, id);
+                    return task;
+                }
+            }
+        }
+        Change::Closed(id) => drop(app.chat_mut().convs.remove(&Some(id.clone()))),
+        _ => {}
+    }
+    Task::none()
+}
+
+fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
+    ensure(app, key);
+    if let Some(conv) = app.chat_mut().convs.get_mut(key) { conv.composer.prepend(draft) }
+}
+
+pub fn starting(app: &mut App, from_center: bool, has_prompt: bool) {
+    app.chat_mut().pending = from_center && (has_prompt || app.chat_mut().convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
+}
+
+pub fn pending_center_send(app: &App) -> bool { app.chat().pending }
+
+pub fn started(app: &mut App, id: &SessionId) {
+    let key = Some(id.clone());
+    if std::mem::take(&mut app.chat_mut().pending) {
+        ensure(app, &key);
+        let center = app.chat_mut().convs.get_mut(&None).map(|c| std::mem::take(&mut c.composer)).unwrap_or_default();
+        if let Some(conv) = app.chat_mut().convs.get_mut(&key) {
+            let mut earlier = std::mem::replace(&mut conv.composer, center);
+            if !earlier.is_idle() { conv.composer.prepend(earlier.take_draft()) }
+        }
+    }
+    if let Some(draft) = app.chat_mut().carried.take() { hand_over(app, &key, draft) }
+}
+
+pub fn audio_start_failed(app: &mut App, id: &SessionId) { audio::start_failed(app, id) }
+
+pub fn start_failed(app: &mut App) {
+    app.chat_mut().pending = false;
+    if let Some(draft) = app.chat_mut().carried.take() { hand_over(app, &None, draft) }
+}
+
+pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
+    let Some(mut draft) = app.chat_mut().convs.get_mut(&Some(old.clone())).map(|c| c.composer.take_draft()).filter(|d| !d.is_empty()) else { return };
+    match new {
+        Some(new) => hand_over(app, &Some(new.clone()), draft),
+        None => {
+            if let Some(earlier) = app.chat_mut().carried.take() { draft.prepend(earlier) }
+            app.chat_mut().carried = Some(draft);
+        }
+    }
+}
+
+pub fn has_editor_history(app: &App, id: &SessionId) -> bool {
+    app.chat().convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
+}
+
+#[doc(hidden)]
+pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
+    let editor = &app.chat().convs.get(&Some(id.clone()))?.composer;
+    let text = editor.draft();
+    let files = editor.draft_attachments(&text);
+    Some((text, files))
+}
+
+#[doc(hidden)]
+pub fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
+    let key = Some(id.clone());
+    ensure(app, &key);
+    let workspace_files = omgui_ui_session::hooks::files_paths(app);
+    let focus = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |conv| {
+        conv.composer.restore_draft(text, files, submitted, &workspace_files)
+    });
+    if app.sessions().is_active(id.as_str()) { focus } else { Task::none() }
+}
+
+pub fn finish_image_delivery(app: &mut App, id: &SessionId) {
+    if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
+}
+
+#[doc(hidden)]
+pub fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
+    if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) {
+        if conv.composer.draft() != text { conv.composer.set_text(text); }
+        conv.composer.restore_attachments(files);
+    }
+}
+
+pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> {
+    unsent_prompt(app, key, Prompt { text: text.to_owned(), ..Default::default() })
+}
+
+pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> {
+    let key = key.cloned().filter(|k| app.chat().convs.contains_key(&Some(k.clone())));
+    let files = omgui_ui_session::hooks::files_paths(app);
+    ensure(app, &key);
+    let task = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |c| {
+        c.composer.unqueue();
+        c.composer.restore_draft(&prompt.text, prompt.editor_files, "", &files)
+    });
+    if let Some(id) = key { sessions::rewind::remember_draft(app, &id); }
+    task
+}
+
+pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }
+
+pub fn interrupt(app: &mut App) -> Task<Message> {
+    let key = app.sessions().active.clone();
+    composer::stop(app, &key)
+}
+
+pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<Message> {
+    let key = app.sessions().active.clone();
+    composer::file_dropped(app, &key, path)
+}
+
+pub fn draft_text(app: &App, key: Option<&SessionId>) -> String { app.chat().convs.get(&key.cloned()).map(|c| c.composer.draft()).unwrap_or_default() }
+
+pub fn bar_width(app: &App) -> f32 { app.chat().bar_width.get() }
+pub fn set_line_length(app: &mut App, length: Option<u16>) {
+    if app.chat().line_length == length { return }
+    app.chat_mut().line_length = length;
+    let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+    for (key, conv) in &mut chat.convs {
+        let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
+        conv.transcript.set_line_length(length, dom);
+    }
+}
+
+pub const COMMANDS: &[Command] = &[
+    Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
+    Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
+        app.shell.screen = None;
+        let Some(conv) = app.sessions().active.clone().and_then(|id| app.chat().convs.get(&Some(id))) else {
+            app.notify("Start or open a session to type a prompt");
+            return Task::none();
+        };
+        operation::focus(conv.composer.editor.clone())
+    })
+    .keys(&[(C('l'), PRIMARY)]),
+];
