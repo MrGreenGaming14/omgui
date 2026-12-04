@@ -4,14 +4,14 @@ use super::*;
 
 use omgui_contracts::harness::SessionState;
 
-const READ: &str = "session_read";
-const MAX_WAIT_MS: u64 = 45_000;
-const MAX_WAIT_IDS: usize = 32;
-const MAX_QUEUE: usize = 32;
+pub const READ: &str = "session_read";
+pub const MAX_WAIT_MS: u64 = 45_000;
+pub const MAX_WAIT_IDS: usize = 32;
+pub const MAX_QUEUE: usize = 32;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ReadArgs {
+pub struct ReadArgs {
     id: String,
     #[serde(default)]
     offset: usize,
@@ -21,11 +21,11 @@ pub(super) struct ReadArgs {
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum SendMode { Queue, Steer }
+pub enum SendMode { Queue, Steer }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SendArgs {
+pub struct SendArgs {
     id: String,
     text: String,
     mode: SendMode,
@@ -33,7 +33,7 @@ pub(super) struct SendArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WaitArgs {
+pub struct WaitArgs {
     #[schemars(length(min = 1, max = 32))]
     ids: Vec<String>,
     #[schemars(range(max = 45000))]
@@ -41,7 +41,7 @@ struct WaitArgs {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Operation {
+pub enum Operation {
     List,
     Read(ReadArgs),
     Send(SendArgs),
@@ -50,18 +50,18 @@ pub(super) enum Operation {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Answer {
+pub enum Answer {
     Output(ToolOutput),
     Wait(Vec<Json>, watch::Receiver<()>),
 }
 
 #[derive(Default)]
-pub(super) struct State {
+pub struct State {
     events: watch::Sender<()>,
     queues: HashMap<String, VecDeque<QueuedPrompt>>,
 }
 
-struct QueuedPrompt { caller: String, text: String }
+pub struct QueuedPrompt { caller: String, text: String }
 
 impl State {
     pub(super) fn notify(&self) {
@@ -82,7 +82,7 @@ impl State {
     }
 }
 
-fn tool<A>(send: &mpsc::Sender<Request>, name: &str, description: &str, operation: fn(A) -> Operation) -> ToolSpec
+pub fn tool<A>(send: &mpsc::Sender<Request>, name: &str, description: &str, operation: fn(A) -> Operation) -> ToolSpec
 where A: serde::de::DeserializeOwned + JsonSchema + Send + 'static {
     let send = send.clone();
     ToolSpec::typed(name, description, move |ctx, args| {
@@ -91,7 +91,7 @@ where A: serde::de::DeserializeOwned + JsonSchema + Send + 'static {
     })
 }
 
-pub(super) fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
+pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
     let wait_send = send.clone();
     vec![
         tool(send, "sessions_list", "List the sessions you delegated, including indirect descendants.", |_: NoArgs| Operation::List).read_only(),
@@ -105,7 +105,7 @@ pub(super) fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
     ]
 }
 
-fn output(reply: Option<Reply>) -> ToolOutput {
+pub fn output(reply: Option<Reply>) -> ToolOutput {
     match reply {
         Some(Reply::Session(Ok(Answer::Output(output)))) => output,
         Some(Reply::Session(Err(code))) => problem(code),
@@ -113,7 +113,7 @@ fn output(reply: Option<Reply>) -> ToolOutput {
     }
 }
 
-async fn wait(send: mpsc::Sender<Request>, caller: String, args: WaitArgs) -> ToolOutput {
+pub async fn wait(send: mpsc::Sender<Request>, caller: String, args: WaitArgs) -> ToolOutput {
     if args.ids.is_empty() || args.ids.len() > MAX_WAIT_IDS { return problem("invalid_session_ids"); }
     let ids: Vec<_> = {
         let mut seen = HashSet::new();
@@ -137,7 +137,7 @@ async fn wait(send: mpsc::Sender<Request>, caller: String, args: WaitArgs) -> To
     }
 }
 
-struct Descendant {
+pub struct Descendant {
     id: String,
     parent: String,
     call: Option<i64>,
@@ -146,7 +146,7 @@ struct Descendant {
     status: &'static str,
 }
 
-fn with_local_dom<T>(app: &App, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
+pub fn with_local_dom<T>(app: &App, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
     match app.sessions().get(id) {
         Some(session) => session.is_local().then(|| session.with_journal(read)),
         None => app.services.library.load(id).ok().map(|dom| read(&dom)),
@@ -219,7 +219,7 @@ impl Descendant {
     }
 }
 
-fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
+pub fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
     delegations(dom).filter(|job| job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::SESSION)?.to_owned();
         let status = match job.str_attr(attr::STATUS).and_then(JobStatus::parse) {
@@ -233,7 +233,7 @@ fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
     }).collect()
 }
 
-fn descendants(app: &App, caller: &str) -> Vec<Descendant> {
+pub fn descendants(app: &App, caller: &str) -> Vec<Descendant> {
     let mut seen = HashSet::from([caller.to_owned()]);
     let mut pending = with_local_dom(app, caller, |dom| direct_children(dom, caller)).unwrap_or_default();
     let mut children = Vec::new();
@@ -248,7 +248,7 @@ fn descendants(app: &App, caller: &str) -> Vec<Descendant> {
     children
 }
 
-pub(super) fn handle(app: &mut App, caller: &str, operation: &Operation, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
+pub fn handle(app: &mut App, caller: &str, operation: &Operation, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
     let children = descendants(app, caller);
     let find = |id: &str| children.iter().find(|child| child.id == id).ok_or("session_not_found");
     let no_task = |output| Ok((Answer::Output(output), Task::none()));
@@ -279,11 +279,11 @@ pub(super) fn handle(app: &mut App, caller: &str, operation: &Operation, access:
     }
 }
 
-fn busy(app: &App, id: &str) -> bool {
+pub fn busy(app: &App, id: &str) -> bool {
     app.sessions().get(id).is_some_and(|session| session.sent || session.with_journal(sessions::dom_busy))
 }
 
-fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
+pub fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
     child.check_access(app, access)?;
     if !child.active(app) { return Err("session_not_active"); }
     if args.text.trim().is_empty() || args.text.len() > 128 * 1024 { return Err("invalid_text"); }
@@ -306,9 +306,9 @@ fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs,
     Ok((Answer::Output(response(json!({"id":child.id,"status":status}))), task))
 }
 
-fn prompt(text: String) -> Prompt { Prompt { text, by: "delegate".into(), ..Default::default() } }
+pub fn prompt(text: String) -> Prompt { Prompt { text, by: "delegate".into(), ..Default::default() } }
 
-pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
+pub fn release(app: &mut App, id: &SessionId) -> Task<Message> {
     if busy(app, id.as_str()) { return Task::none(); }
     let Some(mut queue) = app.tools_mut().interop.session_tools.queues.remove(id.as_str()) else { return Task::none() };
     while let Some(QueuedPrompt { caller, text }) = queue.pop_front() {

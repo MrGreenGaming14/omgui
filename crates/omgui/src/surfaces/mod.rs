@@ -136,7 +136,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     app.surfaces_mut().hub = Some(Arc::clone(&hub));
     #[cfg(feature = "remote-video")]
     let encoders = {
-        app.surfaces().video.enabled = hub.video().enabled();
+        app.surfaces_mut().video.enabled = hub.video().enabled();
         let hub = Arc::clone(&hub);
         Task::perform(async move { hub.video().encoders().await }, |encoders| m(Msg::Encoders(encoders)))
     };

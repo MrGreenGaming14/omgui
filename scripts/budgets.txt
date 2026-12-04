@@ -25,3 +25,6 @@ budget omgui            29673
 map    omgui-ui-kit      omgui
 map    omgui-ui-core     omgui
 map    omgui-ui-session  omgui
+map    omgui-ui-terminal omgui
+map    omgui-ui-sandbox  omgui
+map    omgui-ui-tools    omgui

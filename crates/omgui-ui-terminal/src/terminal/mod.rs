@@ -1,7 +1,6 @@
 mod canvas;
 mod pty;
 
-use crate::tools::StateAccess as _;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -212,7 +211,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 }
 
 fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
-    let service = app.tools().remote_service();
+    let service = crate::hooks::remote_service(app);
     let state = app.terminal_mut();
     if remote { state.remote.refresh_metrics(T::Mono) } else { state.local.refresh_metrics(T::Label) }
     let id = state.next;

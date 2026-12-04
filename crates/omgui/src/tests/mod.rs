@@ -5,4 +5,6 @@ mod composer;
 mod decisions;
 mod harness;
 mod sessions;
+mod tools;
+mod tools_interop;
 mod transcript;

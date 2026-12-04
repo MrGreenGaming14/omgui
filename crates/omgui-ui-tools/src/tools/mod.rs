@@ -1,7 +1,10 @@
-mod interop;
+#[doc(hidden)]
+pub mod interop;
 pub use interop::DelegatedSend;
-mod page;
-mod plugins;
+#[doc(hidden)]
+pub mod page;
+#[doc(hidden)]
+pub mod plugins;
 mod remote;
 
 use crate::sessions::StateAccess as _;
@@ -18,7 +21,6 @@ use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_mcp::import::{self, Found, ImportReport, Outcome};
 use omgui_mcp::{Registry, Status};
 use omgui_remote::{AuditRecord, OpenSshCli, PromptView, RemoteHttp, RemoteService};
-use omgui_sandbox::ProviderStatus;
 use omgui_settings::app::{ProjectTools, RemoteHost};
 use omgui_trust::{Action, Resource};
 use omgui_util::error::Context;
@@ -39,9 +41,7 @@ const ROW_CHARS: usize = 160;
 pub struct Shared<T>(pub Arc<T>);
 impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(Arc::clone(&self.0)) } }
 impl<T> std::fmt::Debug for Shared<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(std::any::type_name::<T>()) } }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolInfo { pub name: String, pub description: String, pub details: Vec<ProviderStatus> }
-impl ToolInfo { pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self { Self { name: name.into(), description: description.into(), details: Vec::new() } } }
+pub use omgui_ui_sandbox::sandbox::ToolInfo;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section { #[default] Builtin, Plugins, Servers, Hosts, Peers }
@@ -112,7 +112,7 @@ impl crate::app::FeatureMsg for Msg {
 
 
 pub struct State {
-    section: Section,
+    pub section: Section,
     filter: String,
     query: String,
     project: Option<String>,
@@ -120,7 +120,7 @@ pub struct State {
     projects: Vec<String>,
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
-    interop: interop::Interop,
+    pub interop: interop::Interop,
     remote: Remote,
     ssh: Arc<OpenSshCli>,
     omp_tools: Option<Result<Vec<ToolInfo>, String>>,
@@ -137,7 +137,7 @@ pub struct State {
     peer_filter: Option<String>,
     open_blocks: HashMap<String, bool>,
     expanded: Option<ToolId>,
-    plugins: plugins::Plugins,
+    pub plugins: plugins::Plugins,
 }
 
 /// Reaches this feature's state in [`App`](crate::app::App).
@@ -175,14 +175,14 @@ impl State {
     fn form(&mut self, server: bool) -> &mut Option<Draft> { if server { &mut self.server_form } else { &mut self.host_form } }
 }
 
-pub(crate) fn omp(app: &App) -> Option<PathBuf> {
+pub fn omp(app: &App) -> Option<PathBuf> {
     let harnesses = &app.services.harnesses;
     harnesses.runnable(OMP)?;
     Some(harnesses.program(OMP))
 }
 
 fn app_tools(app: &App) -> Vec<ToolInfo> {
-    let surfaces = crate::surfaces::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
+    let surfaces = crate::hooks::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
     surfaces.chain([crate::sandbox::tool_info(app)]).collect()
 }
 
@@ -190,14 +190,14 @@ pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {
     app.tools().omp_tools.as_ref().map(|listed| listed.as_ref().map(|tools| tools.iter().map(|tool| tool.name.clone()).collect()).map_err(Clone::clone))
 }
 
-pub(crate) fn relist_omp_tools(app: &mut App) -> Task<Message> {
+pub fn relist_omp_tools(app: &mut App) -> Task<Message> {
     if matches!(app.tools().omp_tools, Some(Err(_))) { app.tools_mut().omp_tools = None }
     load_omp_tools(app)
 }
 
-pub(crate) fn load_omp_tools(app: &mut App) -> Task<Message> {
+pub fn load_omp_tools(app: &mut App) -> Task<Message> {
     let tools = &app.tools();
-    if tools.omp_loading || tools.omp_tools.is_some() || !crate::settings::harness::is_omp(app) { return Task::none() }
+    if tools.omp_loading || tools.omp_tools.is_some() || !crate::harness::is_omp(app) { return Task::none() }
     let Some(program) = omp(app) else { return Task::none() };
     app.tools_mut().omp_loading = true;
     let mut config = OmpBridgeConfig::new(app.shell.workspace.cwd.clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
@@ -239,7 +239,7 @@ fn refresh_servers(app: &mut App) {
     }));
     match issued {
         Ok(issued) => {
-            let listed = peers(&issued, &app.tools().servers, &app.tools().hosts, omgui_util::time::now_ms(), |key| crate::settings::peers::name(app, key));
+            let listed = peers(&issued, &app.tools().servers, &app.tools().hosts, omgui_util::time::now_ms(), |key| crate::sessions::remote::peer_name(app, key));
             app.tools_mut().peers = listed;
         }
         Err(error) => {
@@ -591,7 +591,7 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
     Some(result)
 }
 
-pub(crate) fn forget_session(app: &App, id: &str) {
+pub fn forget_session(app: &App, id: &str) {
     app.tools().interop.forget(id);
     app.tools().remote.forget(id);
 }
@@ -652,7 +652,7 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     tools
 }
 
-pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
         app.tools().interop.register(config, target, parent, app.services.config.clone());
@@ -666,33 +666,33 @@ pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target
     }
 }
 
-pub(crate) fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
+pub fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
     interop::child_decisions::answer_card(app, id, decision, answer)
 }
 
-pub(crate) fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
+pub fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
     interop::finish(app, id, status, text)
 }
 
-pub(crate) fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
+pub fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
     interop::release_ready(app, id)
 }
 
-pub(crate) fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
+pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
 
-pub(crate) fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
+pub fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
 
-pub(crate) fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::detach(app, parent, id) }
+pub fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::detach(app, parent, id) }
 
-pub(crate) fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
+pub fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
 
-pub(crate) fn is_active_child(app: &App, parent: &str, id: &str) -> bool { interop::is_active_child(app, parent, id) }
+pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool { interop::is_active_child(app, parent, id) }
 
-pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
+pub fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
 
-pub(crate) fn begin_delegated_send(app: &mut App, id: &str) -> Option<DelegatedSend> { interop::begin_send(app, id) }
+pub fn begin_delegated_send(app: &mut App, id: &str) -> Option<DelegatedSend> { interop::begin_send(app, id) }
 
-pub(crate) fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool { interop::opens_current_turn(send, app, id) }
+pub fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool { interop::opens_current_turn(send, app, id) }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
@@ -705,122 +705,12 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (id == TAB).then(|| page::view(app)) }
 
-pub(crate) fn plugins_cwd_changed(app: &mut App) -> Task<Message> { plugins::cwd_changed(app) }
+pub fn plugins_cwd_changed(app: &mut App) -> Task<Message> { plugins::cwd_changed(app) }
 
 #[cfg(test)]
 mod tests {
-    use crate::tools::StateAccess as _;
     use super::page::{self, Draft};
-    use super::{Msg, Section};
     use omgui_contracts::harness::McpTransport;
-    use omgui_harness::plugins::{Inventory, Listing, Plugin};
-
-    use crate::app::tests::TestApp;
-
-    fn slot<'a>(test: &'a TestApp, id: &str) -> &'a super::plugins::Slot { test.app.tools().plugins.slot(id).expect("a listed harness") }
-    fn generations(test: &TestApp) -> [u64; 3] { super::plugins::HARNESSES.map(|id| slot(test, id).generation) }
-    fn inventory(installed: &[&str], notices: &[&str]) -> Inventory {
-        Inventory {
-            installed: Listing {
-                rows: installed.iter().map(|id| Plugin { id: (*id).into(), name: (*id).into(), catalog: None, version: None, scope: None }).collect(),
-                notices: notices.iter().map(|notice| (*notice).into()).collect(),
-            },
-            available: Listing::default(),
-        }
-    }
-
-    #[test]
-    fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        if let Some((pane, index)) = test.app.shell.tiles.find("tools") {
-            assert_eq!(test.app.shell.tiles.close(pane, index).as_deref(), Some("tools"));
-        }
-        assert!(!test.app.shell.tiles.contains("tools"));
-        drop(crate::commands::run(&mut test.app, "tools.plugins"));
-        assert!(test.app.shell.tiles.rendered("tools"));
-        assert_eq!(generations(&test), [1, 1, 1]);
-        assert_eq!(test.app.tools().plugins.cwd, test.app.shell.workspace.cwd);
-        for id in super::plugins::HARNESSES {
-            assert!(slot(&test, id).loading && slot(&test, id).inventory.is_none(), "{id} is invalidated before the read");
-        }
-    }
-
-    #[test]
-    fn workspace_folder_and_project_moves_restart_plugins_only_on_real_cwd_changes() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        test.app.tools_mut().section = Section::Plugins;
-        let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
-        drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-        assert_eq!(generations(&test), [1, 1, 1]);
-        assert_eq!(test.app.tools().plugins.cwd, roots[0]);
-        drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-        assert_eq!(generations(&test), [1, 1, 1], "setting the same folder is not a move");
-        drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
-        assert_eq!(generations(&test), [2, 2, 2]);
-        assert_eq!(test.app.tools().plugins.cwd, roots[1]);
-        drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
-        assert_eq!(generations(&test), [2, 2, 2], "reactivating the same project and folder is not a move");
-        test.app.tools_mut().section = Section::Builtin;
-        drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-        assert_eq!(generations(&test), [2, 2, 2], "an inactive Plugins section is not listed");
-        assert_eq!(test.app.shell.workspace.cwd, roots[0]);
-    }
-
-    #[test]
-    fn stale_and_partial_results_never_replace_a_newer_listing() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        test.app.tools_mut().section = Section::Plugins;
-        drop(super::plugins::refresh(&mut test.app));
-        let stale = generations(&test);
-        drop(super::plugins::refresh(&mut test.app));
-        assert_eq!(generations(&test), [2, 2, 2]);
-        super::plugins::listed(&mut test.app, "codex", stale[0], inventory(&["old"], &[]));
-        super::plugins::listed(&mut test.app, "claude", stale[1], inventory(&[], &["old error"]));
-        assert!(slot(&test, "codex").inventory.is_none() && slot(&test, "codex").loading, "a stale success is dropped");
-        assert!(slot(&test, "claude").inventory.is_none() && slot(&test, "claude").loading, "a stale failure is dropped");
-        super::plugins::listed(&mut test.app, "codex", 2, inventory(&["new"], &[]));
-        assert_eq!(slot(&test, "codex").inventory.as_ref().expect("the current inventory").installed.rows[0].id, "new");
-        assert!(!slot(&test, "codex").loading);
-        super::plugins::listed(&mut test.app, "claude", 2, inventory(&[], &["unsupported version"]));
-        let claude = slot(&test, "claude").inventory.as_ref().expect("the current inventory");
-        assert_eq!(claude.installed.notices, ["unsupported version"]);
-        assert!(claude.installed.rows.is_empty());
-        assert!(slot(&test, "codex").inventory.is_some() && slot(&test, "omp").loading, "one harness's failure keeps the others");
-        let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
-        test.app.shell.workspace.cwd = roots[1].clone();
-        drop(super::plugins::refresh(&mut test.app));
-        let b = generations(&test);
-        test.app.shell.workspace.cwd = roots[0].clone();
-        drop(super::plugins::refresh(&mut test.app));
-        super::plugins::listed(&mut test.app, "codex", b[0], inventory(&["b"], &[]));
-        assert!(slot(&test, "codex").inventory.is_none(), "A → B → A drops B's result");
-        let current = generations(&test)[0];
-        super::plugins::listed(&mut test.app, "codex", current, inventory(&["a"], &[]));
-        assert_eq!(slot(&test, "codex").inventory.as_ref().expect("the newest inventory").installed.rows[0].id, "a");
-        assert_eq!(test.app.tools().plugins.cwd, roots[0]);
-    }
-
-    #[test]
-    fn plugin_view_keeps_installed_empty_and_available_partial_states_distinct() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        drop(super::update(&mut test.app, Msg::Section(Section::Plugins)));
-        let plugin = |version: &str, scope| Plugin {
-            id: "review@team".into(), name: "review".into(), catalog: Some("team".into()),
-            version: Some(version.into()), scope,
-        };
-        let mut omp = inventory(&[], &[]);
-        omp.installed.rows.push(plugin("1", Some("user".into())));
-        let mut claude = Inventory::default();
-        claude.available.rows.push(plugin("2", None));
-        claude.available.notices.push("Another catalog could not be read.".into());
-        super::plugins::listed(&mut test.app, "omp", 1, omp);
-        super::plugins::listed(&mut test.app, "claude", 1, claude);
-        let view = page::view(&test.app);
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), view);
-        for text in ["catalog team · version 1 · scope user", "catalog team · version 2", "No plugins installed", "Another catalog could not be read."] {
-            assert!(ui.find(text).is_ok(), "missing {text}");
-        }
-    }
 
     #[test]
     fn server_and_host_forms_save_domain_specs() {

@@ -1,5 +1,7 @@
-pub(super) mod child_decisions;
-mod session_tools;
+#[doc(hidden)]
+pub mod child_decisions;
+#[doc(hidden)]
+pub mod session_tools;
 
 use crate::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
@@ -27,48 +29,48 @@ use crate::watch::{PtrKey, Source};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Isolation { #[default] Shared, Worktree }
+pub enum Isolation { #[default] Shared, Worktree }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Mode { #[default] Wait, Async }
+pub enum Mode { #[default] Wait, Async }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Delegate {
-    task: String,
-    harness: String,
-    title: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    role: Option<String>,
-    access: Option<String>,
+pub struct Delegate {
+    pub task: String,
+    pub harness: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub role: Option<String>,
+    pub access: Option<String>,
     #[serde(default)]
-    isolation: Isolation,
+    pub isolation: Isolation,
     #[serde(default)]
-    mode: Mode,
+    pub mode: Mode,
     #[serde(default)]
-    answer_by: child_decisions::AnswerBy,
-    timeout_ms: Option<u64>,
-    request_id: Option<String>,
+    pub answer_by: child_decisions::AnswerBy,
+    pub timeout_ms: Option<u64>,
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
+pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Wake(String, Arc<Mutex<Delivery>>) }
 
-type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
+pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
 #[derive(Clone, Debug)]
-enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
+pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
 
 pub use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
 #[derive(Clone, Debug)]
 pub struct Request {
-    session: String,
-    operation: Operation,
-    reply: Arc<Mutex<Option<oneshot::Sender<Reply>>>>,
-    retries: u8,
+    pub session: String,
+    pub operation: Operation,
+    pub reply: Arc<Mutex<Option<oneshot::Sender<Reply>>>>,
+    pub retries: u8,
 }
 
 impl Request {
@@ -81,37 +83,37 @@ impl Request {
     }
 }
 
-struct Requests(Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>);
+pub struct Requests(Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>);
 
 impl Source for Requests {
     type Item = Request;
     async fn next(&mut self) -> Option<Request> { self.0.lock().await.recv().await }
 }
 
-struct Child {
+pub struct Child {
     parent: String,
     job: NodeId,
     writer: Arc<SessionWriter>,
-    status: watch::Sender<Json>,
+    pub status: watch::Sender<Json>,
     delivery: Arc<Mutex<Delivery>>,
     answer_by: child_decisions::AnswerBy,
     opening_send: bool,
-    follow_up: bool,
+    pub follow_up: bool,
     previous_turn: Option<NodeId>,
     announced: HashSet<NodeId>,
-    question: Option<(NodeId, Request)>,
+    pub question: Option<(NodeId, Request)>,
 }
 
-struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
+pub struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
 
-pub(super) struct Interop {
+pub struct Interop {
     pub host: Option<Arc<HttpHost>>,
     callers: Arc<Mutex<HashMap<String, CallCtx>>>,
     send: mpsc::Sender<Request>,
-    recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>,
-    live: HashMap<String, Child>,
-    idle: HashMap<String, Child>,
-    pending: HashMap<String, VecDeque<PendingResult>>,
+    pub recv: Arc<tokio::sync::Mutex<mpsc::Receiver<Request>>>,
+    pub live: HashMap<String, Child>,
+    pub idle: HashMap<String, Child>,
+    pub pending: HashMap<String, VecDeque<PendingResult>>,
     session_tools: session_tools::State,
 }
 
@@ -122,21 +124,21 @@ impl Default for Interop {
     }
 }
 
-fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) } // lint:allow MCP tool response payload
-fn problem(code: &str) -> ToolOutput { ToolOutput::error(json!({"code":code}).to_string()) }
+pub fn response(value: Json) -> ToolOutput { ToolOutput::text(value.to_string()) } // lint:allow MCP tool response payload
+pub fn problem(code: &str) -> ToolOutput { ToolOutput::error(json!({"code":code}).to_string()) }
 
-async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operation) -> Option<Reply> {
+pub async fn submit(send: mpsc::Sender<Request>, session: String, operation: Operation) -> Option<Reply> {
     let (reply, recv) = oneshot::channel();
     let request = Request { session, operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
     send.try_send(request).ok()?;
     recv.await.ok()
 }
 
-fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
+pub fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
 
-fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled" | "detached")) }
+pub fn terminal(result: &Json) -> bool { matches!(result["status"].as_str(), Some("done" | "failed" | "cancelled" | "detached")) }
 
-async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, mode: Mode, timeout: Duration) -> Json {
+pub async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, mode: Mode, timeout: Duration) -> Json {
     if matches!(mode, Mode::Async) {
         let current = status.borrow();
         if terminal(&current) {
@@ -285,13 +287,13 @@ impl Interop {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct NoArgs {}
+pub struct NoArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TaskId { id: String }
+pub struct TaskId { id: String }
 
-fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
+pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     use AccessLevel::{Ask, Edits, Full, ReadOnly};
     let root = dom.root();
     if let Some(access) = root.and_then(|root| root.str_attr(attr::DELEGATED_ACCESS)) {
@@ -307,7 +309,7 @@ fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     }
 }
 
-fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
+pub fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
     let caller = app.tools().interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
     let session = app.sessions().get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
     let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
@@ -315,7 +317,7 @@ fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Confi
     Ok(session.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom)))
 }
 
-pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
+pub fn handle(app: &mut App, mut request: Request) -> Task<Message> {
     if let Operation::Wake(id, delivery) = &request.operation {
         return queue_result(app, &request.session, id, delivery.clone());
     }
@@ -345,7 +347,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
                     let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
                     (!levels.is_empty()).then(|| json!({
                         "harness": target.id, "access": levels,
-                        "models": crate::settings::models::delegation_models(app, &target.id),
+                        "models": crate::hooks::delegation_models(app, &target.id),
                     }))
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()))
@@ -377,7 +379,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
     }
 }
 
-fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
+pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
     let parent = app.sessions().get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
     if let Some(session) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
@@ -431,7 +433,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
 }
 
-fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
+pub fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
     let live = &app.tools().interop.live;
     let mut total = live.len();
     let mut siblings = live.values().filter(|child| child.parent == parent_id).count();
@@ -448,7 +450,7 @@ fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
     (siblings, total)
 }
 
-fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
+pub fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings::app::InteropSettings) -> Result<(), &'static str> {
     let ancestors = ancestors(app, parent_id)?;
     let ancestor_refs: Vec<_> = ancestors.iter().map(String::as_str).collect();
     let (siblings, total) = running_counts(app, parent_id, id);
@@ -463,7 +465,7 @@ fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings:
 
 // The app update loop serializes the capacity check and the move into the running set.
 // The opening delegation owns its result and wake. Explicit later sends own separate turns.
-pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
+pub fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
     let Some(session) = app.sessions().get(id) else { return Ok(()) };
     if let Some(reason) = session.binding_send_block() { return Err(reason); }
     if app.tools().interop.live.contains_key(id) { return Ok(()) }
@@ -492,18 +494,18 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
 }
 
 /// The send to a live delegated child `id`, holding the delivery of the turn it opens: [`DelegatedSend::begin`].
-pub(crate) fn begin_send(app: &mut App, id: &str) -> Option<DelegatedSend> {
+pub fn begin_send(app: &mut App, id: &str) -> Option<DelegatedSend> {
     let child = app.tools_mut().interop.live.get_mut(id)?;
     Some(DelegatedSend(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
 }
 
 /// Whether `send` opened the child's current turn: [`DelegatedSend::opens_current_turn`].
-pub(crate) fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool {
+pub fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool {
     app.tools().interop.live.get(id).is_some_and(|child|
         send.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
 }
 
-fn validate(args: &Delegate) -> Result<(), &'static str> {
+pub fn validate(args: &Delegate) -> Result<(), &'static str> {
     let safe_selector = |value: &str| {
         !value.is_empty() && value.len() <= 256 && value.as_bytes()[0].is_ascii_alphanumeric()
             && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._:+-".contains(&b))
@@ -521,7 +523,7 @@ fn validate(args: &Delegate) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
+pub fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     let expected = serde_json::to_value(args).ok()?;
     let mut calls = dom.iter().filter(|node| {
         node.kind == ElementKind::Call
@@ -538,21 +540,21 @@ fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     calls.next().is_none().then_some(call)
 }
 
-fn prior_request(dom: &Dom, request_id: &str) -> Option<String> {
+pub fn prior_request(dom: &Dom, request_id: &str) -> Option<String> {
     let job = delegations(dom).find(|node| node.str_attr(attr::REQUEST_ID) == Some(request_id))?;
     job.str_attr(attr::SESSION).map(str::to_owned)
 }
 
-fn delegations(dom: &Dom) -> impl Iterator<Item = &Node> {
+pub fn delegations(dom: &Dom) -> impl Iterator<Item = &Node> {
     dom.iter().filter(|node| node.kind == ElementKind::Job && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
         && node.str_attr(attr::DELEGATED_ACCESS).is_some())
 }
 
-fn task_job<'a>(dom: &'a Dom, id: &str) -> Option<&'a Node> {
+pub fn task_job<'a>(dom: &'a Dom, id: &str) -> Option<&'a Node> {
     delegations(dom).find(|job| job.str_attr(attr::SESSION) == Some(id))
 }
 
-fn stored_result(id: &str, job: &Node) -> Json {
+pub fn stored_result(id: &str, job: &Node) -> Json {
     if job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) { return json!({"id":id, "status":"detached"}); }
     let status = job.str_attr(attr::STATUS).and_then(JobStatus::parse).unwrap_or(JobStatus::Cancelled);
     // A running record without a live entry belongs to a previous app run.
@@ -560,7 +562,7 @@ fn stored_result(id: &str, job: &Node) -> Json {
     result(id, status, &job.text, job.bool_attr(attr::TRUNCATED).unwrap_or_default())
 }
 
-fn result(id: &str, status: JobStatus, text: &str, truncated: bool) -> Json {
+pub fn result(id: &str, status: JobStatus, text: &str, truncated: bool) -> Json {
     let status = match status {
         JobStatus::Done => "done",
         JobStatus::Error => "failed",
@@ -570,7 +572,7 @@ fn result(id: &str, status: JobStatus, text: &str, truncated: bool) -> Json {
     json!({"id": id, "status": status, "text": text, "truncated": truncated, "read": {"id": id}})
 }
 
-fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
+pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     let mut ancestors = Vec::new();
     let mut current = Some(parent.to_owned());
     while let Some(id) = current {
@@ -585,7 +587,7 @@ fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     Ok(ancestors)
 }
 
-fn start_child(app: &App, args: &Delegate, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
+pub fn start_child(app: &App, args: &Delegate, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
     let worktree = matches!(args.isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
@@ -613,7 +615,7 @@ fn start_child(app: &App, args: &Delegate, parent: &str, call: NodeId, title: &s
     })
 }
 
-fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title: &str, access: AccessLevel) -> Result<(), String> {
+pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title: &str, access: AccessLevel) -> Result<(), String> {
     let root = writer.with_dom(|dom| dom.root().map(|root| root.id)).ok_or("child_journal_unavailable")?;
     for (name, value) in [(attr::PARENT_SESSION, Value::from(parent)), (attr::PARENT_CALL, call.into()),
         (attr::TITLE, title.into()), (attr::DELEGATED_ACCESS, access.as_str().into())] {
@@ -622,9 +624,9 @@ fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title: &st
     Ok(())
 }
 
-struct Worktree { source: PathBuf, root: PathBuf, cwd: PathBuf, keep: bool }
+pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
-fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
+pub fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
     use omgui_util::exec::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
@@ -634,7 +636,7 @@ fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String>
 }
 
 impl Worktree {
-    fn create(cwd: &Path, path: &Path) -> Result<Self, String> {
+    pub fn create(cwd: &Path, path: &Path) -> Result<Self, String> {
         let cwd = cwd.canonicalize().map_err(|error| error.to_string())?;
         let source = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"], None)?.trim_end_matches(['\r', '\n']));
         let source = source.canonicalize().map_err(|error| error.to_string())?;
@@ -666,9 +668,9 @@ impl Drop for Worktree {
     }
 }
 
-const MAX_RESULT_CHARS: usize = 16_384;
+pub const MAX_RESULT_CHARS: usize = 16_384;
 
-pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: String) -> Task<Message> {
+pub fn finish(app: &mut App, id: &str, status: JobStatus, mut text: String) -> Task<Message> {
     let Some(mut child) = app.tools_mut().interop.live.remove(id) else { return Task::none() };
     let cut = text.char_indices().nth(MAX_RESULT_CHARS).map(|(index, _)| index);
     if let Some(cut) = cut {
@@ -690,7 +692,7 @@ pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: Strin
     wake
 }
 
-fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Delivery>>) -> Task<Message> {
+pub fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Delivery>>) -> Task<Message> {
     if *delivery.locked() != Delivery::Wake || app.tools().interop.live.get(id).is_some_and(|child| !child.follow_up)
         || app.sessions().get(parent).is_none()
     {
@@ -703,7 +705,7 @@ fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Deliv
     release_results(app, &SessionId::from(parent))
 }
 
-pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
+pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
     if let Some(task) = child_decisions::release(app, parent) { return task; }
     let Some(session) = app.sessions().get(parent.as_str()) else { return Task::none() };
     let Some(writer) = session.writer.clone().filter(|_| session.live_harness().is_some()) else { return Task::none() };
@@ -736,7 +738,7 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
     Task::none()
 }
 
-pub(super) fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
+pub fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
     let mut parents = HashSet::from([id.as_str().to_owned()]);
     parents.extend(app.tools().interop.pending.keys().cloned());
     parents.extend(app.tools().interop.live.values().filter(|child| child.answer_by == child_decisions::AnswerBy::Parent).map(|child| child.parent.clone()));
@@ -746,7 +748,7 @@ pub(super) fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
     Task::batch(tasks)
 }
 
-fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Result<Json, &'static str> {
+pub fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Result<Json, &'static str> {
     let writer = app.sessions().get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
     if app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent) {
         if !writer.with_dom(|dom| task_job(dom, id).is_some()) { return Err("task_not_found"); }
@@ -756,7 +758,7 @@ fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Re
     Ok(app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
 }
 
-fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {
+pub fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {
     let (job, status, acknowledged) = writer.with_dom(|dom| {
         task_job(dom, id).map(|job| (job.id, stored_result(id, job), job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()))
     }).ok_or("task_not_found")?;
@@ -773,7 +775,7 @@ fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &st
     Ok(status)
 }
 
-pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
+pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let decisions = child_decisions::changed(app, change);
     if matches!(change, Change::Loaded(_) | Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_)
         | Change::DecisionWaiting { .. } | Change::DecisionAnswered { .. }) {
@@ -807,7 +809,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::batch([decisions, terminal.map_or_else(Task::none, |(status, text)| finish(app, id, status, text))])
 }
 
-pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+pub fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     if !app.sessions().get(id).is_some_and(|session| session.is_local()) || !is_active_child(app, parent, id) {
         return Task::none();
     }
@@ -841,7 +843,7 @@ pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     sessions::open(app, SessionId::from(id))
 }
 
-pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
+pub fn closing(app: &mut App, id: &str) -> Task<Message> {
     app.tools_mut().interop.pending.remove(id);
     app.tools_mut().interop.session_tools.close(id);
     let children = active_children(app, id);
@@ -854,7 +856,7 @@ pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
     Task::batch(tasks)
 }
 
-pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+pub fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     if !is_active_child(app, parent, id) { return Task::none(); }
     if app.sessions().starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
         app.tools().interop.forget(id);
@@ -864,7 +866,7 @@ pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     }
 }
 
-pub(super) fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
+pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
     if app.sessions().get(parent).is_some_and(|s| s.with_journal(|dom| task_job(dom, id)
         .is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)))) { return false; }
     app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent)
@@ -874,14 +876,14 @@ pub(super) fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
         }))
 }
 
-fn active_children(app: &App, parent: &str) -> Vec<String> {
+pub fn active_children(app: &App, parent: &str) -> Vec<String> {
     app.sessions().get(parent).map_or_else(Vec::new, |session| {
         let ids = session.with_journal(|dom| delegations(dom).filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
         ids.into_iter().filter(|id| is_active_child(app, parent, id)).collect()
     })
 }
 
-fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel) -> Result<(Json, Task<Message>), &'static str> {
+pub fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel) -> Result<(Json, Task<Message>), &'static str> {
     let mut tasks = vec![(parent.to_owned(), id.to_owned())];
     let mut seen = HashSet::from([parent.to_owned()]);
     while let Some((parent, child)) = tasks.pop() {
@@ -905,7 +907,4 @@ fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel
     Ok((status, task))
 }
 
-pub(super) fn starting_child(app: &App, id: &str) -> bool { app.tools().interop.live.contains_key(id) }
-
-#[cfg(test)]
-mod tests;
+pub fn starting_child(app: &App, id: &str) -> bool { app.tools().interop.live.contains_key(id) }

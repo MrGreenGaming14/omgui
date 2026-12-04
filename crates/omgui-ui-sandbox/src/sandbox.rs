@@ -25,7 +25,11 @@ use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, t
 use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
-use crate::tools::ToolInfo;
+
+/// A tool row in the tools page; sandbox contributes its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolInfo { pub name: String, pub description: String, pub details: Vec<ProviderStatus> }
+impl ToolInfo { pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self { Self { name: name.into(), description: description.into(), details: Vec::new() } } }
 
 const TAB: &str = "sandbox";
 const LEGACY_FILE: &str = "sandbox.json";
@@ -302,7 +306,7 @@ fn runs_view(app: &App) -> Element<'_, Message> {
     let selected = s.selected.and_then(|run| s.runs.get(run));
     let patch = selected.and_then(|entry| match &entry.state {
         RunState::Finished { patch: Some(patch), .. } if !patch.is_empty() => {
-            let body = scrollable(container(crate::panels::diff::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
+            let body = scrollable(container(crate::patch::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
             Some(container(body).padding(pad_x(Sp::S)).height(Fill))
         }
         _ => None,

@@ -8,6 +8,9 @@ publish.workspace = true
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
+omgui-ui-terminal = { path = "../omgui-ui-terminal" }
+omgui-ui-sandbox = { path = "../omgui-ui-sandbox" }
+omgui-ui-tools = { path = "../omgui-ui-tools" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true
@@ -23,7 +26,6 @@ omgui-models = { path = "../omgui-models" }
 omgui-surfaces = { path = "../omgui-surfaces" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-mcp = { path = "../omgui-mcp" }
-omgui-remote = { path = "../omgui-remote" }
 omgui-trust = { path = "../omgui-trust" }
 bytes.workspace = true
 omgui-p2p = { path = "../omgui-p2p" }
@@ -34,20 +36,14 @@ semver = "1"
 sha2 = "0.11"
 zeroize = "1"
 rhai = { version = "1", features = ["no_module"] }
-omgui-sandbox = { path = "../omgui-sandbox" }
-serde.workspace = true
-schemars.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml = "1.2"
 notify-rust = "4.19"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 unicode-segmentation = "1"
-similar = { version = "3.2", features = ["inline"] }
 iced_graphics = "0.14"
 ignore = "0.4.34"
-alacritty_terminal = "0.26"
-portable-pty = "0.9"
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["standalone", "embed-fonts"] }
@@ -64,7 +60,7 @@ embed-resource = "3"
 
 [features]
 remote-video = ["omgui-surfaces/remote-video"]
-sandbox-vm = ["omgui-sandbox/vm"]
+sandbox-vm = ["omgui-ui-sandbox/sandbox-vm"]
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

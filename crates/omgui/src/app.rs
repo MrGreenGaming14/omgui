@@ -132,6 +132,8 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
     app.insert_state(session_hooks());
+    app.insert_state(omgui_ui_tools::hooks::Hooks { tool_specs: surfaces::tool_specs, delegation_models: settings::models::delegation_models });
+    app.insert_state(omgui_ui_terminal::hooks::Hooks { remote_service: |app| tools::StateAccess::tools(app).remote_service() });
     app.insert_state(crate::kit::ground::State::default());
     app.insert_state(profiles);
     app.insert_state(settings::profiles::State::default());

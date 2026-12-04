@@ -113,7 +113,7 @@ impl State {
 
 fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>)> {
     let (t, harnesses) = (&app.tools(), &app.services.harnesses);
-    let harness = crate::settings::harness::current(app);
+    let harness = crate::harness::current(app);
     let title = harness.map_or_else(|| "Harness tools".into(), |id| format!("Harness tools · {}", harnesses.label(id)));
     let harness: Result<Vec<ToolInfo>, String> = match harness {
         None => Err("No harness is available".to_owned()),

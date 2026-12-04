@@ -13,17 +13,17 @@ use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum AnswerBy { #[default] User, Parent }
+pub enum AnswerBy { #[default] User, Parent }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Args { id: String, decision: u64, answer: Values }
+pub struct Args { id: String, decision: u64, answer: Values }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum Values { Text(String), Choices(Vec<String>) }
+pub enum Values { Text(String), Choices(Vec<String>) }
 
-pub(super) fn spec(send: &mpsc::Sender<Request>) -> ToolSpec {
+pub fn spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     let send = send.clone();
     ToolSpec::typed("task_answer", "Answer a waiting question from a task you delegated with answer_by: parent. Use the decision ID from the notice or task_status, with a string answer or an array of selected options.", move |ctx, args: Args| {
         let send = send.clone();
@@ -35,11 +35,11 @@ pub(super) fn spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     })
 }
 
-const QUESTION_REQUEST: &str = "loa-question";
+pub const QUESTION_REQUEST: &str = "loa-question";
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct QuestionArgs {
+pub struct QuestionArgs {
     question: String,
     #[serde(default)]
     options: Vec<String>,
@@ -47,7 +47,7 @@ pub(super) struct QuestionArgs {
     multi: bool,
 }
 
-pub(super) fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
+pub fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     let send = send.clone();
     ToolSpec::typed("task_question", "Ask a question when you need input to finish your delegated task. The tool waits for the user or your authorized parent to answer.", move |ctx, args: QuestionArgs| {
         let send = send.clone();
@@ -59,7 +59,7 @@ pub(super) fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     })
 }
 
-pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
+pub fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
     let (tools, sessions) = app.states_mut::<crate::tools::State, crate::sessions::State>();
     let child = tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
     if !request.has_listener() { return Err("question_cancelled"); }
@@ -88,7 +88,7 @@ pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Re
     Ok(())
 }
 
-pub(super) fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>) {
+pub fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>) {
     if let Some((node, request)) = question {
         if let Some(session) = app.sessions().get(id) {
             let _ = session.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
@@ -123,7 +123,7 @@ pub(in crate::tools) fn answer_card(app: &mut App, id: &SessionId, decision: Nod
     Some(result.map_err(str::to_owned))
 }
 
-fn waiting(dom: &Dom) -> impl Iterator<Item = &Node> {
+pub fn waiting(dom: &Dom) -> impl Iterator<Item = &Node> {
     let turn = sessions::turns(dom).last().filter(|turn| turn.is_open_turn()).map(|turn| turn.id);
     let root = dom.root().map(|root| root.id);
     dom.iter().filter(move |node| node.is_waiting_decision()
@@ -131,7 +131,7 @@ fn waiting(dom: &Dom) -> impl Iterator<Item = &Node> {
             .is_some_and(|owner| Some(owner.id) == turn || Some(owner.id) == root))
 }
 
-fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel) -> bool {
+pub fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel) -> bool {
     if child.answer_by != AnswerBy::Parent { return false; }
     let Some(root) = dom.root().filter(|root| root.str_attr(attr::PARENT_SESSION) == Some(child.parent.as_str())) else { return false };
     let grant = |node: &Node| node.str_attr(attr::DELEGATED_ACCESS).and_then(|level| AccessLevel::parse(level).ok());
@@ -141,19 +141,19 @@ fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel) ->
             && grant(job).is_some_and(|granted| granted <= access && grant(root) == Some(granted))))
 }
 
-fn question(dom: &Dom, node: &Node) -> Option<Decision> {
+pub fn question(dom: &Dom, node: &Node) -> Option<Decision> {
     // Approval and plan requests can authorize activity beyond the delegation's ceiling.
     // The journal has no trusted access classification for them.
     (node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str()) && !super::super::remote::is_card(node))
         .then(|| Decision::from_node(dom, node)).flatten()
 }
 
-fn details(decision: &Decision) -> Json {
+pub fn details(decision: &Decision) -> Json {
     json!({"decision": decision.id, "title": decision.title, "question": decision.body,
         "options": decision.options, "multi": decision.multi})
 }
 
-pub(super) fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
+pub fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
     let Some(session) = app.sessions().get(id) else { return working(id) };
     session.with_journal(|dom| {
         if waiting(dom).next().is_none()
@@ -170,7 +170,7 @@ pub(super) fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
     })
 }
 
-pub(super) fn set_notice(child: &Child, waiting: bool) {
+pub fn set_notice(child: &Child, waiting: bool) {
     let marked = child.writer.with_dom(|dom| dom.get(child.job)
         .and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)).unwrap_or_default());
     if waiting != marked {
@@ -178,7 +178,7 @@ pub(super) fn set_notice(child: &Child, waiting: bool) {
     }
 }
 
-pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
+pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let id = match change {
         Change::Loaded(id) => id,
         Change::Patch(id, patch) => {
@@ -207,7 +207,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     release(app, &parent).unwrap_or_else(Task::none)
 }
 
-pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
+pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
     let open = app.sessions().get(parent.as_str())?;
     if open.live_harness().is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
     let config = app.services.config.load().ok();
@@ -236,7 +236,7 @@ pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>
     Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender))
 }
 
-pub(super) fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {
+pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {
     let child = app.tools().interop.live.get(&args.id)
         .filter(|child| child.parent == request.session).ok_or("task_not_found")?;
     if child.answer_by != AnswerBy::Parent { return Err("parent_answer_not_enabled"); }

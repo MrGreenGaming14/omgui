@@ -1,4 +1,23 @@
-use super::*;
+//! Full-app tests of the tools feature's interop (`omgui_ui_tools::tools::interop`).
+
+use crate::sessions::StateAccess as _;
+use crate::tools::StateAccess as _;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use omgui_bus::{SessionId, SessionWriter};
+use omgui_contracts::harness::AccessLevel;
+use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobStatus, NodeId, PatchSink, Role, TurnStatus, Value, attr};
+use serde_json::{Value as Json, json};
+use omgui_contracts::harness::{Prompt, SessionConfig};
+use omgui_contracts::tools::CallCtx;
+use omgui_util::LockExt;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::app::{App, Message};
+use crate::sessions::{self, Change};
+use crate::tools::interop::*;
 use omgui_contracts::harness::{Capabilities, McpTransport};
 use omgui_harness::testing::ScriptedAdapter;
 
@@ -13,7 +32,7 @@ fn call(writer: &SessionWriter, args: &Json) -> NodeId {
 fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<Reply>) {
     let (reply, recv) = oneshot::channel();
     let request = Request { session: session.to_owned(), operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
-    (Message::from(super::super::Msg::Interop(request)), recv)
+    (Message::from(crate::tools::Msg::Interop(request)), recv)
 }
 
 /// Registers a scripted omp adapter pinned to a missing executable, so tool discovery never launches
@@ -106,7 +125,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
         assert!(retry.as_mut().now_or_never().is_none());
         let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
-        test.send(Message::from(super::super::Msg::Interop(request)));
+        test.send(Message::from(crate::tools::Msg::Interop(request)));
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
@@ -567,7 +586,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
 
 #[test]
 fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
-    use session_tools::{Answer, Operation as Session};
+    use crate::tools::interop::session_tools::{Answer, Operation as Session};
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
@@ -628,7 +647,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
 
 #[test]
 fn follow_up_turns_share_capacity_and_keep_their_parent() {
-    use session_tools::Operation as Session;
+    use crate::tools::interop::session_tools::Operation as Session;
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
@@ -817,7 +836,7 @@ fn claude_delivers_child_results_and_questions_after_an_approved_app_call() {
     for (question, withdraw) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut test = crate::app::tests::TestApp::test(HARNESS);
         let executable = test.dir.path().join("claude");
-        let fixture = include_str!("../../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
+        let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
             r#"#!/bin/sh
 ARGS_FILE=/dev/null
 LOG_FILE="$(dirname "$0")/claude-frames"

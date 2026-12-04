@@ -4923,7 +4923,6 @@ dependencies = [
 name = "omgui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "arboard",
  "async-trait",
  "bytes",
@@ -4945,18 +4944,18 @@ dependencies = [
  "omgui-models",
  "omgui-p2p",
  "omgui-projects",
- "omgui-remote",
- "omgui-sandbox",
  "omgui-session",
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
  "omgui-ui-core",
  "omgui-ui-kit",
+ "omgui-ui-sandbox",
  "omgui-ui-session",
+ "omgui-ui-terminal",
+ "omgui-ui-tools",
  "omgui-updater",
  "omgui-util",
- "portable-pty",
  "process-wrap",
  "pulldown-cmark",
  "ratex-katex-fonts",
@@ -4965,12 +4964,9 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "rhai",
- "schemars",
  "semver",
- "serde",
  "serde_json",
  "sha2 0.11.1",
- "similar",
  "tempfile",
  "tokio",
  "toml",
@@ -5340,6 +5336,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-sandbox"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-p2p",
+ "omgui-sandbox",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "similar",
+ "tokio",
+]
+
+[[package]]
 name = "omgui-ui-session"
 version = "0.1.0"
 dependencies = [
@@ -5373,6 +5389,52 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "bytes",
+ "futures",
+ "iced",
+ "omgui-remote",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-util",
+ "portable-pty",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-tools"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-sandbox",
+ "omgui-ui-session",
+ "omgui-ui-terminal",
+ "omgui-util",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
