@@ -70,7 +70,8 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
 }
 
 /// Look up a script stamp by relative path; on Windows, fall back to a case-insensitive match.
-pub(super) fn script_stamp<'a>(scripts: &'a BTreeMap<PathBuf, Stamp>, file: &Path) -> Option<&'a Stamp> {
+#[doc(hidden)]
+pub fn script_stamp<'a>(scripts: &'a BTreeMap<PathBuf, Stamp>, file: &Path) -> Option<&'a Stamp> {
     if let Some(stamp) = scripts.get(file) {
         return Some(stamp);
     }

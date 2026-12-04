@@ -332,34 +332,6 @@ pub(super) fn cancel_drag(app: &mut App) -> bool {
     drag::cancel(&mut app.shell.tiles.drag)
 }
 
-/// The ids of the tiles currently shown: the active tab of every visible
-/// grid pane (in deterministic pane order, shadowed panes excluded) followed
-/// by every detached tab window. Hidden dock stacks are not included, and a
-/// tab present both inline and detached appears once.
-pub fn shown_ids(app: &App) -> Vec<String> {
-    let tiles = &app.shell.tiles;
-    let maximized = tiles.grid.maximized();
-    let mut ids = Vec::new();
-    for (pane, stack) in tiles.grid.panes.iter() {
-        if maximized.is_some_and(|m| m != *pane) {
-            continue;
-        }
-        if let Some(id) = stack.tabs.get(stack.active) {
-            if !ids.iter().any(|shown| shown == id) {
-                ids.push(id.clone());
-            }
-        }
-    }
-    for (_, what) in &app.shell.windows.detached {
-        if let crate::shell::windows::Detached::Tab(tab) = what {
-            if !ids.iter().any(|shown| shown == tab) {
-                ids.push(tab.clone());
-            }
-        }
-    }
-    ids
-}
-
 /// Focuses an existing tab: selects it in the grid, or focuses its detached
 /// window when it lives there. Tabs in neither place are ignored.
 pub fn focus_tab(app: &mut App, id: &str) -> Task<Message> {

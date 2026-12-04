@@ -39,7 +39,7 @@ impl StateAccess for crate::app::App {
 
 
 impl State {
-    pub(crate) fn clear_drafts(&mut self) {
+    pub fn clear_drafts(&mut self) {
         self.color_drafts.clear();
         self.advanced_drafts.clear();
     }
@@ -73,26 +73,27 @@ impl crate::app::FeatureMsg for Msg {
 }
 
 
-fn own(msg: Msg) -> Message { Message::from(msg) }
+#[doc(hidden)]
+pub fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn float_value(v: f32) -> toml::Value {
     toml::Value::Float((f64::from(v) * 100.0).round() / 100.0)
 }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::SetTheme(theme) => return shell::update(app, shell::Msg::SetTheme(theme)),
+        Msg::SetTheme(theme) => { crate::profiles::edit_appearance(app, |appearance| appearance.theme = theme); }
         Msg::Font(key, family) => {
             let family = if family == "Default" { "default".to_owned() } else { family };
-            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(family))));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(family))));
         }
         Msg::RescanFonts => {
             fonts::rescan();
             return shell::check_profile(app, true);
         }
-        Msg::Scale(key, v) => shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
+        Msg::Scale(key, v) => crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
         Msg::Num(key, draft) => {
             if let Ok(v) = draft.trim().parse::<f32>() {
-                shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
+                crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
             }
             app.appearance_mut().advanced_drafts.insert(key, draft);
         }
@@ -100,14 +101,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let key = format!("color.{}", role.as_str());
             let hex = draft.trim().to_owned();
             if matches!(theme::TokenValue::parse(&hex), theme::TokenValue::Color(_)) {
-                shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(hex))));
+                crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(hex))));
             }
             app.appearance_mut().color_drafts.insert(role.as_str().to_owned(), draft);
         }
         Msg::Reset(key) => {
             app.appearance_mut().advanced_drafts.remove(&key);
             app.appearance_mut().color_drafts.remove(key.strip_prefix("color.").unwrap_or(&key));
-            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
         }
         Msg::SaveName(name) => app.appearance_mut().save_name = name,
         Msg::IncludeSizing(on) => app.appearance_mut().skip_sizing = !on,
@@ -127,7 +128,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::PlainBackground(on) => {
             let themed = theme::theme_value(app.shell.appearance.theme.as_str(), "window.plain").and_then(|v| v.as_bool()) == Some(true);
             let value = if on { Some(toml::Value::Boolean(true)) } else { themed.then_some(toml::Value::Boolean(false)) };
-            shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
         }
         Msg::CancelDelete => app.appearance_mut().confirm_delete = None,
         Msg::ToggleAdvanced => app.appearance_mut().advanced_open = !app.appearance_mut().advanced_open,
@@ -145,7 +146,7 @@ fn save(app: &mut App, name: String) -> Task<Message> {
     let extend = app.appearance().extend && extendable(app);
     match theme::save_as_theme(&dir, &name, &current, variant, include_sizing, extend) {
         Ok((_, new)) => {
-            shell::edit_appearance(app, |a| *a = new);
+            crate::profiles::edit_appearance(app, |a| *a = new);
             app.notify(format!("Theme saved as {name}"));
         }
         Err(error) => app.notify(format!("Could not save theme: {error}")),
@@ -183,7 +184,7 @@ fn export(app: &mut App) -> Task<Message> {
 
 fn delete_theme(app: &mut App, id: String) -> Task<Message> {
     if app.shell.appearance.theme.as_str() == id {
-        shell::edit_appearance(app, |a| a.theme = ThemeRef::default());
+        crate::profiles::edit_appearance(app, |a| a.theme = ThemeRef::default());
     }
     match theme::delete_theme(&shell::themes_dir(app), &id) {
         Ok(()) => {}
@@ -202,23 +203,25 @@ pub fn open(app: &mut App) -> Task<Message> {
 pub fn step_text(app: &mut App, delta: f32) -> Task<Message> {
     let current = tokens().text_scale;
     let next = ((current + delta).clamp(0.5, 3.0) * 100.0).round() / 100.0;
-    shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(next))));
+    crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(next))));
     Task::none()
 }
 
 pub fn reset_text(app: &mut App) -> Task<Message> {
-    shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", None));
+    crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", None));
     Task::none()
 }
 
 /// The effective family used by text in this picker, including profile overrides.
-fn font_choice(set: &TokenSet, key: &str) -> String {
+#[doc(hidden)]
+pub fn font_choice(set: &TokenSet, key: &str) -> String {
     let role = if key == "font.mono" { TextRole::Mono } else { TextRole::Body };
     theme::font_name(set.font(role)).unwrap_or("Default").to_owned()
 }
 
 /// Whether `key` comes from the active user theme: no override, and the theme sets it.
-fn from_theme(overrides: &toml::Table, theme_id: &str, key: &str) -> bool {
+#[doc(hidden)]
+pub fn from_theme(overrides: &toml::Table, theme_id: &str, key: &str) -> bool {
     theme::override_value(overrides, key).is_none() && theme::theme_value(theme_id, key).is_some()
 }
 
@@ -384,7 +387,8 @@ fn extendable(app: &App) -> bool {
 }
 
 /// The question shown before deleting `id`, naming the themes that extend it.
-fn delete_question(id: &str, children: &[String]) -> String {
+#[doc(hidden)]
+pub fn delete_question(id: &str, children: &[String]) -> String {
     if children.is_empty() { return "Delete this theme?".to_owned() }
     let names: Vec<String> = children.iter().map(|child| theme_name(child)).collect();
     format!("Delete this theme? {} extend{} {}.", names.join(", "), if names.len() == 1 { "s" } else { "" }, theme_name(id))
@@ -408,228 +412,4 @@ fn themes_body(app: &App) -> Element<'_, Message> {
             row![label(t.name.clone(), TextRole::Body, Tone::Normal)].push(extends).push(Space::new().width(Fill)).push(text_button("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(t.id.clone()))))).spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into()
         }
     })).spacing(sp(SpaceRole::S)).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::app::tests::TestApp;
-    use crate::app::Message;
-    use crate::kit::theme::{self, ColorRole, TextRole, Variant};
-    use crate::settings::appearance::Msg;
-
-    fn send(test: &mut TestApp, msg: Msg) {
-        test.send(Message::from(msg));
-    }
-
-    #[test]
-    fn slider_writes_scale_and_reset_removes_it() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
-        assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text"), Some(&toml::Value::Float(1.5)));
-        let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
-        assert!(errors.is_empty());
-        assert!((set.text(TextRole::Body) - 21.0).abs() < 0.001);
-        send(&mut test, Msg::Reset("scale.text".to_owned()));
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_none());
-        let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
-        assert!((set.text(TextRole::Body) - 14.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn valid_hex_sets_color_invalid_leaves_overrides_unchanged() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
-        let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
-        assert_eq!(theme::hex_string(set.color(ColorRole::Accent)), "#ff0000");
-        send(&mut test, Msg::Color(ColorRole::Accent, "not-a-color".to_owned()));
-        assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "color.accent").and_then(|v| v.as_str()), Some("#ff0000"));
-    }
-
-    #[test]
-    fn save_as_theme_writes_file_moves_keys_and_keeps_resolved_set() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
-        send(&mut test, Msg::Font("font.ui".to_owned(), "Appearance Test Sans".to_owned()));
-        send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
-        let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
-        send(&mut test, Msg::SaveName("My Theme".to_owned()));
-        send(&mut test, Msg::Save);
-        let file = crate::shell::themes_dir(&test.app).join("my-theme.toml");
-        assert!(file.exists(), "theme file created");
-        assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "color.accent").is_none());
-        // Fonts and sizing are included by default: scale.text moves into the file too.
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_none());
-        assert_eq!(theme::theme_value("my-theme", "scale.text").and_then(|v| v.as_float()), Some(1.5));
-        let after = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
-        assert_eq!(after, before);
-    }
-
-    #[test]
-    fn save_without_sizing_keeps_scale_as_an_override() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.5));
-        let before = theme::resolve(&test.app.shell.appearance, Variant::Dark).0;
-        send(&mut test, Msg::IncludeSizing(false));
-        send(&mut test, Msg::SaveName("Lean".to_owned()));
-        send(&mut test, Msg::Save);
-        assert_eq!(test.app.shell.appearance.theme.as_str(), "lean");
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").is_some());
-        assert!(theme::theme_value("lean", "scale.text").is_none());
-        assert_eq!(theme::resolve(&test.app.shell.appearance, Variant::Dark).0, before);
-    }
-
-    #[test]
-    fn theme_fonts_and_sizing_show_as_from_theme() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        let dir = crate::shell::themes_dir(&test.app);
-        std::fs::create_dir_all(&dir).expect("themes dir");
-        std::fs::write(dir.join("serif.toml"), "name = \"Serif\"\nbase = \"dark\"\nfont.ui = \"Georgia\"\nscale.space = 1.5\nscale.text = 3.0\nline.height = 0.8\n").expect("theme written");
-        let fonts = crate::shell::rescan_themes(&mut test.app);
-        test.run(fonts);
-        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("serif".to_owned())));
-        assert_eq!(test.app.shell.appearance.theme.as_str(), "serif");
-        let overrides = &test.app.shell.appearance.overrides;
-        assert!(overrides.is_empty());
-        let set = theme::tokens();
-        assert_eq!(super::font_choice(&set, "font.ui"), "Georgia");
-        assert!(super::from_theme(overrides, "serif", "font.ui"));
-        assert!(super::from_theme(overrides, "serif", "scale.space"));
-        {
-            let mut ui = iced_test::Simulator::new(super::view(&test.app));
-            for value in ["1.50", "300%", "0.80", "From theme"] {
-                assert!(ui.find(value).is_ok(), "{value} must be shown");
-            }
-        }
-        // An override wins and is no longer "from theme".
-        send(&mut test, Msg::Font("font.ui".to_owned(), "Default".to_owned()));
-        let overrides = &test.app.shell.appearance.overrides;
-        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Default");
-        assert!(!super::from_theme(overrides, "serif", "font.ui"));
-        send(&mut test, Msg::Reset("font.ui".to_owned()));
-        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Georgia");
-    }
-
-    #[test]
-    fn a_missing_font_override_gives_one_notice() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Font("font.ui".to_owned(), "No Such Font 590".to_owned()));
-        let notice = test.app.shell.font_notice.as_deref().unwrap_or_default();
-        assert_eq!(notice.matches("No Such Font 590").count(), 1, "notice: {notice}");
-    }
-
-    #[test]
-    fn color_rows_are_labeled_with_role_names() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::ToggleColors);
-        let mut ui = iced_test::Simulator::new(super::view(&test.app));
-        for role in ColorRole::ALL.iter() {
-            assert!(ui.find(role.as_str()).is_ok(), "{role} not labeled");
-        }
-    }
-
-    #[test]
-    fn theme_switch_replaces_invalid_color_draft_in_the_view() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        let dir = crate::shell::themes_dir(&test.app);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("switch.toml"), "base = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
-        let task = crate::shell::rescan_themes(&mut test.app);
-        test.run(task);
-        send(&mut test, Msg::ToggleColors);
-        send(&mut test, Msg::Color(ColorRole::Accent, "#unfinished".to_owned()));
-        test.command("theme.switch");
-        let mut ui = iced_test::Simulator::new(super::view(&test.app));
-        assert!(ui.find("#1276ab").is_ok(), "the new theme's colour is shown");
-        assert!(ui.find("#unfinished").is_err(), "the old draft is discarded");
-    }
-
-    #[test]
-    fn export_writes_a_full_theme() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::Scale("scale.text".to_owned(), 1.25));
-        send(&mut test, Msg::SaveName("Snap".to_owned()));
-        test.command("appearance.export");
-        let notice = test.app.shell.notice.clone().unwrap_or_default();
-        let id = notice.strip_prefix("Exported theme as ").expect("an export notice").to_owned();
-        assert!(theme::theme_choices().iter().any(|(choice, name)| *choice == id && name == "Snap (full)"));
-        assert_eq!(theme::theme_value(&id, "scale.text").and_then(|v| v.as_float()), Some(1.25));
-    }
-
-    #[test]
-    fn deleting_active_theme_switches_to_system_and_removes_file() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::SaveName("My Theme".to_owned()));
-        send(&mut test, Msg::Save);
-        assert_eq!(test.app.shell.appearance.theme.as_str(), "my-theme");
-        send(&mut test, Msg::DeleteTheme("my-theme".to_owned()));
-        assert_eq!(test.app.shell.appearance.theme.as_str(), "system");
-        assert!(!crate::shell::themes_dir(&test.app).join("my-theme.toml").exists());
-    }
-
-    #[test]
-    fn step_text_clamps_at_three() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        let _ = super::step_text(&mut test.app, 10.0);
-        assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "scale.text").and_then(|v| v.as_float()), Some(3.0));
-    }
-
-    #[test]
-    fn reduce_motion_choice_is_saved_and_applied() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        for choice in [Some(true), Some(false), None] {
-            send(&mut test, Msg::ReduceMotion(choice));
-            assert_eq!(test.app.services.config.load().unwrap().reduce_motion, choice);
-            assert_eq!(crate::kit::motion::preference(), choice);
-        }
-        send(&mut test, Msg::ReduceMotion(Some(true)));
-        assert!(crate::kit::motion::reduced());
-        send(&mut test, Msg::ReduceMotion(None));
-    }
-
-    #[test]
-    fn plain_background_writes_the_window_plain_override() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::PlainBackground(true));
-        assert_eq!(theme::override_value(&test.app.shell.appearance.overrides, "window.plain"), Some(&toml::Value::Boolean(true)));
-        assert!(theme::resolve(&test.app.shell.appearance, Variant::Dark).0.window.plain);
-        send(&mut test, Msg::PlainBackground(false));
-        assert!(theme::override_value(&test.app.shell.appearance.overrides, "window.plain").is_none());
-        assert!(!theme::resolve(&test.app.shell.appearance, Variant::Dark).0.window.plain);
-    }
-
-    #[test]
-    fn extending_saves_a_child_and_deleting_the_parent_names_it() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        let dir = crate::shell::themes_dir(&test.app);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("parent.toml"), "name = \"Parent\"\nbase = \"dark\"\ncolor.accent = \"#1276ab\"\n").unwrap();
-        let task = crate::shell::rescan_themes(&mut test.app);
-        test.run(task);
-        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
-        send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
-        send(&mut test, Msg::ExtendTheme(true));
-        send(&mut test, Msg::SaveName("Child".to_owned()));
-        send(&mut test, Msg::Save);
-        let child = theme::user_themes().into_iter().find(|t| t.id == "child").expect("the child theme");
-        assert_eq!(child.extends.as_deref(), Some("parent"));
-        let question = super::delete_question("parent", &theme::theme_children("parent"));
-        assert!(question.contains("Child") && question.contains("Parent"), "{question}");
-        assert_eq!(super::delete_question("child", &theme::theme_children("child")), "Delete this theme?");
-
-        send(&mut test, Msg::SetTheme(omgui_settings::app::ThemeRef("parent".to_owned())));
-        send(&mut test, Msg::ExtendTheme(false));
-        send(&mut test, Msg::SaveName("Flat".to_owned()));
-        send(&mut test, Msg::Save);
-        assert_eq!(theme::user_themes().into_iter().find(|t| t.id == "flat").expect("the flat theme").extends, None);
-    }
-
-    #[test]
-    fn extending_a_built_in_theme_saves_a_standalone_theme() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::ExtendTheme(true));
-        send(&mut test, Msg::SaveName("Alone".to_owned()));
-        send(&mut test, Msg::Save);
-        assert_eq!(theme::user_themes().into_iter().find(|t| t.id == "alone").expect("the theme").extends, None);
-    }
 }

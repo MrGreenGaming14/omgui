@@ -1,5 +1,7 @@
-mod settings;
-mod signin;
+#[doc(hidden)]
+pub mod settings;
+#[doc(hidden)]
+pub mod signin;
 
 use crate::sessions::StateAccess as _;
 use std::collections::HashMap;
@@ -29,7 +31,7 @@ use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
 use crate::kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
 use crate::sessions::{Change, Target};
-use crate::shell::{self, picker::{Choice, picker, picker_with}};
+use crate::shell::{self, picker::{Choice, picker}, picker_with};
 
 const COMPOSER_MODELS: usize = 12;
 const PRE_SESSION_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -76,10 +78,12 @@ impl crate::app::FeatureMsg for Msg {
 }
 
 
-fn own(msg: Msg) -> Message { Message::from(msg) }
+#[doc(hidden)]
+pub fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Default)]
-enum Load<T> {
+#[doc(hidden)]
+pub enum Load<T> {
     #[default]
     Loading,
     Failed(String),
@@ -99,12 +103,14 @@ pub struct Current { pub model: Option<String>, pub role: Option<String> }
 #[derive(Default)]
 pub struct State {
     page: Page,
-    signin: Load<signin::State>,
+    #[doc(hidden)]
+    pub signin: Load<signin::State>,
     provider_request: u64,
     picker: (String, Load<Picker>),
     settings: Load<settings::State>,
     listed: HashMap<String, Vec<HarnessModel>>,
-    listing: HashMap<String, u64>,
+    #[doc(hidden)]
+    pub listing: HashMap<String, u64>,
     next_request: u64,
     roles: Option<Vec<RoleAssignment>>,
     next: Mutex<Option<Pending>>,
@@ -154,9 +160,9 @@ fn read_catalog(app: &App) -> Task<Message> {
     Task::perform(async move { backend.catalog().await }, |r| own(Msg::Catalog(r)))
 }
 
-pub(crate) fn read_catalog_if_missing(app: &App) -> Task<Message> { if app.models().roles.is_some() { Task::none() } else { read_catalog(app) } }
+pub fn read_catalog_if_missing(app: &App) -> Task<Message> { if app.models().roles.is_some() { Task::none() } else { read_catalog(app) } }
 
-pub(crate) fn omp_selectors(app: &App) -> Vec<String> {
+pub fn omp_selectors(app: &App) -> Vec<String> {
     let mut roles: Vec<String> = app.models().roles.iter().flatten().map(|assignment| format!("@{}", assignment.role)).collect();
     let mut ids: Vec<String> = app.models().listed.get(app.services.harnesses.roles_id()).into_iter().flatten().map(|model| model.id.clone()).collect();
     for list in [&mut roles, &mut ids] {
@@ -189,7 +195,7 @@ fn pending<R>(app: &App, session: Option<&str>, f: impl FnOnce(&mut Option<Pendi
 fn model_ref(model: &HarnessModel) -> ModelRef { ModelRef::parse(&model.id).filter(|parsed| parsed.provider == model.provider).unwrap_or_else(|| ModelRef::new(&model.provider, &model.id)) }
 fn short_model_name(name: &str) -> String { name.strip_prefix("Claude ").filter(|rest| !rest.trim().is_empty()).unwrap_or(name).to_owned() }
 
-pub(crate) fn recorded(dom: &Dom) -> Option<(NodeId, Current)> {
+pub fn recorded(dom: &Dom) -> Option<(NodeId, Current)> {
     let root = dom.root().filter(|n| n.kind == ElementKind::Session)?;
     let read = |name| root.str_attr(name).map(str::to_owned);
     Some((root.id, Current { model: read(attr::MODEL), role: read(attr::MODEL_ROLE) }))
@@ -242,7 +248,7 @@ fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, 
     (options, current.model, efforts, effort)
 }
 
-pub(crate) fn delegation_models(app: &App, harness: &str) -> Vec<String> {
+pub fn delegation_models(app: &App, harness: &str) -> Vec<String> {
     if let Some(models) = app.models().listed.get(harness).filter(|models| !models.is_empty()) {
         return models.iter().map(|model| model.id.clone()).collect();
     }
@@ -375,7 +381,8 @@ pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
     Task::done(own(Msg::PendingRole { session: active_key(app), harness: harness_id(app).to_owned(), role, model, effort }))
 }
 
-fn request_models(app: &mut App, session: Arc<dyn HarnessSession>) -> Task<Message> {
+#[doc(hidden)]
+pub fn request_models(app: &mut App, session: Arc<dyn HarnessSession>) -> Task<Message> {
     let harness = session.harness().to_owned();
     if app.models().listing.contains_key(&harness) { return Task::none(); }
     app.models_mut().next_request += 1;
@@ -390,7 +397,8 @@ fn list_models(app: &mut App) -> Task<Message> {
     request_models(app, session)
 }
 
-fn refresh_models(app: &mut App) -> Task<Message> {
+#[doc(hidden)]
+pub fn refresh_models(app: &mut App) -> Task<Message> {
     app.models_mut().listed.clear();
     app.models_mut().listing.clear();
     app.models_mut().roles = None;
@@ -755,7 +763,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 pub fn view_screen(app: &App) -> Element<'_, Message> { frame(app.models().page, page_body(app, app.models().page)) }
 
-pub(crate) fn frame(page: Page, body: Element<'_, Message>) -> Element<'_, Message> {
+pub fn frame(page: Page, body: Element<'_, Message>) -> Element<'_, Message> {
     let tabs = tab_strip(Page::ALL.iter().map(|&(p, name)| Tab { label: name, icon: None, active: p == page, on: own(Msg::Show(p)), id: None, trailing: None }));
     let head = row![label("Models", TextRole::Heading, Tone::Normal), tabs, Space::new().width(Fill), icon_button(Icon::X, "Close", Some(own(Msg::Close)))];
     let head = container(head.spacing(sp(SpaceRole::M)).align_y(Alignment::Center)).padding([sp(SpaceRole::S), sp(SpaceRole::M)]);
@@ -776,49 +784,5 @@ fn page_body(app: &App, page: Page) -> Element<'_, Message> {
         Page::Model => load_view(&m.picker.1, "Reading models…", Picker::view),
         Page::Settings => load_view(&m.settings, "Reading omp's model settings…", |s| s.view().map(|msg| own(Msg::Settings(msg)))),
         Page::Workflows => status("Reading workflows…"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::app::Lifecycle as _;
-    use super::*;
-
-    #[test]
-    fn refreshing_models_discards_late_provider_results_for_delegation() {
-        let mut test = crate::app::tests::TestApp::test("omp");
-        test.prompt("Start the provider session");
-        let session = test.app.sessions().active().unwrap().harness.clone().unwrap();
-        let harness = session.harness().to_owned();
-        drop(request_models(&mut test.app, session));
-        let old = test.app.models().listing[&harness];
-        drop(refresh_models(&mut test.app));
-        let current = test.app.models().listing[&harness];
-        assert_ne!(old, current);
-        let listed = |request, id: &str| Msg::Listed { harness: harness.clone(), request, result: Ok(vec![HarnessModel {
-            id: id.into(), name: id.into(), provider: harness.clone(), efforts: Vec::new(),
-        }]) };
-        drop(update(&mut test.app, listed(old, "obsolete")));
-        assert_eq!(test.app.models().listing.get(&harness), Some(&current));
-        drop(update(&mut test.app, listed(current, "available")));
-        drop(update(&mut test.app, listed(old, "obsolete")));
-        assert_eq!(delegation_models(&test.app, &harness), vec!["available"]);
-        drop(refresh_models(&mut test.app));
-        assert!(!delegation_models(&test.app, &harness).contains(&"available".into()));
-    }
-
-    #[test]
-    fn the_model_chip_reads_the_new_default_model() {
-        let mut test = crate::app::tests::TestApp::test("omp");
-        let role = |id: &str| RoleAssignment { role: "default".into(), model: ModelRef::new("anthropic", id) };
-        let info = |id: &str, name: &str| ModelInfo { model: ModelRef::new("anthropic", id), name: name.into(), provider_name: String::new() };
-        let models = vec![info("sonnet", "Claude Sonnet"), info("opus", "Claude Opus")];
-        let cases = [("sonnet", "Sonnet", 4), ("opus", "Opus", 4)];
-        for (default, chip, levels) in cases {
-            drop(test.app.update(Message::from(Msg::Catalog(Ok(Catalog { models: models.clone(), roles: vec![role(default)] })))));
-            assert_eq!((model_label(&test.app), efforts(&test.app).len()), (chip.to_owned(), levels), "{default}");
-        }
-        drop(pick_model(&mut test.app, 0));
-        assert_eq!((model_label(&test.app), test.app.shell.notice.as_deref()), ("Sonnet".to_owned(), Some("The next session starts on anthropic/sonnet")));
     }
 }

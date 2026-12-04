@@ -15,7 +15,8 @@ use crate::{profiles, script};
 
 #[derive(Default)]
 pub struct State {
-    draft: Option<Draft>,
+    #[doc(hidden)]
+    pub draft: Option<Draft>,
     bar_id: String,
     bar_place: Placement,
     bar_error: Option<String>,
@@ -33,7 +34,8 @@ impl StateAccess for crate::app::App {
 }
 
 
-struct Draft {
+#[doc(hidden)]
+pub struct Draft {
     saved: Option<String>,
     button: Button,
     auto_id: bool,
@@ -42,7 +44,7 @@ struct Draft {
     script: text_editor::Content,
     file: String,
     bars: Vec<String>,
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +85,8 @@ impl crate::app::FeatureMsg for Msg {
 }
 
 
-fn own(msg: Msg) -> Message { Message::from(msg) }
+#[doc(hidden)]
+pub fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn derive_id(label: &str) -> String {
     let mut id = String::new();
@@ -294,105 +297,4 @@ fn bars_view(app: &App) -> Element<'_, Message> {
         .push(row![form::pick(Placement::ALL, Some(state.bar_place), "Placement", |v| own(Msg::BarPlace(v))),
             action("Add bar", ButtonKind::Secondary, Some(own(Msg::AddBar)))].spacing(sp(SpaceRole::S)))
         .push(feedback(state.bar_error.as_deref())).spacing(sp(SpaceRole::S)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::tests::TestApp;
-    use crate::shell::palette::CommandId;
-    use omgui_settings::app::Origin;
-
-    fn send(test: &mut TestApp, msg: Msg) { test.send(own(msg)); }
-
-    fn tap(test: &mut TestApp, caption: &str) {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), view(&test.app));
-        ui.click(caption).unwrap();
-        for message in ui.into_messages() { test.send(message); }
-    }
-
-    #[test]
-    fn button_editor_updates_bindings_palette_and_bar_membership_live() {
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::BarId("review-tools".into()));
-        send(&mut test, Msg::AddBar);
-        tap(&mut test, "New button");
-        send(&mut test, Msg::Label("Review Changes".into()));
-        send(&mut test, Msg::Step("notify: Reviewed".into()));
-        send(&mut test, Msg::AddStep);
-        send(&mut test, Msg::Member("review-tools".into(), true));
-        send(&mut test, Msg::Keys("ctrl+shift+r".into()));
-        let command = CommandId::new("button.review-changes".to_owned());
-        let chord = test.app.shell.keymap.chord_for(&command).expect("live shortcut");
-        assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review-changes"]);
-        assert!(crate::commands::palette(&test.app).iter().any(|row| row.id == command && row.title == "Button: Review Changes"));
-
-        send(&mut test, Msg::Keys("ctrl+shift+".into()));
-        assert_eq!(test.app.shell.keymap.chord_for(&command), Some(chord));
-        assert!(test.app.buttons().draft.as_ref().unwrap().error.as_deref().unwrap().contains("Invalid shortcut"));
-        send(&mut test, Msg::Keys("ctrl+shift+r".into()));
-        send(&mut test, Msg::Id("review".into()));
-        assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review"]);
-        assert!(test.app.shell.keymap.chord_for(&command).is_none());
-        assert_eq!(test.app.shell.keymap.chord_for(&CommandId::new("button.review")), Some(chord));
-        tap(&mut test, "Test run");
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Reviewed"));
-        send(&mut test, Msg::Delete);
-        assert!(test.app.profiles().profile.bars[0].buttons.is_empty());
-        assert!(test.app.shell.keymap.chord_for(&CommandId::new("button.review")).is_none());
-    }
-
-    #[test]
-    fn script_cursor_motion_does_not_dirty_profile() {
-        use text_editor::{Action, Edit, Motion};
-
-        let mut test = crate::app::tests::TestApp::test("fake");
-        send(&mut test, Msg::New);
-        send(&mut test, Msg::Label("Review".into()));
-        send(&mut test, Msg::Source(Source::Script));
-        send(&mut test, Msg::Script(Action::Edit(Edit::Paste(std::sync::Arc::new("notify(\"Reviewed\");".into())))));
-        test.app.profiles_mut().dirty.take().expect("text edit dirtied the profile");
-        send(&mut test, Msg::Script(Action::Move(Motion::DocumentEnd)));
-        assert!(test.app.profiles().dirty.is_none());
-    }
-
-    #[test]
-    fn imported_editor_test_and_shortcut_require_confirmation() {
-        use crate::shell::windows::Overlay;
-        use iced::keyboard::{Event, Key, Location, Modifiers, key::{Named, NativeCode, Physical}};
-        use text_editor::{Action, Edit};
-
-        let mut test = crate::app::tests::TestApp::test("fake");
-        test.app.profiles_mut().profile.origin = Origin::Imported;
-        send(&mut test, Msg::New);
-        send(&mut test, Msg::Label("Review".into()));
-        send(&mut test, Msg::Keys("ctrl+shift+r".into()));
-        send(&mut test, Msg::Source(Source::Script));
-        let source = r#"insert("Not approved"); shell("  echo hi  "); prompt(" first\n  second ");"#;
-        send(&mut test, Msg::Script(Action::Edit(Edit::Paste(std::sync::Arc::new(source.into())))));
-
-        tap(&mut test, "Test run");
-        let Some(Overlay::ConfirmScript { run }) = test.app.shell.windows.overlay else { panic!("editor bypassed approval") };
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), crate::shell::view(&test.app));
-        for caption in ["  echo hi  ", " first\n  second ", "Run once", "Trust this code"] {
-            assert!(ui.find(caption).is_ok(), "missing {caption:?}");
-        }
-        ui.click("Cancel").unwrap();
-        for message in ui.into_messages() { test.send(message); }
-        assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
-
-        let press = |key: Key, modifiers| Message::Key(Event::KeyPressed {
-            modified_key: key.clone(), key, modifiers, physical_key: Physical::Unidentified(NativeCode::Unidentified),
-            location: Location::Standard, repeat: false, text: None,
-        });
-        test.send(press(Key::Character("r".into()), Modifiers::CTRL | Modifiers::SHIFT));
-        let Some(Overlay::ConfirmScript { run }) = test.app.shell.windows.overlay else { panic!("shortcut bypassed approval") };
-        let primary = test.app.shell.keymap.platform().primary();
-        test.send(press(Key::Character("k".into()), primary));
-        assert!(!test.app.shell.palette.is_open());
-        test.send(press(Key::Named(Named::Escape), Modifiers::empty()));
-        assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
-        assert!(crate::chat::draft_text(&test.app, None).is_empty());
-        assert!(test.harness.seen().prompts.is_empty());
-    }
 }

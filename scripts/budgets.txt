@@ -30,3 +30,6 @@ map    omgui-ui-sandbox  omgui
 map    omgui-ui-tools    omgui
 map    omgui-ui-surfaces omgui
 map    omgui-ui-panels   omgui
+map    omgui-ui-profiles omgui
+map    omgui-ui-settings omgui
+map    omgui-ui-usage    omgui

@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::script::api::{Action, UNARY_ACTIONS};
 
 /// Parses one step string into an action; nested `button.<id>` references are rejected.
-pub(crate) fn parse_step(step: &str) -> Result<Action, String> {
+pub fn parse_step(step: &str) -> Result<Action, String> {
     let step = step.trim();
     if step.is_empty() {
         return Err("empty step".into());
@@ -33,12 +33,12 @@ pub(crate) fn parse_step(step: &str) -> Result<Action, String> {
 }
 
 /// Reject the entire dispatcher prefix, regardless of how `id` was formed.
-pub(crate) fn is_nested_button(id: &str) -> bool {
+pub fn is_nested_button(id: &str) -> bool {
     id.trim().starts_with("button.")
 }
 
 /// Resolves a `file` under `profile_dir/scripts/`, rejecting symlinks and escapes.
-pub(crate) fn resolve_script_file(file: &Path, profile_dir: &Path) -> Result<PathBuf, String> {
+pub fn resolve_script_file(file: &Path, profile_dir: &Path) -> Result<PathBuf, String> {
     if file.as_os_str().is_empty() {
         return Err("script file must be relative to scripts/".into());
     }

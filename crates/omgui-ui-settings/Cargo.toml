@@ -1,0 +1,37 @@
+[package]
+name = "omgui-ui-settings"
+description = "GUI settings screens: agents, appearance, buttons, models, peers, projects, profiles, updates and workflows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit" }
+omgui-ui-core = { path = "../omgui-ui-core" }
+omgui-ui-session = { path = "../omgui-ui-session" }
+omgui-ui-profiles = { path = "../omgui-ui-profiles" }
+omgui-ui-tools = { path = "../omgui-ui-tools" }
+omgui-util.workspace = true
+iced.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+omgui-bus = { path = "../omgui-bus" }
+omgui-settings = { path = "../omgui-settings" }
+omgui-harness.workspace = true
+omgui-session = { path = "../omgui-session" }
+omgui-models = { path = "../omgui-models" }
+omgui-projects = { path = "../omgui-projects" }
+omgui-mcp = { path = "../omgui-mcp" }
+omgui-trust = { path = "../omgui-trust" }
+omgui-updater = { path = "../omgui-updater" }
+tokio.workspace = true
+futures.workspace = true
+semver = "1"
+zeroize = "1"
+toml = "1.2"
+omgui-p2p = { path = "../omgui-p2p" }
+
+[dev-dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
+tempfile.workspace = true
+iced_test = "0.14"

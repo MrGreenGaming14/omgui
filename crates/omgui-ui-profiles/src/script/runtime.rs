@@ -163,12 +163,12 @@ fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) 
     Ok(())
 }
 
-pub(crate) fn pending(app: &App, run: u64) -> Option<(&str, &[Action])> {
+pub fn pending(app: &App, run: u64) -> Option<(&str, &[Action])> {
     let pending = app.script().pending.as_ref().filter(|pending| pending.id == run)?;
     Some((&pending.run.label, pending.run.actions.as_slice()))
 }
 
-pub(crate) fn cancel_pending(app: &mut App) {
+pub fn cancel_pending(app: &mut App) {
     if let Some(pending) = app.script_mut().pending.take()
         && app.shell.windows.overlay == Some(Overlay::ConfirmScript { run: pending.id })
     {
@@ -176,7 +176,7 @@ pub(crate) fn cancel_pending(app: &mut App) {
     }
 }
 
-pub(crate) fn program_replaced(app: &mut App, id: Option<&str>) {
+pub fn program_replaced(app: &mut App, id: Option<&str>) {
     if app.script().pending.as_ref().is_some_and(|pending| id.is_none_or(|id| pending.run.button == id)) {
         cancel_pending(app);
     }
@@ -240,9 +240,9 @@ pub fn context_changed(app: &mut App) {
     }
 }
 
-pub(crate) fn in_transition(app: &App) -> bool { app.script().initiating.is_some() }
+pub fn in_transition(app: &App) -> bool { app.script().initiating.is_some() }
 
-pub(crate) fn transition_failed(app: &mut App, error: &str) -> bool {
+pub fn transition_failed(app: &mut App, error: &str) -> bool {
     if !in_transition(app) { return false }
     if app.script().failure.is_none() { app.script_mut().failure = Some(error.to_owned()) }
     true
@@ -263,7 +263,7 @@ fn stop(app: &mut App, run: u64, error: &str) {
     }
 }
 
-pub(crate) fn session_starting(app: &mut App) -> u64 {
+pub fn session_starting(app: &mut App) -> u64 {
     app.script_mut().next_attempt += 1;
     let attempt = app.script().next_attempt;
     let waiting = app.script().initiating.map(|run| Waiting { run, ready: false });
@@ -271,11 +271,11 @@ pub(crate) fn session_starting(app: &mut App) -> u64 {
     attempt
 }
 
-pub(crate) fn current_session_attempt(app: &App, attempt: u64) -> bool {
+pub fn current_session_attempt(app: &App, attempt: u64) -> bool {
     app.script().starting.as_ref().is_some_and(|starting| starting.attempt == attempt)
 }
 
-pub(crate) fn session_started(
+pub fn session_started(
     app: &mut App,
     id: &SessionId,
     commit: impl FnOnce(&mut App) -> (Task<Message>, Result<(), String>),
@@ -288,7 +288,7 @@ pub(crate) fn session_started(
     Task::batch([task, resume(app, run, result)])
 }
 
-pub(crate) fn session_cancelled(app: &mut App) {
+pub fn session_cancelled(app: &mut App) {
     if let Some(Waiting { run, .. }) = app.script_mut().starting.take().and_then(|starting| starting.waiting) {
         stop(app, run, "Session start cancelled");
     }
@@ -382,8 +382,8 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
             composer::script_insert(app, &key, &text)
         }
         Action::Open(tile) => return command(app, &format!("tab.{tile}")),
-        Action::Close(tile) => tiles::close_tab(app, &tile),
-        Action::Focus(tile) => tiles::focus_tab(app, &tile),
+        Action::Close(tile) => shell::close_tab(app, &tile),
+        Action::Focus(tile) => shell::focus_tab(app, &tile),
         Action::Theme(theme) => return command(app, &format!("theme.{theme}")),
         Action::Profile(slug) => {
             let task = crate::profiles::switch(app, &slug, false);
@@ -393,7 +393,7 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
         Action::Set(key, value) => {
             let parsed = format!("value = {value}").parse::<toml::Table>().ok()
                 .and_then(|mut table| table.remove("value")).unwrap_or_else(|| toml::Value::String(value));
-            shell::edit_appearance(app, |appearance| crate::kit::theme::set_override(&mut appearance.overrides, &key, Some(parsed)));
+            crate::profiles::edit_appearance(app, |appearance| crate::kit::theme::set_override(&mut appearance.overrides, &key, Some(parsed)));
             Task::none()
         }
         Action::Notify(text) => { app.notify(text); Task::none() }
@@ -410,11 +410,11 @@ fn require_profile(app: &App, slug: &str) -> Result<(), String> {
 }
 
 fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
-    let (command, arg) = commands::find(id).ok_or_else(|| format!("Unknown command `{id}`"))?;
+    let (command, arg) = commands::find(commands::table(app), id).ok_or_else(|| format!("Unknown command `{id}`"))?;
     if command.id == "button." { return Err("Nested button commands are not allowed".to_owned()) }
     match command.id {
         "theme." if !crate::kit::theme::theme_choices().iter().any(|(theme, _)| theme == arg) => return Err(format!("No theme named `{arg}`")),
-        "tab." if tiles::title(app, arg).is_none() && !app.shell.tiles.contains(arg) && !app.shell.windows.is_detached(arg) =>
+        "tab." if shell::tile_title(app, arg).is_none() && !app.shell.tiles.contains(arg) && !app.shell.windows.is_detached(arg) =>
             return Err(format!("There is no `{arg}` tab")),
         "session.goto." if arg.parse::<usize>().ok().is_none_or(|index| index == 0 || index > shell::sidebar::order(app).len()) =>
             return Err(format!("There is no session `{arg}` in the sidebar")),
@@ -441,5 +441,9 @@ fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
     Ok(task)
 }
 
-#[cfg(test)]
-mod tests;
+/// Closes the shell overlay, cancelling a script run waiting for confirmation.
+pub fn close_overlay(app: &mut App) {
+    if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
+        cancel_pending(app);
+    }
+}

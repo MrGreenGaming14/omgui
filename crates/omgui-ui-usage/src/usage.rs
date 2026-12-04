@@ -112,7 +112,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::perform(async move { omp(program, args).await.map(drop) }, |r| Message::from(Msg::Spent(r)));
         }
         Msg::Spent(result) => return { (s.spending, s.usage) = (None, result.err().map(Err).or(s.usage.take())); refresh(app) },
-        Msg::Close => crate::shell::windows::close_overlay(app),
+        Msg::Close => crate::script::close_overlay(app),
     }
     Task::none()
 }

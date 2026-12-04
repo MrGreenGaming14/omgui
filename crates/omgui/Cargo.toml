@@ -13,6 +13,9 @@ omgui-ui-sandbox = { path = "../omgui-ui-sandbox" }
 omgui-ui-tools = { path = "../omgui-ui-tools" }
 omgui-ui-surfaces = { path = "../omgui-ui-surfaces" }
 omgui-ui-panels = { path = "../omgui-ui-panels" }
+omgui-ui-profiles = { path = "../omgui-ui-profiles" }
+omgui-ui-settings = { path = "../omgui-ui-settings" }
+omgui-ui-usage = { path = "../omgui-ui-usage" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true

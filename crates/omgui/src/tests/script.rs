@@ -1,3 +1,5 @@
+//! Full-app tests of the script runtime (`omgui_ui_profiles::script`).
+
 use crate::app::Lifecycle as _;
 use crate::profiles::StateAccess as _;
 use crate::sessions::StateAccess as _;

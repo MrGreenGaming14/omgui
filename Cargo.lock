@@ -4951,11 +4951,14 @@ dependencies = [
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-panels",
+ "omgui-ui-profiles",
  "omgui-ui-sandbox",
  "omgui-ui-session",
+ "omgui-ui-settings",
  "omgui-ui-surfaces",
  "omgui-ui-terminal",
  "omgui-ui-tools",
+ "omgui-ui-usage",
  "omgui-updater",
  "omgui-util",
  "process-wrap",
@@ -5359,6 +5362,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-profiles"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-ui-surfaces",
+ "omgui-util",
+ "process-wrap",
+ "rhai",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "omgui-ui-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -5412,6 +5439,38 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-settings"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-profiles",
+ "omgui-ui-session",
+ "omgui-ui-tools",
+ "omgui-updater",
+ "omgui-util",
+ "semver",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -5483,6 +5542,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "omgui-ui-usage"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-harness",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-profiles",
+ "omgui-ui-session",
+ "omgui-util",
+ "serde_json",
 ]
 
 [[package]]

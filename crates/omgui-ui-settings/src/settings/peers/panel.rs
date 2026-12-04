@@ -55,7 +55,7 @@ pub enum Edit {
 }
 
 #[derive(Default)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub status: Option<NodeStatus>,
     pub peers: Vec<PeerInfo>,
     pub remote: Vec<RemoteSession>,
@@ -107,18 +107,18 @@ impl Snapshot {
 
 #[derive(Default)]
 pub struct Panel {
-    pub(crate) data: Snapshot,
-    pub(crate) tailscale: TailscaleForm,
+    pub data: Snapshot,
+    pub tailscale: TailscaleForm,
     filter: String,
     sort: PeerSort,
-    pub(crate) add_key: String,
-    pub(crate) add_address: String,
+    pub add_key: String,
+    pub add_address: String,
     selected: Option<NodeId>,
     resource_filter: String,
     confirm: Option<Confirm>,
-    pub(crate) rename: Option<(NodeId, String)>,
+    pub rename: Option<(NodeId, String)>,
     form: GrantForm,
-    pub(crate) extra: Vec<(Resource, String)>,
+    pub extra: Vec<(Resource, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -133,7 +133,7 @@ impl std::fmt::Debug for AuthKey {
 }
 
 #[derive(Default)]
-pub(crate) struct TailscaleForm {
+pub struct TailscaleForm {
     pub settings: TailscaleSettings,
     pub draft: TailscaleSettings,
     pub notice: Option<String>,
@@ -249,7 +249,7 @@ fn key_problem(input: &str, own: NodeId) -> Option<&'static str> {
 }
 
 impl Panel {
-    pub(crate) fn refresh(&mut self, node: &Node, now: i64) {
+    pub fn refresh(&mut self, node: &Node, now: i64) {
         let status = node.status();
         self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), now, node: Some(node.clone()) };
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
@@ -259,7 +259,7 @@ impl Panel {
 
     fn is_peer(&self, key: NodeId) -> bool { self.data.peers.iter().any(|p| p.key == key) }
 
-    pub(crate) fn valid_key(&self) -> bool {
+    pub fn valid_key(&self) -> bool {
         self.data.status.as_ref().is_some_and(|s| !self.add_key.trim().is_empty() && key_problem(&self.add_key, s.key).is_none())
     }
 
@@ -271,14 +271,14 @@ impl Panel {
         }
     }
 
-    pub(crate) fn take_confirm(&mut self) -> Option<Confirm> {
+    pub fn take_confirm(&mut self) -> Option<Confirm> {
         match self.confirm.take()? {
             Confirm::Ssh => { self.form.ssh_confirmed = self.form.ssh(); None }
             other => Some(other),
         }
     }
 
-    pub(crate) fn grant(&self, node: Node) -> Option<impl Future<Output = Result<()>> + Send + 'static + use<>> {
+    pub fn grant(&self, node: Node) -> Option<impl Future<Output = Result<()>> + Send + 'static + use<>> {
         let peer = self.selected.filter(|k| self.is_peer(*k))?;
         if !self.form.ready() { return None; }
         let (r, p, ttl, future, reshare) = (self.form.resource.clone()?, self.form.permission, self.form.ttl()?, self.form.future, self.form.reshare);
@@ -303,7 +303,7 @@ impl Panel {
         form.resource = Some(resource);
     }
 
-    pub(crate) fn edit(&mut self, edit: Edit) {
+    pub fn edit(&mut self, edit: Edit) {
         match edit {
             Edit::TailscaleHostname(hostname) => self.tailscale.draft.hostname = hostname,
             Edit::TailscaleSshRouting(route) => self.tailscale.draft.ssh_routing = route,
@@ -342,7 +342,7 @@ impl Panel {
         }
     }
 
-    pub(crate) fn view(&self) -> Element<'_, M> {
+    pub fn view(&self) -> Element<'_, M> {
         let sort = pick(PeerSort::ALL, Some(self.sort), "", |s| M::Edit(Edit::Sort(s)));
         let filter = row![field("Filter peers", &self.filter, |s| M::Edit(Edit::Filter(s))).width(Fill), sort].spacing(sp(S::S));
         let peers = column![filter].extend(self.contacts(false).into_iter().map(|p| self.contact(p)));
@@ -604,7 +604,7 @@ fn remaining(ms: i64) -> String {
     format!("{}{name}", n.div_ceil(unit))
 }
 
-pub(super) fn transport_badge<'a>(transport: Option<TransportKind>) -> Element<'a, M> {
+pub fn transport_badge<'a>(transport: Option<TransportKind>) -> Element<'a, M> {
     let text = match transport {
         Some(TransportKind::Quic) => "direct (QUIC)",
         Some(TransportKind::Tcp) => "TCP fallback",

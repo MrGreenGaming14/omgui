@@ -14,7 +14,7 @@ use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
-use omgui_settings::app::{Appearance, Place};
+use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
 
 use crate::app::{App, Message};
@@ -24,7 +24,7 @@ use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
 use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
 use crate::{chat, decisions, panels, profiles, sessions, settings};
-use windows::{Detached, Overlay};
+use windows::Overlay;
 pub use omgui_ui_core::shell::*;
 
 const WHEEL_LINE: f32 = 40.0;
@@ -86,28 +86,6 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     open_tab(app, "chat")
 }
 
-pub fn screen_is(app: &App, screen: &str) -> bool {
-    let standalone;
-    let id = if app.shell.screen == Some(screen) {
-        "chat"
-    } else {
-        standalone = format!("screen.{screen}");
-        &standalone
-    };
-    if let Some(window) = app.shell.windows.detached.iter().find_map(|(window, what)| {
-        matches!(what, Detached::Tab(tab) if tab == id).then_some(*window)
-    }) {
-        return app.shell.windows.focused == Some(window);
-    }
-    if let Some((pane, index)) = app.shell.tiles.find(id)
-        && let Some(stack) = app.shell.tiles.grid.get(pane)
-        && stack.active == index
-    {
-        return !app.shell.tiles.grid.maximized().is_some_and(|maximized| maximized != pane);
-    }
-    false
-}
-
 pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
     let id = format!("screen.{screen}");
     if app.shell.screen == Some(screen) {
@@ -132,20 +110,14 @@ pub fn chat_hidden(app: &App) -> bool {
         || panels::subagents::showing_child(app)
         || (!shell.windows.is_detached("chat") && !shell.tiles.rendered("chat"))
 }
-pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
-    let previous = app.shell.appearance.theme.clone();
-    change(&mut app.shell.appearance);
-    if app.shell.appearance.theme != previous { app.appearance_mut().clear_drafts(); }
-    refresh_theme(app);
-    profiles::mark_dirty(app);
-}
+pub use crate::profiles::edit_appearance;
 
 fn refresh_theme(app: &mut App) {
     let errors = app.shell.refresh_theme();
     if !errors.is_empty() { app.notify(theme_notices(errors)); }
 }
 
-pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
+pub fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     let fonts = if rescan || crate::kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
         app.appearance_mut().clear_drafts();
         rescan_themes(app)
@@ -155,50 +127,6 @@ pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app), crate::surfaces::check(app)])
 }
 
-pub fn themes_dir(app: &App) -> std::path::PathBuf {
-    app.services.dirs.data.join("themes")
-}
-
-/// Rescans the user themes folder, refreshes the active theme and loads any new theme fonts.
-pub fn rescan_themes(app: &mut App) -> Task<Message> {
-    let dir = themes_dir(app);
-    let mut notices = crate::kit::theme::scan_themes(&dir);
-    app.shell.themes_stamp = crate::kit::theme::themes_stamp(&dir);
-    // Start the font loads first so the refresh doesn't report a theme's own fonts as missing.
-    let fonts = load_theme_fonts(app, &mut notices);
-    let errors = app.shell.refresh_theme();
-    if !errors.is_empty() { notices.push(theme_notices(errors)); }
-    if !notices.is_empty() { app.notify(notices.join("; ")) }
-    fonts
-}
-
-/// Loads every user theme font file that is new or changed since it was last loaded.
-/// Finishes with `ProfileFontsLoaded`, which refreshes the theme once the fonts are in.
-pub(crate) fn load_theme_fonts(app: &mut App, notices: &mut Vec<String>) -> Task<Message> {
-    let mut files = crate::kit::theme::theme_font_files();
-    files.sort_unstable();
-    let mut loads = Vec::new();
-    app.shell.theme_fonts.retain(|path, _| files.binary_search(path).is_ok());
-    for path in files {
-        let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
-        if app.shell.theme_fonts.get(&path) == Some(&stamp) { continue }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                app.shell.theme_fonts.insert(path.clone(), stamp);
-                loads.push(iced::font::load(bytes).map(move |result| {
-                    result.err().map(|error| format!("Can't load font {}: {error:?}", path.display()))
-                }));
-            }
-            Err(error) => notices.push(format!("Can't read font {}: {error}", path.display())),
-        }
-    }
-    if loads.is_empty() { return Task::none() }
-    crate::kit::fonts::begin_load();
-    Task::batch(loads).collect().map(|results| {
-        let errors: Vec<_> = results.into_iter().flatten().collect();
-        Message::Shell(Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))
-    })
-}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let shell = &mut app.shell;
@@ -244,10 +172,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Browse => return workspace::browse(app),
     }
     Task::none()
-}
-
-pub(crate) fn close_palette(app: &mut App) {
-    drop(app.shell.palette.update(palette::Message::Close));
 }
 
 fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {

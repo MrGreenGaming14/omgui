@@ -30,6 +30,12 @@ pub struct Hooks {
     pub close_tab: fn(&mut App, &str) -> Task<Message>,
     /// Opens a session transcript in its own window: [`crate::shell::detach_transcript`].
     pub detach_transcript: fn(&mut App, omgui_bus::SessionId) -> Task<Message>,
+    /// Focuses an existing tab, in the grid or its detached window: [`crate::shell::tiles::focus_tab`].
+    pub focus_tab: fn(&mut App, &str) -> Task<Message>,
+    /// The title of a catalogued tile kind: [`crate::shell::tiles::title`].
+    pub tile_title: for<'a> fn(&'a App, &str) -> Option<&'a str>,
+    /// Replaces the tile layout and reconciles open windows: [`crate::shell::windows::apply_layout`].
+    pub apply_layout: fn(&mut App, &omgui_settings::app::Layout) -> Task<Message>,
     /// Shows a screen: [`crate::shell::show_screen`].
     pub show_screen: fn(&mut App, &'static str) -> Task<Message>,
     /// Closes a screen: [`crate::shell::close_screen`].
@@ -37,6 +43,19 @@ pub struct Hooks {
     /// A labelled picker chip: [`crate::shell::picker::picker`].
     #[allow(clippy::type_complexity)]
     pub picker: for<'a> fn(&'a App, &'static str, Icon, String, bool, bool, Vec<Choice>) -> Element<'a, Message>,
+    /// A labelled picker chip with a custom menu: [`crate::shell::picker::picker_with`].
+    #[allow(clippy::type_complexity)]
+    pub picker_with: for<'a> fn(&'a App, &'static str, Icon, String, bool, Element<'a, Message>) -> Element<'a, Message>,
+    /// Re-checks the profile, themes, fonts and watched files: [`crate::shell::check_profile`].
+    pub check_profile: fn(&mut App, bool) -> Task<Message>,
+    /// Opens a session from the sidebar: [`crate::shell::sidebar::open_session`].
+    pub open_session: fn(&mut App, String) -> Task<Message>,
+    /// Activates a project: [`crate::shell::workspace::activate_project`].
+    pub activate_project: fn(&mut App, String, Option<PathBuf>) -> Task<Message>,
+    /// Clears the active project: [`crate::shell::workspace::clear_project`].
+    pub clear_project: fn(&mut App),
+    /// Forgets a project's tab, pin and activation: [`crate::shell::workspace::forget_project`].
+    pub forget_project: fn(&mut App, &str),
     /// The profile's button controls for a place: [`crate::shell::button_bars::controls`].
     pub button_controls: fn(&App, Place) -> Vec<Element<'_, Message>>,
 }

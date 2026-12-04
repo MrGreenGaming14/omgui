@@ -33,7 +33,7 @@ pub enum Action {
 }
 
 /// Rhai functions and step prefixes that map to a single-text action.
-pub(crate) const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
+pub const UNARY_ACTIONS: &[(&str, fn(String) -> Action)] = &[
     ("prompt", Action::Prompt),
     ("insert", Action::Insert),
     ("shell", Action::Shell),

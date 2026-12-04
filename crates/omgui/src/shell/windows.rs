@@ -120,11 +120,7 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     open.then(move |opened| open_effects(opened, desired))
 }
 
-pub fn close_overlay(app: &mut App) {
-    if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
-        script::cancel_pending(app);
-    }
-}
+pub use crate::script::close_overlay;
 
 fn replace_overlay(app: &mut App, overlay: Overlay) {
     close_overlay(app);

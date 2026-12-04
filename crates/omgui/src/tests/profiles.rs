@@ -1,3 +1,5 @@
+//! Full-app tests of profiles (`omgui_ui_profiles::profiles`).
+
 use crate::profiles::StateAccess as _;
 use std::fs::{self, File};
 use std::path::PathBuf;
@@ -5,7 +7,12 @@ use std::time::SystemTime;
 
 use omgui_settings::app::{Bar, Button, ConfigStore, Layout, Origin, Place, ThemeRef, Tile, WindowTab};
 
-use super::*;
+use crate::profiles::*;
+use crate::app::sync_config;
+use crate::script;
+use omgui_settings::app::{Profile, ProfileStore};
+use crate::app::{App, Message};
+use std::time::{Duration, Instant};
 use crate::app::tests::TestApp;
 use crate::shell::{self, windows::Detached};
 use crate::shell::palette::CommandId;
@@ -383,7 +390,7 @@ fn script_stamp_falls_back_to_case_insensitive_keys_on_windows() {
         (PathBuf::from("Scripts/one.rhai"), (SystemTime::UNIX_EPOCH, 3)),
         (PathBuf::from("two.rhai"), (SystemTime::UNIX_EPOCH, 4)),
     ]);
-    let stamp = |path: &str| assets::script_stamp(&scripts, &PathBuf::from(path));
+    let stamp = |path: &str| crate::profiles::assets::script_stamp(&scripts, &PathBuf::from(path));
     assert_eq!(stamp("Scripts/one.rhai"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("scripts/one.rhai"), Some(&(SystemTime::UNIX_EPOCH, 3)));
     assert_eq!(stamp("SCRIPTS/ONE.RHAI"), Some(&(SystemTime::UNIX_EPOCH, 3)));

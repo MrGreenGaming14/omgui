@@ -52,10 +52,19 @@ fn core_hooks() -> Hooks {
         open_tab: shell::open_tab,
         reveal_tab: shell::reveal_tab,
         close_tab: tiles::close_tab,
+        focus_tab: tiles::focus_tab,
+        tile_title: tiles::title,
+        apply_layout: shell::windows::apply_layout,
         detach_transcript: shell::windows::detach_transcript,
         show_screen: shell::show_screen,
         close_screen: shell::close_screen,
         picker: shell::picker::picker,
+        picker_with: shell::picker::picker_with,
+        check_profile: shell::check_profile,
+        open_session: shell::sidebar::open_session,
+        activate_project: shell::workspace::activate_project,
+        clear_project: shell::workspace::clear_project,
+        forget_project: shell::workspace::forget_project,
         button_controls: |app, place| shell::button_bars::controls(app, place).collect(),
     }
 }
@@ -134,6 +143,11 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
     app.insert_state(session_hooks());
+    app.insert_state(omgui_ui_profiles::hooks::Hooks {
+        reset_buttons: |app| *settings::buttons::StateAccess::buttons_mut(app) = Default::default(),
+        reset_appearance: |app| *settings::appearance::StateAccess::appearance_mut(app) = Default::default(),
+        clear_appearance_drafts: |app| settings::appearance::StateAccess::appearance_mut(app).clear_drafts(),
+    });
     app.insert_state(omgui_ui_tools::hooks::Hooks { tool_specs: surfaces::tool_specs, delegation_models: settings::models::delegation_models });
     app.insert_state(omgui_ui_terminal::hooks::Hooks { remote_service: |app| tools::StateAccess::tools(app).remote_service() });
     app.insert_state(crate::kit::ground::State::default());

@@ -40,7 +40,8 @@ impl crate::app::FeatureMsg for Msg {
 }
 
 
-fn own(msg: Msg) -> Message { Message::from(msg) }
+#[doc(hidden)]
+pub fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Clone, Debug)]
 pub enum Load { Refresh, Open, New, Edit(String) }
@@ -472,23 +473,4 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let s = &app.workflows();
     let agents: Vec<(&str, bool)> = crate::settings::agents::listed(app).collect();
     frame(Page::Workflows, s.busy.map_or_else(|| s.body(&agents), status))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use omgui_bus::SessionId;
-    use omgui_contracts::harness::Capabilities;
-
-    #[test]
-    fn omp_sessions_follow_their_role() {
-        let test = crate::app::tests::TestApp::test("omp");
-        let session = SessionId::from("s".to_owned());
-        let cases = [("omp", Some("DEEP"), Some("The active model role is `DEEP`. Follow the RULES.md section for that role.")), ("omp", None, None), ("codex", Some("DEEP"), None)];
-        for (harness, role, want) in cases {
-            let mut config = SessionConfig { model_role: role.map(str::to_owned), ..SessionConfig::default() };
-            contribute(&test.app, &mut config, &Target { session: &session, harness, capabilities: Capabilities::default(), resume: false });
-            assert_eq!(config.instructions.as_deref(), want, "{harness} {role:?}");
-        }
-    }
 }
