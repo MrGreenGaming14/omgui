@@ -7,7 +7,7 @@ use iced::{Element, Fill, Font, Padding};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, TodoState, attr};
 use omgui_ui_kit::icons::{self, Icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
-use omgui_ui_kit::text::{format_bytes, format_duration};
+use omgui_ui_kit::text::{format_bytes, format_clock, format_duration};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
 use omgui_ui_kit::widgets::{code, label, plain};
 use std::collections::{HashMap, HashSet};
@@ -48,10 +48,6 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
             };
             label(node.text.as_str(), T::Label, tone).into()
         }
-        ItemKind::Thinking => {
-            let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
-            note(cx, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true)
-        }
         ItemKind::Compaction => {
             let label = match node.str_attr(attr::STATUS).and_then(JobStatus::parse) {
                 Some(JobStatus::Running) => match node.str_attr(attr::REASON) {
@@ -68,7 +64,7 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
                     n => format!("Compacted {n} turns"),
                 },
             };
-            note(cx, label, false)
+            note(node, label, false, Message::Toggle(node.id), cx.expanded, None)
         }
         ItemKind::Activity => activity(item, cx, apps),
         ItemKind::Todo => {
@@ -107,7 +103,8 @@ pub fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
             Some(s) => LINE * (s.lines + s.fed / cx.chars_per_line + 1) as f32,
             None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / cx.chars_per_line + 1) as f32,
         },
-        ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
+        ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines } else { ROW },
+        ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
         ItemKind::Todo | ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
         ItemKind::Activity if cx.expanded => {
@@ -165,6 +162,16 @@ fn call_label(dom: &Dom, calls: &[NodeId]) -> String {
 
 pub(super) fn different_activity(first: &Node, node: &Node) -> bool {
     first.kind != ElementKind::Call || node.kind != ElementKind::Call || first.str_attr(attr::TOOL) != node.str_attr(attr::TOOL)
+}
+
+/// A run holding only one thought renders as that thought's own row.
+fn is_lone_thought(item: &Item, first: &Node) -> bool { !item.mixed && first.is_thinking() }
+
+/// When a run entry began: a call's or job's `started`, else when the node was inserted.
+fn started_at(node: &Node) -> Option<i64> { node.int_attr(attr::STARTED).or(Some(node.created)).filter(|ms| *ms > 0) }
+
+fn clock<'a>(ms: Option<i64>) -> Option<Element<'a, Message>> {
+    ms.and_then(format_clock).map(|at| label(at, T::Caption, Tone::Muted).into())
 }
 
 // OMP journals predating explicit job references paired shell siblings by native ID.
@@ -246,7 +253,16 @@ fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
     labels.join(" · ")
 }
 
-fn activity_status(dom: &Dom, invocations: &[(&Node, Vec<&Node>)]) -> (Status, Option<i64>, usize) {
+#[derive(Clone, Copy)]
+struct Progress {
+    status: Status,
+    duration_ms: Option<i64>,
+    failed: usize,
+    /// A thought is streaming right now.
+    thinking: bool,
+}
+
+fn activity_status(dom: &Dom, invocations: &[(&Node, Vec<&Node>)], thoughts: &[&Node]) -> Progress {
     let (mut running, mut cancelled, mut failed, mut span, mut timed) = (false, 0, 0, (i64::MAX, i64::MIN), true);
     for (_, nodes) in invocations {
         let mut invocation_failed = false;
@@ -274,14 +290,20 @@ fn activity_status(dom: &Dom, invocations: &[(&Node, Vec<&Node>)]) -> (Status, O
         failed += usize::from(invocation_failed);
         cancelled += usize::from(invocation_cancelled);
     }
+    let thinking = thoughts.iter().any(|t| t.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming));
+    running |= thinking;
+    // A thought has no end time; its start still stretches the run's span.
+    for at in thoughts.iter().filter_map(|t| started_at(t)) {
+        span = (span.0.min(at), span.1.max(at));
+    }
     let status = match () {
         _ if running => Status::Running,
         _ if failed > 0 => Status::Error,
         _ if cancelled > 0 && cancelled == invocations.len() => Status::Cancelled,
         _ => Status::Done,
     };
-    let duration_ms = (timed && !running && !invocations.is_empty()).then(|| span.1.saturating_sub(span.0).max(0));
-    (status, duration_ms, failed)
+    let duration_ms = (timed && !running && span.0 <= span.1).then(|| span.1.saturating_sub(span.0).max(0));
+    Progress { status, duration_ms, failed, thinking }
 }
 
 fn leading(text: &str) -> (&str, usize) {
@@ -352,27 +374,42 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
-    let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
-    col.push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
+    let actions = row![clock(started_at(cx.node)), (!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned()))]
+        .spacing(sp(Sp::S)).align_y(Vertical::Center);
+    col.push(actions).push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
-fn note<'a>(cx: &RowCtx<'a>, label: String, italic: bool) -> Element<'a, Message> {
+fn note<'a>(node: &'a Node, label: String, italic: bool, toggle: Message, expanded: bool, at: Option<i64>) -> Element<'a, Message> {
     let font = Font { style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal }, ..tokens().font(T::Label) };
-    let body = cx.expanded.then(|| muted(cx.node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into());
-    foldable(vec![muted(label).font(font).into()], Message::Toggle(cx.node.id), body)
+    let body = expanded.then(|| muted(node.text.as_str()).size(ts(T::Label)).line_height(line(LineRole::Prose)).font(font).into());
+    foldable(clock(at).into_iter().chain([muted(label).font(font).into()]).collect(), toggle, body)
+}
+
+fn thought<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Message> {
+    let streaming = node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Streaming);
+    note(node, if streaming { "Thinking…" } else { "Thought" }.to_owned(), true, toggle, expanded, started_at(node))
 }
 
 pub(super) struct ActivitySummary {
     icon: Icon,
     label: String,
-    status: (Status, Option<i64>, usize),
+    progress: Progress,
+    started: Option<i64>,
 }
 
 impl ActivitySummary {
     fn new(dom: &Dom, entries: &[NodeId], mixed: bool) -> Self {
-        let invocations = activity_invocations(dom, entries);
+        let (thoughts, calls): (Vec<&Node>, Vec<&Node>) = entries.iter().filter_map(|id| dom.get(*id)).partition(|n| n.is_thinking());
+        let call_ids: Vec<NodeId> = calls.iter().map(|n| n.id).collect();
+        let invocations = activity_invocations(dom, &call_ids);
         let (icon, label) = if mixed {
-            (Icon::Wrench, activity_label(&invocations))
+            let thoughts = match thoughts.len() {
+                0 => None,
+                1 => Some("1 thought".to_owned()),
+                n => Some(format!("{n} thoughts")),
+            };
+            let label = Some(activity_label(&invocations)).filter(|l| !l.is_empty()).into_iter().chain(thoughts).collect::<Vec<_>>().join(" · ");
+            (Icon::Wrench, label)
         } else {
             let tool = dom.get(entries[0]).and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
             let icon = match tool_words(tool).1 {
@@ -383,7 +420,8 @@ impl ActivitySummary {
             };
             (icon, call_label(dom, entries))
         };
-        Self { icon, label, status: activity_status(dom, &invocations) }
+        let started = thoughts.iter().chain(&calls).filter_map(|n| started_at(n)).min();
+        Self { icon, label, progress: activity_status(dom, &invocations, &thoughts), started }
     }
 }
 
@@ -391,6 +429,9 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
     let toggle = Message::Toggle(item.key);
     if !item.mixed && cx.node.kind == ElementKind::Job {
         return job(cx.node, toggle, cx.expanded);
+    }
+    if is_lone_thought(item, cx.node) {
+        return thought(cx.node, toggle, cx.expanded);
     }
     let activity = cx.activity.unwrap();
     let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, &item.entries, item.mixed));
@@ -417,6 +458,8 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
                 let expanded = cx.expanded_entries.contains(id);
                 if node.kind == ElementKind::Job {
                     job(node, toggle, expanded)
+                } else if node.is_thinking() {
+                    thought(node, toggle, expanded)
                 } else {
                     let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
                     activity_row(&summary, toggle, expanded.then(|| call_details(cx, node, apps)))
@@ -429,10 +472,10 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
 }
 
 fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    let ActivitySummary { icon, ref label, status: (status, duration_ms, failed) } = *summary;
-    let mut parts = vec![glyph(icon, failed > 0), muted(label.clone()).into()];
+    let ActivitySummary { icon, ref label, progress: Progress { status, duration_ms, failed, thinking }, started } = *summary;
+    let mut parts: Vec<_> = clock(started).into_iter().chain([glyph(icon, failed > 0), muted(label.clone()).into()]).collect();
     match (status, duration_ms) {
-        (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
+        (Status::Running, _) => parts.push(muted(if thinking { "thinking…" } else { Status::Running.word() }).into()),
         (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),
         _ => {}
     }
@@ -458,7 +501,7 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
     let dom = cx.dom;
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
     let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
-    let mut col = column![call_title(line, cx)].spacing(sp(Sp::Xs));
+    let mut col = column![row![clock(started_at(call)), call_title(line, cx)].spacing(sp(Sp::S)).align_y(Vertical::Center)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
         let error = part.bool_attr(attr::IS_ERROR) == Some(true);
         let label = match part.kind {
@@ -493,7 +536,7 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Messa
     let name = omgui_ui_session::sessions::jobs::job_label(node);
     let status = job_status(node);
     let failed = status == Status::Error;
-    let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
+    let mut parts: Vec<_> = clock(started_at(node)).into_iter().chain([glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()]).collect();
     if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
         parts.push(muted(tool).into());
     }

@@ -231,7 +231,7 @@ mod tests {
     use super::{State, job_view, recent};
 
     fn job(id: u64, status: &str, command: &str, exit: Option<i64>, text: &str) -> Node {
-        let mut node = Node { id: NodeId(id), kind: ElementKind::Job, parent: NodeId::DOCUMENT, children: Vec::new(), attrs: Default::default(), text: text.into() };
+        let mut node = Node { id: NodeId(id), kind: ElementKind::Job, parent: NodeId::DOCUMENT, children: Vec::new(), attrs: Default::default(), text: text.into(), created: 0 };
         for (k, v) in [(attr::KIND, "shell"), (attr::STATUS, status), (attr::COMMAND, command)] { node.attrs.insert(k.into(), Value::Str(v.into())); }
         node.attrs.insert(attr::STARTED.into(), Value::Int(1_000));
         if status != "running" { node.attrs.insert(attr::ENDED.into(), Value::Int(66_000)); }

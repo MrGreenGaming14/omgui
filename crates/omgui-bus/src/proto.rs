@@ -75,6 +75,7 @@ pub struct Node {
     #[prost(uint64, repeated, tag = "4")] pub children: Vec<u64>,
     #[prost(message, repeated, tag = "5")] pub attrs: Vec<Attr>,
     #[prost(string, tag = "6")] pub text: String,
+    #[prost(int64, tag = "7")] pub created: i64,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -131,6 +132,7 @@ impl From<&omgui_core::Dom> for Dom {
             children: n.children.iter().map(|c| c.0).collect(),
             attrs: attrs_to_proto(&n.attrs),
             text: n.text.clone(),
+            created: n.created,
         };
         Dom { seq: d.seq(), next_id: d.next_id().0, nodes: d.iter().map(node).collect() }
     }
@@ -198,7 +200,7 @@ impl TryFrom<Dom> for omgui_core::Dom {
     fn try_from(d: Dom) -> Result<Self> {
         let node = |n: Node| -> Result<omgui_core::Node> {
             let (id, parent, children) = (NodeId(n.id), NodeId(n.parent), n.children.into_iter().map(NodeId).collect());
-            Ok(omgui_core::Node { id, kind: kind_from_proto(n.kind)?, parent, children, attrs: attrs_from_proto(n.attrs)?, text: n.text })
+            Ok(omgui_core::Node { id, kind: kind_from_proto(n.kind)?, parent, children, attrs: attrs_from_proto(n.attrs)?, text: n.text, created: n.created })
         };
         omgui_core::Dom::from_parts(d.nodes.into_iter().map(node).collect::<Result<Vec<_>>>()?, NodeId(d.next_id), d.seq)
     }
