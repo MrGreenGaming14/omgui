@@ -351,7 +351,14 @@ fn slider_with(t: &TokenSet, state: StyleState, mut style: w::slider::Style) -> 
     style.rail.border = border_with(t, rail, style.rail.border);
     let handle = t.spec_of(HANDLE, state);
     if let Some(bg) = handle.bg { style.handle.background = t.paint(bg).into(); }
-    if let Some(radius) = handle.radius { style.handle.shape = w::slider::HandleShape::Circle { radius: t.radius(radius) }; }
+    if let Some(radius) = handle.radius {
+        // `radius` rounds the corners of a knob as wide as the native circle: `dot` stays round, `0` is a square.
+        let width = match style.handle.shape {
+            w::slider::HandleShape::Circle { radius } => radius * 2.0,
+            w::slider::HandleShape::Rectangle { width, .. } => f32::from(width),
+        };
+        style.handle.shape = w::slider::HandleShape::Rectangle { width: width.round() as u16, border_radius: t.radius(radius).into() };
+    }
     let b = border_with(t, handle, Border { color: style.handle.border_color, width: style.handle.border_width, ..Border::default() });
     style.handle.border_color = b.color;
     style.handle.border_width = b.width;

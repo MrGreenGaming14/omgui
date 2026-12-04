@@ -365,6 +365,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `min.width` | `360` | Minimum window width |
 | `min.height` | `280` | Minimum window height |
 | `bar.height` | `52` | Height of the top bar and custom bars |
+| `scrollbar.width` | `6` | Width of the transcript and tab-strip scrollbars, 2–24 |
 
 ## Style recipes
 
@@ -468,7 +469,7 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 | `pick.field` | bg `side`, fg `text`, border `line`, radius `chip` | hover border `line.strong`; focused border `accent` | Pick lists (drop-downs). `focused` is the open state. |
 | `check.box` | fg `on.accent`, border `line.strong`, radius `chip` | hover border `text.3`; selected bg `accent`, border `accent` | Checkboxes. `bg` box fill, `fg` the check mark, `selected` is checked. |
 | `slider.rail` | Native slider defaults; the effort slider uses themed effort colours | Hovered and dragged sliders retain their default state styles unless overridden | Slider tracks. `bg` is the empty part, `fg` the filled part. |
-| `slider.handle` | Native slider default; white for the effort slider | — | Slider knobs. `bg` is the knob fill and `border` its outline. |
+| `slider.handle` | Native slider default; white for the effort slider | — | Slider knobs. `bg` is the knob fill and `border` its outline. Setting `radius` turns the round knob into a rounded square of the same width; `dot` stays round and a `0` radius gives a square. |
 | `scrollbar.scroller` | bg `line.strong`, radius `pill` | hover bg `text.3` (also used while dragging) | Scrollbar thumbs. |
 | `scrollbar.rail` | No track drawn | Follows the thumb's state | Scrollbar tracks behind the thumb. `bg` is the track fill; `border` outlines it. |
 | `progress.track` | Native progress bar default | — | Audio progress tracks. `bg` is the track fill; border and radius apply to the bar. |
@@ -760,7 +761,7 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`.
 
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
-Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`.
+Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`.
 Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.plain`.
 
 Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.

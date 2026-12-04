@@ -301,7 +301,7 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::SCROLLBAR).scroller_width(crate::kit::widgets::SCROLLBAR);
+        let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::scrollbar_width()).scroller_width(crate::kit::widgets::scrollbar_width());
         let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });

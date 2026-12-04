@@ -174,7 +174,7 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
         (Some(composer), true) => {
             let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
             let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
-            let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(crate::kit::widgets::SCROLLBAR));
+            let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(crate::kit::widgets::scrollbar_width()));
             stack![container(transcript).height(Fill), overlay].into()
         }
     }
