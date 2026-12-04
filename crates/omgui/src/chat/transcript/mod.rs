@@ -612,6 +612,11 @@ pub(crate) fn file_link(uri: &str) -> Option<Result<crate::editor::FileRef, Stri
     links::file(uri)
 }
 
+/// A model-written link naming a local file explicitly (`file://` or an absolute path), wherever it is.
+pub(crate) fn explicit_file(uri: &str) -> Option<crate::editor::FileRef> {
+    links::explicit_file(uri)
+}
+
 fn is_suppressed_ext(node: &Node) -> bool {
     let kind = node.str_attr(attr::TYPE);
     kind == Some(crate::sessions::COMMANDS_EXT) || (node.str_attr(attr::HARNESS) == Some("omp") && matches!(kind, Some("subagent_progress" | "set_editor_text" | "restore_editor_text")))

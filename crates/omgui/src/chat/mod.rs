@@ -76,10 +76,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.notify(format!("Can't open the file: {error}"));
                     Task::none()
                 }
-                None => {
-                    app.open_link(&link);
-                    Task::none()
-                }
+                // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
+                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions.get(id.as_str())).is_some_and(sessions::Session::is_local)) {
+                    Some(file) => crate::editor::open_ref(app, file, false),
+                    None => {
+                        app.open_link(&link);
+                        Task::none()
+                    }
+                },
             },
             msg => match app.chat.convs.get_mut(&key) {
                 Some(conv) => {

@@ -129,6 +129,41 @@ pub(crate) fn file(uri: &str) -> Option<Result<FileRef, String>> {
     })
 }
 
+/// `%XX` escapes in a `file://` URL decoded; `None` when malformed or not UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'%' => u8::from_str_radix(std::str::from_utf8(&[rest.next()?, rest.next()?]).ok()?, 16).ok()?,
+            byte => byte,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The file a model-written markdown link names explicitly: a `file://` URL
+/// or an absolute path, with an optional `:line[:col]`. Unlike bare paths in
+/// text it may sit outside the session folder, since the user clicked it;
+/// callers open it inside the app only. Network paths are refused, as opening
+/// one would reach out to another host.
+pub(crate) fn explicit_file(uri: &str) -> Option<FileRef> {
+    let text = match uri.strip_prefix("file://") {
+        Some(rest) => percent_decode(rest.strip_prefix("localhost").unwrap_or(rest))?,
+        None => uri.to_owned(),
+    };
+    // `file:///C:/x` carries a slash before the drive letter.
+    let text = match text.as_bytes() {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => text[1..].to_owned(),
+        _ => text,
+    };
+    let (path, line, column) = split_position(&text);
+    let path = PathBuf::from(path);
+    let network = text.starts_with("//") || text.starts_with("\\\\") || path.components().any(|part| matches!(part, std::path::Component::Prefix(prefix)
+        if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..) | std::path::Prefix::DeviceNS(..))));
+    (path.is_absolute() && !network).then_some(FileRef { path, line, column })
+}
+
 /// Path-shaped words of `text`, trimmed of surrounding punctuation.
 fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     text.split_whitespace().filter_map(move |word| {
@@ -141,12 +176,12 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// Whether a markdown link target may be a local file rather than a web or other URI.
-fn local_target(uri: &str) -> Option<&str> {
-    if let Some(path) = uri.strip_prefix("file://") { return Some(path) }
+/// A markdown link target that may be a local file rather than a web or other URI, `file://` escapes decoded.
+fn local_target(uri: &str) -> Option<Cow<'_, str>> {
+    if let Some(path) = uri.strip_prefix("file://") { return percent_decode(path.strip_prefix("localhost").unwrap_or(path)).map(Cow::Owned) }
     let scheme = uri.split_once(':').map(|(scheme, _)| scheme);
     let other = scheme.is_some_and(|scheme| scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
-    (!other && !uri.starts_with('#')).then_some(uri)
+    (!other && !uri.starts_with('#')).then_some(Cow::Borrowed(uri))
 }
 
 /// Links the file references in `spans`. Inline code links as a whole when
@@ -156,7 +191,7 @@ pub(crate) fn link_spans<'a>(spans: &[Span<'a, Uri>], root: &Path, link_color: C
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
         if let Some(link) = &span.link {
-            let local = local_target(link).and_then(|target| resolve(root, target));
+            let local = local_target(link).and_then(|target| resolve(root, &target));
             out.push(Span { link: local.or_else(|| Some(link.clone())), ..span.clone() });
             continue;
         }
@@ -227,5 +262,16 @@ mod tests {
         assert!(super::file(&forged).is_none(), "an id without the process nonce is not a file link");
         std::fs::remove_file(dir.path().join("notes.md")).unwrap();
         assert!(super::file(&uri).is_some_and(|file| file.is_err()), "the click re-checks the file");
+    }
+
+    #[test]
+    fn explicit_file_links_name_absolute_local_paths_only() {
+        let file = |path: &str, line, column| Some(FileRef { path: path.into(), line, column });
+        assert_eq!(explicit_file("file:///home/me/new%20findings.pptx"), file("/home/me/new findings.pptx", None, None));
+        assert_eq!(explicit_file("file://localhost/srv/a.rs:3:2"), file("/srv/a.rs", Some(3), Some(2)));
+        assert_eq!(explicit_file("/etc/hosts"), file("/etc/hosts", None, None));
+        for refused in ["notes.md", "file:////host/share/a.txt", "//host/share/a.txt", "https://example.com/a.txt", "file:///bad%zz"] {
+            assert_eq!(explicit_file(refused), None, "{refused}");
+        }
     }
 }
