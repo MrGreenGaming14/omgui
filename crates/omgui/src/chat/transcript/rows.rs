@@ -29,6 +29,8 @@ pub(crate) struct RowCtx<'a> {
     pub chars_per_line: usize,
     pub(super) activity: Option<&'a super::ActivityView>,
     pub expanded_entries: &'a HashSet<NodeId>,
+    /// The session's folder; file references inside it become links.
+    pub root: Option<&'a std::path::Path>,
 }
 
 pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a, Message> {
@@ -344,7 +346,7 @@ fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed, value, cx.look),
+        Some(streamed) => prose::view(streamed, value, cx.look, cx.root),
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
@@ -407,7 +409,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
         for id in entries {
             let Some(node) = cx.dom.get(*id) else { continue };
             body = body.push(if !item.mixed && !activity.individual_folds {
-                call_details(cx.dom, node, apps)
+                call_details(cx, node, apps)
             } else {
                 let toggle = Message::ToggleActivityEntry(*id);
                 let expanded = cx.expanded_entries.contains(id);
@@ -415,7 +417,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
                     job(node, toggle, expanded)
                 } else {
                     let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
-                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node, apps)))
+                    activity_row(&summary, toggle, expanded.then(|| call_details(cx, node, apps)))
                 }
             });
         }
@@ -441,10 +443,20 @@ fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Ele
     foldable(parts, toggle, body)
 }
 
-fn call_details<'a>(dom: &'a Dom, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
+/// A tool call's title line; a file path in it links to the file.
+fn call_title<'a>(line: String, cx: &RowCtx<'a>) -> Element<'a, Message> {
+    let linked = cx.root.map(|root| super::links::link_spans(&[span(line.clone())], root, cx.look.markdown.style.link_color));
+    match linked.filter(|spans| spans.iter().any(|span| span.link.is_some())) {
+        Some(spans) => selectable(spans, ts(T::Label).into(), text::LineHeight::default(), tokens().font(T::Label)),
+        None => plain(line, T::Label).into(),
+    }
+}
+
+fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
+    let dom = cx.dom;
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
     let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
-    let mut col = column![plain(line, T::Label)].spacing(sp(Sp::Xs));
+    let mut col = column![call_title(line, cx)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
         let error = part.bool_attr(attr::IS_ERROR) == Some(true);
         let label = match part.kind {

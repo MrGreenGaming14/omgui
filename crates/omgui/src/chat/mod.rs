@@ -67,10 +67,20 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
             transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| crate::surfaces::update(app, crate::surfaces::Msg::McpApp(crate::surfaces::mcp_app::Msg::Open(id, node)))),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
-            transcript::Message::Link(link) => {
-                app.open_link(&link);
-                Task::none()
-            }
+            transcript::Message::Link(link) => match transcript::file_link(&link) {
+                Some(Ok(file)) => {
+                    let os = app.shell.modifiers.command();
+                    crate::editor::open_ref(app, file, os)
+                }
+                Some(Err(error)) => {
+                    app.notify(format!("Can't open the file: {error}"));
+                    Task::none()
+                }
+                None => {
+                    app.open_link(&link);
+                    Task::none()
+                }
+            },
             msg => match app.chat.convs.get_mut(&key) {
                 Some(conv) => {
                     let task = conv.transcript.update(msg);
@@ -131,7 +141,9 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
     let apps = crate::surfaces::mcp_app::results(session);
-    let transcript = conv.transcript.view(&session.dom, inset, sessions::rewindable(app, session), &apps, move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    // File links resolve on this machine, so only local sessions get a root.
+    let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
+    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);

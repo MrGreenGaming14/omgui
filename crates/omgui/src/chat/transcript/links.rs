@@ -1,0 +1,231 @@
+//! File references in transcript text become links. A reference counts when it
+//! resolves (symlinks followed) to an existing file inside the session's
+//! working folder. The link carries an opaque id, never the path: markdown
+//! links are model-written, so a path in the URI could point anywhere. Ids are
+//! only minted here, after the check, and the click checks the file again.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use iced::Color;
+use iced::widget::{markdown::Uri, text::Span};
+
+use crate::editor::FileRef;
+
+const SCHEME: &str = "omgui-file:";
+/// Longest token worth a filesystem lookup.
+const MAX_TOKEN: usize = 512;
+/// A token that resolved to nothing is looked up again after this long, so files created later get linked.
+const RETRY_MISSING: Duration = Duration::from_secs(5);
+const MAX_CACHED: usize = 20_000;
+
+struct Target {
+    root: PathBuf,
+    file: FileRef,
+}
+
+struct Table {
+    /// Per-process secret in every URI, so model text can't name an id.
+    nonce: u64,
+    targets: Vec<Target>,
+    ids: HashMap<(PathBuf, FileRef), usize>,
+    roots: HashMap<PathBuf, (Option<PathBuf>, Instant)>,
+    resolved: HashMap<(PathBuf, String), (Option<String>, Instant)>,
+}
+
+static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
+    use std::hash::BuildHasher;
+    let nonce = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
+    Mutex::new(Table { nonce, targets: Vec::new(), ids: HashMap::new(), roots: HashMap::new(), resolved: HashMap::new() })
+});
+
+fn table() -> MutexGuard<'static, Table> {
+    TABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Splits `path:line[:col]` into the path and its 1-based position.
+fn split_position(token: &str) -> (&str, Option<usize>, Option<usize>) {
+    let number = |s: &str| (!s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten();
+    let Some((head, last)) = token.rsplit_once(':') else { return (token, None, None) };
+    let Some(last) = number(last) else { return (token, None, None) };
+    match head.rsplit_once(':') {
+        Some((path, line)) if !path.is_empty() && number(line).is_some() => (path, number(line), Some(last)),
+        _ if !head.is_empty() => (head, Some(last), None),
+        _ => (token, None, None),
+    }
+}
+
+/// Whether a token is worth a lookup: path-shaped, not a URL.
+fn candidate(path: &str) -> bool {
+    !path.is_empty() && path.len() <= MAX_TOKEN && !path.contains("://") && (path.contains('/') || path.contains('\\') || path.contains('.'))
+        && path.chars().any(char::is_alphabetic)
+}
+
+/// `root.join(path)` with `.` and `..` folded, when it stays inside `root`
+/// without touching the filesystem: an absolute, drive or UNC path elsewhere
+/// (or a `..` climbing out) is rejected before any lookup could reach it.
+fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut joined = PathBuf::new();
+    for component in root.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => { joined.pop(); }
+            other => joined.push(other),
+        }
+    }
+    joined.starts_with(root).then_some(joined)
+}
+
+fn check(root: &Path, path: &Path) -> Option<PathBuf> {
+    let path = std::fs::canonicalize(inside(root, path)?).ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
+}
+
+/// The link URI for `token` when it names a file inside `root`.
+fn resolve(root: &Path, token: &str) -> Option<String> {
+    let (path, line, column) = split_position(token);
+    if !candidate(path) { return None }
+    let mut table = table();
+    let canonical = match table.roots.get(root) {
+        Some((canonical, at)) if canonical.is_some() || at.elapsed() < RETRY_MISSING => canonical.clone(),
+        _ => {
+            let canonical = std::fs::canonicalize(root).ok();
+            table.roots.insert(root.to_path_buf(), (canonical.clone(), Instant::now()));
+            canonical
+        }
+    }?;
+    let key = (canonical.clone(), token.to_owned());
+    if let Some((uri, at)) = table.resolved.get(&key) && (uri.is_some() || at.elapsed() < RETRY_MISSING) {
+        return uri.clone();
+    }
+    let uri = check(&canonical, Path::new(path)).map(|path| {
+        let file = FileRef { path, line, column };
+        let next = table.targets.len();
+        let id = *table.ids.entry((canonical.clone(), file.clone())).or_insert(next);
+        if id == next { table.targets.push(Target { root: canonical.clone(), file }) }
+        format!("{SCHEME}{:016x}/{id}", table.nonce)
+    });
+    if table.resolved.len() >= MAX_CACHED { table.resolved.clear() }
+    table.resolved.insert(key, (uri.clone(), Instant::now()));
+    uri
+}
+
+/// The file behind a link minted here, checked again: `None` for any other
+/// URI, an error when the file is gone or now resolves outside its folder.
+pub(crate) fn file(uri: &str) -> Option<Result<FileRef, String>> {
+    let rest = uri.strip_prefix(SCHEME)?;
+    let table = table();
+    let (nonce, id) = rest.split_once('/')?;
+    if u64::from_str_radix(nonce, 16).ok()? != table.nonce { return None }
+    let target = table.targets.get(id.parse::<usize>().ok()?)?;
+    Some(match check(&target.root, &target.file.path) {
+        Some(path) => Ok(FileRef { path, ..target.file.clone() }),
+        None => Err(format!("{} is no longer a file in {}", target.file.path.display(), target.root.display())),
+    })
+}
+
+/// Path-shaped words of `text`, trimmed of surrounding punctuation.
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    text.split_whitespace().filter_map(move |word| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let trimmed = word.trim_start_matches(['"', '\'', '(', '[', '<', '{', '`']);
+        let trimmed = trimmed.trim_end_matches(['"', '\'', ')', ']', '>', '}', ',', '.', ';', ':', '!', '?', '`']);
+        if trimmed.is_empty() { return None }
+        let from = start + (trimmed.as_ptr() as usize - word.as_ptr() as usize);
+        Some(from..from + trimmed.len())
+    })
+}
+
+/// Whether a markdown link target may be a local file rather than a web or other URI.
+fn local_target(uri: &str) -> Option<&str> {
+    if let Some(path) = uri.strip_prefix("file://") { return Some(path) }
+    let scheme = uri.split_once(':').map(|(scheme, _)| scheme);
+    let other = scheme.is_some_and(|scheme| scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
+    (!other && !uri.starts_with('#')).then_some(uri)
+}
+
+/// Links the file references in `spans`. Inline code links as a whole when
+/// its text is a reference; prose links word by word; markdown links with a
+/// local target are re-pointed at the checked file.
+pub(crate) fn link_spans<'a>(spans: &[Span<'a, Uri>], root: &Path, link_color: Color) -> Vec<Span<'a, Uri>> {
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        if let Some(link) = &span.link {
+            let local = local_target(link).and_then(|target| resolve(root, target));
+            out.push(Span { link: local.or_else(|| Some(link.clone())), ..span.clone() });
+            continue;
+        }
+        if span.highlight.is_some() {
+            let math = span.text.starts_with(super::math::INLINE_SENTINEL);
+            let uri = (!math).then(|| resolve(root, span.text.trim())).flatten();
+            out.push(Span { link: uri, ..span.clone() });
+            continue;
+        }
+        let text: &str = &span.text;
+        let mut done = 0;
+        for range in words(text) {
+            let Some(uri) = resolve(root, &text[range.clone()]) else { continue };
+            if range.start > done { out.push(Span { text: Cow::Owned(text[done..range.start].to_owned()), ..span.clone() }) }
+            out.push(Span { text: Cow::Owned(text[range.clone()].to_owned()), link: Some(uri), color: Some(link_color), ..span.clone() });
+            done = range.end;
+        }
+        match done {
+            0 => out.push(span.clone()),
+            _ if done < text.len() => out.push(Span { text: Cow::Owned(text[done..].to_owned()), ..span.clone() }),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::span;
+
+    fn texts_and_links(spans: &[Span<'_, Uri>]) -> Vec<(String, bool)> {
+        spans.iter().map(|span| (span.text.to_string(), span.link.is_some())).collect()
+    }
+
+    #[test]
+    fn only_existing_files_inside_the_folder_link() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "x").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), root.join("escape.txt")).unwrap();
+        let outside_path = outside.path().join("secret.txt").display().to_string();
+        let text = format!("See src/main.rs:12:3, missing.rs, src, escape.txt and {outside_path}.");
+        let spans = link_spans(&[span(text.clone())], root, Color::BLACK);
+        assert_eq!(texts_and_links(&spans), [
+            ("See ".to_owned(), false),
+            ("src/main.rs:12:3".to_owned(), true),
+            (format!(", missing.rs, src, escape.txt and {outside_path}."), false),
+        ]);
+        let file = super::file(spans[1].link.as_ref().unwrap()).unwrap().unwrap();
+        assert_eq!(file, FileRef { path: root.join("src/main.rs").canonicalize().unwrap(), line: Some(12), column: Some(3) });
+    }
+
+    #[test]
+    fn markdown_links_are_repointed_and_model_written_ids_do_not_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
+        let spans = [span("notes").link("notes.md".to_owned()), span("web").link("https://example.com".to_owned())];
+        let linked = link_spans(&spans, dir.path(), Color::BLACK);
+        let uri = linked[0].link.clone().unwrap();
+        assert!(super::file(&uri).is_some_and(|file| file.is_ok()), "a relative markdown link to a file in the folder routes to the file");
+        assert_eq!(linked[1].link.as_deref(), Some("https://example.com"));
+        let forged = format!("{SCHEME}{:016x}/0", table().nonce.wrapping_add(1));
+        assert!(super::file(&forged).is_none(), "an id without the process nonce is not a file link");
+        std::fs::remove_file(dir.path().join("notes.md")).unwrap();
+        assert!(super::file(&uri).is_some_and(|file| file.is_err()), "the click re-checks the file");
+    }
+}

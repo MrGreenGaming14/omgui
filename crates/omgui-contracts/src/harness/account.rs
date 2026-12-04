@@ -77,11 +77,12 @@ pub trait LoginStrategy: Send {
 
 pub trait UrlOpener: Send + Sync {
     fn open_url(&self, url: &str) -> Result<()>;
-    /// Opens `path` in the system file manager. Defaults to Unsupported so
-    /// test and other implementations implement only what they use.
-    fn open_directory(&self, path: &Path) -> Result<()> {
+    /// Opens a local file or directory with the system's default application
+    /// (directories in the file manager). Defaults to Unsupported so test and
+    /// other implementations implement only what they use.
+    fn open_path(&self, path: &Path) -> Result<()> {
         let _ = path;
-        fail(Errc::Unsupported, "this opener does not open directories")
+        fail(Errc::Unsupported, "this opener does not open local paths")
     }
 }
 

@@ -47,6 +47,8 @@ pub enum Msg {
     Video(bool),
     Capture(CaptureMode),
     Opened(Result<Opened, String>),
+    /// A document opened from a local path, which the tab remembers so the same path is focused instead of reopened.
+    Document(PathBuf, Result<Opened, String>),
     Closed,
     Hub(HubEvent),
     Resync,
@@ -60,7 +62,7 @@ pub enum Msg {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
-struct OpenTab { server: String, label: String, owner: Option<String>, state: tab::State }
+struct OpenTab { server: String, label: String, owner: Option<String>, path: Option<PathBuf>, state: tab::State }
 #[derive(Default)]
 #[cfg_attr(not(feature = "remote-video"), allow(dead_code))]
 struct Video { enabled: bool, encoder: Option<omgui_contracts::surface::StreamInfo>, hardware: Vec<String> }
@@ -149,11 +151,27 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
     let (state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
     let label = if state.info.name.chars().count() > TAB_LABEL_CHARS { omgui_util::text::ellipsize(&state.info.name, TAB_LABEL_CHARS - 1) } else { state.info.name.clone() };
-    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), state });
+    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), path: None, state });
     task.map(move |msg| m(Msg::Tab(uri.clone(), msg)))
 }
 
 fn active_id(sessions: &sessions::State) -> Option<&str> { sessions.active.as_ref().map(|id| id.as_str()) }
+
+/// Shows the document at `path` in the Surfaces tile: focuses the tab already
+/// showing it to the active session, or opens it.
+pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
+    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let active = active_id(&app.sessions);
+    if let Some(tab) = app.surfaces.tabs.iter().find(|tab| tab.path.as_deref() == Some(path.as_path()) && visible_to(tab.owner.as_deref(), active)) {
+        app.surfaces.active = Some(tab.state.uri().clone());
+        return crate::shell::open_tab(app, TAB);
+    }
+    let owner = app.sessions.active.as_ref().map(|id| id.to_string());
+    (app.surfaces.pending, app.surfaces.error) = (Some(format!("Opening {}", path.display())), None);
+    let reveal = crate::shell::open_tab(app, TAB);
+    let open = Task::perform(async move { (hub.open_document(&path, owner).await.map_err(|e| e.to_string()), path) }, |(result, path)| m(Msg::Document(path, result)));
+    Task::batch([reveal, open])
+}
 
 fn detach(s: &mut State, uri: &SurfaceUri, active: Option<&str>) {
     let Some(index) = s.tabs.iter().position(|t| t.state.uri() == uri) else { return };
@@ -267,7 +285,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let url = s.url.trim().to_owned();
             if !url.is_empty() && hub.config().browser.is_some() { return start(app, format!("Opening {url}"), async move { hub.open_browser(&url, owner).await }) }
         }
-        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return start(app, format!("Opening {}", path.display()), async move { hub.open_document(&path, owner).await }) } }
+        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return open_document(app, path) } }
         Msg::Address(address) => s.address = address,
         Msg::Password(password) => s.password = password,
         Msg::Connect => {
@@ -297,6 +315,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return list(app);
         }
         Msg::Opened(Ok(opened)) => return Task::batch([show(app, &opened), list(app)]),
+        Msg::Document(path, Ok(opened)) => {
+            let shown = show(app, &opened);
+            let s = &mut app.surfaces;
+            if let Some(tab) = s.tabs.iter_mut().find(|tab| tab.state.uri() == &opened.info.uri) { tab.path = Some(path) }
+            if visible_to(opened.owner.as_deref(), active_id(&app.sessions)) { app.surfaces.active = Some(opened.info.uri.clone()) }
+            return Task::batch([shown, list(app)]);
+        }
+        Msg::Document(_, Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
         Msg::Opened(Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
         Msg::Closed | Msg::Hub(HubEvent::Declared) => return list(app),
         Msg::Hub(HubEvent::Opened { info, .. }) => {
