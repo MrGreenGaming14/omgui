@@ -20,4 +20,4 @@ budget omgui-trust        1500
 budget omgui-p2p          3300
 budget omgui-projects     1700
 budget omgui-updater      2450
-budget omgui            27720
+budget omgui            27732
