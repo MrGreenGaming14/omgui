@@ -21,7 +21,7 @@ use crate::kit::widgets::{label, plain, text_button};
 pub const PREFIX: &str = "editor:";
 /// Larger text files open read-only; larger still get no text view.
 const EDITABLE_MAX: u64 = 1 << 20;
-const VIEW_MAX: u64 = 8 << 20;
+pub(crate) const VIEW_MAX: u64 = 8 << 20;
 
 pub fn is_tab(id: &str) -> bool { id.starts_with(PREFIX) }
 fn tab_id(path: &Path) -> String { format!("{PREFIX}{}", path.display()) }
@@ -176,7 +176,8 @@ pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
         app.report(&format!("Can't open {}", path.display()), opened);
         return Task::none();
     }
-    if crate::surfaces::renders(app, &path) {
+    // A line to go to means editing the text, which for HTML is the editor; other documents still render.
+    if crate::surfaces::renders(app, &path) && !(file.line.is_some() && crate::surfaces::is_html(&path)) {
         return crate::surfaces::open_document(app, path);
     }
     let id = tab_id(&path);
@@ -323,7 +324,7 @@ fn bind(press: KeyPress, id: &str) -> Option<Binding<Message>> {
     Binding::from_key_press(press)
 }
 
-fn highlight(highlight: &iced::highlighter::Highlight, _theme: &iced::Theme) -> Format<Font> {
+pub(crate) fn highlight(highlight: &iced::highlighter::Highlight, _theme: &iced::Theme) -> Format<Font> {
     let t = tokens();
     Format { color: highlight.color().map(|color| syntax_color(color, &t)), font: highlight.font() }
 }

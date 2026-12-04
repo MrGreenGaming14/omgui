@@ -6147,6 +6147,7 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "windows-sys 0.61.2",
+ "zip 9.7.2",
 ]
 
 [[package]]

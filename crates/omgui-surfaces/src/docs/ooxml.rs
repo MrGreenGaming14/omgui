@@ -115,8 +115,3 @@ pub(crate) fn find_attr<'e>(e: &'e BytesStart<'_>, matches: impl Fn(QName<'_>) -
 pub(crate) fn attr<'e>(e: &'e BytesStart<'_>, local: &str) -> XmlResult<Option<Cow<'e, str>>> {
     find_attr(e, |key| key.local_name().as_ref() == local)
 }
-
-pub(crate) fn num_attr(e: &BytesStart<'_>, local: &str) -> XmlResult<Option<f64>> {
-    let Some(v) = attr(e, local)? else { return Ok(None) };
-    v.trim().parse::<i64>().map(|n| Some(n as f64)).map_err(|_| format!("attribute {local}=\"{v}\" is not a number"))
-}

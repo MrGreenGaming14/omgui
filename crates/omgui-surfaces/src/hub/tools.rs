@@ -291,7 +291,7 @@ pub(crate) fn scoped(hub: &Arc<SurfaceHub>, scope: Option<&'static str>) -> Vec<
         tools.push(c.tool("surface_elements", elements, |c, a: UriArgs| async move { pretty(&c.tab(&a.uri).await?.outline().await?) }));
     }
     if within(crate::docs::SERVER_NAME) {
-        let data = "Structured data of a document surface. query.kind is one of: info (any file), text (PDF pages, DOCX, PPTX slides; optional page from 0), sheets (XLSX), cells (XLSX; range in A1 notation, optional sheet), outline (DOCX), slides (PPTX).";
+        let data = "Structured data of a document surface. query.kind is one of: info (any file), text (PDF pages, DOCX, PPTX slides; optional page from 0), sheets (XLSX), cells (XLSX; range in A1 notation, optional sheet), outline (DOCX), slides (PPTX), source (PDF, DOCX, XLSX, PPTX: without part or page, the list of parts with their page; with part (a name from that list) or page (from 0), that part's text: indented XML for Office parts, the decoded content stream for a PDF page, object dictionaries for the PDF part `objects`; at most 8 MiB).";
         tools.push(c.tool(DOCUMENT_DATA, data, |c, a: DataArgs| async move {
             let document = c.hub.document(&c.uri(&a.uri)?)?;
             pretty(&document.data(a.query).await?)

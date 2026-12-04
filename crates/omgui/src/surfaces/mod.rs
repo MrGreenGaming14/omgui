@@ -1,3 +1,4 @@
+mod code;
 pub(crate) mod mcp_app;
 mod pixel;
 mod tab;
@@ -151,7 +152,8 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     s.pending = None;
     if foreground { s.active = Some(uri.clone()); }
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
-    let (state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
+    let (mut state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
+    if opened.origin.server() == BROWSER { state.set_source(code::Origin::Page(Arc::clone(&hub), uri.clone())) }
     let label = if state.info.name.chars().count() > TAB_LABEL_CHARS { omgui_util::text::ellipsize(&state.info.name, TAB_LABEL_CHARS - 1) } else { state.info.name.clone() };
     s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), path: None, stamp: None, state });
     task.map(move |msg| m(Msg::Tab(uri.clone(), msg)))
@@ -159,7 +161,7 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
 
 fn active_id(sessions: &sessions::State) -> Option<&str> { sessions.active.as_ref().map(|id| id.as_str()) }
 
-fn is_html(path: &Path) -> bool {
+pub(crate) fn is_html(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ["html", "htm", "xhtml"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
@@ -309,6 +311,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Tab(uri, msg) => {
             let Some(index) = s.tabs.iter().position(|t| t.state.uri() == &uri) else { return Task::none() };
+            if let tab::Message::Code(code::Message::OpenInEditor) = msg {
+                let Some(path) = s.tabs[index].state.code().and_then(|code| code.file()).cloned() else { return Task::none() };
+                return crate::editor::open_ref(app, crate::editor::FileRef { path, line: Some(1), column: None }, false);
+            }
             let (task, unsupported) = s.tabs[index].state.update(msg);
             if let Some(encoding) = unsupported {
                 let supported: Vec<&str> = omgui_surfaces::pixels::STILL_ENCODINGS.iter().map(|e| pixel::encoding_name(*e)).collect();
@@ -364,7 +370,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Document(path, Ok(opened)) => {
             let shown = show(app, &opened);
             let s = &mut app.surfaces;
-            if let Some(tab) = s.tabs.iter_mut().find(|tab| tab.state.uri() == &opened.info.uri) { (tab.stamp, tab.path) = (crate::editor::stamp(&path), Some(path)) }
+            if let Some(tab) = s.tabs.iter_mut().find(|tab| tab.state.uri() == &opened.info.uri) {
+                if tab.path.is_none() && is_html(&path) { tab.state.set_source(code::Origin::File(path.clone())) }
+                (tab.stamp, tab.path) = (crate::editor::stamp(&path), Some(path));
+            }
             if visible_to(opened.owner.as_deref(), active_id(&app.sessions)) { app.surfaces.active = Some(opened.info.uri.clone()) }
             return Task::batch([shown, list(app)]);
         }
@@ -710,5 +719,91 @@ mod tests {
         test.run(task);
         assert!(shown(&test.app, &later).is_some(), "switching to the session shows its file");
         assert_eq!(test.app.surfaces.tabs.len(), 2, "asked twice, shown once");
+    }
+
+    fn deck() -> Vec<u8> {
+        use std::io::Write;
+        const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let slide = |title: &str| format!(r#"<p:sld {NS}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="1270000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#);
+        let parts = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#.to_owned()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_owned()),
+            ("ppt/presentation.xml", format!(r#"<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#)),
+            ("ppt/_rels/presentation.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="{rel}" Target="slides/slide2.xml"/></Relationships>"#)),
+            ("ppt/slides/slide1.xml", slide("First")),
+            ("ppt/slides/slide2.xml", slide("Second")),
+        ];
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in parts {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn tab_state<'a>(test: &'a crate::app::tests::TestApp, uri: &SurfaceUri) -> &'a tab::State {
+        &test.app.surfaces.tabs.iter().find(|t| t.state.uri() == uri).unwrap().state
+    }
+
+    fn rendered(test: &crate::app::tests::TestApp) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), view_tab(&test.app, TAB).unwrap())
+    }
+
+    #[test]
+    fn code_toggle_maps_pages_to_parts_and_stays_read_only() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut test = App::test("fake");
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+        test.app.surfaces.hub = Some(SurfaceHub::new(config));
+        let open = |test: &mut crate::app::tests::TestApp, name: &str, bytes: Vec<u8>| -> SurfaceUri {
+            let path = test.app.services.dirs.data.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let task = { let _entered = test.runtime.enter(); open_document(&mut test.app, path) };
+            test.run(task);
+            test.app.surfaces.active.clone().expect("the document tab is active")
+        };
+
+        let png = open(&mut test, "pixel.png", omgui_surfaces::pixels::RgbaImage::filled(4, 4, [1, 2, 3, 255]).to_png().unwrap());
+        assert!(tab_state(&test, &png).code().is_none());
+        assert!(rendered(&test).find("Code").is_err(), "an image has nothing behind its pixels");
+
+        let pptx = open(&mut test, "deck.pptx", deck());
+        assert!(rendered(&test).find("Code").is_ok(), "a deck shows the Rendered / Code toggle");
+        let send = |test: &mut crate::app::tests::TestApp, msg: tab::Message| test.send(m(Msg::Tab(pptx.clone(), msg)));
+        send(&mut test, tab::Message::DocumentScrolled { top: 560.0, viewport: iced::Size::new(800.0, 100.0) });
+        assert_eq!(tab_state(&test, &pptx).page(), 1);
+
+        let clicks = {
+            let mut ui = rendered(&test);
+            ui.click("Code").unwrap();
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        clicks.into_iter().for_each(|msg| test.send(msg));
+        let state = tab_state(&test, &pptx);
+        assert!(state.showing_code());
+        assert_eq!(state.code().unwrap().part(), Some("ppt/slides/slide2.xml"));
+        let shown = state.code().unwrap().text().unwrap();
+        assert!(shown.contains("Second"), "{shown}");
+
+        send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Insert('x')))));
+        send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Paste(Arc::new("pasted".into()))))));
+        assert_eq!(tab_state(&test, &pptx).code().unwrap().text().unwrap(), shown, "edits are dropped");
+
+        send(&mut test, tab::Message::ToggleCode);
+        assert!(!tab_state(&test, &pptx).showing_code());
+        assert_eq!(tab_state(&test, &pptx).page(), 1, "switching back keeps the slide");
+
+        send(&mut test, tab::Message::ToggleCode);
+        send(&mut test, tab::Message::Code(code::Message::Pick("ppt/slides/slide1.xml".into())));
+        assert!(tab_state(&test, &pptx).code().unwrap().text().unwrap().contains("First"));
+        send(&mut test, tab::Message::ToggleCode);
+        assert_eq!(tab_state(&test, &pptx).page(), 0, "switching back shows the picked part's slide");
+
+        send(&mut test, tab::Message::ToggleCode);
+        test.send(m(Msg::Select(png.clone())));
+        test.send(m(Msg::Select(pptx.clone())));
+        assert!(tab_state(&test, &pptx).showing_code(), "the toggle is kept per tab across tab switches");
     }
 }
