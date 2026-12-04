@@ -96,7 +96,7 @@ fn command(argv: &[String]) -> io::Result<sys::Command> {
             Ok(cmd)
         }
         [sh, c, rest @ ..] if sh == "/bin/sh" && c == "-c" => {
-            let sh = omgui_util::exec::which("sh").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this request needs a POSIX sh on PATH (Git for Windows)"))?;
+            let sh = omgui_util::exec::posix_sh().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this request needs Git for Windows (sh.exe)"))?;
             let mut cmd = sys::Command::new(sh);
             cmd.arg("-c").args(rest);
             Ok(cmd)

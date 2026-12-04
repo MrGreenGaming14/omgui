@@ -134,6 +134,7 @@ pub(crate) struct Provider {
 pub(crate) fn now<T: Send + 'static>(value: T) -> Fut<T> { Box::pin(std::future::ready(value)) }
 
 const NO_STUB: &str = "omgui-sandbox-stub was not found next to the app or on PATH (set OMGUI_SANDBOX_STUB)";
+const NO_SH: &str = "Git for Windows (sh.exe) was not found; sandbox file sync and file tools need it";
 const REMOTE_STUB_UNSUPPORTED: &str = "the sandbox stub on Windows runs only on the local provider";
 
 static PROVIDERS: &[Provider] = &[
@@ -142,6 +143,7 @@ static PROVIDERS: &[Provider] = &[
         offered: |m| m.stub.is_some(),
         describe: |_| "this machine, in the workspace or its isolated checkout; no OS level isolation".into(),
         probe: |m| now(match m.stub {
+            Some(_) if cfg!(windows) && omgui_util::exec::posix_sh().is_none() => (Unavailable, NO_SH.into()),
             Some(_) => (Ready, format!("Runs on this machine without OS isolation; isolated tasks use a {} checkout", crate::isolation::backend_name())),
             None => (Unavailable, NO_STUB.into()),
         }),
@@ -237,7 +239,7 @@ fn system_env() -> Vec<(String, String)> {
     }
     let mut env: Vec<(String, String)> = ["SystemRoot", "windir", "ComSpec", "PATHEXT"].into_iter().filter_map(|key| Some((key.to_owned(), std::env::var(key).ok()?))).collect();
     if let Ok(root) = std::env::var("SystemRoot") {
-        let sh = which("sh").and_then(|sh| sh.parent().map(|dir| format!(";{}", dir.display())));
+        let sh = omgui_util::exec::posix_sh().and_then(|sh| sh.parent().map(|dir| format!(";{}", dir.display())));
         env.push(("PATH".to_owned(), format!(r"{root}\System32;{root}{}", sh.unwrap_or_default())));
     }
     env
@@ -362,6 +364,7 @@ async fn peer_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
 pub const PROTOCOL: &str = "omgui-sandbox";
 
 pub async fn serve_stub(channel: Channel, stub: &Path) -> Result<()> {
+    if cfg!(windows) && omgui_util::exec::posix_sh().is_none() { return fail(Errc::NotFound, NO_SH); }
     let root = tempfile::tempdir()?;
     let mut sandbox = Sandbox::process("peer", stub_command(stub, root.path(), Vec::new()), WorkspaceMode::Copied, None)?;
     let (Channel { mut reader, mut writer }, Channel { reader: mut stdout, writer: mut stdin }) = (channel, sandbox.channel.take().expect("a new sandbox"));

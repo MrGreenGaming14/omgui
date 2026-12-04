@@ -64,6 +64,26 @@ pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
 }
 
+/// A POSIX `sh`: PATH first, then Git for Windows next to `git` or in its standard install folders.
+pub fn posix_sh() -> Option<PathBuf> { which("sh").or_else(git_sh) }
+
+#[cfg(windows)]
+fn git_sh() -> Option<PathBuf> {
+    let near_git = which("git").map(|git| git.ancestors().skip(1).take(3).map(Path::to_path_buf).collect::<Vec<_>>()).unwrap_or_default();
+    let installs = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].into_iter()
+        .filter_map(std::env::var_os).map(|dir| PathBuf::from(dir).join("Git"))
+        .chain(std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs").join("Git")));
+    near_git.into_iter().chain(installs).find_map(|root| sh_in_git_root(&root))
+}
+
+#[cfg(windows)]
+fn sh_in_git_root(root: &Path) -> Option<PathBuf> {
+    [root.join("bin").join("sh.exe"), root.join("usr").join("bin").join("sh.exe")].into_iter().find(|sh| is_executable(sh))
+}
+
+#[cfg(not(windows))]
+fn git_sh() -> Option<PathBuf> { None }
+
 pub fn resolve(program: &Path) -> PathBuf { resolve_in(program, None) }
 
 pub fn resolve_in(program: &Path, path_var: Option<&OsStr>) -> PathBuf {
@@ -320,5 +340,16 @@ mod tests {
         let mut attempts = 0;
         let err = retry_busy(|| { attempts += 1; std::process::Command::new(dir.path().join("missing")).output() }).unwrap_err();
         assert!(err.kind() == io::ErrorKind::NotFound && attempts == 1);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn sh_is_found_in_a_git_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Git/cmd")).unwrap();
+        std::fs::create_dir_all(root.path().join("Git/bin")).unwrap();
+        std::fs::write(root.path().join("Git/cmd/git.exe"), "").unwrap();
+        std::fs::write(root.path().join("Git/bin/sh.exe"), "").unwrap();
+        assert_eq!(sh_in_git_root(&root.path().join("Git")), Some(root.path().join("Git/bin/sh.exe")));
+        assert_eq!(sh_in_git_root(&root.path().join("Git/cmd")), None);
     }
 }
