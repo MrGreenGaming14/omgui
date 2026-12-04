@@ -105,7 +105,7 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     attrs.extend([(X_ENTRY, header.raw.as_str().into()), (X_LINE, header.line.into())]);
     let session = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
 
-    let mut importer = Importer { sink, session, turn: None, turns: Vec::new() };
+    let mut importer = Importer { sink, session, turn: None, turns: Vec::new(), starts: HashMap::new() };
     if let Some(slot) = &title_slot {
         importer.insert(session, K::Ext, ext_attrs("title", slot), slot.raw.as_str(), header.ts)?;
     }
@@ -174,7 +174,7 @@ struct OpenTurn {
     node: NodeId,
     last_ts: i64,
     status: TurnStatus,
-    calls: HashMap<String, NodeId>,
+    calls: HashMap<String, (NodeId, i64)>,
 }
 
 struct Importer<'a> {
@@ -182,6 +182,8 @@ struct Importer<'a> {
     session: NodeId,
     turn: Option<OpenTurn>,
     turns: Vec<NodeId>,
+    /// `tool_execution_start` times seen before their call's assistant entry, keyed by tool call id.
+    starts: HashMap<String, i64>,
 }
 
 impl Importer<'_> {
@@ -196,6 +198,9 @@ impl Importer<'_> {
     fn entry(&mut self, entry: &Line) -> Result<()> {
         let (session, ts) = (self.session, entry.ts);
         let kind = entry.str("type").unwrap_or_default();
+        if kind == "custom" && entry.str("customType") == Some("tool_execution_start") {
+            self.tool_start(entry)?;
+        }
         match kind {
             "message" => return self.message(entry),
             "compaction" => {
@@ -212,7 +217,10 @@ impl Importer<'_> {
             _ => None,
         }
         .transpose()?;
-        self.ext(entry, kind)
+        match entry.str("customType").filter(|_| kind == "custom") {
+            Some(custom) => self.ext(entry, &format!("custom:{custom}")),
+            None => self.ext(entry, kind),
+        }
     }
 
     fn message(&mut self, entry: &Line) -> Result<()> {
@@ -267,7 +275,9 @@ impl Importer<'_> {
                 }
                 Some("toolCall") => {
                     let call_id = block["id"].as_str();
-                    let mut attrs: Vec<(&str, Value)> = vec![(attr::TOOL, block["name"].as_str().unwrap_or_default().into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, ts.into())];
+                    let at = |key: &str| message[key].as_i64();
+                    let started = call_id.and_then(|id| self.starts.remove(id)).or_else(|| at("completedAt")).or_else(|| Some(at("timestamp")? + at("duration")?)).unwrap_or(ts);
+                    let mut attrs: Vec<(&str, Value)> = vec![(attr::TOOL, block["name"].as_str().unwrap_or_default().into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
                     attrs.extend(call_id.map(|id| (attr::CALL_ID, id.into())));
                     attrs.extend(block["intent"].as_str().map(|intent| (attr::TITLE, intent.into())));
                     mark_first(&mut attrs);
@@ -275,7 +285,7 @@ impl Importer<'_> {
                     let input = block.get("arguments").map_or_else(|| Ok("{}".to_owned()), serde_json::to_string)?;
                     self.insert(call, K::Input, vec![(attr::FORMAT, "json".into())], input, ts)?;
                     if let (Some(call_id), Some(open)) = (call_id, self.turn.as_mut()) {
-                        open.calls.insert(call_id.to_owned(), call);
+                        open.calls.insert(call_id.to_owned(), (call, started));
                     }
                 }
                 _ => {}
@@ -300,7 +310,7 @@ impl Importer<'_> {
 
     fn tool_result(&mut self, entry: &Line, message: &Json) -> Result<()> {
         let call = self.turn.as_ref().zip(message["toolCallId"].as_str()).and_then(|(open, id)| open.calls.get(id).copied());
-        let Some(call) = call else {
+        let Some((call, started)) = call else {
             return self.ext(entry, "message");
         };
         let ts = entry.ts;
@@ -309,11 +319,29 @@ impl Importer<'_> {
         mark(&mut attrs, entry);
         self.insert(call, K::Result, attrs, content_text(message.get("content")), ts)?;
         self.set(call, attr::STATUS, if is_error { CallStatus::Error } else { CallStatus::Done }, ts)?;
-        self.set(call, attr::ENDED, ts, ts)?;
+        self.set(call, attr::ENDED, message["timestamp"].as_i64().unwrap_or(ts).max(started), ts)?;
         if let Some(open) = self.turn.as_mut() {
             open.last_ts = ts;
         }
         Ok(())
+    }
+
+    /// omp records when a tool really started in a `tool_execution_start` custom entry, before or after the assistant entry holding the call.
+    fn tool_start(&mut self, entry: &Line) -> Result<()> {
+        let data = entry.json.get("data");
+        let Some(id) = data.and_then(|data| data["toolCallId"].as_str()) else { return Ok(()) };
+        let Some(started) = data.and_then(|data| data["startedAt"].as_str().and_then(time::parse_iso_ms).or_else(|| data["startedAt"].as_i64())) else { return Ok(()) };
+        match self.turn.as_mut().and_then(|open| open.calls.get_mut(id)) {
+            Some((call, at)) => {
+                *at = started;
+                let call = *call;
+                self.set(call, attr::STARTED, started, entry.ts)
+            }
+            None => {
+                self.starts.insert(id.to_owned(), started);
+                Ok(())
+            }
+        }
     }
 
     fn ext(&mut self, entry: &Line, kind: &str) -> Result<()> {
@@ -503,10 +531,14 @@ impl Writer {
         let message = json!({"role": "assistant", "content": content, "api": "unknown", "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
         self.emit(first, ts, json!({"type": "message", "message": message}));
         for call in group.drain(..).filter(|item| item.kind == K::Call) {
+            let id = call.str_attr(attr::CALL_ID).unwrap_or_default();
+            let started = call.int_attr(attr::STARTED).unwrap_or(ts);
+            self.emit(call.id, started, json!({"type": "custom", "customType": "tool_execution_start", "data": {"toolCallId": id, "startedAt": time::format_iso_ms(started)}}));
             let Some(result) = dom.children_of_kind(call.id, K::Result).next() else { continue };
-            let message = json!({"role": "toolResult", "toolCallId": call.str_attr(attr::CALL_ID).unwrap_or_default(), "toolName": call.str_attr(attr::TOOL).unwrap_or_default(),
-                "content": [{"type": "text", "text": result.text}], "isError": result.bool_attr(attr::IS_ERROR).unwrap_or(false), "timestamp": ts});
-            self.emit(result.id, ts, json!({"type": "message", "message": message}));
+            let ended = call.int_attr(attr::ENDED).unwrap_or(started).max(started);
+            let message = json!({"role": "toolResult", "toolCallId": id, "toolName": call.str_attr(attr::TOOL).unwrap_or_default(),
+                "content": [{"type": "text", "text": result.text}], "isError": result.bool_attr(attr::IS_ERROR).unwrap_or(false), "timestamp": ended});
+            self.emit(result.id, ended, json!({"type": "message", "message": message}));
         }
     }
 }

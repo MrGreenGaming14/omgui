@@ -51,6 +51,10 @@ struct Open {
 struct SubagentJob {
     node: NodeId,
     status: JobStatus,
+    /// Last progress values written to the job and its single `<usage>` child, so ticks only patch changes.
+    shown: Vec<(&'static str, Value)>,
+    usage: Option<NodeId>,
+    usage_shown: Vec<(&'static str, Value)>,
 }
 
 #[derive(Debug)]
@@ -114,6 +118,7 @@ impl Mapper {
     pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
         for job in self.subagents.values_mut().filter(|job| job.status == JobStatus::Running) {
             w.set(job.node, attr::STATUS, JobStatus::Cancelled)?;
+            w.set(job.node, attr::ENDED, w.now())?;
             job.status = JobStatus::Cancelled;
         }
         Ok(())
@@ -318,12 +323,12 @@ impl Mapper {
 
     fn tool_start(&mut self, w: &DomWriter, id: &str, tool: &str, args: Option<&Json>, intent: Option<&str>) -> Result<()> {
         let turn = self.ensure_turn(w)?;
-        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into())];
+        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, w.now().into())];
         attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
         let call = w.insert(turn, K::Call, attrs, "")?;
         self.open.calls.insert(id.to_owned(), call);
         if matches!(tool, "bash" | "shell" | "exec" | "remote_bash") {
-            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into())];
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, w.now().into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
             self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
@@ -354,6 +359,7 @@ impl Mapper {
     }
 
     fn tool_end(&mut self, w: &DomWriter, id: &str, result: Option<&Json>, is_error: bool) -> Result<()> {
+        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten() { w.set(*node, attr::ENDED, w.now())?; }
         if let Some(call) = self.open.calls.get(id).copied() {
             w.insert(call, K::Result, [(attr::IS_ERROR, is_error)], result.map(tool_text).unwrap_or_default())?;
             self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
@@ -456,27 +462,49 @@ impl Mapper {
         if let Some(job) = self.subagents.get_mut(&l.id) {
             if job.status == JobStatus::Running && status != JobStatus::Running {
                 w.set(job.node, attr::STATUS, status)?;
+                w.set(job.node, attr::ENDED, w.now())?;
                 job.status = status;
                 return Ok(());
             }
             // Only an explicit restart of a finished agent creates another job.
             if status != JobStatus::Running || job.status == JobStatus::Running { return Ok(()) }
         }
-        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into())];
+        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into()), (attr::STARTED, w.now().into())];
+        attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
         let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
-        self.subagents.insert(l.id.clone(), SubagentJob { node, status });
+        self.subagents.insert(l.id.clone(), SubagentJob { node, status, shown: Vec::new(), usage: None, usage_shown: Vec::new() });
         Ok(())
     }
 
-    fn subagent_progress(&self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
-        let Some(id) = update.progress["id"].as_str() else { return Ok(()) };
-        let Some(job) = self.subagents.get(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
-        match update.progress["currentTool"].as_str() {
-            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool),
-            None => w.clear(job.node, attr::CURRENT_TOOL),
+    fn subagent_progress(&mut self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
+        let p = &update.progress;
+        let Some(id) = p["id"].as_str() else { return Ok(()) };
+        let Some(job) = self.subagents.get_mut(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
+        match p["currentTool"].as_str() {
+            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool)?,
+            None => w.clear(job.node, attr::CURRENT_TOOL)?,
         }
+        let int = |key: &str| p[key].as_i64().map(Value::from);
+        let attrs = [(attr::MODEL, p["resolvedModel"].as_str().filter(|m| !m.is_empty()).map(Value::from)), (attr::CONTEXT_TOKENS, int("contextTokens")), (attr::CONTEXT_WINDOW, int("contextWindow"))];
+        for (name, value) in attrs.into_iter().filter_map(|(name, value)| Some((name, value?))) {
+            if job.shown.iter().any(|(n, v)| *n == name && *v == value) { continue }
+            w.set(job.node, name, value.clone())?;
+            job.shown.retain(|(n, _)| *n != name);
+            job.shown.push((name, value));
+        }
+        let usage: Vec<(&'static str, Value)> = [(attr::TOTAL_TOKENS, int("tokens")), (attr::COST, p["cost"].as_f64().map(Value::from)), (attr::DURATION_MS, int("durationMs"))].into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
+        match job.usage {
+            None if !usage.is_empty() => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
+            Some(node) => for (name, value) in usage.iter().filter(|a| !job.usage_shown.contains(a)) { w.set(node, name, value.clone())?; },
+            None => {}
+        }
+        for (name, value) in usage {
+            job.usage_shown.retain(|(n, _)| *n != name);
+            job.usage_shown.push((name, value));
+        }
+        Ok(())
     }
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {
