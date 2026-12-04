@@ -9,15 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
 type tsnetBackend struct {
 	*tsnet.Server
-	client *local.Client
+	client atomic.Pointer[local.Client]
 }
 
 func newBackend(cfg Config) (Backend, error) {
@@ -60,7 +62,7 @@ func (b *tsnetBackend) Watch(ctx context.Context, update func(Status, []Peer)) e
 	if err != nil {
 		return err
 	}
-	b.client = lc
+	b.client.Store(lc)
 	watch, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap|ipn.NotifyNoPrivateKeys)
 	if err != nil {
 		return err
@@ -84,51 +86,70 @@ func (b *tsnetBackend) Watch(ctx context.Context, update func(Status, []Peer)) e
 		if err != nil {
 			return err
 		}
-		var status Status
-		switch current.BackendState {
-		case "Running":
-			status.State = "Running"
-			for _, ip := range current.TailscaleIPs {
-				if ip.Is4() {
-					status.IP4 = ip.String()
-				} else {
-					status.IP6 = ip.String()
-				}
-			}
-			if current.Self != nil {
-				status.DNSName = strings.TrimSuffix(current.Self.DNSName, ".")
-			}
-			if current.CurrentTailnet != nil {
-				status.Tailnet = current.CurrentTailnet.Name
-			}
-		case "NeedsLogin", "NeedsMachineAuth":
-			status.State, status.AuthURL = "NeedsLogin", current.AuthURL
-			if event.BrowseToURL != nil {
-				status.AuthURL = *event.BrowseToURL
-			}
-		case "Stopped":
-			status.State = "Stopped"
-		default:
-			status.State = "Starting"
-		}
-		peers := make([]Peer, 0, len(current.Peer))
-		for _, peer := range current.Peer {
-			if peer.Online && len(peer.TailscaleIPs) != 0 {
-				peers = append(peers, Peer{
-					DNSName: strings.TrimSuffix(peer.DNSName, "."), IP: peer.TailscaleIPs[0],
-					Endpoint: peer.CurAddr, Relay: peer.Relay,
-				})
-			}
+		status, peers := snapshot(current)
+		if event.BrowseToURL != nil && status.State == "NeedsLogin" {
+			status.AuthURL = *event.BrowseToURL
 		}
 		update(status, peers)
 	}
 }
 
+func snapshot(current *ipnstate.Status) (Status, []Peer) {
+	var status Status
+	switch current.BackendState {
+	case "Running":
+		status.State = "Running"
+		for _, ip := range current.TailscaleIPs {
+			if ip.Is4() {
+				status.IP4 = ip.String()
+			} else {
+				status.IP6 = ip.String()
+			}
+		}
+		if current.Self != nil {
+			status.DNSName = strings.TrimSuffix(current.Self.DNSName, ".")
+		}
+		if current.CurrentTailnet != nil {
+			status.Tailnet = current.CurrentTailnet.Name
+		}
+	case "NeedsLogin", "NeedsMachineAuth":
+		status.State, status.AuthURL = "NeedsLogin", current.AuthURL
+	case "Stopped":
+		status.State = "Stopped"
+	default:
+		status.State = "Starting"
+	}
+	peers := make([]Peer, 0, len(current.Peer))
+	for _, peer := range current.Peer {
+		if peer.Online && len(peer.TailscaleIPs) != 0 {
+			peers = append(peers, Peer{
+				DNSName: strings.TrimSuffix(peer.DNSName, "."), IP: peer.TailscaleIPs[0],
+				Endpoint: peer.CurAddr, Relay: peer.Relay,
+			})
+		}
+	}
+	return status, peers
+}
+
+func (b *tsnetBackend) Snapshot(ctx context.Context) (Status, []Peer, error) {
+	lc := b.client.Load()
+	if lc == nil {
+		return Status{}, nil, errors.New("tailscale: status is not available yet")
+	}
+	current, err := lc.Status(ctx)
+	if err != nil {
+		return Status{}, nil, err
+	}
+	status, peers := snapshot(current)
+	return status, peers, nil
+}
+
 func (b *tsnetBackend) Logout(ctx context.Context) error {
-	if b.client == nil {
+	lc := b.client.Load()
+	if lc == nil {
 		return nil
 	}
-	return b.client.Logout(ctx)
+	return lc.Logout(ctx)
 }
 
 func (b *tsnetBackend) wipeState() error {

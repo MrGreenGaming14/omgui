@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MrGreenGaming14/omp-gui/netd/internal/ipc"
 )
@@ -22,6 +23,8 @@ var (
 	ipv4Range = netip.MustParsePrefix("100.64.0.0/10")
 	ipv6Range = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
+
+const kindRefreshTimeout = 500 * time.Millisecond
 
 type Config struct {
 	StateDir   string `json:"state_dir"`
@@ -51,6 +54,7 @@ type Peer struct {
 
 type Backend interface {
 	Watch(context.Context, func(Status, []Peer)) error
+	Snapshot(context.Context) (Status, []Peer, error)
 	Dial(context.Context, string, string) (net.Conn, error)
 	Listen(string, string) (net.Listener, error)
 	Logout(context.Context) error
@@ -236,8 +240,31 @@ func (m *Manager) Listen(port uint16) (net.Listener, error) {
 	return srv.Listen("tcp", fmt.Sprintf(":%d", port))
 }
 
+// refreshPeers replaces the cached peers with a live snapshot so Kind sees paths
+// that turned direct after the last IPN bus event.
+func (m *Manager) refreshPeers() {
+	m.mu.RLock()
+	srv := m.srv
+	m.mu.RUnlock()
+	if srv == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), kindRefreshTimeout)
+	defer cancel()
+	_, peers, err := srv.Snapshot(ctx)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	if m.srv == srv {
+		m.peers = peers
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) Kind(addr net.Addr) string {
 	host, _, _ := net.SplitHostPort(addr.String())
+	m.refreshPeers()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	_, _, p := m.resolve(host)
