@@ -17,6 +17,7 @@ pub(super) struct State {
 
 pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, notices: &mut Vec<String>) -> Task<Message> {
     let mut replaced = Vec::new();
+    let mut tiles = Vec::new();
     {
         let state = app.profiles_mut();
         if all_buttons { state.programs.clear(); }
@@ -33,10 +34,16 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
                 if !all_buttons { replaced.push(button.id.clone()); }
             }
         }
+        if !all_buttons {
+            tiles = state.profile.tiles.iter()
+                .filter(|def| script_stamp(&stamps.scripts, &def.file) != script_stamp(&state.assets.scripts, &def.file))
+                .map(|def| def.id.clone()).collect();
+        }
         state.assets.scripts = stamps.scripts;
     }
     // A replaced script file invalidates any pending trust approval for its button.
     for id in replaced { script::program_replaced(app, Some(id.as_str())); }
+    if all_buttons || !tiles.is_empty() { crate::tiles::recompile(app, all_buttons, &tiles, notices); }
     let state = app.profiles_mut();
     let previous = state.assets.fonts.get(&state.slug);
     let dir = state.store.dir(&state.slug).join("fonts");

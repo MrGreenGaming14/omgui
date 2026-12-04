@@ -1,0 +1,1084 @@
+{
+  "api": 1,
+  "functions": [
+    "init(params, saved)",
+    "view(state, ctx)",
+    "update(state, event, ctx)",
+    "subscriptions(state, ctx)"
+  ],
+  "update_returns": "state, or #{state, effects}",
+  "ctx": [
+    "session",
+    "busy",
+    "project",
+    "cwd",
+    "profile",
+    "theme",
+    "tiles",
+    "draft",
+    "instance",
+    "size"
+  ],
+  "limits": {
+    "operations": 200000,
+    "call_levels": 32,
+    "expr_depth": 128,
+    "fn_expr_depth": 64,
+    "string_bytes": 1048576,
+    "collection_items": 10000,
+    "nodes": 2000,
+    "state_bytes": 262144,
+    "effects": 64,
+    "subscriptions": 16,
+    "timer_min_ms": 250
+  },
+  "capabilities": [
+    "shell",
+    "prompt",
+    "fs.read",
+    "session.read",
+    "timer",
+    "app"
+  ],
+  "nodes": {
+    "column": {
+      "id": false,
+      "children": "many",
+      "props": {
+        "spacing": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "padding": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "align": {
+          "type": {
+            "one_of": [
+              "start",
+              "center",
+              "end"
+            ]
+          },
+          "required": false
+        },
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "height": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "row": {
+      "id": false,
+      "children": "many",
+      "props": {
+        "spacing": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "padding": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "align": {
+          "type": {
+            "one_of": [
+              "start",
+              "center",
+              "end"
+            ]
+          },
+          "required": false
+        },
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "height": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "wrap": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "stack": {
+      "id": false,
+      "children": "many",
+      "props": {},
+      "events": {}
+    },
+    "scroll": {
+      "id": false,
+      "children": "one",
+      "props": {
+        "direction": {
+          "type": {
+            "one_of": [
+              "vertical",
+              "horizontal",
+              "both"
+            ]
+          },
+          "required": false
+        },
+        "height": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "spacer": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "height": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "divider": {
+      "id": false,
+      "children": "none",
+      "props": {},
+      "events": {}
+    },
+    "section": {
+      "id": true,
+      "children": "many",
+      "props": {
+        "title": {
+          "type": "string",
+          "required": true
+        },
+        "open": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "toggle": "bool"
+      }
+    },
+    "text": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        },
+        "role": {
+          "type": {
+            "one_of": [
+              "title",
+              "heading",
+              "body",
+              "label",
+              "caption",
+              "mono"
+            ]
+          },
+          "required": false
+        },
+        "tone": {
+          "type": {
+            "one_of": [
+              "normal",
+              "muted",
+              "faint",
+              "ok",
+              "warn",
+              "danger",
+              "accent"
+            ]
+          },
+          "required": false
+        },
+        "wrap": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "markdown": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "events": {}
+    },
+    "code": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        },
+        "lang": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "badge": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        },
+        "tone": {
+          "type": {
+            "one_of": [
+              "normal",
+              "muted",
+              "faint",
+              "ok",
+              "warn",
+              "danger",
+              "accent"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "icon": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "name": {
+          "type": "string",
+          "required": true
+        },
+        "role": {
+          "type": {
+            "one_of": [
+              "title",
+              "heading",
+              "body",
+              "label",
+              "caption",
+              "mono"
+            ]
+          },
+          "required": false
+        },
+        "tone": {
+          "type": {
+            "one_of": [
+              "normal",
+              "muted",
+              "faint",
+              "ok",
+              "warn",
+              "danger",
+              "accent"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "image": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "path": {
+          "type": "string",
+          "required": true
+        },
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "button": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "tone": {
+          "type": {
+            "one_of": [
+              "primary",
+              "secondary",
+              "danger",
+              "ghost"
+            ]
+          },
+          "required": false
+        },
+        "icon": {
+          "type": "string",
+          "required": false
+        },
+        "disabled": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "press": "null"
+      }
+    },
+    "checkbox": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "checked": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "toggle": "bool"
+      }
+    },
+    "toggle": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "on": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "toggle": "bool"
+      }
+    },
+    "radio": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "options": {
+          "type": {
+            "array": {
+              "object": {
+                "value": {
+                  "type": "string",
+                  "required": true
+                },
+                "label": {
+                  "type": "string",
+                  "required": true
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "selected": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "select": "string"
+      }
+    },
+    "select": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "options": {
+          "type": {
+            "array": {
+              "object": {
+                "value": {
+                  "type": "string",
+                  "required": true
+                },
+                "label": {
+                  "type": "string",
+                  "required": true
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "selected": {
+          "type": "string",
+          "required": false
+        },
+        "placeholder": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "select": "string"
+      }
+    },
+    "input": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": false
+        },
+        "placeholder": {
+          "type": "string",
+          "required": false
+        },
+        "secret": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "change": "string",
+        "submit": "string"
+      }
+    },
+    "textarea": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": false
+        },
+        "placeholder": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "change": "string"
+      }
+    },
+    "number": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "number",
+          "required": false
+        },
+        "min": {
+          "type": "number",
+          "required": false
+        },
+        "max": {
+          "type": "number",
+          "required": false
+        },
+        "step": {
+          "type": "number",
+          "required": false
+        }
+      },
+      "events": {
+        "change": "number"
+      }
+    },
+    "slider": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "number",
+          "required": true
+        },
+        "min": {
+          "type": "number",
+          "required": true
+        },
+        "max": {
+          "type": "number",
+          "required": true
+        },
+        "step": {
+          "type": "number",
+          "required": false
+        }
+      },
+      "events": {
+        "change": "number"
+      }
+    },
+    "list": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "items": {
+          "type": {
+            "array": {
+              "object": {
+                "id": {
+                  "type": "string",
+                  "required": true
+                },
+                "text": {
+                  "type": "string",
+                  "required": true
+                },
+                "detail": {
+                  "type": "string",
+                  "required": false
+                },
+                "badge": {
+                  "type": "string",
+                  "required": false
+                },
+                "tone": {
+                  "type": {
+                    "one_of": [
+                      "normal",
+                      "muted",
+                      "faint",
+                      "ok",
+                      "warn",
+                      "danger",
+                      "accent"
+                    ]
+                  },
+                  "required": false
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "selected": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "select": "string"
+      }
+    },
+    "table": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "columns": {
+          "type": {
+            "array": {
+              "object": {
+                "id": {
+                  "type": "string",
+                  "required": true
+                },
+                "title": {
+                  "type": "string",
+                  "required": true
+                },
+                "sortable": {
+                  "type": "bool",
+                  "required": false
+                },
+                "width": {
+                  "type": "integer >= 0",
+                  "required": false
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "rows": {
+          "type": {
+            "array": {
+              "object": {
+                "id": {
+                  "type": "string",
+                  "required": true
+                },
+                "cells": {
+                  "type": {
+                    "array": "string|number"
+                  },
+                  "required": true
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "sort": {
+          "type": {
+            "object": {
+              "column": {
+                "type": "string",
+                "required": true
+              },
+              "desc": {
+                "type": "bool",
+                "required": true
+              }
+            }
+          },
+          "required": false
+        },
+        "selected": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "sort": "{column, desc}",
+        "select": "string"
+      }
+    },
+    "tree": {
+      "id": true,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "nodes": {
+          "type": {
+            "array": {
+              "object": {
+                "id": {
+                  "type": "string",
+                  "required": true
+                },
+                "text": {
+                  "type": "string",
+                  "required": true
+                },
+                "children": {
+                  "type": "tree nodes",
+                  "required": false
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "expanded": {
+          "type": {
+            "array": "string"
+          },
+          "required": false
+        },
+        "selected": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {
+        "expand": "{id, open}",
+        "select": "string"
+      }
+    },
+    "progress": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "value": {
+          "type": "number 0..1",
+          "required": true
+        },
+        "label": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "spinner": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "label": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {}
+    },
+    "empty": {
+      "id": false,
+      "children": "none",
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        },
+        "icon": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "events": {}
+    }
+  },
+  "events": {
+    "effect_result": "task: {ok, code, stdout, stderr}; read_file: {ok, text, error}",
+    "timer": "int ms since epoch",
+    "session": "{session, busy, status}",
+    "watch": "{path, exists, modified}",
+    "line": "string",
+    "exit": "int exit code"
+  },
+  "effects": {
+    "command": {
+      "fields": {
+        "id": "string"
+      },
+      "capability": "app"
+    },
+    "prompt": {
+      "fields": {
+        "text": "string"
+      },
+      "capability": "prompt"
+    },
+    "insert": {
+      "fields": {
+        "text": "string"
+      },
+      "capability": "prompt"
+    },
+    "shell": {
+      "fields": {
+        "cmd": "string"
+      },
+      "capability": "shell"
+    },
+    "open": {
+      "fields": {
+        "tile": "string"
+      },
+      "capability": "app"
+    },
+    "close": {
+      "fields": {
+        "tile": "string"
+      },
+      "capability": "app"
+    },
+    "focus": {
+      "fields": {
+        "tile": "string"
+      },
+      "capability": "app"
+    },
+    "theme": {
+      "fields": {
+        "name": "string"
+      },
+      "capability": "app"
+    },
+    "profile": {
+      "fields": {
+        "name": "string"
+      },
+      "capability": "app"
+    },
+    "set": {
+      "fields": {
+        "key": "string",
+        "value": "string"
+      },
+      "capability": "app"
+    },
+    "notify": {
+      "fields": {
+        "text": "string"
+      },
+      "capability": null
+    },
+    "copy": {
+      "fields": {
+        "text": "string"
+      },
+      "capability": null
+    },
+    "persist": {
+      "fields": {
+        "value": "any"
+      },
+      "capability": null
+    },
+    "task": {
+      "fields": {
+        "req": "string",
+        "cmd": "string"
+      },
+      "capability": "shell"
+    },
+    "read_file": {
+      "fields": {
+        "req": "string",
+        "path": "string"
+      },
+      "capability": "fs.read"
+    }
+  },
+  "subscriptions": {
+    "timer": {
+      "fields": {
+        "id": "string",
+        "ms": "integer >= 0"
+      },
+      "capability": "timer"
+    },
+    "session_events": {
+      "fields": {
+        "id": "string"
+      },
+      "capability": "session.read"
+    },
+    "watch": {
+      "fields": {
+        "id": "string",
+        "path": "string"
+      },
+      "capability": "fs.read"
+    },
+    "stream": {
+      "fields": {
+        "id": "string",
+        "cmd": "string"
+      },
+      "capability": "shell"
+    }
+  },
+  "helpers": {
+    "ui": [
+      "column(children)",
+      "column(props, children)",
+      "row(children)",
+      "row(props, children)",
+      "stack(children)",
+      "stack(props, children)",
+      "scroll(child)",
+      "scroll(props, child)",
+      "spacer()",
+      "spacer(props)",
+      "divider()",
+      "divider(props)",
+      "section(id, title, children)",
+      "section(id, title, props, children)",
+      "text(text)",
+      "text(text, props)",
+      "markdown(text)",
+      "markdown(text, props)",
+      "code(text)",
+      "code(text, props)",
+      "badge(text)",
+      "badge(text, props)",
+      "icon(name)",
+      "icon(name, props)",
+      "image(path)",
+      "image(path, props)",
+      "button(id, label)",
+      "button(id, label, props)",
+      "checkbox(id, label)",
+      "checkbox(id, label, props)",
+      "toggle(id, label)",
+      "toggle(id, label, props)",
+      "radio(id, label)",
+      "radio(id, label, props)",
+      "select(id, label)",
+      "select(id, label, props)",
+      "input(id, label)",
+      "input(id, label, props)",
+      "textarea(id, label)",
+      "textarea(id, label, props)",
+      "number(id, label)",
+      "number(id, label, props)",
+      "slider(id, label)",
+      "slider(id, label, props)",
+      "list(id, label)",
+      "list(id, label, props)",
+      "table(id, label)",
+      "table(id, label, props)",
+      "tree(id, label)",
+      "tree(id, label, props)",
+      "progress(value)",
+      "progress(value, props)",
+      "spinner()",
+      "spinner(props)",
+      "empty(text)",
+      "empty(text, props)",
+      "node(type, id, props, children)"
+    ],
+    "fx": [
+      "command(id)",
+      "prompt(text)",
+      "insert(text)",
+      "shell(cmd)",
+      "open(tile)",
+      "close(tile)",
+      "focus(tile)",
+      "theme(name)",
+      "profile(name)",
+      "set(key, value)",
+      "notify(text)",
+      "copy(text)",
+      "persist(value)",
+      "task(req, cmd)",
+      "read_file(req, path)"
+    ],
+    "sub": [
+      "timer(id, ms)",
+      "session_events(id)",
+      "watch(id, path)",
+      "stream(id, cmd)"
+    ]
+  }
+}

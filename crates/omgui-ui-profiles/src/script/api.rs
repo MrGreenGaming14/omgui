@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use sha2::{Digest as Sha256Digest, Sha256};
 
-use omgui_settings::app::Button;
+use omgui_settings::app::{Button, TileDef};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 
 use crate::script::steps::{is_nested_button, parse_step, resolve_script_file};
@@ -142,7 +142,15 @@ const DIGEST_DOMAIN: &[u8] = b"omp-gui:script:v1";
 
 // Stable on-disk approval encoding; do not change discriminants.
 #[repr(u8)]
-enum DigestMode { Steps = 0, Inline = 1, File = 2 }
+enum DigestMode { Steps = 0, Inline = 1, File = 2, Tile = 3 }
+
+/// Canonical SHA-256 hex digest of a tile: its definition (as TOML) and script source,
+/// so approvals lapse when either the script or its declared capabilities change.
+pub fn tile_digest(def: &TileDef, source: &[u8]) -> String {
+    // Validated defs always encode; Debug is a deterministic fallback for anything else.
+    let canonical = toml::to_string(def).unwrap_or_else(|_| format!("{def:?}"));
+    digest(DigestMode::Tile, &def.id, [canonical.as_bytes(), source].into_iter())
+}
 
 /// Canonical SHA-256 hex digest of a button's compiled source (#490).
 fn digest<'a>(mode: DigestMode, id: &str, parts: impl ExactSizeIterator<Item = &'a [u8]>) -> String {

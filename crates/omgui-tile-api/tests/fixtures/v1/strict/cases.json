@@ -1,0 +1,30 @@
+{
+  "capabilities": ["timer"],
+  "steps": [
+    { "init": { "params": {} }, "expect": { "mode": "ok" } },
+    { "view": {}, "expect": { "type": "text", "props": { "text": "ok" } } },
+    { "subscriptions": {}, "expect": [{ "sub": "timer", "id": "t", "ms": 250 }] },
+    { "state": { "mode": "unknown_node" }, "view": {}, "error": "view: blink: unknown node type \"blink\"" },
+    { "state": { "mode": "unknown_prop" }, "view": {}, "error": "view: column[2].button \"add\": unknown prop \"colour\"" },
+    { "state": { "mode": "missing_label" }, "view": {}, "error": "view: button \"go\": missing \"label\"" },
+    { "state": { "mode": "missing_id" }, "view": {}, "error": "view: button: missing id" },
+    { "state": { "mode": "duplicate_id" }, "view": {}, "error": "view: row[1].button \"a\": duplicate id \"a\"" },
+    { "state": { "mode": "wrong_type" }, "view": {}, "error": "view: column[0].text: prop \"text\": expected string, got number" },
+    { "state": { "mode": "bad_enum" }, "view": {}, "error": "prop \"tone\": expected one of normal|muted|faint|ok|warn|danger|accent" },
+    { "state": { "mode": "scroll_children" }, "view": {}, "error": "view: scroll: needs exactly one child, got 2" },
+    { "state": { "mode": "too_many_nodes" }, "view": {}, "error": "more than 2000 nodes" },
+    { "state": { "mode": "fast" }, "subscriptions": {}, "error": "subscriptions: [0]: timer below 250 ms" },
+    { "state": { "mode": "dup" }, "subscriptions": {}, "error": "subscriptions: [1]: duplicate id" },
+    { "state": { "mode": "watch" }, "subscriptions": {}, "error": "watch: capability \"fs.read\" not declared" },
+    { "state": { "mode": "ok" }, "event": { "kind": "press", "id": "effects" }, "error": "update: 65 effects, limit 64" },
+    { "event": { "kind": "press", "id": "capability" }, "error": "update: effects[0]: shell: capability \"shell\" not declared" },
+    { "event": { "kind": "press", "id": "unknown_effect" }, "error": "update: effects[0]: unknown effect \"launch\"" },
+    { "event": { "kind": "press", "id": "extra_field" }, "error": "update: effects[0]: notify: unknown field \"level\"" },
+    { "event": { "kind": "press", "id": "spin" }, "error": "update: Too many operations" },
+    { "event": { "kind": "press", "id": "nap" }, "error": "sleep is not available in tiles" },
+    { "event": { "kind": "press", "id": "big" }, "error": "update: state is 300023 bytes, limit 262144" },
+    { "event": { "kind": "press", "id": "function" }, "error": "update: returned unsupported value of type Fn" },
+    { "event": { "kind": "press", "id": "both" }, "expect": { "state": { "state": { "mode": "ok" }, "effects": [], "extra": 1 }, "effects": [] } },
+    { "state": { "mode": "ok" }, "event": { "kind": "press", "id": "other" }, "expect": { "state": { "mode": "ok" }, "effects": [] } }
+  ]
+}

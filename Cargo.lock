@@ -5284,6 +5284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-tile-api"
+version = "0.1.0"
+dependencies = [
+ "rhai",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "omgui-trust"
 version = "0.1.0"
 dependencies = [
@@ -5446,16 +5455,19 @@ dependencies = [
  "arboard",
  "futures",
  "iced",
+ "iced_test",
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
  "omgui-settings",
+ "omgui-tile-api",
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-session",
  "omgui-util",
  "process-wrap",
  "rhai",
+ "serde_json",
  "sha2 0.11.1",
  "tempfile",
  "tokio",
