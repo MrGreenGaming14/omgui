@@ -168,6 +168,11 @@ impl OmpRpc for OmpService {
         Ok(self.request::<wire::Models>(Command::GetAvailableModels).await?.models)
     }
 
+    async fn model_efforts(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let picker = self.request::<wire::RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await?;
+        Ok(picker.rows.into_iter().map(|row| (format!("{}/{}", row.provider, row.id), row.thinking)).collect())
+    }
+
     async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<LogoutAccount>> {
         #[derive(Deserialize)]
         struct Accounts {

@@ -44,3 +44,38 @@ fn the_model_chip_reads_the_new_default_model() {
     drop(pick_model(&mut test.app, 0));
     assert_eq!((model_label(&test.app), test.app.shell.notice.as_deref()), ("Sonnet".to_owned(), Some("The next session starts on anthropic/sonnet")));
 }
+
+#[test]
+fn a_disk_change_warns_instead_of_clobbering_unsaved_edits() {
+    use omgui_models::service::{SettingsLoad, SettingsStamp};
+    use omgui_settings::models::settings::{ModelSettings, RoleChain};
+    use omgui_ui_settings::settings::models::settings::Msg as SettingsMsg;
+    use std::time::{Duration, SystemTime};
+
+    let stamp = |secs| SettingsStamp { config: Some((SystemTime::UNIX_EPOCH + Duration::from_secs(secs), 10)), models: None };
+    let settings = ModelSettings { roles: vec![RoleChain { role: "default".into(), chain: vec!["anthropic/a".into()] }], ..ModelSettings::default() };
+    let load = |stamp| SettingsLoad { settings: settings.clone(), known_models: vec!["anthropic/a".into()], model_efforts: Default::default(), stamp };
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let request = test.app.models().settings_request();
+    drop(update(&mut test.app, Msg::SettingsLoaded(request, None, Ok(load(stamp(1))))));
+    drop(update(&mut test.app, Msg::Settings(SettingsMsg::ChainModel(0, 0, "anthropic/b".into()))));
+    drop(update(&mut test.app, Msg::Stamped(request, Some(stamp(2)))));
+    let Load::Ready(state) = test.app.models().settings_state() else { panic!("the draft was kept") };
+    assert!(state.conflict(), "an outside edit warns instead of replacing the draft");
+    assert!(state.has_pending());
+}
+
+#[test]
+fn a_disk_change_with_no_edits_reloads_the_panel() {
+    use omgui_models::service::{SettingsLoad, SettingsStamp};
+    use omgui_settings::models::settings::ModelSettings;
+    use std::time::{Duration, SystemTime};
+
+    let stamp = |secs| SettingsStamp { config: Some((SystemTime::UNIX_EPOCH + Duration::from_secs(secs), 10)), models: None };
+    let load = |stamp| SettingsLoad { settings: ModelSettings::default(), known_models: Vec::new(), model_efforts: Default::default(), stamp };
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let request = test.app.models().settings_request();
+    drop(update(&mut test.app, Msg::SettingsLoaded(request, None, Ok(load(stamp(1))))));
+    drop(update(&mut test.app, Msg::Stamped(request, Some(stamp(2)))));
+    assert!(matches!(test.app.models().settings_state(), Load::Loading), "a clean panel re-reads the saved file");
+}
