@@ -13,8 +13,8 @@ pub mod workspace;
 use iced::keyboard::{self, key::Named};
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, opaque, row, rule, scrollable, space, stack, text, tooltip};
-use iced::{Alignment, Element, Fill, Length, Padding, Subscription, Task, Theme, mouse};
+use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
+use iced::{Alignment, Element, Fill, Length, Subscription, Task, Theme, mouse};
 use omgui_settings::app::{Appearance, Config, Place, ThemeRef};
 use omgui_util::error::Error;
 use omgui_util::time::{ago, now_ms};
@@ -498,10 +498,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
-        let window = windows::overlay_view(app, overlay);
         let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(windows::Msg::CloseOverlay)));
-        let top = Padding::from(sp(Sp::Xl)).top(width(LayoutRole::NavWidth) / 4.0);
-        layers = layers.push(scrim).push(container(opaque(window)).center_x(Fill).padding(top));
+        layers = layers.push(scrim).push(windows::overlay_view(app, overlay));
     }
     if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
     crate::kit::ground::layer(app, layers)

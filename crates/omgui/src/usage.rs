@@ -103,7 +103,13 @@ pub fn meter(app: &App) -> Option<UsageMeter> {
     fractions(usage.providers.iter().flat_map(|p| &p.accounts)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(fraction, l)| UsageMeter { fraction, label: l.window.clone() })
 }
 
+/// The Usage tile: the page in a popup of the dialog width.
 pub fn view(app: &App) -> Element<'_, Message> {
+    container(page(app)).padding(sp(Sp::L)).style(style::container(Surface::Popup)).width(width(LayoutRole::DialogWidth)).max_height(width(LayoutRole::TallHeight)).into()
+}
+
+/// Usage for the active session and every signed-in provider, unframed.
+pub fn page(app: &App) -> Element<'_, Message> {
     let (s, now) = (&app.usage, now_ms());
     let updated = match &s.usage { _ if s.loading => "Updating…".to_owned(), Some(Ok(usage)) => format!("Updated {}", ago(now, usage.generated_at)), _ => String::new() };
     let actions = [label(updated, T::Caption, Tone::Faint).into(), text_button("Refresh", ButtonKind::Ghost, Some(Message::Usage(Msg::Refresh))), icon_button(Icon::X, "Close", Some(Message::Usage(Msg::Close)))];
@@ -139,8 +145,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(Ok(usage)) => body.extend(usage.providers.iter().map(|p| provider(s, p, now))),
     }
     let body = column(body).spacing(sp(Sp::M));
-    let window = column![section_header("Usage", actions), scrollable(body)].spacing(sp(Sp::M));
-    container(window).padding(sp(Sp::L)).style(style::container(Surface::Popup)).width(width(LayoutRole::DialogWidth)).max_height(width(LayoutRole::TallHeight)).into()
+    column![section_header("Usage", actions), scrollable(body)].spacing(sp(Sp::M)).into()
 }
 fn warn(f: f32) -> Tone { if f >= 0.5 { Tone::Warn } else { Tone::Muted } }
 fn provider<'a>(s: &'a State, p: &'a Provider, now: i64) -> Element<'a, Message> {

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, rule, scrollable, space, text, text_input};
-use iced::{Alignment, Element, Fill, Length, Size, Task, window};
+use iced::widget::{column, container, opaque, row, rule, scrollable, space, text, text_input};
+use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, window};
 use omgui_bus::SessionId;
 use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSettings, Layout, ThemeRef, WindowTab};
 
@@ -853,15 +853,25 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     crate::kit::ground::detached(app, content)
 }
 
-fn window_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content).style(style::container(Surface::Popup)).width(width(LayoutRole::WindowWidth)).height(width(LayoutRole::WindowHeight)).clip(true).into()
+/// The Usage, Configs and Settings pages take this share of the main window's width and of its
+/// height, as page portions against [`PAGE_MARGIN`] on each side: 34 / (34 + 2 × 3) = 85%.
+const PAGE: u16 = 34;
+const PAGE_MARGIN: u16 = 3;
+
+/// A page centered in the window at a fixed share of its size. Only the page is opaque, so a
+/// press on the margin reaches the scrim and closes it.
+fn page_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let page = container(content).style(style::container(Surface::Popup)).width(Fill).height(Fill).clip(true);
+    let tall = column![space().height(FillPortion(PAGE_MARGIN)), container(opaque(page)).height(FillPortion(PAGE)), space().height(FillPortion(PAGE_MARGIN))];
+    row![space().width(FillPortion(PAGE_MARGIN)), tall.width(FillPortion(PAGE)), space().width(FillPortion(PAGE_MARGIN))].height(Fill).into()
 }
 
+/// The overlay layer for `overlay`, placed over the main window above its scrim.
 pub fn overlay_view(app: &App, overlay: Overlay) -> Element<'_, Message> {
     match overlay {
-        Overlay::Usage => usage::view(app),
-        Overlay::Configs(tab) => configs_view(app, tab),
-        Overlay::Settings(tab) => settings_view(app, tab),
+        Overlay::Usage => page_frame(container(usage::page(app)).padding(sp(SpaceRole::L))),
+        Overlay::Configs(tab) => page_frame(configs_view(app, tab)),
+        Overlay::Settings(tab) => page_frame(settings_view(app, tab)),
         Overlay::ConfirmScript { run } => confirm_script_view(app, run),
         #[cfg(windows)]
         Overlay::ConfirmQuit => {
@@ -911,14 +921,16 @@ fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
 }
 
 fn dialog_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content).width(width(LayoutRole::PopupWidth)).height(width(LayoutRole::WindowHeight))
-        .padding(sp(SpaceRole::L)).style(style::container(Surface::Popup)).clip(true).into()
+    let dialog = container(content).width(width(LayoutRole::PopupWidth)).height(width(LayoutRole::WindowHeight))
+        .padding(sp(SpaceRole::L)).style(style::container(Surface::Popup)).clip(true);
+    let top = Padding::from(sp(SpaceRole::Xl)).top(width(LayoutRole::NavWidth) / 4.0);
+    container(opaque(dialog)).center_x(Fill).padding(top).into()
 }
 
 fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let documents = matches!(tab, ConfigsTab::Agents | ConfigsTab::Skills | ConfigsTab::Rules);
     if app.shell.windows.docs.full && documents {
-        return window_frame(docs_view(app, tab));
+        return docs_view(app, tab);
     }
     let content = match tab {
         ConfigsTab::Models => settings::models::view_configs(app),
@@ -930,7 +942,7 @@ fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let &(_, title, _, blurb) = CONFIGS.iter().find(|row| row.0 == tab).expect("every tab has a row");
     let body = column![section_header(title, [close]), label(blurb, TextRole::Label, Tone::Muted), container(content).height(Fill)];
     let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
-    window_frame(side_nav(None, &nav, tab, |tab| own(Msg::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into()))
+    side_nav(None, &nav, tab, |tab| own(Msg::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into())
 }
 
 fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
@@ -964,7 +976,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
     let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
     let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
     let body = column![section_header(title, [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M));
-    window_frame(side_nav(Some("Settings"), &SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), body.into()))
+    side_nav(Some("Settings"), &SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), body.into())
 }
 
 fn general_settings(app: &App) -> Element<'_, Message> {
