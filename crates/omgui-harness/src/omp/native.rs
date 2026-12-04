@@ -217,7 +217,10 @@ impl Importer<'_> {
             _ => None,
         }
         .transpose()?;
-        self.ext(entry, kind)
+        match entry.str("customType").filter(|_| kind == "custom") {
+            Some(custom) => self.ext(entry, &format!("custom:{custom}")),
+            None => self.ext(entry, kind),
+        }
     }
 
     fn message(&mut self, entry: &Line) -> Result<()> {
