@@ -29,7 +29,6 @@ const kindRefreshTimeout = 500 * time.Millisecond
 type Config struct {
 	StateDir   string `json:"state_dir"`
 	Hostname   string `json:"hostname"`
-	ControlURL string `json:"control_url"`
 	AuthKey    string `json:"auth_key"`
 	Port       uint16 `json:"p2p_port"`
 	SSHRouting bool   `json:"ssh_routing"`
@@ -89,7 +88,7 @@ func (m *Manager) Start(config Config) error {
 	m.mu.RLock()
 	same := m.srv != nil && m.status.State != "Error" &&
 		m.config.StateDir == config.StateDir && m.config.Hostname == config.Hostname &&
-		m.config.ControlURL == config.ControlURL && config.AuthKey == ""
+		config.AuthKey == ""
 	m.mu.RUnlock()
 	if same {
 		m.mu.Lock()

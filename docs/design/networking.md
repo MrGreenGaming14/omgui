@@ -4,7 +4,7 @@ The app starts `omgui-netd` as a companion process. The Rust `omgui-net` supervi
 
 `omgui-trust` retains the node signing key. The daemon uses a `crypto.Signer` backed by IPC for TLS 1.3 CertificateVerify and receives the public certificate. Authorization for peer actions remains in Rust.
 
-Tailscale mode defaults to `off`, which leaves account-free LAN connections available. `system` discovers peers on an existing OS Tailscale instance. `builtin` starts the app-managed Tailscale node on demand and supports a Headscale control URL. Switching back to `off` stops the embedded node.
+Tailscale mode defaults to `off`, which leaves account-free LAN connections available. `system` discovers peers on an existing OS Tailscale instance. `builtin` starts the app-managed Tailscale node on demand. Switching back to `off` stops the embedded node.
 
 | ALPN | Carries |
 | --- | --- |

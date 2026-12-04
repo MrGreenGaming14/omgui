@@ -37,10 +37,6 @@ static RULES: &[Rule] = &[
         _ => Ok(()),
     } },
     Rule { key: "chat_line_length", check: |c| when(c.chat_line_length.is_some_and(|l| !(CHAT_LINE_LENGTH_MIN..=CHAT_LINE_LENGTH_MAX).contains(&l)), format!("must be between {CHAT_LINE_LENGTH_MIN} and {CHAT_LINE_LENGTH_MAX}")) },
-    Rule { key: "network.tailscale.control_url", check: |c| when(
-        c.network.tailscale.as_ref().is_some_and(|ts| !ts.control_url.is_empty() && !is_http_url(&ts.control_url)),
-        "must be an http(s) URL",
-    ) },
     Rule { key: "network.tailscale.hostname", check: |c| when(
         c.network.tailscale.as_ref().is_some_and(|ts| !ts.hostname.is_empty() && !dns_label(&ts.hostname)),
         "must be a DNS label of at most 63 ASCII alphanumeric or hyphen characters, beginning and ending with an alphanumeric character",

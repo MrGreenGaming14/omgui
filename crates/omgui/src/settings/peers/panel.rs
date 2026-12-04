@@ -50,7 +50,7 @@ pub enum Edit {
     Filter(String), Sort(PeerSort), Key(String), Address(String), Ask(Option<Confirm>),
     Rename(Option<(NodeId, String)>), SelectPeer(NodeId), ResourceFilter(String), Resource(Resource),
     Permission(Permission), Ttl(String), Reshare(bool), FutureSessions(bool), FolderPath(String), UseFolder,
-    TailscaleControlUrl(String), TailscaleHostname(String), TailscaleSshRouting(bool),
+    TailscaleHostname(String), TailscaleSshRouting(bool),
     TailscaleShowAuthKey(bool), TailscaleAuthKey(AuthKey), TailscaleConfirmLogout(bool),
 }
 
@@ -305,7 +305,6 @@ impl Panel {
 
     pub(crate) fn edit(&mut self, edit: Edit) {
         match edit {
-            Edit::TailscaleControlUrl(url) => self.tailscale.draft.control_url = url,
             Edit::TailscaleHostname(hostname) => self.tailscale.draft.hostname = hostname,
             Edit::TailscaleSshRouting(route) => self.tailscale.draft.ssh_routing = route,
             Edit::TailscaleAuthKey(key) => self.tailscale.auth_key = key,
@@ -444,13 +443,12 @@ impl Panel {
         let logout = form.confirm_logout.then(|| confirm("Sign out of built-in Tailscale?", "Confirm sign out", "Cancel",
             ready.then_some(M::TailscaleLogout), M::Edit(Edit::TailscaleConfirmLogout(false))));
         let scan = action("Scan tailnet", B::Ghost, (ready && matches!(state, Some(State::Running { .. }))).then_some(M::ScanTailnet));
-        let control = field("Leave blank for Tailscale", &form.draft.control_url, |url| M::Edit(Edit::TailscaleControlUrl(url)));
         let hostname = field("omgui-<machine>", &form.draft.hostname, |name| M::Edit(Edit::TailscaleHostname(name)));
         column![
             status_line("Tailscale", status, tone),
             form.system_detected.then(|| caption("System Tailscale avoids registering a duplicate device on this tailnet.")),
             browser, row![start, toggle_key, sign_out, scan].spacing(sp(S::Xs)), auth_key, logout,
-            caption("Control server URL (Headscale)"), control, caption("Hostname"), hostname,
+            caption("Hostname"), hostname,
             check(form.draft.ssh_routing, "Route tailnet SSH hosts via built-in Tailscale", |route| M::Edit(Edit::TailscaleSshRouting(route))),
             action("Save Tailscale settings", B::Secondary, (!form.applying).then_some(M::TailscaleSaveSettings)),
         ]

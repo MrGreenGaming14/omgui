@@ -403,7 +403,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         M::TailscaleSaveSettings => {
             let draft = app.peers.panel.tailscale.draft.clone();
             return edit_tailscale(app, move |settings| {
-                settings.control_url = draft.control_url.trim().to_owned();
                 settings.hostname = draft.hostname.trim().to_owned();
                 settings.ssh_routing = draft.ssh_routing;
             });
@@ -647,26 +646,24 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_invalid_control_url_leaves_valid_config_and_shows_inline_notice() {
+    fn tailscale_invalid_hostname_leaves_valid_config_and_shows_inline_notice() {
         let mut test = App::test("omp");
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
-        test.send(own(Msg::Edit(Edit::TailscaleControlUrl("https://headscale.example.com".into()))));
         test.send(own(Msg::Edit(Edit::TailscaleHostname("omgui-test".into()))));
         test.send(own(Msg::Edit(Edit::TailscaleSshRouting(false))));
         test.send(own(Msg::TailscaleSaveSettings));
 
         let store = test.app.services.config.clone();
         let settings = store.load().unwrap().network.effective_tailscale();
-        assert_eq!(settings.control_url, "https://headscale.example.com");
         assert_eq!(settings.hostname, "omgui-test");
         assert!(!settings.ssh_routing);
         let before = std::fs::read(store.path()).unwrap();
 
-        test.send(own(Msg::Edit(Edit::TailscaleControlUrl("ftp://bad".into()))));
+        test.send(own(Msg::Edit(Edit::TailscaleHostname("-bad".into()))));
         test.send(own(Msg::TailscaleSaveSettings));
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
         let notice = test.app.peers.panel.tailscale.notice.as_deref().unwrap();
-        assert!(notice.contains("control_url") && notice.contains("http(s)"));
+        assert!(notice.contains("hostname") && notice.contains("DNS label"));
         let mut ui = peers_view(&test.app);
         assert!(ui.find(notice).is_ok());
     }
@@ -709,7 +706,7 @@ mod tests {
         let opened = Arc::new(BrowserOpener::default());
         let mut test = App::test_with_opener("omp", opened.clone());
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
-        let url = "https://headscale.example.com/register/a-b?state=123";
+        let url = "https://login.example.com/register/a-b?state=123";
         let status = test.app.peers.panel.data.status.as_mut().unwrap();
         status.endpoint = Endpoint::Listening { udp: Vec::new(), tcp: (Ipv4Addr::LOCALHOST, 12345).into() };
         status.builtin_tailscale = BuiltinTailscaleState::NeedsLogin { auth_url: Some(url.to_owned()) };

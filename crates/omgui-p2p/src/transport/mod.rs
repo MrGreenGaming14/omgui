@@ -395,7 +395,6 @@ impl Net {
         self.netd.call::<_, Value>("tsnet.start", &json!({
             "state_dir": dir,
             "hostname": settings.hostname,
-            "control_url": settings.control_url,
             "auth_key": auth_key,
             "p2p_port": port,
             "ssh_routing": settings.ssh_routing,

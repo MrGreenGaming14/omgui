@@ -219,12 +219,11 @@ fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
     let (_dir, store) = store_with(&format!("{legacy}[network.tailscale]\nmode = 'off'\n"));
     assert_eq!(store.load().unwrap().network.effective_tailscale().mode, TailscaleMode::Off);
 
-    let settings = "version = 1\n[network.tailscale]\nmode = 'builtin'\ncontrol_url = 'https://headscale.example.com'\nhostname = 'omgui-dev'\nssh_routing = false\nx-future = 42\n";
+    let settings = "version = 1\n[network.tailscale]\nmode = 'builtin'\nhostname = 'omgui-dev'\nssh_routing = false\nx-future = 42\n";
     let (_dir, store) = store_with(settings);
     let config = store.load().unwrap();
     let expected = TailscaleSettings {
         mode: TailscaleMode::Builtin,
-        control_url: "https://headscale.example.com".into(),
         hostname: "omgui-dev".into(),
         ssh_routing: false,
     };
@@ -235,13 +234,10 @@ fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
 }
 
 #[test]
-fn validates_headscale_url_and_hostname() {
+fn validates_tailscale_hostname() {
     let long_hostname = "a".repeat(64);
     let max_hostname = "a".repeat(63);
     for (key, value, valid) in [
-        ("control_url", "ftp://bad", false),
-        ("control_url", "https://headscale.example.com", true),
-        ("control_url", "", true),
         ("hostname", "-bad", false),
         ("hostname", "bad-", false),
         ("hostname", "bad host", false),

@@ -51,7 +51,7 @@ func newBackend(cfg Config) (Backend, error) {
 	}
 	// UserLogf may contain the login URL. Keep it on authenticated IPC.
 	return &tsnetBackend{Server: &tsnet.Server{
-		Dir: cfg.StateDir, Hostname: host, ControlURL: cfg.ControlURL, AuthKey: cfg.AuthKey,
+		Dir: cfg.StateDir, Hostname: host, AuthKey: cfg.AuthKey,
 		UserLogf: func(string, ...any) {},
 	}}, nil
 }
