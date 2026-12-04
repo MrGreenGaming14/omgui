@@ -86,7 +86,9 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Elem
             inline([muted("Surface").into(), code(name, T::Label).into(), muted(node.str_attr(attr::MODE).unwrap_or_default()).into()])
         }
         ItemKind::Ext => {
-            let parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into(), muted(node.str_attr(attr::TYPE).unwrap_or("event")).into()];
+            let summary = super::ext_summary(node);
+            let mut parts = vec![glyph(Icon::Wrench, false), muted(node.str_attr(attr::HARNESS).unwrap_or_default()).into()];
+            parts.push(match summary { Some(line) => label(line, T::Body, Tone::Normal).into(), None => muted(node.str_attr(attr::TYPE).unwrap_or("event")).into() });
             let raw = if node.text.is_empty() { node.str_attr(attr::RAW).unwrap_or_default() } else { node.text.as_str() };
             foldable(parts, Message::Toggle(node.id), cx.expanded.then(|| {
                 let (shown, left_out) = leading(raw);
@@ -494,6 +496,9 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Messa
     let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];
     if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
         parts.push(muted(tool).into());
+    }
+    if status != Status::Running && let (Some(start), Some(end)) = (node.int_attr(attr::STARTED), node.int_attr(attr::ENDED)) {
+        parts.push(muted(format_duration((end - start).max(0))).into());
     }
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));

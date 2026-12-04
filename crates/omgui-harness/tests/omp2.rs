@@ -79,3 +79,33 @@ async fn a_turn_streams_waits_on_an_approval_and_ends() {
     assert_eq!(recorded, [answer::ALLOW_ONCE]);
     assert_eq!(of("quit")["id"], "omgui-quit");
 }
+
+#[tokio::test]
+async fn live_jobs_are_timed_and_a_replayed_snapshot_invents_no_times() {
+    let live = r#"> {"kind":"patch@1","data":{"ops":[["ins",1,4,{"tag":"jobs"}],["ins",5,null,{"tag":"job","props":[["id","j1"],["status","running"]]}],["ins",5,6,{"tag":"subagent","props":[["id","a1"],["status","running"]]}],["set",6,"status","completed"]]}}
+"#;
+    let snapshot = json!({"kind": "snapshot@1", "data": {"high_water": 10, "nodes": [
+        {"handle": 1, "parent": null, "node": {"tag": "session", "kids": [2, 3, 4, 5]}},
+        {"handle": 2, "parent": 1, "node": {"tag": "meta"}}, {"handle": 3, "parent": 1, "node": {"tag": "body", "kids": [8]}}, {"handle": 4, "parent": 1, "node": {"tag": "queues"}},
+        {"handle": 5, "parent": 1, "node": {"tag": "jobs", "kids": [6, 7, 10]}},
+        {"handle": 6, "parent": 5, "node": {"tag": "job", "props": [["id", "j1"], ["status", "completed"]]}},
+        {"handle": 7, "parent": 5, "node": {"tag": "subagent", "props": [["id", "a1"], ["status", "running"]]}},
+        {"handle": 8, "parent": 3, "node": {"tag": "turn", "props": [["id", "t1"]], "kids": [9]}},
+        {"handle": 9, "parent": 8, "node": {"tag": "tool:bash", "props": [["id", "c1"], ["status", "ok"]]}},
+        {"handle": 10, "parent": 5, "node": {"tag": "job", "props": [["id", "j2"], ["status", "completed"]]}},
+    ]}});
+    let dir = tempfile::tempdir().unwrap();
+    let (_fake, adapter) = adapter(dir.path(), &format!("{HANDSHAKE}{live}> {snapshot}\n"));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "s".into(), node: "owner".into(), cwd: dir.path().into(), ..SessionConfig::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    let times = |dom: &omgui_core::Dom, kind: K, id: &str| dom.iter().find(|n| n.kind == kind && n.str_attr(if kind == K::Call { attr::CALL_ID } else { attr::ID }) == Some(id)).map(|n| (n.int_attr(attr::STARTED).is_some(), n.int_attr(attr::ENDED).is_some()));
+    sink.until("the replayed job", |dom| times(dom, K::Job, "j2").is_some()).await;
+    session.shutdown().await.unwrap();
+
+    let dom = sink.inner.dom();
+    assert_eq!(times(&dom, K::Job, "j1"), Some((true, true)), "a live job is stamped when it starts and ends");
+    assert_eq!(times(&dom, K::Job, "a1"), Some((true, false)), "a live subagent is stamped when it starts");
+    assert_eq!(times(&dom, K::Job, "j2"), Some((false, false)), "a replayed job has no wire times to show");
+    assert_eq!(times(&dom, K::Call, "c1"), Some((false, false)), "a replayed call has no wire times to show");
+}

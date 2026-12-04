@@ -1,0 +1,11 @@
+{"type":"session","version":3,"id":"timing","timestamp":"2026-02-16T10:00:00.000Z","cwd":"/work"}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"go"}],"timestamp":1771236000000},"id":"e1","parentId":null,"timestamp":"2026-02-16T10:00:00.000Z"}
+{"type":"custom","customType":"tool_execution_start","data":{"toolCallId":"a","startedAt":"2026-02-16T10:00:01.000Z"},"id":"e2","parentId":"e1","timestamp":"2026-02-16T10:00:00.002Z"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"bash","arguments":{}},{"type":"toolCall","id":"b","name":"bash","arguments":{}}],"stopReason":"toolUse","timestamp":1771236000000,"duration":500},"id":"e3","parentId":"e2","timestamp":"2026-02-16T10:00:00.004Z"}
+{"type":"custom","customType":"tool_execution_start","data":{"toolCallId":"b","startedAt":"2026-02-16T10:00:01.000Z"},"id":"e4","parentId":"e3","timestamp":"2026-02-16T10:00:00.006Z"}
+{"type":"message","message":{"role":"toolResult","toolCallId":"a","content":[{"type":"text","text":"ok"}],"isError":false,"timestamp":1771236004000},"id":"e5","parentId":"e4","timestamp":"2026-02-16T10:00:00.008Z"}
+{"type":"message","message":{"role":"toolResult","toolCallId":"b","content":[{"type":"text","text":"ok"}],"isError":false,"timestamp":1771236004000},"id":"e6","parentId":"e5","timestamp":"2026-02-16T10:00:00.010Z"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{}}],"stopReason":"toolUse","timestamp":1771236000000,"completedAt":1771236001000},"id":"e7","parentId":"e6","timestamp":"2026-02-16T10:00:00.012Z"}
+{"type":"message","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"ok"}],"isError":false,"timestamp":1771236004000},"id":"e8","parentId":"e7","timestamp":"2026-02-16T10:00:00.014Z"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"d","name":"bash","arguments":{}}],"stopReason":"toolUse","timestamp":1771236000500,"duration":500},"id":"e9","parentId":"e8","timestamp":"2026-02-16T10:00:00.016Z"}
+{"type":"message","message":{"role":"toolResult","toolCallId":"d","content":[{"type":"text","text":"ok"}],"isError":false,"timestamp":1771236004000},"id":"e10","parentId":"e9","timestamp":"2026-02-16T10:00:00.018Z"}
