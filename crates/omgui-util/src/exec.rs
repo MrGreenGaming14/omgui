@@ -64,6 +64,26 @@ pub fn which(program: impl AsRef<Path>) -> Option<PathBuf> {
     which_in(program.as_ref(), std::env::var_os("PATH").as_deref(), std::env::var_os("PATHEXT").as_deref())
 }
 
+/// A POSIX `sh`: PATH first, then Git for Windows next to `git` or in its standard install folders.
+pub fn posix_sh() -> Option<PathBuf> { which("sh").or_else(git_sh) }
+
+#[cfg(windows)]
+fn git_sh() -> Option<PathBuf> {
+    let near_git = which("git").map(|git| git.ancestors().skip(1).take(3).map(Path::to_path_buf).collect::<Vec<_>>()).unwrap_or_default();
+    let installs = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].into_iter()
+        .filter_map(std::env::var_os).map(|dir| PathBuf::from(dir).join("Git"))
+        .chain(std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs").join("Git")));
+    near_git.into_iter().chain(installs).find_map(|root| sh_in_git_root(&root))
+}
+
+#[cfg(windows)]
+fn sh_in_git_root(root: &Path) -> Option<PathBuf> {
+    [root.join("bin").join("sh.exe"), root.join("usr").join("bin").join("sh.exe")].into_iter().find(|sh| is_executable(sh))
+}
+
+#[cfg(not(windows))]
+fn git_sh() -> Option<PathBuf> { None }
+
 pub fn resolve(program: &Path) -> PathBuf { resolve_in(program, None) }
 
 pub fn resolve_in(program: &Path, path_var: Option<&OsStr>) -> PathBuf {
@@ -238,11 +258,24 @@ impl StderrTail {
         tokio::spawn(async move {
             let (mut reader, mut line) = (BufReader::new(r), Vec::new());
             while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-                let mut ring = ring.locked();
-                if ring.len() >= lines.max(1) {
-                    ring.pop_front();
-                }
-                ring.push_back(String::from_utf8_lossy(&line).trim_end().to_owned());
+                push(&ring, &line, lines);
+                line.clear();
+            }
+            done.send_replace(true);
+        });
+        tail
+    }
+
+    /// Like `spawn`, but reads on a dedicated thread so a still-open pipe never blocks tokio runtime shutdown.
+    pub fn spawn_reader(r: impl std::io::Read + Send + 'static, lines: usize) -> Self {
+        let (done, closed) = tokio::sync::watch::channel(false);
+        let tail = Self(Arc::default(), closed);
+        let ring = tail.0.clone();
+        // The watch sender lives in the closure; if spawning fails it drops here and `closed()` resolves via the watch error.
+        let _ = std::thread::Builder::new().name("stderr-tail".into()).spawn(move || {
+            let (mut reader, mut line) = (std::io::BufReader::new(r), Vec::new());
+            while std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok_and(|n| n > 0) {
+                push(&ring, &line, lines);
                 line.clear();
             }
             done.send_replace(true);
@@ -253,6 +286,14 @@ impl StderrTail {
     pub fn joined(&self) -> String { self.0.locked().iter().map(String::as_str).collect::<Vec<_>>().join("\n") }
 
     pub async fn closed(&self) { let _ = self.1.clone().wait_for(|done| *done).await; }
+}
+
+fn push(ring: &Mutex<VecDeque<String>>, line: &[u8], lines: usize) {
+    let mut ring = ring.locked();
+    if ring.len() >= lines.max(1) {
+        ring.pop_front();
+    }
+    ring.push_back(String::from_utf8_lossy(line).trim_end().to_owned());
 }
 
 pub fn shell_quote(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
@@ -320,5 +361,24 @@ mod tests {
         let mut attempts = 0;
         let err = retry_busy(|| { attempts += 1; std::process::Command::new(dir.path().join("missing")).output() }).unwrap_err();
         assert!(err.kind() == io::ErrorKind::NotFound && attempts == 1);
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_reads_on_a_thread() {
+        let tail = StderrTail::spawn_reader(std::io::Cursor::new(b"one\ntwo\nthree\n".to_vec()), 2);
+        tail.closed().await;
+        assert_eq!(tail.joined(), "two\nthree");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sh_is_found_in_a_git_root() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Git/cmd")).unwrap();
+        std::fs::create_dir_all(root.path().join("Git/bin")).unwrap();
+        std::fs::write(root.path().join("Git/cmd/git.exe"), "").unwrap();
+        std::fs::write(root.path().join("Git/bin/sh.exe"), "").unwrap();
+        assert_eq!(sh_in_git_root(&root.path().join("Git")), Some(root.path().join("Git/bin/sh.exe")));
+        assert_eq!(sh_in_git_root(&root.path().join("Git/cmd")), None);
     }
 }

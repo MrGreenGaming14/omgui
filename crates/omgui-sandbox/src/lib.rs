@@ -18,6 +18,6 @@ pub use client::{ExecOutput, StubClient};
 #[cfg(feature = "host")]
 pub use provider::{Availability, Channel, Machine, PROTOCOL, PeerLink, ProviderStatus, Sandbox, SandboxKind, SandboxOptions, SandboxSpec, WorkspaceMode, serve_stub, start};
 #[cfg(feature = "host")]
-pub use sync::{copy_in, copy_out};
+pub use sync::{copy_in, copy_out, Manifest};
 #[cfg(feature = "host")]
 pub use task::{OpenJournal, RunEntry, RunLog, RunState, SandboxEvent, SandboxRun, SandboxService, SandboxTaskResult, TOOL};

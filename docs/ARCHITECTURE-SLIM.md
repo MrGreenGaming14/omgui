@@ -63,7 +63,7 @@ Rust code is.
 ```text
 omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
 omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
-omgui-trust → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
+omgui-trust → omgui-net (daemon supervisor) → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
 omgui (iced GUI) → every lib
 ```
 
@@ -125,6 +125,8 @@ omgui (iced GUI) → every lib
 | `tools/`, `sandbox.rs`, `surfaces/`, `terminal/` | 1,400 |
 | `panels/` (files, diff), `usage.rs` | 300 |
 | **Total** | **12,000** (target; the rewrite keeps every interaction at ~21,900, so `budgets.txt` holds 22,000) |
+
+The Go `omgui-netd` companion owns QUIC, the TCP fallback, mDNS discovery, and optional embedded Tailscale. Rust owns peer authorization and the node signing key. Desktop release archives stage the app, sandbox stub, and netd together in one directory for activation and rollback as a unit.
 
 ## 5. Per-crate direction (budgets in `scripts/budgets.txt`)
 

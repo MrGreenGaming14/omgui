@@ -4,6 +4,7 @@ use crate::scope::KINDS;
 use crate::token::token_scopes;
 use Action::*;
 use futures::executor::block_on;
+use data_encoding::BASE32_NOPAD;
 use omgui_core::NodeId;
 use omgui_util::error::{Errc, Error, Result};
 
@@ -171,16 +172,19 @@ fn persisted_key_does_not_inherit_access() {
 }
 
 #[test]
-fn one_key_for_iroh_biscuit_and_the_bus() {
+fn one_key_for_biscuit_and_the_bus() {
     let id = key(42);
-    let iroh = iroh_base::SecretKey::from_bytes(id.secret_bytes()).public();
-    assert_eq!(PublicKey::from(iroh), id.public_key());
-    assert_eq!(iroh_base::PublicKey::try_from(id.public_key()).unwrap(), iroh);
-    assert_eq!(iroh.to_string().parse::<PublicKey>().unwrap().to_string(), iroh.to_string());
-    assert_eq!(PublicKey::from(omgui_bus::NodeKey::from(id.public_key())), id.public_key());
+    let public = id.public_key();
+    assert_eq!(PublicKey::from(omgui_bus::NodeKey::from(public)), public);
+    assert_eq!(public.as_bytes(), public.to_string().parse::<PublicKey>().unwrap().as_bytes());
+    let b32 = BASE32_NOPAD.encode(public.as_bytes());
+    assert_eq!(b32.parse::<PublicKey>().unwrap(), public);
+    assert_eq!(b32.to_ascii_lowercase().parse::<PublicKey>().unwrap(), public);
+    let biscuit = biscuit_auth::PublicKey::try_from(public).unwrap();
+    assert_eq!(biscuit.to_bytes().as_slice(), public.as_bytes());
+    assert_eq!(PublicKey::try_from(&biscuit).unwrap(), public);
     let signature = id.sign(b"dial me");
-    iroh.verify(b"dial me", &iroh_base::Signature::from_bytes(&signature)).unwrap();
-    assert!(id.public_key().verify(b"dial me", &signature) && !id.public_key().verify(b"dial you", &signature));
+    assert!(public.verify(b"dial me", &signature) && !public.verify(b"dial you", &signature));
     assert!("not a key".parse::<PublicKey>().is_err());
 }
 
@@ -201,4 +205,142 @@ fn tokens_minted_before_the_kind_table_still_verify() {
     assert_eq!(scopes.len(), KINDS.len());
     assert!(scopes.contains(&scope(Resource::Prompt { session: "two".into(), turn: NodeId(3) }, View)));
     assert!(scopes.contains(&scope(Resource::FutureSessions { after_ms: NOW }, Suggest)));
+}
+const TLS_CLIENT: &[u8] = b"TLS 1.3, client CertificateVerify\0";
+const TLS_SERVER: &[u8] = b"TLS 1.3, server CertificateVerify\0";
+
+fn tls_transcript(prefix: &[u8], hash_len: usize) -> Vec<u8> {
+    let mut transcript = vec![0x20; 64];
+    transcript.extend_from_slice(prefix);
+    transcript.extend(vec![0xab; hash_len]);
+    transcript
+}
+
+#[test]
+fn sign_tls13_verify_accepts_only_tls13_transcripts() {
+    let id = key(7);
+    let public = id.public_key();
+    for prefix in [TLS_CLIENT, TLS_SERVER] {
+        for hash_len in [32, 48] {
+            let transcript = tls_transcript(prefix, hash_len);
+            let signature = id.sign_tls13_verify(&transcript).unwrap_or_else(|e| panic!("{prefix:?} {hash_len}-byte hash: {e}"));
+            assert!(public.verify(&transcript, &signature), "{prefix:?} {hash_len}-byte hash");
+        }
+    }
+    let reject = |transcript: &[u8]| match id.sign_tls13_verify(transcript) {
+        Err(err) => assert_eq!(err.code, Errc::PermissionDenied, "expected PermissionDenied for {transcript:?}, got {err:?}"),
+        Ok(_) => panic!("accepted non-TLS transcript: {:?}", transcript),
+    };
+    reject(b"");
+    reject(b"hello");
+    reject(b"some arbitrary string that is not a tls transcript");
+    reject(&[b"omgui-grant-proof/1\0".as_slice(), &[0u8; 32][..], b"capability token bytes".as_slice()].concat());
+    for (prefix, len) in [(TLS_CLIENT, 31), (TLS_SERVER, 31), (TLS_CLIENT, 33), (TLS_SERVER, 64)] {
+        reject(&tls_transcript(prefix, len));
+    }
+    let mutate = |i: usize, value: u8| { let mut t = tls_transcript(TLS_CLIENT, 32); t[i] = value; reject(&t); };
+    mutate(80, b'X');
+    mutate(97, b'?');
+    let mut no_spaces = tls_transcript(TLS_CLIENT, 32);
+    no_spaces[..64].fill(0);
+    reject(&no_spaces);
+}
+
+// --- minimal DER walker + self-signed X.509 v3 certificate test ---
+
+fn next_tlv<'a>(bytes: &'a [u8], pos: &mut usize) -> (u8, &'a [u8], &'a [u8]) {
+    let start = *pos;
+    let tag = bytes[start];
+    *pos += 1;
+    let mut len = bytes[*pos] as usize;
+    *pos += 1;
+    if len & 0x80 != 0 {
+        let n = len & 0x7f;
+        len = 0;
+        for _ in 0..n { len = len << 8 | bytes[*pos] as usize; *pos += 1; }
+    }
+    let end = *pos + len;
+    let out = (tag, &bytes[*pos..end], &bytes[start..end]);
+    *pos = end;
+    out
+}
+
+/// Splits a DER TLV sequence into (tag, content) pairs.
+fn items(bytes: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let (tag, content, _) = next_tlv(bytes, &mut pos);
+        out.push((tag, content));
+    }
+    out
+}
+
+fn assert_cn_localhost(name: &[u8]) {
+    let rdns = items(name);
+    assert_eq!(rdns.len(), 1, "one RDN");
+    let attrs = items(rdns[0].1);
+    assert_eq!(attrs.len(), 1, "one attribute");
+    let pairs = items(attrs[0].1);
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].1, [0x55u8, 0x04, 0x03], "CN OID");
+    assert_eq!(pairs[1], (0x0c, b"localhost".as_slice()), "UTF8String localhost");
+}
+
+fn assert_extensions(content: &[u8]) {
+    let exts = items(content);
+    assert_eq!(exts.len(), 2, "basicConstraints + subjectAltName");
+    let (mut bc, mut san) = (false, false);
+    for ext in exts {
+        let fields = items(ext.1);
+        if fields[0].1 == [0x55u8, 0x1d, 0x13] {
+            bc = true;
+            assert_eq!(fields[1], (0x01, &[0xff][..]), "basicConstraints is critical");
+            assert_eq!(fields[2], (0x04, &[0x30, 0x00][..]), "cA FALSE");
+        } else if fields[0].1 == [0x55u8, 0x1d, 0x11] {
+            san = true;
+            assert_eq!(fields[1].0, 0x04, "SAN wraps GeneralNames in an OCTET STRING");
+            let gns = items(fields[1].1);
+            assert_eq!(items(gns[0].1), [(0x82, b"localhost".as_slice())], "dNSName localhost");
+        } else {
+            panic!("unexpected extension {:?}", fields[0].1);
+        }
+    }
+    assert!(bc && san, "both basicConstraints and SAN present");
+}
+
+#[test]
+fn self_signed_tls_cert_der_is_a_valid_v3_ed25519_leaf() {
+    let id = key(9);
+    let public = id.public_key();
+    let der = id.self_signed_tls_cert_der();
+
+    let mut pos = 0;
+    let (tag, cert, _) = next_tlv(&der, &mut pos);
+    assert_eq!((tag, pos), (0x30, der.len()), "certificate SEQUENCE spanning all of der");
+    let mut pos = 0;
+    let (tag, tbs, tbs_tlv) = next_tlv(cert, &mut pos);
+    assert_eq!(tag, 0x30);
+    let (tag, sigalg, _) = next_tlv(cert, &mut pos);
+    assert_eq!((tag, items(sigalg)), (0x30, vec![(0x06, &[0x2b, 0x65, 0x70][..])]), "signatureAlgorithm id-Ed25519");
+    let (tag, signature, _) = next_tlv(cert, &mut pos);
+    assert_eq!((tag, pos, signature[0], signature.len()), (0x03, cert.len(), 0, 65), "signature BIT STRING, zero unused bits, 64-byte sig, walk ends at content end");
+    assert!(public.verify(tbs_tlv, signature[1..].try_into().unwrap()), "self-signature must verify over the full tbsCertificate TLV");
+
+    let fields = items(tbs);
+    assert_eq!(fields.len(), 8, "v3 TBSCertificate has 8 fields");
+    assert_eq!(fields[0], (0xa0, &[0x02, 0x01, 0x02][..]), "EXPLICIT [0] version v3");
+    assert_eq!(fields[1], (0x02, &[0x01][..]), "serial number 1");
+    assert_eq!(items(fields[2].1), [(0x06, &[0x2b, 0x65, 0x70][..])], "id-Ed25519");
+    assert_cn_localhost(fields[3].1);
+    assert_eq!(items(fields[4].1), [(0x17, b"200101000000Z".as_slice()), (0x18, b"20991231235959Z".as_slice())], "validity notBefore/notAfter");
+    assert_cn_localhost(fields[5].1);
+    let spki = items(fields[6].1);
+    assert_eq!((spki.len(), spki[1].0), (2, 0x03));
+    assert_eq!(items(spki[0].1), [(0x06, &[0x2b, 0x65, 0x70][..])], "id-Ed25519");
+    assert_eq!(spki[1].1, [&[0u8][..], &public.as_bytes()[..]].concat(), "exact 32-byte ed25519 SPKI");
+    assert_eq!(fields[7].0, 0xa3, "extensions are [3] EXPLICIT");
+    let exts = items(fields[7].1);
+    assert_eq!((exts.len(), exts[0].0), (1, 0x30), "one Extensions SEQUENCE");
+    assert_extensions(exts[0].1);
 }

@@ -1,16 +1,10 @@
 # Networking
 
-One iroh endpoint on 31415, with traffic split by ALPN (a protocol label picked when a connection opens). iroh requires an ALPN on every connection anyway.
+The app starts `omgui-netd` as a companion process. The Rust `omgui-net` supervisor establishes authenticated local IPC. Peer transport uses QUIC over UDP and TLS 1.3 with yamux over TCP when QUIC cannot connect. Both transports use the same peer identity and protocol roles, normally on port 31415. LAN discovery uses mDNS.
 
-```mermaid
-flowchart LR
-  A["Node A"] -->|"dial by public key"| D{"Direct path?"}
-  D -->|yes| B["Node B :31415"]
-  D -->|no| R["Relay"] --> B
-  B --> G{"Grant valid?"}
-  G -->|yes| S["Open ALPN<br/>control, session, surface"]
-  G -->|no| X["Reject"]
-```
+`omgui-trust` retains the node signing key. The daemon uses a `crypto.Signer` backed by IPC for TLS 1.3 CertificateVerify and receives the public certificate. Authorization for peer actions remains in Rust.
+
+Tailscale mode defaults to `off`, which leaves account-free LAN connections available. `system` discovers peers on an existing OS Tailscale instance. `builtin` starts the app-managed Tailscale node on demand. Switching back to `off` stops the embedded node.
 
 | ALPN | Carries |
 | --- | --- |
@@ -18,13 +12,16 @@ flowchart LR
 | `omp/session/1` | Prompts, responses, session updates, file transfers |
 | `omp/surface/1` | Surface frames and input |
 
-- The `/1` is the protocol version. A breaking change adds `omp/session/2` and nodes use the highest version they share
-- QUIC over UDP is fine. It adds delivery guarantees, TLS 1.3, and checks against spoofed addresses and amplification on top of UDP
-- The real UDP risk is networks that block it (campus, corporate, hotel). TCP on 31415 covers those
-- If the control and session traffic ever need separate firewall rules or rate limits, `omp/session/1` moves to its own endpoint on 9265 (3.14159265)
+A breaking protocol change adds a new version such as `omp/session/2`.
 
 ## Live session projections
 
 On `omp/session/1`, a subscriber can advertise `supports_continuations`. The owner can then send several projected patches for one source revision, each in its own Update frame. Every frame carries the same source sequence. The subscriber applies each patch in order and advances its drive base sequence when the final frame arrives. This lets a late Call acquire references from existing Jobs and Decisions, and lets the owner clear those references before removing the Call.
 
 An owner serving a subscriber that omits this capability sends exactly one Update per source revision. Its seed and live updates omit the optional numeric `call` attribute on Jobs and Decisions. The records and their stable IDs still reach the subscriber under its view grants. A shell Job can still group by matching harness IDs, and a Decision can still show an ancestor Call's tool. Other Jobs appear independently and Decisions without an ancestor Call omit the tool label. Answers target the Decision's own ID and require a current drive grant.
+
+## Dependency audit
+
+The original migration of transport and remote SSH to netd removed 181 external package versions from `Cargo.lock` relative to the `5fc79a5c` baseline. The lockfile contains no iroh, noq, Rust mDNS, yamux, rcgen, wmi, russh, or ssh-key packages. Biscuit still depends on `ed25519-dalek 2.2.0`, tungstenite on `sha1 0.10.7`, and RFC 6979 signing on `hmac 0.12.1`.
+
+CI builds the daemon with the `omgui_netd_test` tag to enable local mock SSH endpoints. Release archives use an untagged daemon alongside the app and sandbox stub.

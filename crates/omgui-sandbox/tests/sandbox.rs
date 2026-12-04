@@ -196,10 +196,10 @@ async fn copied_workspaces_go_in_and_come_back_without_git_data() {
     std::fs::write(workspace.path().join("kept.txt"), "kept").unwrap();
     std::fs::write(workspace.path().join("gone.txt"), "gone").unwrap();
     let (client, sandbox) = connect(root.path()).await;
-    omgui_sandbox::copy_in(&client, workspace.path()).await.unwrap();
+    let base = omgui_sandbox::copy_in(&client, workspace.path()).await.unwrap();
     assert!(!root.path().join(".git").exists() && root.path().join("kept.txt").exists());
     client.run(ExecRequest::shell(CHANGE_FILES, &[])).await.unwrap();
-    omgui_sandbox::copy_out(&client, workspace.path()).await.unwrap();
+    omgui_sandbox::copy_out(&client, workspace.path(), &base).await.unwrap();
     let mut names: Vec<_> = std::fs::read_dir(workspace.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, [".git", "kept.txt", "new"]);

@@ -491,12 +491,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         #[cfg(windows)]
         Msg::TrayQuit => {
-            if super::tray::active_work(app) == (0, 0) { return iced::exit() }
+            if super::tray::active_work(app) == (0, 0) { return super::quit::quit(app) }
             replace_overlay(app, Overlay::ConfirmQuit);
             super::tray::restore(app)
         }
         #[cfg(windows)]
-        Msg::QuitConfirmed => iced::exit(),
+        Msg::QuitConfirmed => super::quit::quit(app),
         Msg::ChatLineTyped(text) => {
             app.shell.windows.chat_line_draft = Some(text);
             Task::none()
@@ -658,7 +658,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
     match event {
         #[cfg(windows)]
         window::Event::CloseRequested if app.shell.windows.main == Some(id) => {
-            if close_to_tray(app) { super::tray::prepare(app, id) } else { iced::exit() }
+            if close_to_tray(app) { super::tray::prepare(app, id) } else { super::quit::quit(app) }
         }
         window::Event::CloseRequested => {
             if !app.shell.windows.detached.iter().any(|(window, what)| *window == id && matches!(what, Detached::Tab(_))) {
@@ -666,7 +666,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             }
             if app.shell.layout_locked { window::minimize(id, true) } else { window::close(id) }
         }
-        window::Event::Closed if app.shell.windows.main == Some(id) => iced::exit(),
+        window::Event::Closed if app.shell.windows.main == Some(id) => super::quit::quit(app),
         window::Event::Closed => {
             app.shell.windows.scales.remove(&id);
             let (what, closed) = forget(app, id);

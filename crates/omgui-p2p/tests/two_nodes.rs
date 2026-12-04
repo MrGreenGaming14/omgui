@@ -2,7 +2,7 @@ use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr};
 use omgui_util::time::now_ms;
-use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, Stream, TransportKind};
+use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
 use omgui_util::error::Errc;
 use std::sync::Arc;
@@ -14,6 +14,11 @@ use peers::{Peer, addresses, meet, pair, peer, peer_with};
 
 async fn grant(owner: &Node, guest: &Node, resource: Resource, action: Action) -> GrantId {
     owner.issue_grant(&guest.key().to_string(), vec![Scope::new(resource, [action]).unwrap()], None, false).await.unwrap()
+}
+async fn drive_and_fork(owner: &Node, guest: &Node, id: &str) {
+    for action in [Action::Drive, Action::Fork] {
+        grant(owner, guest, Resource::Session { id: id.into() }, action).await;
+    }
 }
 
 fn seed(writer: &SessionWriter, id: &str, node: &Node, title: &str, prompt: &str) -> DomNodeId {
@@ -126,9 +131,7 @@ async fn drive_preserves_native_file_identity_and_the_owner_payload() {
     let attrs = [(attr::HARNESS, "opencode"), (attr::TYPE, "part")];
     let file = r#"{"type":"file","url":"file:///owner/private.txt"}"#;
     let native = writer.commit(Draft::insert(turn, ElementKind::Ext, attrs, file)).unwrap().node;
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, id).await;
     let owner_key = owner.node.key().to_string();
     let view = guest.node.open_remote(&owner_key, id).await.unwrap();
     let visible = view.writer().with_dom(|dom| {
@@ -167,9 +170,7 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
 
     let (writer, answer) = session(&owner, "s-shared");
     let mut owner_events = owner.node.events();
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: "s-shared".into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, "s-shared").await;
     let received: Vec<_> = guest.node.grants().into_iter().filter(|g| g.direction == GrantDirection::Received).collect();
     assert_eq!(received.len(), 2, "both grants were delivered over omp/control/1");
     assert!(received.iter().all(|g| g.peer == owner.node.key() && g.renews_at_ms.is_some()));
@@ -246,9 +247,7 @@ async fn local_editor_attributes_belong_to_the_owner_even_with_drive_and_fork_gr
     for name in &root_fields[1..] { writer.commit(Draft::set(root, *name, "owner lineage")).unwrap(); }
     let message_fields = [attr::EDITOR_FILES, attr::ID, native::CLAUDE_UUID, native::OMP_ENTRY, "x-omgui-host-future-adapter"];
     for name in &message_fields[1..] { writer.commit(Draft::set(message, *name, "owner checkpoint")).unwrap(); }
-    for action in [Action::Drive, Action::Fork] {
-        grant(&owner.node, &guest.node, Resource::Session { id: id.into() }, action).await;
-    }
+    drive_and_fork(&owner.node, &guest.node, id).await;
     let owner_key = owner.node.key().to_string();
     let view = guest.node.open_remote(&owner_key, id).await.unwrap();
     let visible_message = view.writer().with_dom(first_message);
@@ -312,7 +311,20 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     let id = grant(&owner.node, &guest.node, Resource::Session { id: "s".into() }, Action::View).await;
     assert!(guest.node.grants().is_empty());
     guest.node.start().await.unwrap();
-    guest.node.add_peer(&owner.node.key().to_string(), Some(&addresses(&owner.node).1.to_string())).await.unwrap();
+    // A TCP-only relay models UDP loss without relying on different daemon ports.
+    let owner_tcp = addresses(&owner.node).1;
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let _blocked_udp = tokio::net::UdpSocket::bind(relay_addr).await.unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut incoming, _)) = relay.accept().await {
+            tokio::spawn(async move {
+                let mut outgoing = tokio::net::TcpStream::connect(owner_tcp).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
+            });
+        }
+    });
+    guest.node.add_peer(&owner.node.key().to_string(), Some(&relay_addr.to_string())).await.unwrap();
     assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
     owner.node.remove_peer(&guest_key).unwrap();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
@@ -438,4 +450,18 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
         owner.node.revoke_grant(&id).await.unwrap();
     }
     assert!(g.list_folder(&owner_key, &folder, "").await.is_err());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inbound_sighting_saves_a_dial_back_address() {
+    let (a, b) = (peer("a").await, peer("b").await);
+    a.node.add_peer(&b.node.key().to_string(), Some(&addresses(&b.node).1.to_string())).await.unwrap();
+    a.node.refresh_presence().await;
+    let a_tcp = addresses(&a.node).1;
+    eventually("b saw a connect", || b.node.nearby().iter().any(|n| n.key == a.node.key())).await;
+    let seen = b.node.nearby().into_iter().find(|n| n.key == a.node.key()).expect("b saw a connect");
+    assert_eq!((seen.source, seen.addresses.clone()), (NearbySource::Incoming, vec![a_tcp]));
+    b.node.add_nearby(&a.node.key().to_string()).await.unwrap();
+    assert_eq!(b.node.peers().into_iter().find(|p| p.key == a.node.key()).unwrap().addresses, vec![a_tcp]);
+    b.node.refresh_presence().await;
+    assert!(b.node.peers().iter().any(|p| p.key == a.node.key() && p.online));
 }

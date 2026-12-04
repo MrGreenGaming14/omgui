@@ -84,6 +84,7 @@ messages! {
         #[prost(string, tag = "1")] app_version: String,
         #[prost(message, repeated, tag = "2")] protocols: Vec<ProtocolVersion>,
         #[prost(string, tag = "3")] name: String,
+        #[prost(uint32, tag = "4")] port: u32,
     }
     Presence { #[prost(bool, tag = "1")] online: bool, #[prost(int64, optional, tag = "2")] last_seen_ms: Option<i64> }
     GrantDelivery { #[prost(bytes = "vec", tag = "1")] token: Vec<u8>, #[prost(bytes = "vec", tag = "2")] root: Vec<u8> }

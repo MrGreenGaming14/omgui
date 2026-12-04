@@ -37,16 +37,19 @@ Follow the installer's `PATH` instructions or open a new terminal, then check `o
 
 ### 2. Clone, build, and launch
 
+Install Go 1.24 or later to build the networking companion.
+
 ```bash
 git clone https://github.com/MrGreenGaming14/omp-gui.git
 cd omp-gui
+go build -C netd -o ../target/debug/omgui-netd ./cmd/omgui-netd
 cargo build -p omgui -p omgui-sandbox-stub
 ./target/debug/omgui
 ```
 
-Run the build command from the repository root. It builds the app and `omgui-sandbox-stub`, which the app needs for local sandbox tasks, without compiling the workspace's test targets. With Cargo's default target directory, both executables are in `target/debug`. Keep them together if you move the binaries.
+Run these commands from the repository root. They build the desktop app, `omgui-sandbox-stub` for local sandbox tasks, and `omgui-netd` for networking. Keep all three executables together if you move them.
 
-For subsequent development, use `cargo run -p omgui` to rebuild the app as needed and launch it. This does not build the sandbox companion; rerun the build command above when the stub changes. To launch without checking for source changes, run `./target/debug/omgui` directly.
+For subsequent development, use `cargo run -p omgui` to rebuild and launch the app. Rebuild each companion using the commands above when its source changes.
 
 ### 3. Check the desktop
 
@@ -58,7 +61,9 @@ From the repository root, use Xvfb to provide the display required by GUI tests,
 
 ```bash
 sudo apt-get install -y xvfb
-xvfb-run -a cargo test --workspace
+go test -C netd -race -count=1 -tags omgui_netd_test ./...
+go build -C netd -tags omgui_netd_test -o ../target/debug/omgui-netd-test ./cmd/omgui-netd
+OMGUI_NETD="$PWD/target/debug/omgui-netd-test" xvfb-run -a cargo test --workspace
 ```
 
 ### Troubleshooting
@@ -71,25 +76,33 @@ xvfb-run -a cargo test --workspace
 
 ## Run from source on Windows
 
-Install stable Rust with the MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and Git for Windows. Install [OMP](https://github.com/can1357/oh-my-pi/releases) and make sure `omp --version` works in PowerShell.
+Install stable Rust with the MSVC toolchain, Go 1.24 or later, Visual Studio Build Tools with the C++ workload and Windows SDK, and Git for Windows. Install [OMP](https://github.com/can1357/oh-my-pi/releases) and make sure `omp --version` works in PowerShell.
 
 ```powershell
+go build -C netd -o ../target/debug/omgui-netd.exe ./cmd/omgui-netd
 cargo build -p omgui -p omgui-sandbox-stub
 .\target\debug\omgui.exe
 ```
 
-This builds the app and its sandbox companion without compiling the workspace's test targets, placing `omgui-sandbox-stub.exe` alongside the app. Keep both executables together. For subsequent development, use `cargo run -p omgui`; rerun the build command above when the stub changes.
+These commands put `omgui.exe`, `omgui-sandbox-stub.exe`, and `omgui-netd.exe` together in `target/debug`. Keep the executables together if you move them. For subsequent development, use `cargo run -p omgui` and rebuild each companion when its source changes.
 
-To test on Windows, install Python 3 (`python.exe` on `PATH`) and put Git for Windows' Bash ahead of the WSL launcher:
+To test on Windows, install a C compiler supported by Go’s race detector and Python 3 (`python.exe` on `PATH`) and put Git for Windows' Bash ahead of the WSL launcher:
 
 ```powershell
 $git = (Get-Command git.exe).Source
 $env:Path = "$(Split-Path (Split-Path $git))\bin;$env:Path"
 $env:ICED_TEST_BACKEND = 'tiny-skia'
+$env:OMGUI_NETD = Join-Path (Get-Location) 'target/debug/omgui-netd-test.exe'
+go test -C netd -race -count=1 -tags omgui_netd_test ./...
+go build -C netd -tags omgui_netd_test -o $env:OMGUI_NETD ./cmd/omgui-netd
 cargo test --workspace --no-fail-fast
 ```
 
 For a desktop smoke check, open a project, start an OMP chat, run `cd` in the Terminal tab, and use the Files tab to open a project file. Browser virtual-display mode requires Linux; Windows can use headed Chrome or Chromium.
+
+## Stage a release archive
+
+Run `bash scripts/stage-release.sh` from the repository root (use Git Bash on Windows). It writes `omgui-<platform>.tar.gz` and its SHA-256 sidecar to `target/release`. The archive contains `omgui`, `omgui-sandbox-stub`, and the production `omgui-netd` together. It is not signed or published by this command.
 
 ## Experience and roadmap
 

@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 mod support;
 
 use std::collections::BTreeMap;
@@ -68,7 +66,7 @@ async fn new_host_keys_are_asked_once_and_changed_ones_refused() {
     assert_eq!((rig.server.seen("connect").len(), rig.asked().0), (2, vec![rig.server.port]));
 
     let rig = Rig::new(open(), None, false, Vec::new()).await;
-    let known = format!("[127.0.0.1]:{} {}\n", rig.server.port, random_key().public_key().to_openssh().unwrap());
+    let known = format!("[127.0.0.1]:{} {}\n", rig.server.port, rig.agent);
     std::fs::write(&rig.known_hosts, &known).unwrap();
     let err = rig.call("s", REMOTE_BASH, bash("box", "echo pwned")).await.unwrap_err();
     assert!(err.contains("CHANGED"), "{err}");
@@ -111,13 +109,14 @@ async fn symlinks_cannot_escape_the_allowed_paths() {
     for (path, node) in [
         ("/etc", Node::Dir), ("/data", Node::Dir), ("/data/www", Node::Dir),
         ("/etc/shadow", Node::File("secret")), ("/data/ok.txt", Node::File("fine")), ("/data/www/real.html", Node::File("v1")),
-        ("/srv/etc", Node::Link("/etc")), ("/srv/shadow", Node::Link("../etc/shadow")), ("/srv/data", Node::Link("/data")),
+        ("/srv/etc", Node::Link("/etc")), ("/srv/dangling", Node::Link("/etc/missing")), ("/srv/shadow", Node::Link("../etc/shadow")), ("/srv/data", Node::Link("/data")),
         ("/www", Node::Link("/data/www")), ("/data/www/index.html", Node::Link("real.html")),
     ] {
         rig.server.put(path, node);
     }
     let cases = [
         (REMOTE_FILE, file("box", "read", "/srv/shadow", json!({})), "/srv/shadow -> /etc/shadow"),
+        (REMOTE_FILE, file("box", "write", "/srv/dangling", json!({"content": "escaped"})), "/srv/dangling"),
         (REMOTE_FILE, file("box", "write", "/srv/etc/passwd", json!({"content": "root::0:0"})), "/srv/etc/passwd -> /etc/passwd"),
         (REMOTE_FILE, file("box", "list", "/srv/etc", json!({})), "/srv/etc -> /etc"),
         (REMOTE_FILE, file("box", "read", "/srv/data/ok.txt", json!({})), "/srv/data/ok.txt -> /data/ok.txt"),
@@ -129,10 +128,11 @@ async fn symlinks_cannot_escape_the_allowed_paths() {
         assert!(result.is_err() && (row.outcome, row.target.as_str()) == (Outcome::Refused, target), "{result:?} {row:?}");
     }
     assert!(rig.server.seen("exec").is_empty() && !rig.server.local("/etc/passwd").exists());
+    assert!(!rig.server.local("/etc/missing").exists());
     let out = rig.call("s", REMOTE_FILE, file("box", "write", "/www/index.html", json!({"content": "v2"}))).await.unwrap();
     assert!(out.contains(r#""path": "/data/www/real.html""#) && out.contains(r#""mode": "atomic""#), "{out}");
     let real = std::fs::read_to_string(rig.server.local("/data/www/real.html")).unwrap();
-    assert_eq!((real.as_str(), std::fs::read_link(rig.server.local("/data/www/index.html")).unwrap()), ("v2", "real.html".into()));
+    assert_eq!((real.as_str(), rig.server.read_link("/data/www/index.html")), ("v2", String::from("real.html")));
 }
 
 #[tokio::test]
@@ -185,4 +185,68 @@ async fn http_serves_a_session_only_while_its_token_is_valid() {
     assert_ne!(status(&url, token).await, 401);
     http.forget("claude-session");
     assert_eq!((status(&url, token).await, status(&url, "Bearer nope").await), (401, 401));
+}
+
+#[tokio::test]
+async fn sftp_write_falls_back_and_reads_are_capped() {
+    let rig = Rig::new_with_mode(open(), None, false, Vec::new(), true).await;
+    rig.server.put("/srv/file", Node::File("original"));
+    let out = rig.call("s", REMOTE_FILE, file("box", "write", "/srv/file", json!({"content": "updated"}))).await.unwrap();
+    assert!(out.contains(r#""mode": "in_place""#), "{out}");
+    assert_eq!(std::fs::read_to_string(rig.server.local("/srv/file")).unwrap(), "updated");
+
+    let max = 8 * 1024 * 1024;
+    let large = std::fs::File::create(rig.server.local("/srv/oversized")).unwrap();
+    large.set_len(max + 1).unwrap();
+    let error = rig.call("s", REMOTE_FILE, file("box", "read", "/srv/oversized", json!({}))).await.unwrap_err();
+    assert!(error.contains("8388609 bytes, over the 8388608 byte limit"), "{error}");
+}
+
+#[tokio::test]
+async fn exec_caps_each_output_stream_and_cancellation_signals_the_server() {
+    let rig = Rig::new(open(), None, false, Vec::new()).await;
+    let out = rig.call("s", REMOTE_BASH, bash("box", "large")).await.unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["stdout"].as_str().unwrap().len(), 256 * 1024);
+    assert_eq!(out["stderr"].as_str().unwrap().len(), 256 * 1024);
+    assert_eq!(out["stdout_dropped"], 17);
+    assert_eq!(out["stderr_dropped"], 11);
+
+    let mut hang = Box::pin(rig.call("s", REMOTE_BASH, bash("box", "hang")));
+    let wait_for_exec = async {
+        while !rig.server.seen("exec").contains(&"hang".to_owned()) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut hang => panic!("unexpected command result: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_exec) => result.unwrap(),
+    }
+    drop(hang);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !rig.server.seen("signal").contains(&"KILL".to_owned()) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn interactive_shell_delivers_data_resize_and_exit_status() {
+    use omgui_remote::ShellRead;
+
+    let rig = Rig::new(open(), None, false, Vec::new()).await;
+    let mut shell = rig.service.open_shell("box", 80, 24).await.unwrap();
+    assert_eq!(shell.reader.read().await, ShellRead::Data(bytes::Bytes::from_static(b"ready")));
+    shell.writer.resize(120, 40).await.unwrap();
+    shell.writer.write(bytes::Bytes::from_static(b"echo")).await.unwrap();
+    assert_eq!(shell.reader.read().await, ShellRead::Data(bytes::Bytes::from_static(b"echo")));
+    assert_eq!(shell.reader.read().await, ShellRead::Closed { exit_status: Some(7) });
+    assert_eq!(rig.server.seen("pty"), ["80 24"]);
+    assert_eq!(rig.server.seen("resize"), ["120 40"]);
+
+    let mut shell = rig.service.open_shell("box", 80, 24).await.unwrap();
+    assert_eq!(shell.reader.read().await, ShellRead::Data(bytes::Bytes::from_static(b"ready")));
+    shell.writer.close().await.unwrap();
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), shell.reader.read()).await.unwrap();
+    assert_eq!(closed, ShellRead::Closed { exit_status: None });
 }

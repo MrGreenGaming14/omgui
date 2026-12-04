@@ -1,12 +1,10 @@
 use crate::node::Node;
 use crate::transport::{Connection, Stream};
 use crate::wire::{self, Control, ControlFrame, Envelope, GrantRenewal, GrantRenewalResult, Presence};
-use crate::{NodeId, protocol, refused};
+use crate::{protocol, refused};
 use omgui_trust::{GrantId, PublicKey};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_ms;
-use std::net::SocketAddr;
-use std::time::Duration;
 
 async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()> {
     let Some(Control::Hello(hello)) = wire::call::<_, ControlFrame>(stream, &ControlFrame::from(Control::Hello(node.hello()))).await?.body else {
@@ -15,7 +13,7 @@ async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()
     if hello.app_version.is_empty() || hello.protocols.iter().any(|p| p.name.is_empty() || p.version == 0) {
         return Err(protocol("invalid peer hello"));
     }
-    node.observe(conn.remote(), &hello, conn.kind());
+    node.observe(conn.remote(), &hello, conn.kind(), conn.remote_addr());
     Ok(())
 }
 
@@ -39,7 +37,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
         Control::GrantDelivery(delivery) => grants.receive(peer, &delivery.token, &delivery.root),
         Control::GrantRevocation(revocation) => grants.revoked_by(peer, &id(revocation.grant_id)),
         Control::GrantRenewal(renewal) => {
-            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &PublicKey::from(peer), now_ms()) {
+            let (token, refusal) = match grants.store.renew(&grants.identity, &id(renewal.grant_id), &peer, now_ms()) {
                 Ok(issued) => (Some(issued.token), String::new()),
                 Err(error) if matches!(error.code, Errc::NotFound | Errc::PermissionDenied) => (None, error.msg),
                 Err(error) => return Err(error),
@@ -55,17 +53,7 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     Ok(tokio::io::AsyncWriteExt::shutdown(&mut stream.send).await?)
 }
 
-pub(crate) async fn probe(node: &Node, address: SocketAddr) -> Option<NodeId> {
-    let net = node.network().ok()?;
-    let wait = Duration::from_secs(3);
-    let conn = tokio::time::timeout(wait, net.dial_any(address, wire::CONTROL)).await.ok()?.ok()?;
-    let answered = tokio::time::timeout(wait, call(node, &conn, presence())).await;
-    conn.close(0, b"done");
-    matches!(answered, Ok(Ok(_))).then(|| conn.remote())
-}
-
 pub(crate) async fn renew(node: Node, issuer: PublicKey, grant: GrantId) -> Result<Vec<u8>> {
-    let issuer = NodeId::try_from(issuer).map_err(|e| refused(format!("issuer key: {e}")))?;
     let request = Control::GrantRenewal(GrantRenewal { grant_id: grant.as_str().as_bytes().to_vec() });
     match node.control_call(issuer, request).await {
         Ok(Control::GrantRenewalResult(GrantRenewalResult { token: Some(token), .. })) => Ok(token),

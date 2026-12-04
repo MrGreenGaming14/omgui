@@ -1,23 +1,24 @@
 use crate::auth::{GrantInfo, GrantService};
-use crate::discovery::{Availability, Mdns, NearbyPeer, scan_tailnet};
+use crate::discovery::{Availability, NearbyPeer};
 use crate::peers_db::{DiscoverySource, PeerDirectory, PeerInfo};
 use crate::protocols::extra::AddedProtocol;
 use crate::protocols::folder::{FolderEntry, SharedFolder};
 use crate::protocols::session::{RemoteSession, RemoteView};
 use crate::protocols::{PROTOCOLS, control, extra, folder, handler, session};
 use crate::sessions::Sessions;
-use crate::transport::{Connection, Net, RelayConfig, Router, Stream, TransportKind};
+use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, TransportKind};
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
-use crate::{DEFAULT_PORT, NodeId, projection};
+use crate::{DEFAULT_PORT, NetdSlot, NodeId, projection};
 use futures::FutureExt;
 use omgui_session::library::Library;
+use omgui_settings::app::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::which;
 use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, Weak};
@@ -48,9 +49,10 @@ pub fn data_dir(app_data: &Path) -> PathBuf { app_data.join("node") }
 pub struct NodeConfig {
     pub data_dir: PathBuf,
     pub bind: SocketAddr,
-    pub relay: RelayConfig,
+    pub netd: NetdSlot,
     pub mdns: bool,
-    pub tailscale: Option<PathBuf>,
+    pub tailscale: TailscaleSettings,
+    pub tsnet_dir: PathBuf,
     pub name: String,
     pub app_version: String,
     pub presence_interval: Duration,
@@ -59,12 +61,14 @@ pub struct NodeConfig {
 
 impl NodeConfig {
     pub fn new(data_dir: impl Into<PathBuf>, name: impl Into<String>, app_version: impl Into<String>) -> Self {
+        let data_dir = data_dir.into();
         Self {
-            data_dir: data_dir.into(),
+            tsnet_dir: data_dir.join("tsnet"),
+            data_dir,
             bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT)),
-            relay: RelayConfig::Off,
+            netd: NetdSlot::default(),
             mdns: true,
-            tailscale: which("tailscale"),
+            tailscale: TailscaleSettings::default(),
             name: name.into(),
             app_version: app_version.into(),
             presence_interval: Duration::from_secs(30),
@@ -81,6 +85,17 @@ pub enum Endpoint {
     Failed(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state")]
+pub enum BuiltinTailscaleState {
+    #[default]
+    Stopped,
+    Starting,
+    NeedsLogin { auth_url: Option<String> },
+    Running { ip4: Option<String>, ip6: Option<String>, dns_name: Option<String>, tailnet: Option<String> },
+    Error { error: String },
+}
+
 #[derive(Clone, Debug)]
 pub struct NodeStatus {
     pub key: NodeId,
@@ -90,11 +105,13 @@ pub struct NodeStatus {
     pub endpoint: Endpoint,
     pub mdns: Availability,
     pub tailscale: Availability,
+    pub builtin_tailscale: BuiltinTailscaleState,
 }
 
 #[derive(Clone, Debug)]
 pub enum NodeEvent {
     Changed,
+    TailscaleChanged,
     PromptRequested { peer: NodeId, session: String, text: String },
     AnswerRequested { peer: NodeId, session: String, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
@@ -111,6 +128,7 @@ pub(crate) struct Inner {
     remote: Mutex<HashMap<NodeId, Vec<RemoteSession>>>,
     net: Mutex<Option<Arc<Net>>>,
     state: Mutex<State>,
+    tailscale: tokio::sync::Mutex<TailscaleSettings>,
     events: broadcast::Sender<NodeEvent>,
 }
 
@@ -124,22 +142,32 @@ fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} ti
 
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
 
+/// Map an IPv4-mapped IPv6 address back to plain IPv4 (dual-stack listeners report these).
+fn unmapped(ip: IpAddr) -> IpAddr {
+    match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
+}
+
+fn system_tailscale(mode: TailscaleMode) -> Availability {
+    match (mode, which("tailscale")) {
+        (TailscaleMode::System, Some(path)) => Availability::Active(format!("{} found; scan to look for nodes", path.display())),
+        (TailscaleMode::System, None) => Availability::Off("tailscale is not installed".into()),
+        _ => Availability::Off("turned off".into()),
+    }
+}
+
 impl Node {
     pub fn open(config: NodeConfig, identity: &NodeIdentity, key_source: KeySource, library: Arc<Library>, grants: Arc<GrantStore>) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir).with_context(|| config.data_dir.display())?;
-        let key = NodeId::try_from(identity.public_key()).map_err(|e| Error::new(Errc::InvalidArgument, format!("not a node key: {e}")))?;
-        let tailscale = match &config.tailscale {
-            Some(path) => Availability::Active(format!("{} found; scan to look for nodes", path.display())),
-            None if which("tailscale").is_some() => Availability::Off("turned off".into()),
-            None => Availability::Off("tailscale is not installed".into()),
-        };
+        let key = identity.public_key();
+        let tailscale = system_tailscale(config.tailscale.mode);
         let mdns = Availability::Off(if config.mdns { "starts with the endpoint" } else { "turned off" }.into());
-        let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale };
+        let status = NodeStatus { key, name: config.name.clone(), app_version: config.app_version.clone(), key_source, endpoint: Endpoint::Stopped, mdns, tailscale, builtin_tailscale: BuiltinTailscaleState::Stopped };
         Ok(Self(Arc::new(Inner {
             peers: PeerDirectory::open(&config.data_dir.join("peers.sqlite"))?,
             grants: GrantService::new(grants, identity.clone(), config.renew_margin_ms),
             sessions: Sessions::new(library),
             remote: Mutex::default(),
+            tailscale: tokio::sync::Mutex::new(config.tailscale.clone()),
             config,
             key,
             net: Mutex::new(None),
@@ -162,6 +190,10 @@ impl Node {
         change(&mut self.0.state.locked().status);
         self.changed();
     }
+    fn fail_start(&self, error: Error) -> Result<()> {
+        self.status_with(|s| s.endpoint = Endpoint::Failed(error.to_string()));
+        Err(error)
+    }
 
     pub async fn start(&self) -> Result<()> {
         if self.0.net.locked().is_some() {
@@ -181,30 +213,43 @@ impl Node {
             });
             router.0.insert(protocol.label(), serve);
         }
-        let (config, seed) = (&self.0.config, *self.0.grants.identity.secret_bytes());
-        let net = match Net::bind(seed, config.bind, config.relay.clone(), router).await {
-            Ok(net) => net,
-            Err(error) => {
-                self.status_with(|s| s.endpoint = Endpoint::Failed(error.to_string()));
-                return Err(error);
-            }
+        let config = &self.0.config;
+        let identity = self.0.grants.identity.clone();
+        let netd = match self.0.config.netd.get_or_spawn(Arc::new(identity.clone())).await {
+            Ok(client) => client,
+            Err(error) => return self.fail_start(error),
         };
-        let (udp, tcp) = net.local_addrs();
-        *self.0.net.locked() = Some(Arc::new(net));
-        let mut tasks = vec![tokio::spawn(background(weak.clone(), config.presence_interval))];
-        let mdns = if !config.mdns {
-            Availability::Off("turned off".into())
-        } else {
-            match Mdns::start(self.0.key, udp.first().map_or(0, SocketAddr::port), tcp.port(), &config.name) {
-                Ok(mdns) => {
-                    tasks.push(tokio::spawn(discover(weak, mdns)));
-                    Availability::Active("announcing and browsing on the LAN".into())
+        let on_discovery: OnDiscovery = Arc::new({
+            let weak = weak.clone();
+            move |event| {
+                let Some(node) = weak.upgrade().map(Node) else { return };
+                match event {
+                    Discovery::Nearby(found) => {
+                        node.0.peers.found(found);
+                        node.changed();
+                    }
+                    Discovery::Tailscale(status) => {
+                        node.0.state.locked().status.builtin_tailscale = status;
+                        node.emit(NodeEvent::TailscaleChanged);
+                    }
+                    Discovery::TailscalePeers => node.emit(NodeEvent::TailscaleChanged),
+                    Discovery::Mdns(status) => {
+                        node.0.state.locked().status.mdns = status;
+                    }
                 }
-                Err(error) => Availability::Failed(error.to_string()),
             }
+        });
+        let (net, bound) = match Net::bind(netd, &identity, config.bind, config.mdns, &config.name, router, on_discovery).await {
+            Ok(bound) => bound,
+            Err(error) => return self.fail_start(error),
         };
-        self.0.state.locked().tasks = tasks;
-        self.status_with(|s| (s.endpoint, s.mdns) = (Endpoint::Listening { udp, tcp }, mdns));
+        *self.0.net.locked() = Some(Arc::new(net));
+        self.0.state.locked().tasks = vec![tokio::spawn(background(weak, config.presence_interval))];
+        self.status_with(|s| (s.endpoint, s.mdns) = (Endpoint::Listening { udp: bound.udp, tcp: bound.tcp }, bound.mdns));
+        let settings = self.0.tailscale.lock().await;
+        if let Err(error) = self.apply_tailscale(&settings, None).await {
+            self.status_with(|s| s.builtin_tailscale = BuiltinTailscaleState::Error { error: error.to_string() });
+        }
         Ok(())
     }
 
@@ -225,8 +270,7 @@ impl Node {
 
     pub fn parse_key(text: &str) -> Result<NodeId> {
         let text = text.trim();
-        let key = PublicKey::from_str(text.strip_prefix("ed25519/").unwrap_or(text)).ok().and_then(|key| NodeId::try_from(key).ok());
-        key.ok_or_else(|| Error::new(Errc::InvalidArgument, format!("not a node key: {text:?}")))
+        PublicKey::from_str(text.strip_prefix("ed25519/").unwrap_or(text)).or_else(|_| fail(Errc::InvalidArgument, format!("not a node key: {text:?}")))
     }
 
     pub async fn add_peer(&self, key: &str, address: Option<&str>) -> Result<()> {
@@ -292,14 +336,15 @@ impl Node {
         }
         self.deliver_waiting(peer).await;
         if self.0.grants.holds_from(&peer) {
-            let _ = self.list_remote(&peer.to_string()).await;
+            if let Err(error) = self.list_remote(&peer.to_string()).await { tracing::debug!(%peer, %error, "listing shared sessions failed"); }
         } else if self.0.remote.locked().remove(&peer).is_some() {
             self.changed();
         }
     }
 
-    pub(crate) fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind) {
-        self.0.peers.observe(peer, hello, kind);
+    pub(crate) fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind, from: Option<SocketAddr>) {
+        let dial_back = from.zip(u16::try_from(hello.port).ok().filter(|port| *port != 0)).map(|(addr, port)| SocketAddr::new(unmapped(addr.ip()), port));
+        self.0.peers.observe(peer, hello, kind, dial_back);
         self.changed();
     }
 
@@ -308,7 +353,11 @@ impl Node {
             let (name, version) = label.rsplit_once('/')?;
             Some(ProtocolVersion { name: name.to_owned(), version: version.parse().ok()? })
         });
-        Hello { app_version: self.0.config.app_version.clone(), protocols: protocols.collect(), name: self.0.config.name.clone() }
+        let port = match self.status().endpoint {
+            Endpoint::Listening { tcp, .. } => u32::from(tcp.port()),
+            _ => 0,
+        };
+        Hello { app_version: self.0.config.app_version.clone(), protocols: protocols.collect(), name: self.0.config.name.clone(), port }
     }
 
     pub(crate) async fn dial(&self, peer: NodeId, label: &[u8]) -> Result<Connection> {
@@ -323,14 +372,49 @@ impl Node {
         answer.map_err(|_| timed_out("the control request"))?
     }
 
+    fn tailscale_port(&self) -> Result<u16> {
+        match self.status().endpoint {
+            Endpoint::Listening { tcp, .. } => Ok(tcp.port()),
+            _ => Err(not_running()),
+        }
+    }
+
+    async fn apply_tailscale(&self, settings: &TailscaleSettings, auth_key: Option<String>) -> Result<()> {
+        let port = self.tailscale_port()?;
+        let net = self.network()?;
+        if settings.mode == TailscaleMode::Builtin {
+            net.tsnet_start(&self.0.config.tsnet_dir, settings, auth_key, port).await?;
+        } else {
+            net.tsnet_stop().await?;
+        }
+        self.status_with(|s| s.tailscale = system_tailscale(settings.mode));
+        Ok(())
+    }
+
+    pub async fn set_tailscale(&self, settings: TailscaleSettings, auth_key: Option<String>) -> Result<()> {
+        let mut current = self.0.tailscale.lock().await;
+        // Startup applies the latest settings once its listener is ready.
+        if auth_key.is_some() || !matches!(self.status().endpoint, Endpoint::Stopped | Endpoint::Starting) {
+            self.apply_tailscale(&settings, auth_key).await?;
+        }
+        *current = settings;
+        Ok(())
+    }
+
+    pub async fn tsnet_logout(&self) -> Result<()> {
+        let _settings = self.0.tailscale.lock().await;
+        self.network()?.tsnet_logout().await
+    }
+
     pub async fn scan_tailscale(&self) -> Result<usize> {
-        let executable = self.0.config.tailscale.clone().ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?;
-        let port = match (self.0.config.bind.port(), self.status().endpoint) {
-            (0, Endpoint::Listening { tcp, .. }) => tcp.port(),
-            (0, _) => return Err(not_running()),
-            (port, _) => port,
+        let mode = self.0.tailscale.lock().await.mode;
+        let executable = match mode {
+            TailscaleMode::System => Some(which("tailscale").ok_or_else(|| Error::new(Errc::Unsupported, "tailscale is not installed"))?),
+            TailscaleMode::Builtin => None,
+            TailscaleMode::Off => return fail(Errc::Unsupported, "Tailscale discovery is off"),
         };
-        let found = scan_tailnet(&executable, port, |address| control::probe(self, address)).await.map(|found| {
+        let port = self.tailscale_port()?;
+        let found = self.network()?.scan_tailscale(executable.as_deref(), port).await.map(|found| {
             let others: Vec<NearbyPeer> = found.into_iter().filter(|peer| peer.key != self.0.key).collect();
             let count = others.len();
             others.into_iter().for_each(|peer| self.0.peers.found(peer));
@@ -349,7 +433,7 @@ impl Node {
         let (holder, now) = (Self::parse_key(holder)?, now_ms());
         let ttl_ms = until_ms.map_or(omgui_trust::DEFAULT_TTL_MS, |until| (until - now).min(omgui_trust::DEFAULT_TTL_MS));
         let grants = &self.0.grants;
-        let issued = grants.store.issue(&grants.identity, PublicKey::from(holder), GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
+        let issued = grants.store.issue(&grants.identity, holder, GrantSpec { scopes, ttl_ms, reshare, until_ms }, now)?;
         self.changed();
         self.deliver(holder, &issued.id, issued.token).await;
         Ok(issued.id)
@@ -358,9 +442,7 @@ impl Node {
     pub async fn renew_grant(&self, id: &GrantId, until_ms: Option<i64>) -> Result<()> {
         let issued = self.0.grants.store.extend(&self.0.grants.identity, id, until_ms, now_ms())?;
         self.changed();
-        if let Ok(holder) = NodeId::try_from(issued.holder) {
-            self.deliver(holder, id, issued.token).await;
-        }
+        self.deliver(issued.holder, id, issued.token).await;
         Ok(())
     }
 
@@ -369,7 +451,7 @@ impl Node {
         grants.store.revoke(&grants.key(), id, now_ms())?;
         grants.undelivered.locked().remove(id);
         self.changed();
-        let holder = grants.store.issued()?.into_iter().find(|g| &g.id == id).and_then(|g| NodeId::try_from(g.holder).ok());
+        let holder = grants.store.issued()?.into_iter().find(|g| &g.id == id).map(|g| g.holder);
         if let Some(holder) = holder {
             let notice = Control::GrantRevocation(GrantRevocation { grant_id: id.as_str().as_bytes().to_vec() });
             if let Err(error) = self.control_call(holder, notice).await {
@@ -394,7 +476,7 @@ impl Node {
     async fn deliver_waiting(&self, peer: NodeId) {
         let grants = &self.0.grants;
         let waiting: HashSet<GrantId> = grants.undelivered.locked().clone();
-        let holder = PublicKey::from(peer);
+        let holder = peer;
         for record in grants.store.issued().unwrap_or_default().into_iter().filter(|g| g.holder == holder && waiting.contains(&g.id) && g.revoked_ms.is_none()) {
             match grants.store.extend(&grants.identity, &record.id, record.until_ms, now_ms()) {
                 Ok(fresh) => self.deliver(peer, &record.id, fresh.token).await,
@@ -460,7 +542,7 @@ impl Node {
     fn live_received(&self) -> impl Iterator<Item = (NodeId, Vec<Scope>)> {
         let now = now_ms();
         let grants = self.0.grants.store.received_all().unwrap_or_default();
-        grants.into_iter().filter(move |g| g.live(now)).filter_map(|g| Some((NodeId::try_from(g.root).ok()?, g.scopes().unwrap_or_default())))
+        grants.into_iter().filter(move |g| g.live(now)).filter_map(|g| Some((g.root, g.scopes().unwrap_or_default())))
     }
 
     pub fn granting_peers(&self, (resource, action): &(Resource, Action)) -> Vec<NodeId> {
@@ -527,14 +609,6 @@ async fn background(weak: Weak<Inner>, every: Duration) {
         let Some(node) = weak.upgrade().map(Node) else { break };
         node.refresh_presence().await;
         node.renew_due().await;
-    }
-}
-
-async fn discover(weak: Weak<Inner>, mut mdns: Mdns) {
-    while let Some(found) = mdns.next().await {
-        let Some(node) = weak.upgrade().map(Node) else { break };
-        node.0.peers.found(found);
-        node.changed();
     }
 }
 

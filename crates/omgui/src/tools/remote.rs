@@ -27,7 +27,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn new(data: Option<&Path>, home: &Path) -> (Self, Option<String>) {
+    pub fn new(data: Option<&Path>, home: &Path, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> (Self, Option<String>) {
         let (audit, warning) = match data.map(|data| data.join("remote-audit.db")) {
             None => (Audit::memory(), None),
             Some(path) => match Audit::open(&path) {
@@ -36,7 +36,11 @@ impl Remote {
             },
         };
         let queue = Arc::new(PromptQueue::new());
-        let service = Arc::new(RemoteService::new(audit, Arc::clone(&queue), RemoteServiceConfig::from_home(home)));
+        let config = RemoteServiceConfig::from_home(home);
+        let service = Arc::new(match netd {
+            Some((slot, identity)) => RemoteService::with_netd(audit, Arc::clone(&queue), config, slot, Some(identity)),
+            None => RemoteService::new(audit, Arc::clone(&queue), config),
+        });
         let tools = omgui_remote::tools(Arc::clone(&service));
         (Self { service, queue, tools, http: None, cards: HashMap::new(), seen: BTreeSet::new() }, warning)
     }

@@ -1,0 +1,362 @@
+package p2p
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/yamux"
+)
+
+func testIdentity(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, []byte) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "netd test node"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		SignatureAlgorithm:    x509.PureEd25519,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, priv, der
+}
+
+type testNode struct {
+	tr  *Transport
+	pub ed25519.PublicKey
+	key ed25519.PrivateKey
+}
+
+func bindNode(t *testing.T, alpns []string) *testNode {
+	t.Helper()
+	pub, priv, der := testIdentity(t)
+	cfg, err := TLSConfig(pub, der, priv, alpns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Bind(context.Background(), "127.0.0.1:0", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return &testNode{tr: tr, pub: pub, key: priv}
+}
+
+func dialHints(n *testNode) []string {
+	udp, tcp := n.tr.Addresses()
+	return []string{udp, tcp}
+}
+
+// mustConn dials n expecting a connection of the given kind.
+func mustConn(t *testing.T, dialer *testNode, peer *testNode, expected ed25519.PublicKey, alpn, kind string) *Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dialer.tr.Dial(ctx, expected, dialHints(peer), alpn)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	if c.Kind != kind {
+		t.Fatalf("Kind = %q, want %q", c.Kind, kind)
+	}
+	if !equalKey(c.Peer, peer.pub) {
+		t.Fatalf("Peer = %x, want %x", c.Peer, peer.pub)
+	}
+	if c.ALPN != alpn {
+		t.Fatalf("ALPN = %q, want %q", c.ALPN, alpn)
+	}
+	return c
+}
+
+func TestBindAddresses(t *testing.T) {
+	n := bindNode(t, []string{"app/v1"})
+	udp, tcp := n.tr.Addresses()
+	if udp != tcp {
+		t.Fatalf("UDP and TCP addresses differ: %s vs %s", udp, tcp)
+	}
+	if _, _, err := net.SplitHostPort(udp); err != nil {
+		t.Fatalf("bad UDP address %q: %v", udp, err)
+	}
+	if _, _, err := net.SplitHostPort(tcp); err != nil {
+		t.Fatalf("bad TCP address %q: %v", tcp, err)
+	}
+}
+
+func TestQuicStreamAndDatagram(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+
+	conn := mustConn(t, b, a, a.pub, "app/v1", KindQUIC)
+
+	// Stream round trip with half close.
+	stream, err := conn.OpenStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("after close")); err == nil {
+		t.Fatal("write after CloseWrite succeeded")
+	}
+
+	accepted, err := a.tr.Accept(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.Kind != KindQUIC {
+		t.Fatalf("accepted kind = %q", accepted.Kind)
+	}
+	peerStream, err := accepted.AcceptStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(peerStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "hello" {
+		t.Fatalf("peer read %q, want %q", got, "hello")
+	}
+	if _, err := peerStream.Write([]byte("reply")); err != nil {
+		t.Fatal(err)
+	}
+	if err := peerStream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(reply) != "reply" {
+		t.Fatalf("dialer read %q, want %q", reply, "reply")
+	}
+
+	// Datagram round trip.
+	if err := conn.SendDatagram([]byte("dgram")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dg, err := accepted.ReceiveDatagram(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(dg) != "dgram" {
+		t.Fatalf("datagram = %q, want %q", dg, "dgram")
+	}
+
+	// Datagrams are not supported over the TCP kind.
+	if err := conn.Close(0, "done"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTCPFallback(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+
+	// Reserve a UDP port that answers nothing, then release it.
+	probe, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadUDP := probe.LocalAddr().String()
+	_ = probe.Close()
+
+	// The first hint is a dead UDP socket: the QUIC phase burns its shared
+	// 400ms budget there, then the TCP phase falls through to the peer's
+	// TCP listener.
+	hints := []string{deadUDP, dialHints(a)[1]}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := b.tr.Dial(ctx, a.pub, hints, "app/v1")
+	if err != nil {
+		t.Fatalf("Dial fallback: %v", err)
+	}
+	if conn.Kind != KindTCP {
+		t.Fatalf("Kind = %q, want %q (fallback)", conn.Kind, KindTCP)
+	}
+	stream, err := conn.OpenStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("tcp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := a.tr.Accept(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerStream, err := accepted.AcceptStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(peerStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "tcp" {
+		t.Fatalf("peer read %q, want %q", got, "tcp")
+	}
+}
+
+func TestWrongPeerKey(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+	wrong := make([]byte, ed25519.PublicKeySize)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := b.tr.Dial(ctx, wrong, dialHints(a), "app/v1")
+	if err == nil {
+		t.Fatal("Dial succeeded with a wrong expected key")
+	}
+	if !errors.Is(err, ErrWrongIdentity) {
+		t.Fatalf("Dial error = %v, want ErrWrongIdentity", err)
+	}
+}
+
+func TestWrongALPN(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := b.tr.Dial(ctx, a.pub, dialHints(a), "no/such")
+	if err == nil {
+		t.Fatal("Dial succeeded with an unoffered ALPN")
+	}
+	if !errors.Is(err, ErrNoALPN) {
+		t.Fatalf("error %v does not wrap ErrNoALPN", err)
+	}
+}
+
+func TestFramingViolation(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	_, priv, der := testIdentity(t)
+	clientCfg, err := TLSConfig(nil, der, priv, []string{"app/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tcpAddr := a.tr.Addresses()
+
+	raw, err := net.Dial("tcp", tcpAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	tlsConn := tls.Client(raw, clientCfg.Clone())
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := yamux.Client(tlsConn, yamux.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := sess.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First byte must be 0x00; send a violation.
+	if _, err := s.Write([]byte{0x55, 'x'}); err != nil {
+		t.Fatal(err)
+	}
+
+	accepted, err := a.tr.Accept(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = accepted.AcceptStream(context.Background())
+	if err == nil {
+		t.Fatal("AcceptStream accepted a stream with a bad frame byte")
+	}
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("error %v does not wrap ErrProtocol", err)
+	}
+
+	select {
+	case <-accepted.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("server connection did not close after framing violation")
+	}
+}
+func TestDialAny(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+
+	// A nil expected key accepts whatever single-leaf identity the peer proves.
+	conn := mustConn(t, b, a, nil, "app/v1", KindQUIC)
+	if err := conn.Close(0, "done"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTLSConfigValidation(t *testing.T) {
+	pub, priv, der := testIdentity(t)
+	if _, err := TLSConfig(pub, der, priv, []string{"app"}); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	otherPub, _, _ := testIdentity(t)
+	if _, err := TLSConfig(otherPub, der, priv, []string{"app"}); err == nil {
+		t.Fatal("config accepted mismatched leaf public key")
+	}
+	if _, err := TLSConfig(pub, der, nil, []string{"app"}); err == nil {
+		t.Fatal("config accepted nil signer")
+	}
+	if _, err := TLSConfig(pub, []byte("junk"), priv, []string{"app"}); err == nil {
+		t.Fatal("config accepted unparsable certificate")
+	}
+}
+
+func TestTransportClose(t *testing.T) {
+	a := bindNode(t, []string{"app/v1"})
+	b := bindNode(t, []string{"app/v1"})
+
+	closed := make(chan error, 1)
+	go func() {
+		_, err := a.tr.Accept(context.Background())
+		closed <- err
+	}()
+	_ = a.tr.Close()
+	select {
+	case err := <-closed:
+		if err != ErrClosed {
+			t.Fatalf("Accept after Close returned %v, want ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Accept did not unblock after Close")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := b.tr.Dial(ctx, a.pub, dialHints(a), "app/v1"); err == nil {
+		t.Fatal("Dial to a closed transport succeeded")
+	}
+	if err := a.tr.Close(); err != nil {
+		t.Fatalf("second Close returned %v", err)
+	}
+}

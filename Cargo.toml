@@ -12,6 +12,7 @@ omgui-util = { path = "crates/omgui-util" }
 omgui-core = { path = "crates/omgui-core" }
 omgui-contracts = { path = "crates/omgui-contracts" }
 omgui-harness = { path = "crates/omgui-harness", default-features = false }
+omgui-net = { path = "crates/omgui-net" }
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"

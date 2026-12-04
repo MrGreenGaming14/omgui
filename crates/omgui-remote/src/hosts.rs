@@ -59,9 +59,7 @@ pub(crate) fn refused(why: impl std::fmt::Display) -> Error {
 
 pub(crate) trait Limits {
     fn check_action(&self, action: Action) -> Result<()>;
-    fn check_path(&self, normalized: &str) -> Result<()>;
-    fn prefixes(&self) -> Vec<String>;
-    fn allows_every_path(&self) -> bool;
+    fn check_path(&self, normalized: &str) -> Result<Vec<String>>;
 }
 
 impl Limits for RemoteHost {
@@ -75,22 +73,15 @@ impl Limits for RemoteHost {
         Ok(())
     }
 
-    fn check_path(&self, normalized: &str) -> Result<()> {
+    fn check_path(&self, normalized: &str) -> Result<Vec<String>> {
         if self.allowed_paths.is_empty() {
             return Err(refused(format!("{normalized} refused: no paths are allowed on this host")));
         }
-        if self.prefixes().iter().any(|p| within(normalized, p)) {
-            return Ok(());
+        let prefixes: Vec<_> = self.allowed_paths.iter().filter_map(|p| normalize(p).ok()).collect();
+        if prefixes.iter().any(|p| within(normalized, p)) {
+            return Ok(prefixes);
         }
         Err(refused(format!("{normalized} is outside the allowed paths ({})", self.allowed_paths.join(", "))))
-    }
-
-    fn prefixes(&self) -> Vec<String> {
-        self.allowed_paths.iter().filter_map(|p| normalize(p).ok()).collect()
-    }
-
-    fn allows_every_path(&self) -> bool {
-        self.prefixes().iter().any(|p| p == "/")
     }
 }
 
