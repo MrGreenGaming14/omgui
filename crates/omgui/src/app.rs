@@ -379,7 +379,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
     Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
     Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(omgui_ui_core::shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
-    Command::new("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()).keys(&[(N(Named::Tab), NONE)]),
+    Command::new("focus.next", "Focus the next field", "Commands", |app, _| settings::models::focus_next(app)).keys(&[(N(Named::Tab), NONE)]),
     Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
     Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
     Command::new("sidebar.tools", "Show tools", "Commands", |app, _| tools::open(app)),

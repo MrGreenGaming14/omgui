@@ -6,6 +6,7 @@ pub mod signin;
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iced::event::{self, Event};
 use iced::keyboard::{self, key::Named};
@@ -15,7 +16,7 @@ use iced::{Alignment, Background, Border, Element, Fill, Subscription, Task, The
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{HarnessModel, HarnessSession, LoginUpdate, ModelSelection, SessionConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, attr};
-use omgui_models::service::SettingsLoad;
+use omgui_models::service::{SettingsLoad, SettingsStamp};
 use omgui_settings::models::login::{Credential, ProviderEntry, ProviderKey};
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
 use omgui_settings::models::settings::{ModelSettings, ValidationError};
@@ -68,9 +69,12 @@ pub enum Msg {
     Down,
     Submit,
     Pick(usize),
-    SettingsLoaded(Result<SettingsLoad>),
+    SettingsLoaded(u64, Option<SettingsStamp>, Result<SettingsLoad>),
     Settings(settings::Msg),
-    Saved(Result<ModelSettings, Vec<ValidationError>>),
+    Saved(Result<(ModelSettings, SettingsStamp), Vec<ValidationError>>),
+    Stamped(u64, Option<SettingsStamp>),
+    Poll,
+    Complete(Vec<Option<settings::Focus>>),
 }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
@@ -115,6 +119,17 @@ pub struct State {
     roles: Option<Vec<RoleAssignment>>,
     next: Mutex<Option<Pending>>,
     effort_drag: Option<u8>,
+    /// The file stamp of the settings currently shown, and the load request that produced it.
+    settings_stamp: Option<SettingsStamp>,
+    settings_request: u64,
+    settings_loading: bool,
+}
+
+impl State {
+    #[doc(hidden)]
+    pub fn settings_request(&self) -> u64 { self.settings_request }
+    #[doc(hidden)]
+    pub fn settings_state(&self) -> &Load<settings::State> { &self.settings }
 }
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
@@ -425,12 +440,45 @@ fn load(app: &mut App, page: Page) -> Task<Message> {
         }
         Page::Model => load_picker(app),
         Page::Workflows => Task::none(),
-        Page::Settings if matches!(&app.models().settings, Load::Ready(s) if s.is_dirty()) => Task::none(),
+        Page::Settings if settings_busy(app) => Task::none(),
+        Page::Settings if matches!(&app.models().settings, Load::Ready(s) if s.has_pending()) => check_stamp(app),
         Page::Settings => {
+            app.models_mut().settings_loading = true;
             app.models_mut().settings = Load::Loading;
-            Task::perform(async move { backend.load_settings().await }, |r| own(Msg::SettingsLoaded(r)))
+            app.models_mut().settings_request += 1;
+            let request = app.models().settings_request;
+            read_settings(backend, request)
         }
     }
+}
+
+fn read_settings(backend: omgui_models::service::Backend, request: u64) -> Task<Message> {
+    Task::perform(async move {
+        let stamp = backend.settings_stamp().await;
+        (stamp, backend.load_settings().await)
+    }, move |(stamp, result)| own(Msg::SettingsLoaded(request, stamp, result)))
+}
+
+/// Whether a settings read or save is in flight, so a poll can't swap the baseline underneath it.
+fn settings_busy(app: &App) -> bool {
+    app.models().settings_loading || matches!(&app.models().settings, Load::Ready(s) if s.saving())
+}
+
+fn check_stamp(app: &App) -> Task<Message> {
+    if settings_busy(app) { return Task::none() }
+    let backend = app.services.models.clone();
+    let request = app.models().settings_request;
+    Task::perform(async move { backend.settings_stamp().await }, move |stamp| own(Msg::Stamped(request, stamp)))
+}
+
+/// Discards the draft and reads omp's files again, for a conflict the user chose to resolve.
+fn reload_settings(app: &mut App) -> Task<Message> {
+    if settings_busy(app) { return Task::none() }
+    app.models_mut().settings_loading = true;
+    app.models_mut().settings = Load::Loading;
+    app.models_mut().settings_request += 1;
+    let request = app.models().settings_request;
+    read_settings(app.services.models.clone(), request)
 }
 
 pub fn open_configs(app: &mut App) -> Task<Message> { load(app, Page::Settings) }
@@ -682,32 +730,73 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Ok(model) => choose(app, model, None),
             }])
         }
-        Msg::SettingsLoaded(result) => {
-            app.models_mut().settings = match result {
-                Ok(load) => Load::Ready(settings::State::new(load.settings, load.known_models)),
-                Err(error) => Load::Failed(format!("Can't read omp's model settings: {error}")),
-            };
+        Msg::SettingsLoaded(request, stamp, result) => {
+            if request != app.models().settings_request { return Task::none() }
+            app.models_mut().settings_loading = false;
+            let stamp = result.as_ref().ok().map(|load| load.stamp).or(stamp);
+            app.models_mut().settings_stamp = stamp;
+            match result {
+                Ok(load) => {
+                    let mut state = settings::State::new(load.settings, load.known_models);
+                    state.model_efforts = load.model_efforts;
+                    app.models_mut().settings = Load::Ready(state);
+                }
+                Err(error) => app.models_mut().settings = Load::Failed(format!("Can't read omp's model settings: {error}")),
+            }
             Task::none()
         }
         Msg::Settings(msg) => {
+            if matches!(msg, settings::Msg::Reload) { return reload_settings(app) }
             let Load::Ready(state) = &mut app.models_mut().settings else { return Task::none() };
             let Some(settings) = state.update(msg) else { return Task::none() };
+            app.models_mut().settings_request += 1;
             let backend = app.services.models.clone();
             Task::perform(async move { backend.save_settings(settings).await }, |r| own(Msg::Saved(r)))
         }
         Msg::Saved(result) => {
-            let Load::Ready(state) = &mut app.models_mut().settings else { return Task::none() };
             match result {
-                Ok(settings) => {
-                    state.saved(settings);
+                Ok((settings, stamp)) => {
+                    if let Load::Ready(state) = &mut app.models_mut().settings { state.saved(settings); }
+                    app.models_mut().settings_stamp = Some(stamp);
                     app.notify("Model settings saved");
                     refresh_models(app)
                 }
                 Err(errors) => {
-                    state.set_errors(errors);
-                    Task::none()
+                    if let Load::Ready(state) = &mut app.models_mut().settings { state.fail_save(errors); }
+                    // A failed checked write usually means the file moved under us; feel for a stamp change.
+                    check_stamp(app)
                 }
             }
+        }
+        Msg::Poll => check_stamp(app),
+        Msg::Stamped(request, Some(stamp)) => {
+            if request != app.models().settings_request || settings_busy(app) || app.models().settings_stamp == Some(stamp) { return Task::none() }
+            enum Reaction { Ignore, Conflict, Reload }
+            let reaction = match &app.models().settings {
+                Load::Ready(state) if state.has_pending() => {
+                    if state.conflict() { Reaction::Ignore } else { Reaction::Conflict }
+                }
+                Load::Ready(_) | Load::Failed(_) if !app.models().settings_loading => Reaction::Reload,
+                _ => Reaction::Ignore,
+            };
+            match reaction {
+                Reaction::Ignore => {}
+                Reaction::Conflict => {
+                    if let Load::Ready(state) = &mut app.models_mut().settings { state.set_conflict(); }
+                    app.notify("omp's config changed on disk; your edits are kept. Reload from disk to use the file.");
+                }
+                Reaction::Reload => return reload_settings(app),
+            }
+            Task::none()
+        }
+        Msg::Stamped(_, None) => Task::none(),
+        Msg::Complete(focuses) => {
+            if settings_shown(app)
+                && let Load::Ready(state) = &mut app.models_mut().settings
+                && let Some(focus) = focuses.into_iter().flatten().next()
+                && state.complete(focus)
+            { return Task::none() }
+            operation::focus_next()
         }
     }
 }
@@ -749,16 +838,33 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     }
 }
 
+fn settings_shown(app: &App) -> bool {
+    matches!(app.shell.windows.overlay, Some(omgui_ui_core::shell::windows::Overlay::Configs(omgui_ui_core::shell::windows::ConfigsTab::Models)))
+        || (app.models().page == Page::Settings && shell::screen_is(app, "models"))
+}
+
+pub fn focus_next(app: &App) -> Task<Message> {
+    if !settings_shown(app) { return operation::focus_next() }
+    let Load::Ready(state) = &app.models().settings else { return operation::focus_next() };
+    if state.saving() { return operation::focus_next() }
+    Task::batch(state.focuses().into_iter().map(|focus| operation::is_focused(settings::focus_id(focus)).map(move |yes| yes.then_some(focus))))
+        .collect().map(|focused| own(Msg::Complete(focused)))
+}
+
 pub fn subscription(app: &App) -> Subscription<Message> {
     let picking = shell::screen_is(app, "models") && app.models().page == Page::Model && matches!(app.models().picker.1, Load::Ready(_));
-    if !picking {
-        return Subscription::none();
+    let mut subscriptions = Vec::new();
+    if picking {
+        subscriptions.push(event::listen_with(|event, _, _| match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowUp), .. }) => Some(own(Msg::Up)),
+            Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowDown), .. }) => Some(own(Msg::Down)),
+            _ => None,
+        }));
     }
-    event::listen_with(|event, _, _| match event {
-        Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowUp), .. }) => Some(own(Msg::Up)),
-        Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(Named::ArrowDown), .. }) => Some(own(Msg::Down)),
-        _ => None,
-    })
+    if settings_shown(app) {
+        subscriptions.push(iced::time::every(Duration::from_millis(1500)).map(|_| own(Msg::Poll)));
+    }
+    Subscription::batch(subscriptions)
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> { frame(app.models().page, page_body(app, app.models().page)) }
