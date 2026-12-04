@@ -27,16 +27,23 @@ pub struct OneShot {
     executable: PathBuf,
     cwd: PathBuf,
     model: String,
+    thinking: Option<String>,
     timeout: Duration,
 }
 
 impl OneShot {
     pub fn new(executable: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
-        Self { executable: executable.into(), cwd: cwd.into(), model: "@smol".to_owned(), timeout: Duration::from_secs(180) }
+        Self { executable: executable.into(), cwd: cwd.into(), model: "@smol".to_owned(), thinking: None, timeout: Duration::from_secs(180) }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    /// Overrides the thinking level the model's role sets (`omp --thinking`).
+    pub fn with_thinking(mut self, level: impl Into<String>) -> Self {
+        self.thinking = Some(level.into());
         self
     }
 
@@ -64,6 +71,9 @@ impl OneShot {
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
+        if let Some(level) = &self.thinking {
+            cmd.arg("--thinking").arg(level);
+        }
         cmd.current_dir(&self.cwd);
         let shown = self.executable.display();
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;

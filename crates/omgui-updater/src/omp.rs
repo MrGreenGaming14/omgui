@@ -27,7 +27,17 @@ pub fn adapters() -> Adapters {
         config_keys: ask(config_keys),
         protocol_versions: ask(protocol_versions),
         contract: ask(contract),
-        reviewer: Arc::new(|exe: &Path| OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").summarize()),
+        reviewer: Arc::new(|exe: &Path| {
+            // Low thinking: `@smol` roles often run at max effort, which takes minutes per chunk of notes.
+            let oneshot = OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").with_thinking("low");
+            let summarize = oneshot.summarize();
+            // omp expands `@path` mentions in the prompt, and 18.x aborts on `@local://…`, which omp's own release notes quote;
+            // a zero-width space after each `@` keeps the notes literal, and comes out of the quoted entries again.
+            Arc::new(move |instructions, notes: String| {
+                let reply = summarize(instructions, notes.replace('@', "@\u{200B}"));
+                Box::pin(async move { Ok(reply.await?.replace("@\u{200B}", "@")) })
+            })
+        }),
     }
 }
 
@@ -79,9 +89,10 @@ async fn round_trip(executable: &Path, name: &str, jsonl: &str) -> Result<Vec<Co
     let forked = fork(&resumed).await;
     resumed.rpc.kill();
     let data = data?;
-    let read = data.get("entries").and_then(Value::as_array).ok_or_else(|| protocol("get_entries has no entries"))?;
-    let leaf = data.get("leafId").and_then(Value::as_str);
-    let forked: Vec<Value> = forked?.into_iter().filter(is_entry).collect();
+    let all = data.get("entries").and_then(Value::as_array).ok_or_else(|| protocol("get_entries has no entries"))?;
+    let leaf = content_leaf(all, data.get("leafId").and_then(Value::as_str));
+    let read: Vec<Value> = all.iter().filter(|e| !is_bookkeeping(e)).cloned().collect();
+    let forked: Vec<Value> = forked?.into_iter().filter(|e| is_entry(e) && !is_bookkeeping(e)).collect();
 
     let mut failures = Vec::new();
     let mut fail = |test: &str, diff: Vec<String>| {
@@ -89,7 +100,7 @@ async fn round_trip(executable: &Path, name: &str, jsonl: &str) -> Result<Vec<Co
             failures.push(ContractFailure { test: format!("{name}: {test}"), diff: diff.join("\n") });
         }
     };
-    fail("read back", diff_entries(&expected, read));
+    fail("read back", diff_entries(&expected, &read));
     let expected_leaf = expected.last().and_then(entry_id);
     if leaf != expected_leaf {
         fail("leaf", vec![format!("- leaf {}", expected_leaf.unwrap_or("none")), format!("+ leaf {}", leaf.unwrap_or("none"))]);
@@ -205,6 +216,19 @@ fn is_entry(line: &Value) -> bool {
     line.get("id").is_some() && !matches!(line["type"].as_str(), Some("session" | "title"))
 }
 
+/// omp appends `session_activation` (19.x) and `session_exit` (18.22+) custom entries to a session
+/// whenever a process opens or closes it (packages/coding-agent/src/session/exit-diagnostics.ts).
+/// They carry no conversation content, so contract diffs skip them.
+fn is_bookkeeping(entry: &Value) -> bool {
+    entry["type"] == "custom" && matches!(entry["customType"].as_str(), Some("session_activation" | "session_exit"))
+}
+
+/// The reported leaf, moved back past any bookkeeping entries omp parented onto it.
+fn content_leaf<'v>(entries: &'v [Value], leaf: Option<&'v str>) -> Option<&'v str> {
+    let path = branch(entries, leaf);
+    path.iter().rev().find(|e| !is_bookkeeping(e)).and_then(|e| entry_id(e)).or(if path.is_empty() { leaf } else { None })
+}
+
 fn entries(jsonl: &str) -> Result<Vec<Value>> {
     Ok(parse_lines(jsonl)?.into_iter().filter(is_entry).collect())
 }
@@ -308,5 +332,19 @@ mod tests {
         let changed = vec![json!({"id": "a", "type": "message", "message": {"content": [{"text": "bye"}]}}), json!({"id": "b", "type": "custom"})];
         assert_eq!(diff_entries(&expected, &changed), ["~ a.message.content[0].text: \"hi\" -> \"bye\"", "+ entry b (custom) unexpected"]);
         assert_eq!(diff_entries(&expected, &[]), ["- entry a (message) missing"]);
+    }
+
+    #[test]
+    fn bookkeeping_entries_do_not_move_the_content_leaf() {
+        let entries = vec![
+            json!({"id": "a", "type": "message", "parentId": null}),
+            json!({"id": "b", "type": "custom", "customType": "session_activation", "parentId": "a"}),
+            json!({"id": "c", "type": "custom", "customType": "session_exit", "parentId": "b"}),
+            json!({"id": "d", "type": "custom", "customType": "other", "parentId": "a"}),
+        ];
+        assert_eq!(content_leaf(&entries, Some("c")), Some("a"));
+        assert_eq!(content_leaf(&entries, Some("d")), Some("d"));
+        assert_eq!(content_leaf(&entries, Some("zz")), Some("zz"));
+        assert!(!is_bookkeeping(&entries[3]));
     }
 }
