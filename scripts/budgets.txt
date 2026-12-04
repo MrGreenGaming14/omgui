@@ -10,7 +10,7 @@ budget omgui-bus          1450
 budget omgui-settings     4004
 budget omgui-session      1050
 budget omgui-models        750
-budget omgui-harness     11938
+budget omgui-harness     12100
 budget omgui-mcp          2400
 budget omgui-remote       2500
 budget omgui-sandbox      2450
@@ -20,4 +20,4 @@ budget omgui-trust        1500
 budget omgui-p2p          3300
 budget omgui-projects     1700
 budget omgui-updater      2450
-budget omgui            27732
+budget omgui            27862
