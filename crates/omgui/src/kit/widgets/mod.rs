@@ -146,10 +146,11 @@ pub fn tab_strip_tracked<'a, M: Clone + 'a>(
     row(pills).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
 
-pub const SCROLLBAR: f32 = 6.0;
+/// Width of the app's own scrollbars (`layout.scrollbar.width`), clamped to 2–24 px.
+pub fn scrollbar_width() -> f32 { tokens().layout(LayoutRole::ScrollbarWidth).clamp(2.0, 24.0) }
 
 pub fn tab_scroll<'a, M: 'a>(tabs: impl Into<Element<'a, M>>) -> iced::widget::Scrollable<'a, M> {
-    let bar = iced::widget::scrollable::Scrollbar::new().width(SCROLLBAR).scroller_width(SCROLLBAR).spacing(iced::Pixels::ZERO);
+    let bar = iced::widget::scrollable::Scrollbar::new().width(scrollbar_width()).scroller_width(scrollbar_width()).spacing(iced::Pixels::ZERO);
     iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(bar)).style(style::scrollbar).width(Fill)
 }
 

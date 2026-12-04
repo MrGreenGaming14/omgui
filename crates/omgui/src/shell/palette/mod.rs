@@ -121,7 +121,7 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         if !self.open { return space().into() }
         let placeholder = if self.shortcuts_only { "Search keyboard shortcuts" } else { "Type a command" };
-        let input = text_input(placeholder, &self.query).id(INPUT_ID).on_input(Message::QueryChanged).padding(style::input_bare_padding(pad_y(Sp::S))).size(ts(T::Body)).style(style::input_bare);
+        let input = text_input(placeholder, &self.query).id(INPUT_ID).on_input(Message::QueryChanged).padding(style::input_bare_padding(pad_y(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input_bare);
         let search = container(row![tinted(Icon::Search, T::Body, Tone::Muted), input].spacing(sp(Sp::S)).align_y(iced::Center)).padding(pad_x(Sp::M));
         let results: Element<'_, Message> = if self.rows.is_empty() {
             container(label("No matching commands", T::Body, Tone::Muted)).padding(sp(Sp::M)).into()
