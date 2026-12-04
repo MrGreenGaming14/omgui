@@ -8,7 +8,7 @@ use omgui_contracts::harness::{BtwRecord, BtwTurn, Feature, HarnessSession};
 
 use crate::app::{App, Message};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts};
+use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
 use crate::kit::widgets::{badge, card, label, text_button};
 use crate::shell;
 
@@ -148,7 +148,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let Some(session) = app.sessions.active() else { return need_omp() };
     let can_ask = !session.btw_running();
     let mut head = column![row![
-        text_input("Ask a side question about this session", &session.btw_draft).on_input(|text| own(Msg::Typed(text))).on_submit(own(Msg::Ask)).size(ts(T::Label)).style(kit::input).padding([sp(Sp::S), sp(Sp::M)]).width(Fill),
+        text_input("Ask a side question about this session", &session.btw_draft).on_input(|text| own(Msg::Typed(text))).on_submit(own(Msg::Ask)).size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::input).padding([sp(Sp::S), sp(Sp::M)]).width(Fill),
         text_button("Ask", ButtonKind::Primary, can_ask.then(|| own(Msg::Ask))),
     ].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::Xs)).width(Fill);
     if let Some(target) = &session.btw_target {

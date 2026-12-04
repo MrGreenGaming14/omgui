@@ -192,8 +192,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let plus = container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(sp(Sp::Xl)).style(style::fill(C::Accent, tokens().radius(RadiusRole::Pill)));
     let keys = app.shell.keymap.chord_for(&CommandId::from_static("session.new")).map(|c| label(c.label(app.shell.keymap.platform()), T::Caption, Tone::Faint));
     let new = row![plus, label("New session", T::Body, Tone::Normal).width(Fill), keys];
-    let icon = text_input::Icon { font: iced::Font::default(), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
-    let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).style(style::input).padding(row_pad());
+    let icon = text_input::Icon { font: tokens().font(T::Body), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
+    let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input).padding(row_pad());
     let top = column![machine_switcher(app, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
@@ -220,7 +220,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
     let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_attached_delegation(&session.id));
     lists = lists.push(header_row("Recents")).push((delegated || s.show_delegated).then(|| {
-        container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions")
+        container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions").font(tokens().font(T::Body))
             .on_toggle(|show| own(Msg::ShowDelegated(show)))).padding(Padding::from([sp(Sp::Xs), row_pad().left]))
     }));
     if s.recent_order.is_empty() { lists = lists.push(hint(if s.query.is_empty() { "No sessions on this machine" } else { "No match" })) }

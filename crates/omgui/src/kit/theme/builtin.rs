@@ -143,6 +143,7 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
         ("progress", "track", states(&[])),
         ("progress", "fill", states(&[])),
         ("scrollbar", "scroller", states(&[(Base, spec(Some(Role(C::LineStrong)), None, None, Some(Pill))), (Hover, spec(Some(Role(C::Text3)), None, None, None))])),
+        ("scrollbar", "rail", states(&[])),
         ("meter", "track", only_bg(Role(C::LineStrong), Dot)),
         ("meter", "fill", only_bg(Role(C::Accent), Dot)),
         ("meter", "warn", only_bg(Role(C::Warn), Dot)),

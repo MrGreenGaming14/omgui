@@ -10,7 +10,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole, TextRole, sp};
+use crate::kit::theme::{SpaceRole, TextRole, sp, tokens};
 use crate::kit::widgets::{card, label, section_header, text_button};
 use crate::shell::picker::{Choice, picker};
 use crate::services::Harness;
@@ -278,7 +278,7 @@ fn harness_row<'a>(app: &'a App, harness: &'a Harness) -> Element<'a, Message> {
     } else {
         let executable = harness.executable.as_ref().map(|executable| label(executable.display().to_string(), TextRole::Mono, Tone::Muted));
         let draft = app.harness.drafts.get(id).map_or("", String::as_str);
-        let field = text_input(harness.program, draft).padding(sp(SpaceRole::Xs)).style(style::input).on_input(move |value| own(Msg::EditExecutable(id.to_owned(), value))).on_submit(own(Msg::SaveExecutable(id.to_owned())));
+        let field = text_input(harness.program, draft).font(tokens().font(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input).on_input(move |value| own(Msg::EditExecutable(id.to_owned(), value))).on_submit(own(Msg::SaveExecutable(id.to_owned())));
         let configured = harness.configured.as_ref().map(|path| path.display().to_string());
         let changed = configured.as_deref().unwrap_or("") != draft.trim();
         let save = text_button("Save", ButtonKind::Secondary, changed.then(|| own(Msg::SaveExecutable(id.to_owned()))));

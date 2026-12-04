@@ -9,7 +9,7 @@ use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSet
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{Backdrop, ChromePaint, LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::theme::{Backdrop, ChromePaint, LayoutRole, SpaceRole, TextRole, sp, tokens, width};
 use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
 use crate::shell::tiles::Tiles;
 use crate::{script, settings, tools, usage};
@@ -1007,6 +1007,7 @@ fn general_settings(app: &App) -> Element<'_, Message> {
             .on_input(|text| own(Msg::ChatLineTyped(text)))
             .on_submit(own(Msg::ChatLineApply))
             .padding(sp(SpaceRole::Xs))
+            .font(tokens().font(TextRole::Body))
             .style(style::input)
             .width(sp(SpaceRole::Xl) * 5.0);
         row![help, input,
@@ -1039,14 +1040,14 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
     };
     let enabled = config.interop.enabled;
     let mut controls = column![
-        iced::widget::checkbox(enabled).label("Enable interop").on_toggle(|value| own(Msg::InteropEnabled(value))),
+        iced::widget::checkbox(enabled).label("Enable interop").font(tokens().font(TextRole::Body)).on_toggle(|value| own(Msg::InteropEnabled(value))),
         label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
     ].spacing(sp(SpaceRole::M));
     for harness in &app.services.harnesses.list {
         let allows = |injection| config.interop.allows(&harness.id, injection);
         let control = |title, checked, injection| {
             let id = harness.id.clone();
-            iced::widget::checkbox(checked).label(title).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
+            iced::widget::checkbox(checked).label(title).font(tokens().font(TextRole::Body)).on_toggle_maybe((enabled && (injection || !harness.adapter.delegation_access().is_empty())).then_some(move |enabled| {
                 own(Msg::InteropHarness { harness: id.clone(), injection, enabled })
             }))
         };

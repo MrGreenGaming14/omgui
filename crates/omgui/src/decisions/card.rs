@@ -282,7 +282,7 @@ impl Card {
         let id = d.id;
         let on = |m: fn(NodeId) -> CardMsg| active.then(|| m(id));
         let field = |placeholder: &'a str| -> Element<'a, CardMsg> {
-            let input = text_input(placeholder, &self.text).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+            let input = text_input(placeholder, &self.text).size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
             input.on_input_maybe(active.then_some(move |t| CardMsg::Text(id, t))).on_submit_maybe(on(CardMsg::SubmitText)).into()
         };
         let choices = |list: &[Choice], primary: &'static str| -> Element<'a, CardMsg> { row(list.iter().enumerate().map(|(i, c)| self.option(i, c.1, active, c.0 == primary))).spacing(sp(Sp::S)).into() };
@@ -310,7 +310,7 @@ impl Card {
                 let mut body = column![plain(&d.body, T::Body)].spacing(sp(Sp::M));
                 if waiting {
                     let options = d.options.iter().enumerate().map(|(i, o)| match d.multi {
-                        true => checkbox(self.picked[i]).label(format!("{} {o}", i + 1)).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| CardMsg::Choose(id, i))).into(),
+                        true => checkbox(self.picked[i]).label(format!("{} {o}", i + 1)).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| CardMsg::Choose(id, i))).into(),
                         false => self.option(i, o, active, false),
                     });
                     let answer = row![field("Type your own answer"), action("Send", on(CardMsg::SubmitText), true)];
@@ -401,18 +401,18 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
             _ => &[],
         };
         let input: Element<'_, CardMsg> = match value {
-            FieldValue::Bool(on) => checkbox(*on).label(field.label.as_str()).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |b| set(FieldInput::Bool(b)))).into(),
+            FieldValue::Bool(on) => checkbox(*on).label(field.label.as_str()).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |b| set(FieldInput::Bool(b)))).into(),
             FieldValue::Choice(choice) if active => {
                 let items: Vec<PickItem> = labels.iter().enumerate().map(|(idx, l)| PickItem(idx, l.clone())).collect();
                 let selected = choice.and_then(|c| items.get(c).cloned());
-                pick_list(items, selected, move |item| set(FieldInput::Choice(item.0))).placeholder("Choose…").text_size(ts(T::Label)).style(kit::pick).into()
+                pick_list(items, selected, move |item| set(FieldInput::Choice(item.0))).placeholder("Choose…").text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).into()
             }
             FieldValue::Choice(choice) => plain(choice.and_then(|c| labels.get(c)).map_or("", String::as_str), T::Body).into(),
             FieldValue::Picks(picks) => column(labels.iter().zip(picks).enumerate().map(|(n, (label, on))| {
-                checkbox(*on).label(label.as_str()).text_size(ts(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
+                checkbox(*on).label(label.as_str()).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
             })).spacing(sp(Sp::S)).into(),
             FieldValue::Text(raw) => {
-                let input = text_input(&field.name, raw).size(ts(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+                let input = text_input(&field.name, raw).size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
                 input.on_input_maybe(active.then_some(move |t| set(FieldInput::Text(t)))).on_submit_maybe(active.then_some(CardMsg::Submit(id))).into()
             }
         };

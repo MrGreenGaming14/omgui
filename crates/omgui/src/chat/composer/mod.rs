@@ -1083,7 +1083,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
-    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).style(kit::editor_flat);
+    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() && !crate::kit::motion::reduced() { chat.shimmer } else { 0 };
@@ -1190,7 +1190,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
+        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).font(tokens().font(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
         let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });

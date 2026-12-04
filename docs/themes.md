@@ -470,6 +470,7 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 | `slider.rail` | Native slider defaults; the effort slider uses themed effort colours | Hovered and dragged sliders retain their default state styles unless overridden | Slider tracks. `bg` is the empty part, `fg` the filled part. |
 | `slider.handle` | Native slider default; white for the effort slider | — | Slider knobs. `bg` is the knob fill and `border` its outline. |
 | `scrollbar.scroller` | bg `line.strong`, radius `pill` | hover bg `text.3` (also used while dragging) | Scrollbar thumbs. |
+| `scrollbar.rail` | No track drawn | Follows the thumb's state | Scrollbar tracks behind the thumb. `bg` is the track fill; `border` outlines it. |
 | `progress.track` | Native progress bar default | — | Audio progress tracks. `bg` is the track fill; border and radius apply to the bar. |
 | `progress.fill` | Native progress bar default | — | Audio progress fill. Set `bg` to change its colour. |
 | `meter.track` | bg `line.strong`, radius `dot` | — | Background of status meters. |
@@ -768,7 +769,7 @@ Icons: `icon.stroke`, `icon.scale`, `icon.set`.
 
 Motion: `motion.shimmer.cycle`, `motion.shimmer.band`, `motion.spinner.turns`, `motion.frame`.
 
-Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
+Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.scrollbar.rail`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
 
 Recipe states: `base`, `hover`, `pressed`, `selected`, `disabled`, `focused`.
 

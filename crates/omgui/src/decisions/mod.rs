@@ -470,12 +470,12 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
     let control: Element<'_, Message> = if presets.is_empty() {
         let input = text_input("Option or typed answer; empty waits", default.map_or("", |d| d.answer.as_str()));
         let input = input.on_input(move |typed| own(Msg::Default(kind, (!typed.trim().is_empty()).then_some(typed))));
-        input.size(ts(T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::input).width(control_w).into()
+        input.size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::input).width(control_w).into()
     } else {
         let choices: Vec<Preset> = std::iter::once(Preset(None, "Wait for someone")).chain(presets.into_iter().map(|(a, l)| Preset(Some(a.to_owned()), l))).collect();
         let selected = default.map(|d| d.answer.as_str());
         let current = choices.iter().find(|c| c.0.as_deref() == selected).cloned().unwrap_or(Preset(selected.map(str::to_owned), "Value from the config file"));
-        pick_list(choices, Some(current), move |c: Preset| own(Msg::Default(kind, c.0))).text_size(ts(T::Label)).style(kit::pick).width(control_w).into()
+        pick_list(choices, Some(current), move |c: Preset| own(Msg::Default(kind, c.0))).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).width(control_w).into()
     };
     let timeout: Element<'_, Message> = match default {
         Some(d) => {
@@ -483,7 +483,7 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
             if !TIMEOUTS.contains(&d.timeout_secs) {
                 options.push(Secs(d.timeout_secs));
             }
-            pick_list(options, Some(Secs(d.timeout_secs)), move |t| own(Msg::Timeout(kind, t))).text_size(ts(T::Label)).style(kit::pick).width(timeout_w).into()
+            pick_list(options, Some(Secs(d.timeout_secs)), move |t| own(Msg::Timeout(kind, t))).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).width(timeout_w).into()
         }
         None => space().width(timeout_w).into(),
     };

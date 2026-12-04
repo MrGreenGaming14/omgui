@@ -1,11 +1,11 @@
 use crate::kit::theme::{AlphaRole, ColorRole as C, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
-use iced::{Background, Border, Color, Font, Padding, Theme, border};
+use iced::{Background, Border, Color, Padding, Theme, border};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
 use iced::widget::markdown as md;
 
 pub fn markdown(t: &TokenSet) -> md::Settings {
     let style = md::Style {
-        font: Font::DEFAULT,
+        font: t.font(T::Body),
         inline_code_highlight: md::Highlight { background: Background::Color(t.color(C::Raised)), border: border::rounded(t.radius(RadiusRole::Pill)) },
         inline_code_padding: Padding::ZERO.left(t.space(Sp::Xs) / 2.0).right(t.space(Sp::Xs) / 2.0),
         inline_code_color: t.color(C::Text),
@@ -122,6 +122,7 @@ const EDITOR_BARE: StyleKey = StyleKey { component: "editor", part: "bare" };
 const PICK: StyleKey = StyleKey { component: "pick", part: "field" };
 const CHECK: StyleKey = StyleKey { component: "check", part: "box" };
 const SCROLLER: StyleKey = StyleKey { component: "scrollbar", part: "scroller" };
+const SCROLL_RAIL: StyleKey = StyleKey { component: "scrollbar", part: "rail" };
 const RAIL: StyleKey = StyleKey { component: "slider", part: "rail" };
 const HANDLE: StyleKey = StyleKey { component: "slider", part: "handle" };
 
@@ -279,7 +280,8 @@ pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style
     };
     let look = t.look(SCROLLER, state);
     let scroller = scrollable::Scroller { background: look.bg.unwrap_or(Color::TRANSPARENT).into(), border: look.border };
-    let rail = scrollable::Rail { background: None, border: Border::default(), scroller };
+    let track = t.look(SCROLL_RAIL, state);
+    let rail = scrollable::Rail { background: track.bg.map(Background::Color), border: track.border, scroller };
     scrollable::Style { vertical_rail: rail, horizontal_rail: rail, ..scrollable::default(theme, status) }
 }
 
@@ -302,6 +304,10 @@ pub(crate) fn scrollbar_iced(theme: &Theme, status: scrollable::Status) -> scrol
         let base = defaults.spec_of(SCROLLER, state);
         if spec.bg != base.bg && let Some(bg) = spec.bg { rail.scroller.background = t.paint(bg).into(); }
         rail.scroller.border = border_changes(&t, spec, base, rail.scroller.border);
+        let spec = t.spec_of(SCROLL_RAIL, state);
+        let base = defaults.spec_of(SCROLL_RAIL, state);
+        if spec.bg != base.bg && let Some(bg) = spec.bg { rail.background = Some(t.paint(bg).into()); }
+        rail.border = border_changes(&t, spec, base, rail.border);
     }
     style
 }

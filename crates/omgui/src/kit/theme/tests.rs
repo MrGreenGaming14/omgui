@@ -262,6 +262,7 @@ fn themes_without_new_keys_keep_todays_looks() {
         (key("scrollbar", "scroller"), Base, look(Some(C::LineStrong), None, radius_only(4.0))),
         (key("scrollbar", "scroller"), Hover, look(Some(C::Text3), None, radius_only(4.0))),
         (key("scrollbar", "scroller"), Pressed, look(Some(C::Text3), None, radius_only(4.0))),
+        (key("scrollbar", "rail"), Base, Look::default()),
         (key("slider", "rail"), Base, Look::default()),
         (key("progress", "track"), Base, Look::default()),
         (key("progress", "fill"), Base, Look::default()),

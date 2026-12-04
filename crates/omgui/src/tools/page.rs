@@ -155,9 +155,9 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
     let tabs = tab_scroll(tabs.spacing(sp(Sp::L)));
     let projects = matches!(t.section, Section::Builtin | Section::Servers).then(|| {
         let pick = pick_list(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p))).placeholder("Choose a project");
-        pick.text_size(ts(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
+        pick.text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
     });
-    let search = (t.section != Section::Plugins).then(|| text_input("Filter tools, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill));
+    let search = (t.section != Section::Plugins).then(|| text_input("Filter tools, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill));
     let header = column![tabs, row![search, projects].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::S));
     let body = match t.section {
         Section::Builtin => {
@@ -323,7 +323,7 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
     let name = row![plain(alias, T::Label).font(bold()).wrapping(text::Wrapping::None), target].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let head: Element<'a, Message> = if wide { column![row![name, actions].spacing(sp(Sp::S)).align_y(Alignment::Center), summary].into() } else { column![name, summary, actions].into() };
     let editor = t.limits.as_ref().filter(|l| l.alias == alias).map(|l| {
-        let check = |on, s, index| checkbox(on).label(s).size(ts(T::Body)).text_size(ts(T::Caption)).spacing(sp(Sp::S)).style(style::check).on_toggle(move |v| m(Msg::Limit(index, v)));
+        let check = |on, s, index| checkbox(on).label(s).size(ts(T::Body)).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).spacing(sp(Sp::S)).style(style::check).on_toggle(move |v| m(Msg::Limit(index, v)));
         let paths = list_editor(&l.host.allowed_paths, Clone::clone, |i| m(Msg::RemovePath(i)), None, &l.path, |p| m(Msg::LimitPath(p)), m(Msg::AddPath));
         let flags = row![check(l.host.read_only, "Read only", 0), check(l.host.commands, "Commands allowed", 1)].spacing(sp(Sp::L));
         let error = l.error.map(|e| label(e, T::Caption, Tone::Danger));
@@ -340,7 +340,7 @@ impl std::fmt::Display for PeerChoice { fn fmt(&self, f: &mut std::fmt::Formatte
 fn peers_view<'a>(t: &'a State, builtin: Vec<String>, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>) -> Element<'a, Message> {
     let choices: Vec<PeerChoice> = std::iter::once(PeerChoice(None, "All peers".to_owned())).chain(t.peers.iter().map(|p| PeerChoice(Some(p.key.clone()), p.name.clone()))).collect();
     let selected = choices.iter().find(|c| c.0 == t.peer_filter).cloned();
-    let pick = pick_list(choices, selected, |c| m(Msg::PeerFilter(c.0))).text_size(ts(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::pick);
+    let pick = pick_list(choices, selected, |c| m(Msg::PeerFilter(c.0))).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::pick);
     let header = row![label("Tools each peer's grant allows", T::Caption, Tone::Muted).width(Fill), pick].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let peers: Vec<_> = t.peers.iter().filter(|p| t.peer_filter.as_ref().is_none_or(|k| &p.key == k)).collect();
     if peers.is_empty() { return column![header, card([note_row("No peers")])].spacing(sp(Sp::S)).into(); }

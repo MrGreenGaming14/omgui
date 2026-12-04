@@ -20,7 +20,7 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, width};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, tokens, width};
 use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
@@ -350,10 +350,10 @@ fn settings_view(s: &State) -> Element<'_, Message> {
         let fields = SETTINGS.iter().filter(|setting| setting.kind == kind).map(|setting| {
             let Field { key, label: title, placeholder } = setting.field;
             let name = container(label(title, T::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
-            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::Sandbox(Msg::Edit(key, v))).on_submit(Message::Sandbox(Msg::Save)).style(style::input).padding(sp(Sp::S));
+            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::Sandbox(Msg::Edit(key, v))).on_submit(Message::Sandbox(Msg::Save)).font(tokens().font(T::Body)).style(style::input).padding(sp(Sp::S));
             row![name, input].spacing(sp(Sp::M)).align_y(Alignment::Center).into()
         });
-        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).on_toggle(|on| Message::Sandbox(Msg::Network(on))));
+        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).font(tokens().font(T::Label)).on_toggle(|on| Message::Sandbox(Msg::Network(on))));
         provider(s, kind, column(fields).push(network).spacing(sp(Sp::S)))
     });
     let changed = s.draft.config() != *s.service.config();
