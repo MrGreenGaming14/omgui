@@ -97,7 +97,13 @@ fn visible(install: &Install, cwd: &Path, git: Option<&Path>) -> bool {
     }
 }
 
-fn git_root(path: &Path) -> Option<&Path> { path.ancestors().find(|dir| dir.join(".git").exists()) }
+/// Nearest ancestor that is a git work tree: `.git` is a repository directory (has `HEAD`) or a worktree/submodule `gitdir:` file. An empty `.git` directory is not a repository.
+fn git_root(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|dir| {
+        let git = dir.join(".git");
+        git.join("HEAD").is_file() || git.is_file()
+    })
+}
 
 #[derive(Deserialize)]
 struct Registry {
@@ -135,9 +141,12 @@ mod tests {
         let project = temp.path().join("project");
         let nested = project.join("packages").join("app");
         let other = temp.path().join("other");
-        for dir in [&nested, &other] {
+        for dir in [&nested, &other, &project.join(".git"), &temp.path().join(".git")] {
             fs::create_dir_all(dir).unwrap();
         }
+        // `project` is a repository; the stray empty `.git` above both projects is not one, so `other` stays out of scope.
+        fs::write(project.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_ne!(git_root(&other), Some(temp.path()));
         let plugins = config.join("plugins");
         fs::create_dir_all(&plugins).unwrap();
         let registry = json!({"version": 2, "plugins": {
