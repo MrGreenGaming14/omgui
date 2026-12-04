@@ -88,7 +88,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::OpenFolder => {
             let slug = &app.profiles.slug;
             if !valid_slug(slug) { app.notify(format!("Can't open the folder of invalid profile slug {slug:?}")); }
-            else { app.report("Can't open the profile folder", app.services.opener.open_directory(&app.profiles.store.dir(slug))); }
+            else { app.report("Can't open the profile folder", app.services.opener.open_path(&app.profiles.store.dir(slug))); }
         }
         Msg::Export => return export(app),
         Msg::Import => return import(app),
@@ -433,7 +433,7 @@ mod tests {
 
     impl UrlOpener for CapturingOpener {
         fn open_url(&self, _url: &str) -> Result<()> { fail(Errc::Unsupported, "no web opening in tests") }
-        fn open_directory(&self, path: &Path) -> Result<()> {
+        fn open_path(&self, path: &Path) -> Result<()> {
             self.0.lock().unwrap().push(path.to_path_buf());
             Ok(())
         }

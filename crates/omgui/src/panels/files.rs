@@ -99,8 +99,9 @@ fn row_height() -> f32 { 2.0 * ts(T::Body) }
 fn indent() -> f32 { sp(Sp::M) }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Click(i) = msg;
-    if let Some(path) = app.files.click(i) { app.notify(path.display().to_string()) }
-    Task::none()
+    let Some(path) = app.files.click(i) else { return Task::none() };
+    let os = app.shell.modifiers.command();
+    crate::editor::open_ref(app, crate::editor::FileRef { path, line: None, column: None }, os)
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {

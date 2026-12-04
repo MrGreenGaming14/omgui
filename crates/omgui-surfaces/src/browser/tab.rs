@@ -100,6 +100,11 @@ impl Tab {
         self.page_info().await
     }
 
+    pub async fn reload(&self) -> Result<()> {
+        self.page.reload().await.map_err(cdp)?;
+        Ok(())
+    }
+
     pub async fn page_info(&self) -> Result<PageInfo> {
         let info = structured::page_info(&self.page).await?;
         let label = if info.title.is_empty() { &info.url } else { &info.title };
@@ -109,6 +114,11 @@ impl Tab {
 
     pub async fn page_text(&self) -> Result<String> {
         structured::page_text(&self.page).await
+    }
+
+    /// The HTML of the current page as the browser holds it now.
+    pub async fn page_source(&self) -> Result<String> {
+        structured::page_source(&self.page).await
     }
 
     pub async fn outline(&self) -> Result<Vec<OutlineNode>> {

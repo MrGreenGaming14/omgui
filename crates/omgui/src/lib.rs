@@ -2,6 +2,7 @@ pub mod app;
 pub mod chat;
 pub mod commands;
 pub mod decisions;
+pub mod editor;
 pub mod kit;
 pub mod panels;
 pub mod profiles;

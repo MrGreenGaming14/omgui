@@ -16,10 +16,17 @@ fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<R
     (Message::Tools(super::super::Msg::Interop(request)), recv)
 }
 
+/// Registers a scripted omp adapter pinned to a missing executable, so tool discovery never launches
+/// the real `omp` on PATH (CI installs one; a slow start outlasts `TestApp::run`'s 10 s wait).
+fn add_omp(app: &mut App, adapter: ScriptedAdapter) {
+    let missing = app.services.dirs.data.join("no-omp");
+    app.services.harnesses.add_adapter(Arc::new(adapter), "omp", true, None, Some(missing));
+}
+
 fn target(app: &mut App) -> ScriptedAdapter {
     let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().queue_mid_turn().build())
         .with_delegation_access(&[AccessLevel::ReadOnly]);
-    app.services.harnesses.add_adapter(Arc::new(target.clone()), "omp", true, None, None);
+    add_omp(app, target.clone());
     target
 }
 
@@ -169,7 +176,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
     for native in [true, false] {
         let mut test = App::test("claude");
         let adapter = target(&mut test.app).with_question();
-        test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+        add_omp(&mut test.app, adapter.clone());
         let parent = SessionId::from(test.session("Parent prompt"));
         let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
         let mut launch = |title: &str| {
@@ -216,7 +223,7 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
 
     let mut test = App::test("claude");
     let adapter = target(&mut test.app).with_question();
-    test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+    add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
     let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","title":"Check streaming","task":"Pick a color","mode":"async"});
@@ -308,7 +315,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
     for parent_answers in [false, true] {
         let mut test = App::test("claude");
         let adapter = target(&mut test.app).with_question();
-        test.app.services.harnesses.add_adapter(Arc::new(adapter), "omp", true, None, None);
+        add_omp(&mut test.app, adapter);
         let parent = test.session("Parent prompt");
         let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
         let mut args = json!({"harness":"omp","task":"Pick a color","mode":"async"});
@@ -394,7 +401,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
 fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let mut test = App::test("claude");
     let adapter = target(&mut test.app).with_question();
-    test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "omp", true, None, None);
+    add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
     assert!(!test.app.tools.interop.tools(test.app.services.config.clone()).iter().any(|tool| tool.name == "task_question"));
     let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
@@ -820,7 +827,7 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
         omgui_util::exec::write_executable(&executable, fixture).unwrap();
         crate::app::tests::install_claude_fixture(&mut test);
         let adapter = target(&mut test.app);
-        if question { test.app.services.harnesses.add_adapter(Arc::new(adapter.with_question()), "omp", true, None, None); }
+        if question { add_omp(&mut test.app, adapter.with_question()); }
         let parent = test.session("test mcp app");
         let session = test.app.sessions.get(&parent).unwrap();
         let harness = session.harness.clone().unwrap();

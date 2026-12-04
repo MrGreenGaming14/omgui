@@ -1,3 +1,4 @@
+mod links;
 mod math;
 mod prose;
 mod rows;
@@ -269,14 +270,16 @@ impl State {
         }
     }
 
-    fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool) -> Option<RowCtx<'a>> {
+    fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool, root: Option<&'a std::path::Path>) -> Option<RowCtx<'a>> {
         let node = dom.get(item.key)?;
         let cell = self.streamed.get(&item.key);
         let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
     }
 
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    /// Renders the transcript; with a `root`, file references inside it link to the file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
@@ -284,7 +287,7 @@ impl State {
         let message_width = self.line_width().unwrap_or(default_width);
         let (keys, children) = self.items[window].iter().map(|item| {
                 let key = item.key;
-                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
+                let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
                     _ if item.kind == ItemKind::Decision => slot(key),
                     Some(cx) => rows::view(item, &cx, apps).map(map.clone()),
                     None => space().into(),
@@ -600,12 +603,54 @@ impl State {
     }
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
-    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
+    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
 }
+
+/// The file behind a transcript file link: `None` when `uri` is not one, an
+/// error when its file is gone or now resolves outside the session folder.
+pub(crate) fn file_link(uri: &str) -> Option<Result<crate::editor::FileRef, String>> {
+    links::file(uri)
+}
+
+/// A model-written link naming a local file explicitly (`file://` or an absolute path), wherever it is.
+pub(crate) fn explicit_file(uri: &str) -> Option<crate::editor::FileRef> {
+    links::explicit_file(uri)
+}
+
+/// omp ext types that render as-is: live RPC notices the user needs to see.
+const OMP_SHOWN_EXT: &[&str] = &["command_output", "notice", "open_url", "prompt_error"];
 
 fn is_suppressed_ext(node: &Node) -> bool {
     let kind = node.str_attr(attr::TYPE);
-    kind == Some(crate::sessions::COMMANDS_EXT) || (node.str_attr(attr::HARNESS) == Some("omp") && matches!(kind, Some("subagent_progress" | "set_editor_text" | "restore_editor_text")))
+    if kind == Some(crate::sessions::COMMANDS_EXT) { return true }
+    node.str_attr(attr::HARNESS) == Some("omp") && !kind.is_some_and(|k| OMP_SHOWN_EXT.contains(&k)) && ext_summary(node).is_none()
+}
+
+/// One readable line for omp import entries whose raw JSON carries user-facing content; None hides the row.
+fn ext_summary(node: &Node) -> Option<String> {
+    if node.str_attr(attr::HARNESS) != Some("omp") { return None }
+    let kind = node.str_attr(attr::TYPE)?;
+    let raw = if node.text.is_empty() { node.str_attr(attr::RAW).unwrap_or_default() } else { node.text.as_str() };
+    let json: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(parts) => Some(parts.iter().filter_map(|p| p.as_str().or_else(|| p.get("text").and_then(serde_json::Value::as_str))).collect::<Vec<_>>().join(" ")),
+        _ => None,
+    };
+    let summary = match kind {
+        "branch_summary" => json.get("summary").and_then(text),
+        "custom_message" => json.get("content").and_then(text),
+        k if k.starts_with("message:") => json.get("message").and_then(|m| m.get("content")).and_then(text),
+        "ttsr_injection" => json.get("injectedRules").and_then(serde_json::Value::as_array).map(|rules| rules.iter().filter_map(|r| r.as_str().or_else(|| r.get("name").and_then(serde_json::Value::as_str))).collect::<Vec<_>>().join(", ")).filter(|r| !r.is_empty()).map(|r| format!("Rules injected: {r}")),
+        "custom:goal-completed" => {
+            let data = json.get("data");
+            let detail = ["summary", "message", "goal", "objective", "title"].iter().find_map(|f| data.and_then(|d| d.get(*f)).and_then(serde_json::Value::as_str));
+            Some(detail.map_or_else(|| "Goal completed".to_owned(), |d| format!("Goal completed: {d}")))
+        }
+        _ => None,
+    }?;
+    let line = summary.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.to_owned())
 }
 
 fn top_of(dom: &Dom, id: NodeId) -> Option<NodeId> {
@@ -751,7 +796,7 @@ mod tests {
             }).unwrap()
         }
         fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
             text_width(text, &mut ui)
         }
         let text = "the quick brown fox jumps over the lazy dog".repeat(20);
@@ -791,7 +836,7 @@ mod tests {
         let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
         let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
         let measured = |state: &State, size: Size| {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
             let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
             for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
             let mut heights: HashMap<NodeId, f32> = HashMap::new();
@@ -834,5 +879,25 @@ mod tests {
         assert!(state.heights.get(assistant_index).unwrap() > before[assistant_index], "assistant estimate grows under a narrower line length");
         state.set_line_length(None, Some(&dom));
         assert_eq!((0..state.heights.len()).map(|i| state.heights.get(i).unwrap()).collect::<Vec<_>>(), before, "theme default restores original estimates");
+    }
+
+    #[test]
+    fn omp_bookkeeping_ext_is_hidden_and_custom_messages_read_as_summaries() {
+        use omgui_core::{Draft, Value};
+        let mut dom = Dom::new();
+        let mut insert = |parent, kind, attrs: Vec<(&'static str, Value)>, text: &str| dom.commit(Draft::insert(parent, kind, attrs, text), 0).unwrap().node;
+        let session = insert(NodeId::DOCUMENT, ElementKind::Session, vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "local".into()), (attr::CREATED, 0i64.into())], "");
+        let turn = insert(session, ElementKind::Turn, Vec::new(), "");
+        let ext = |kind: &str| vec![(attr::HARNESS, Value::from("omp")), (attr::TYPE, Value::from(kind))];
+        let hidden: Vec<NodeId> = ["custom:tool_execution_start", "custom:system-prompt-digest", "custom:session_exit", "custom:todo_hud_state", "session_init", "model_usage", "credential_pin", "title", "service_tier_change", "reset_boundary", "some_future_entry"]
+            .into_iter().map(|kind| insert(turn, ElementKind::Ext, ext(kind), r#"{"type":"custom","data":{"x":1}}"#)).collect();
+        let message = insert(turn, ElementKind::Ext, ext("custom_message"), r#"{"type":"custom_message","customType":"note","content":[{"type":"text","text":"\nRemember the tests"}]}"#);
+        let empty_rules = insert(turn, ElementKind::Ext, ext("ttsr_injection"), r#"{"type":"ttsr_injection","injectedRules":[]}"#);
+        let notice = insert(turn, ElementKind::Ext, ext("notice"), r#"{"message":"hi"}"#);
+        let mut state = State::default();
+        state.load(&dom);
+        assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [message, notice]);
+        assert!(hidden.iter().chain([&empty_rules]).all(|id| dom.get(*id).is_some()), "suppressed ext nodes stay in the DOM");
+        assert_eq!(ext_summary(dom.get(message).unwrap()).as_deref(), Some("Remember the tests"));
     }
 }

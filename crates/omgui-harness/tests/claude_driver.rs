@@ -983,13 +983,13 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
     let stop = row("user", "stop", json!({"content": "[Request interrupted by user for tool use]"}));
     let synthetic = row("assistant", "failed", json!({"model":"<synthetic>", "content":[]}));
 
-    for (rows, expected) in [
-        (vec![&known, &denial, &stop], vec!["Claude resumed from a recorded interruption."]),
+    for (rows, expected, cursor) in [
+        (vec![&known, &denial, &stop], vec!["Claude resumed from a recorded interruption."], Some("a-1b")),
         (vec![&known, &external, &synthetic], vec![
             "Claude’s transcript contains messages this app did not receive before reconnecting.",
             "Claude recorded a failed reply in the previous request.",
-        ]),
-        (vec![&external, &known], vec![]),
+        ], None),
+        (vec![&external, &known], vec![], None),
     ] {
         let mut transcript = String::new();
         for row in rows {
@@ -1000,7 +1000,10 @@ async fn resume_audits_native_history_without_rewriting_it_or_replaying_a_failed
         let resumed_sink = Arc::new(WatchSink { inner: MemorySink::from_dom(dom.clone()), ..WatchSink::default() });
         let resumed = claude().resume(config.clone(), &dom, resumed_sink.clone()).await.unwrap();
         assert!(files.args().contains(&format!("--resume={SESSION}")));
-        assert!(!files.args().iter().any(|arg| arg.starts_with("--resume-session-at")));
+        assert_eq!(
+            files.args().into_iter().find(|arg| arg.starts_with("--resume-session-at=")),
+            cursor.map(|cursor| format!("--resume-session-at={cursor}"))
+        );
         assert_eq!(std::fs::read_to_string(files.dir.path().join("env")).unwrap(), "user_resume\n\n");
         let notices = resumed_sink.inner.with_dom(|dom| dom.iter()
             .filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some("Resume"))

@@ -1,0 +1,13 @@
+{
+  "_comment": "Mean absolute per-channel difference (0..1) allowed between our render and LibreOffice's, per deck: the measured worst slide plus 0.015 for font differences between machines. Regenerate decks with scripts/pptx-corpus.py.",
+  "animations.pptx": 0.038,
+  "charts.pptx": 0.065,
+  "connectors.pptx": 0.041,
+  "fills.pptx": 0.061,
+  "groups.pptx": 0.032,
+  "pictures-links.pptx": 0.045,
+  "shapes.pptx": 0.038,
+  "tables.pptx": 0.045,
+  "text.pptx": 0.044,
+  "theme.pptx": 0.032
+}

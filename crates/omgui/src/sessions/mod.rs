@@ -229,7 +229,9 @@ impl Session {
         self.rewind_block().or(self.restart_for_access.then_some("Wait for the session to apply the new access mode"))
     }
     pub fn summary(&self) -> Option<&SessionSummary> { self.summary.as_ref() }
-    pub fn cwd(&self) -> Option<PathBuf> { self.dom.root()?.str_attr(attr::CWD).map(PathBuf::from) }
+    pub fn cwd(&self) -> Option<PathBuf> { self.cwd_attr().map(PathBuf::from) }
+    /// The session's `cwd` attribute, when it names one.
+    pub fn cwd_attr(&self) -> Option<&str> { self.dom.root()?.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()) }
     pub fn mode(&self) -> SessionMode { self.dom.root().and_then(|root| root.str_attr(attr::MODE)).and_then(SessionMode::parse).unwrap_or(SessionMode::Normal) }
     fn is_delegated(&self) -> bool { self.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) }
     pub fn is_local(&self) -> bool { matches!(self.source, Source::Local) }

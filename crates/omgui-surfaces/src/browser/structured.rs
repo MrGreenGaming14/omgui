@@ -50,6 +50,10 @@ pub(crate) async fn page_text(page: &Page) -> Result<String> {
     value.into_value::<String>().or_code(Errc::Protocol)
 }
 
+pub(crate) async fn page_source(page: &Page) -> Result<String> {
+    page.content().await.map_err(cdp)
+}
+
 pub(crate) async fn outline(page: &Page, surface: (u32, u32)) -> Result<Vec<OutlineNode>> {
     let ax = page.execute(GetFullAxTreeParams::default()).await.map_err(cdp)?.result.nodes;
     let snapshot = page.execute(CaptureSnapshotParams::new(vec!["display".into()])).await.map_err(cdp)?.result;

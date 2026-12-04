@@ -91,7 +91,7 @@ schema! {
         STARTED = "started", ENDED = "ended", KIND = "kind", TOOL = "tool", CALL_ID = "call_id",
         FORMAT = "format", IS_ERROR = "is_error", TRUNCATED = "truncated", DELEGATION_DETACHED = "delegation_detached", RESULT_ACKNOWLEDGED = "result_acknowledged", WAITING_FOR_INPUT = "waiting_for_input", INPUT_TOKENS = "input_tokens",
         OUTPUT_TOKENS = "output_tokens", CACHE_READ_TOKENS = "cache_read_tokens",
-        CACHE_WRITE_TOKENS = "cache_write_tokens", COST = "cost", DURATION_MS = "duration_ms",
+        CACHE_WRITE_TOKENS = "cache_write_tokens", COST = "cost", DURATION_MS = "duration_ms", TOTAL_TOKENS = "total_tokens", CONTEXT_TOKENS = "context_tokens", CONTEXT_WINDOW = "context_window",
         OPTIONS = "options", MULTI = "multi", ANSWER = "answer", BY = "by", REASON = "reason",
         CALL = "call", DEFAULT = "default", TIMEOUT_MS = "timeout_ms", REQUEST_ID = "request_id",
         FIELDS = "fields", COMMAND = "command", SESSION = "session", AGENT = "agent",
@@ -124,7 +124,7 @@ schema! {
     Result = "result" under [Call] { opt FORMAT: Str, opt IS_ERROR: Bool, opt TRUNCATED: Bool }
     Usage = "usage" under [Call, Message, Turn, Job] {
         opt INPUT_TOKENS: Int, opt OUTPUT_TOKENS: Int, opt CACHE_READ_TOKENS: Int, opt CACHE_WRITE_TOKENS: Int,
-        opt COST: Float, opt DURATION_MS: Int, opt MODEL: Str,
+        opt COST: Float, opt DURATION_MS: Int, opt MODEL: Str, opt TOTAL_TOKENS: Int,
     }
     Decision = "decision" under [Turn, Call, Session] {
         req KIND: Str(DecisionKind), opt STATUS: Str(DecisionStatus), opt TITLE: Str, opt OPTIONS: List,
@@ -135,7 +135,7 @@ schema! {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt HARNESS: Str, opt MODEL: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
         opt TRUNCATED: Bool, opt DELEGATION_DETACHED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
-        opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool,
+        opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool, opt CONTEXT_TOKENS: Int, opt CONTEXT_WINDOW: Int,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
     Surface = "surface" under [Turn, Call, Session] {

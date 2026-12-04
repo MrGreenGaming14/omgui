@@ -122,13 +122,15 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
 }
 
 pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
-    if app.shell.workspace.cwd != path {
+    let moved = app.shell.workspace.cwd != path;
+    if moved {
         app.shell.workspace.cwd = path.clone();
         crate::script::context_changed(app);
     }
     remember(app, &path);
     app.notify(format!("Working in {}", describe(&path).path));
-    Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path)])
+    let plugins = moved.then(|| crate::tools::plugins_cwd_changed(app)).unwrap_or_else(Task::none);
+    Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path), plugins])
 }
 
 pub fn remember(app: &mut App, path: &Path) {
@@ -145,13 +147,15 @@ pub fn activate_project(app: &mut App, project: String, cwd: Option<PathBuf>) ->
         return Task::none();
     }
     app.shell.workspace.project = Some(project.clone());
+    let moved = app.shell.workspace.cwd != cwd;
     app.shell.workspace.cwd = cwd.clone();
     crate::script::context_changed(app);
     remember(app, &cwd);
     crate::tools::project_activated(app, &project);
+    let plugins = moved.then(|| crate::tools::plugins_cwd_changed(app)).unwrap_or_else(Task::none);
     let saved = omgui_settings::app::ActiveProject { name: project, cwd: cwd.clone() };
     app.edit_config("settings", |config| config.active_project = Some(saved));
-    Task::batch([panels::files::set_root(app, cwd.clone()), panels::diff::refresh(app), terminal::follow(app, cwd)])
+    Task::batch([panels::files::set_root(app, cwd.clone()), panels::diff::refresh(app), terminal::follow(app, cwd), plugins])
 }
 
 pub fn clear_project(app: &mut App) {

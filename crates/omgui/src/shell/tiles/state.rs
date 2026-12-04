@@ -98,12 +98,18 @@ impl Tiles {
         }
     }
 
-    /// Serializes the visible grid, hidden stacks and detached windows.
+    /// Serializes the visible grid, hidden stacks and detached windows. Editor
+    /// tabs are per-file and session-only, so they are left out.
     pub fn to_layout(&self) -> Layout {
+        let keep = |tab: &String| !crate::editor::is_tab(tab);
+        let hidden = self.hidden.iter().filter_map(|stack| {
+            let (tabs, active) = kept(&stack.tabs, stack.active, keep)?;
+            Some(HiddenStack { tabs, active, ..stack.clone() })
+        }).collect();
         Layout {
-            main: node_to_tile(self.grid.layout(), &self.grid.panes),
-            hidden: self.hidden.clone(),
-            windows: self.windows.clone(),
+            main: node_to_tile(self.grid.layout(), &self.grid.panes, keep).unwrap_or_else(|| Layout::default().main),
+            hidden,
+            windows: self.windows.iter().filter(|window| keep(&window.tab)).cloned().collect(),
         }
     }
 
@@ -131,6 +137,11 @@ impl Tiles {
     /// Whether `id` is shown in a visible main stack.
     pub fn contains(&self, id: &str) -> bool {
         self.find(id).is_some()
+    }
+
+    /// Whether `id` is anywhere in the layout: a visible or hidden stack, or a detached window.
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        self.contains(id) || self.hidden.iter().any(|stack| stack.tabs.iter().any(|tab| tab == id)) || self.windows.iter().any(|window| window.tab == id)
     }
 
     /// Whether `id` is the active tab of its visible, unshadowed pane.
@@ -534,21 +545,26 @@ fn tile_to_config<'a>(
     }
 }
 
-fn node_to_tile(node: &Node, panes: &BTreeMap<Pane, Stack>) -> Tile {
+/// The tabs of a stack that `keep` accepts, with the active index moved to the
+/// nearest kept tab; `None` when every tab was dropped.
+fn kept(tabs: &[String], active: usize, keep: impl Fn(&String) -> bool) -> Option<(Vec<String>, usize)> {
+    if tabs.iter().all(&keep) { return Some((tabs.to_vec(), active)) }
+    let before = tabs.iter().take(active).filter(|tab| keep(tab)).count();
+    let tabs: Vec<String> = tabs.iter().filter(|tab| keep(tab)).cloned().collect();
+    let active = before.min(tabs.len().checked_sub(1)?);
+    Some((tabs, active))
+}
+
+fn node_to_tile(node: &Node, panes: &BTreeMap<Pane, Stack>, keep: impl Fn(&String) -> bool + Copy) -> Option<Tile> {
     match node {
-        Node::Split { axis, ratio, a, b, .. } => Tile::Split {
-            split: axis_from_grid(*axis),
-            ratio: *ratio,
-            a: Box::new(node_to_tile(a, panes)),
-            b: Box::new(node_to_tile(b, panes)),
+        Node::Split { axis, ratio, a, b, .. } => match (node_to_tile(a, panes, keep), node_to_tile(b, panes, keep)) {
+            (Some(a), Some(b)) => Some(Tile::Split { split: axis_from_grid(*axis), ratio: *ratio, a: Box::new(a), b: Box::new(b) }),
+            (one, other) => one.or(other),
         },
-        Node::Pane(pane) => {
-            let stack = panes.get(pane);
-            Tile::Stack {
-                tabs: stack.map_or_else(Vec::new, |s| s.tabs.clone()),
-                active: stack.map_or(0, |s| s.active),
-            }
-        }
+        Node::Pane(pane) => match panes.get(pane) {
+            Some(stack) => kept(&stack.tabs, stack.active, keep).map(|(tabs, active)| Tile::Stack { tabs, active }),
+            None => Some(Tile::Stack { tabs: Vec::new(), active: 0 }),
+        },
     }
 }
 
@@ -919,5 +935,46 @@ mod tests {
         assert_eq!(tiles.layout_revision(), 1);
         tiles.remove_hidden_tab("nope");
         assert_eq!(tiles.layout_revision(), 1);
+    }
+
+    #[test]
+    fn to_layout_drops_editor_tabs_and_round_trips() {
+        let layout = Layout {
+            main: split_tile(
+                Axis::Row,
+                0.6,
+                split_tile(
+                    Axis::Column,
+                    0.4,
+                    // active on an editor tab: moves to the nearest kept tab before it
+                    stack(&["files", "editor:/a", "chat", "editor:/b"], 3),
+                    // only editor tabs: the split collapses to its sibling
+                    stack(&["editor:/c"], 0),
+                ),
+                // active after an editor tab: shifts left by the dropped tab
+                stack(&["editor:/d", "tools", "diff"], 2),
+            ),
+            hidden: vec![
+                hidden(&["editor:/e", "logs"], 0, "tools", Axis::Row, true, 0.5),
+                hidden(&["editor:/f"], 0, "chat", Axis::Column, false, 0.5),
+            ],
+            windows: vec![
+                WindowTab { tab: "editor:/g".to_owned(), width: 320.0, height: 240.0 },
+                WindowTab { tab: "notes".to_owned(), width: 800.0, height: 600.0 },
+            ],
+        };
+        let tiles = Tiles::from_layout(&layout);
+        assert!(tiles.holds("editor:/e") && tiles.holds("editor:/f") && tiles.holds("editor:/g"));
+        assert!(!tiles.contains("editor:/e"));
+        let saved = tiles.to_layout();
+        assert_eq!(
+            saved,
+            Layout {
+                main: split_tile(Axis::Row, 0.6, stack(&["files", "chat"], 1), stack(&["tools", "diff"], 1)),
+                hidden: vec![hidden(&["logs"], 0, "tools", Axis::Row, true, 0.5)],
+                windows: vec![WindowTab { tab: "notes".to_owned(), width: 800.0, height: 600.0 }],
+            }
+        );
+        assert_eq!(Tiles::from_layout(&saved).to_layout(), saved);
     }
 }

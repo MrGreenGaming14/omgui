@@ -147,11 +147,17 @@ pub struct Windows {
     pub detached: Vec<(window::Id, Detached)>,
     pub tray: bool,
     pub effects: Effects,
+    /// Device pixels per logical pixel, per open window.
+    scales: HashMap<window::Id, f32>,
 }
 
 impl Windows {
     pub fn is_detached(&self, tab: &str) -> bool { self.detached.iter().any(|(_, what)| matches!(what, Detached::Tab(t) if t == tab)) }
     fn find(&self, what: &Detached) -> Option<window::Id> { self.detached.iter().find(|(_, shown)| shown == what).map(|(id, _)| *id) }
+    /// Device pixels per logical pixel of the window showing `tab`: its own when detached, else the main one's.
+    pub fn scale_for(&self, tab: &str) -> f32 {
+        self.find(&Detached::Tab(tab.to_owned())).or(self.main).and_then(|id| self.scales.get(&id)).copied().unwrap_or(1.0)
+    }
 }
 /// Native window-effect state. Lets `sync_effects` skip windows whose last
 /// applied effect set already matches the active theme.
@@ -591,10 +597,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Remove(tab) => {
             if app.shell.layout_locked { return Task::none() }
             // The last remaining tile cannot be closed; keep its window too.
-            if let Some((pane, index)) = app.shell.tiles.find(&tab) {
-                if !app.shell.tiles.can_close(pane) {
-                    return Task::none();
-                }
+            let found = app.shell.tiles.find(&tab);
+            if found.is_some_and(|(pane, _)| !app.shell.tiles.can_close(pane)) || crate::editor::close_blocked(app, &tab) {
+                return Task::none();
+            }
+            if let Some((pane, index)) = found {
                 app.shell.tiles.close(pane, index);
             }
             app.shell.tiles.remove_hidden_tab(&tab);
@@ -661,14 +668,22 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         }
         window::Event::Closed if app.shell.windows.main == Some(id) => super::quit::quit(app),
         window::Event::Closed => {
+            app.shell.windows.scales.remove(&id);
             let (what, closed) = forget(app, id);
-            match what {
+            let closed = match what {
                 Some(Detached::Tab(tab)) if !app.shell.tiles.contains(&tab) => {
                     app.shell.tiles.open(&tab, true);
                     closed
                 }
                 _ => closed,
-            }
+            };
+            // A tab back from its own window draws at the main window's scale.
+            Task::batch([closed, crate::surfaces::rescaled(app)])
+        }
+        window::Event::Opened { .. } => window::scale_factor(id).map(move |factor| Message::Window(id, window::Event::Rescaled(factor))),
+        window::Event::Rescaled(factor) => {
+            app.shell.windows.scales.insert(id, factor);
+            crate::surfaces::rescaled(app)
         }
         window::Event::Resized(size) => {
             resized(app, id, size);
@@ -727,11 +742,9 @@ pub fn detach(app: &mut App, what: Detached) -> Task<Message> {
         Detached::Tab(_) => Size::new(width(LayoutRole::DetachWidth), width(LayoutRole::DetachHeight)),
         _ => Size::new(width(LayoutRole::PopupWidth), width(LayoutRole::TallHeight)),
     };
-    if app.shell.windows.find(&what).is_none() {
-        if let Detached::Tab(tab) = &what {
-            app.shell.tiles.windows.push(WindowTab { tab: tab.clone(), width: size.width, height: size.height });
-            app.shell.tiles.touch();
-        }
+    if app.shell.windows.find(&what).is_none() && let Detached::Tab(tab) = &what {
+        app.shell.tiles.windows.push(WindowTab { tab: tab.clone(), width: size.width, height: size.height });
+        app.shell.tiles.touch();
     }
     spawn_at(app, what, size)
 }
@@ -755,11 +768,9 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
 fn resized(app: &mut App, id: window::Id, size: Size) {
     let Some((_, what)) = app.shell.windows.detached.iter().find(|(window, _)| *window == id) else { return };
     let Detached::Tab(tab) = what else { return };
-    if let Some(win) = app.shell.tiles.windows.iter_mut().find(|w| w.tab == *tab) {
-        if (win.width - size.width).abs() > 0.5 || (win.height - size.height).abs() > 0.5 {
-            (win.width, win.height) = (size.width, size.height);
-            app.shell.tiles.touch();
-        }
+    if let Some(win) = app.shell.tiles.windows.iter_mut().find(|w| w.tab == *tab) && ((win.width - size.width).abs() > 0.5 || (win.height - size.height).abs() > 0.5) {
+        (win.width, win.height) = (size.width, size.height);
+        app.shell.tiles.touch();
     }
 }
 

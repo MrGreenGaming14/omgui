@@ -63,6 +63,8 @@ pub struct Shell {
     pub(crate) theme_fonts: std::collections::BTreeMap<std::path::PathBuf, Option<std::time::SystemTime>>,
     /// The theme ground image, its decode state and contrast verdict.
     pub(crate) ground: crate::kit::ground::State,
+    /// Keyboard modifiers held right now; mouse events carry none, so Ctrl/Cmd-click reads this.
+    pub(crate) modifiers: keyboard::Modifiers,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +91,7 @@ pub enum Msg {
     PickerClosed,
     Ask(bool),
     GroundDecoded(u64, crate::kit::ground::Outcome),
+    Modifiers(keyboard::Modifiers),
 }
 
 impl Shell {
@@ -113,6 +116,7 @@ impl Shell {
             themes_stamp: None,
             theme_fonts: std::collections::BTreeMap::new(),
             ground: Default::default(),
+            modifiers: keyboard::Modifiers::default(),
         };
         shell.apply_config(saved);
         (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
@@ -279,7 +283,7 @@ pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app)])
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app), crate::surfaces::check(app)])
 }
 
 pub fn themes_dir(app: &App) -> std::path::PathBuf {
@@ -352,6 +356,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Ask(yes) => return shell.ask.take().filter(|_| yes).map_or_else(Task::none, |ask| Task::done(ask.yes)),
         Msg::CheckProfile => return check_profile(app, false),
         Msg::DismissNotice => shell.notice = None,
+        Msg::Modifiers(modifiers) => shell.modifiers = modifiers,
         Msg::DismissFontNotice => shell.font_notice_dismissed = shell.font_notice.take(),
         Msg::GroundDecoded(ticket, outcome) => crate::kit::ground::decoded(app, ticket, outcome),
         Msg::ProfileFontsLoaded(warning) => {
@@ -455,7 +460,8 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, _, window| match event {
-            iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_))) => Some(Message::Window(window, event)),
+            iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_) | iced::window::Event::Opened { .. } | iced::window::Event::Rescaled(_))) => Some(Message::Window(window, event)),
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => Some(Message::Shell(Msg::Modifiers(modifiers))),
             _ => None,
         }),
         if confirming_script(app) {

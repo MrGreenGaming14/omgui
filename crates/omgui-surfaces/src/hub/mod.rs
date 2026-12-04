@@ -148,6 +148,8 @@ pub enum HubEvent {
     Opened { info: SurfaceInfo, origin: Origin, owner: Option<String> },
     Closed { uri: SurfaceUri },
     Declared,
+    /// An agent asks the app to show the user a local file, as a click on its chat link would.
+    Show { path: PathBuf, owner: Option<String> },
 }
 
 pub struct SurfaceHub {
@@ -207,6 +209,15 @@ impl SurfaceHub {
     pub async fn open_document(&self, path: &Path, owner: Option<String>) -> Result<Opened> {
         let document = self.docs.open_file(path).await?;
         Ok(self.register(Opened::new(Arc::new(document), Origin::Document, owner)))
+    }
+
+    /// Re-reads a document, or reloads a browser page, after the file behind it changed.
+    pub async fn reload(&self, uri: &SurfaceUri) -> Result<()> {
+        match uri.server() {
+            crate::docs::SERVER_NAME => self.docs.surface(uri)?.reload().await,
+            crate::browser::SERVER_NAME => self.tab(uri).await?.reload().await,
+            _ => Ok(()),
+        }
     }
 
     pub async fn open_vm(&self, address: &str, password: Option<String>, owner: Option<String>) -> Result<Opened> {
@@ -289,6 +300,15 @@ impl SurfaceHub {
     pub async fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
         let server = self.browser.lock().await.clone().ok_or_else(|| not_found(uri))?;
         server.tab(uri)
+    }
+
+    /// The HTML of a browser surface's current page; other surfaces have no page source.
+    pub async fn page_source(&self, uri: &SurfaceUri) -> Result<String> {
+        let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
+        if opened.origin != Origin::Browser {
+            return Err(Error::new(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
+        }
+        self.tab(uri).await?.page_source().await
     }
 
     pub fn document(&self, uri: &SurfaceUri) -> Result<DocSurface> {

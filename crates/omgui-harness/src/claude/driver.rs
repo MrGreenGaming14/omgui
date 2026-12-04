@@ -388,14 +388,14 @@ fn require_fork_owner(dom: &Dom) -> Result<()> {
     Ok(())
 }
 
-fn resume_args(dom: &Dom, fork: bool) -> Result<Vec<String>> {
+fn resume_args(dom: &Dom, fork: bool, trim: Option<&str>) -> Result<Vec<String>> {
     if fork { return Ok(OrdinaryFork::from_prefix(dom)?.launch_args()) }
     require_fork_owner(dom)?;
     let Some(id) = dom.root().and_then(|root| root.str_attr(attr::NATIVE_ID)) else {
         return fail(Errc::Parse, "the session has no Claude Code session id");
     };
     let mut args = vec![format!("--resume={id}")];
-    args.extend(resume_cursor(dom).map(|cursor| format!("--resume-session-at={cursor}")));
+    args.extend(trim.or(resume_cursor(dom)).map(|cursor| format!("--resume-session-at={cursor}")));
     Ok(args)
 }
 
@@ -469,11 +469,11 @@ impl Adapter for ClaudeAdapter {
         {
             return self.launch(config, Mapper::attach(sink, dom)?, &[]).await;
         }
-        let resume = resume_args(dom, false)?;
         let cursor = resume_cursor(dom);
         let reset = dom.root().and_then(|root| root.str_attr(REWIND_RESET_ATTR)) == Some("true");
         let recovery = if root.attr(ORDINARY_FORK_ATTR).is_some() || fork.is_some() || cursor.is_some() || reset { LaunchRecovery::PreserveLineage } else { LaunchRecovery::AllowFreshSession };
         let audit = resume::audit(&config, dom, cursor).await;
+        let resume = resume_args(dom, false, audit.trim.as_deref())?;
         let mapper = Mapper::attach(sink, dom)?;
         let mapper = if matches!(recovery, LaunchRecovery::PreserveLineage) { mapper.preserve_native_id() } else { mapper };
         if audit.unseen {
@@ -494,7 +494,7 @@ impl Adapter for ClaudeAdapter {
         if let Some(fork) = RecoveryFork::read(dom)? && !fork.confirmed(dom)? {
             return fail(Errc::Busy, "The Claude recovery fork has no distinct destination session yet");
         }
-        let arguments = resume_args(dom, false)?;
+        let arguments = resume_args(dom, false, None)?;
         let mapper = Mapper::attach(sink, dom)?.preserve_native_id();
         self.launch_with_retry(config, mapper, &arguments, LaunchRecovery::PreserveLineage).await
     }
@@ -1929,7 +1929,7 @@ mod tests {
             // This fixture has no RPC writer. While submitting, the retained
             // prefix must still fork at the last confirmed prompt.
             let dom = sink.dom();
-            assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={previous}")));
+            assert!(resume_args(&dom, true, None).unwrap().contains(&format!("--resume-session-at={previous}")));
             shared.write(&json!({"type":"user","uuid":rejected}))
         }).unwrap_err();
         assert_eq!(error.code, Errc::Closed);
@@ -1939,7 +1939,7 @@ mod tests {
         let user = dom.iter().find(|n| n.is_user_message() && n.str_attr(attr::ID) == Some(rejected.as_str())).unwrap();
         assert_eq!(user.str_attr(attr::STATUS), Some("error"));
         assert!(rewind_checkpoint(&dom).is_none());
-        assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={previous}")));
+        assert!(resume_args(&dom, true, None).unwrap().contains(&format!("--resume-session-at={previous}")));
         let attached = Mapper::attach(Arc::new(MemorySink::from_dom(dom.clone())), &dom).unwrap();
         for state in [&*mapper, &attached] {
             assert_eq!(state.rewind_target(&previous, previous_turn, 0), Some(previous_turn));
@@ -1986,7 +1986,7 @@ mod tests {
             }
             for prefix in [dom, attached_sink.dom()] {
                 assert!(rewind_checkpoint(&prefix).is_none());
-                assert!(resume_args(&prefix, true).unwrap().iter().all(|arg| !arg.starts_with("--resume-session-at=")));
+                assert!(resume_args(&prefix, true, None).unwrap().iter().all(|arg| !arg.starts_with("--resume-session-at=")));
             }
         }
     }
@@ -2097,7 +2097,7 @@ mod tests {
             let reopened = Arc::new(MemorySink::from_dom(dom.clone()));
             let attached = Mapper::attach(reopened.clone(), &dom).unwrap();
             assert_eq!(attached.prompt_confirmed(&id), case == "acknowledged");
-            assert!(resume_args(&reopened.dom(), false).unwrap().contains(&format!("--resume-session-at={expected}")));
+            assert!(resume_args(&reopened.dom(), false, None).unwrap().contains(&format!("--resume-session-at={expected}")));
         }
     }
 
@@ -2266,7 +2266,7 @@ mod tests {
         assert!(mapper.prompt_confirmed(&consumed));
         assert!(!mapper.prompt_confirmed(&omitted));
         assert_eq!(rewind_checkpoint(&dom).unwrap().1.to_string(), assistant);
-        assert!(resume_args(&dom, true).unwrap().contains(&format!("--resume-session-at={assistant}")));
+        assert!(resume_args(&dom, true, None).unwrap().contains(&format!("--resume-session-at={assistant}")));
         assert_eq!(mapper.state(), SessionState::Running);
         mapper.handle(result(&later)).unwrap();
         assert!(mapper.prompt_confirmed(&later));
@@ -2299,7 +2299,7 @@ mod tests {
         let prefix = sink.dom();
         let (_, checkpoint) = rewind_checkpoint(&prefix).unwrap();
         assert_eq!(checkpoint.to_string(), first);
-        assert!(resume_args(&prefix, true).unwrap().contains(&format!("--resume-session-at={first}")));
+        assert!(resume_args(&prefix, true, None).unwrap().contains(&format!("--resume-session-at={first}")));
         mapper.handle(json!({"type":"command_lifecycle","state":"refused","command_uuid":unconsumed})).unwrap();
         let turn = mapper.open_turn(&prompt, &target).unwrap();
         mapper.handle(json!({"type":"result","subtype":"error","user_message_uuid":second})).unwrap();
@@ -2497,7 +2497,7 @@ mod startup_tests {
             writer.set(root, RESUME_AT_ATTR, CURSOR).unwrap();
             let dom = sink.dom();
             let mapper = Mapper::attach(sink.clone(), &dom).unwrap();
-            let result = adapter.launch(config, mapper, &resume_args(&dom, false).unwrap()).await;
+            let result = adapter.launch(config, mapper, &resume_args(&dom, false, None).unwrap()).await;
             if let Some(message) = message {
                 let error = result.err().expect("startup should time out");
                 assert_eq!(error.code, Errc::Timeout);

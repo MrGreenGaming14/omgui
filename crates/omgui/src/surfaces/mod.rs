@@ -1,3 +1,5 @@
+mod code;
+mod deck;
 pub(crate) mod mcp_app;
 mod pixel;
 mod tab;
@@ -47,6 +49,8 @@ pub enum Msg {
     Video(bool),
     Capture(CaptureMode),
     Opened(Result<Opened, String>),
+    /// A document opened from a local path, which the tab remembers so the same path is focused instead of reopened.
+    Document(PathBuf, Result<Opened, String>),
     Closed,
     Hub(HubEvent),
     Resync,
@@ -60,7 +64,7 @@ pub enum Msg {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
-struct OpenTab { server: String, label: String, owner: Option<String>, state: tab::State }
+struct OpenTab { server: String, label: String, owner: Option<String>, path: Option<PathBuf>, stamp: Option<crate::editor::Stamp>, state: tab::State }
 #[derive(Default)]
 #[cfg_attr(not(feature = "remote-video"), allow(dead_code))]
 struct Video { enabled: bool, encoder: Option<omgui_contracts::surface::StreamInfo>, hardware: Vec<String> }
@@ -84,6 +88,8 @@ pub struct State {
     error: Option<String>,
     video: Video,
     capture_pending: bool,
+    /// Files agents of background sessions asked to show, opened when the user switches to that session.
+    shows: Vec<(String, PathBuf)>,
 }
 
 fn m(msg: Msg) -> Message { Message::Surfaces(msg) }
@@ -147,13 +153,90 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     s.pending = None;
     if foreground { s.active = Some(uri.clone()); }
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
-    let (state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
+    let (mut state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
+    let rescale = state.rescale(app.shell.windows.scale_for(TAB));
+    let s = &mut app.surfaces;
+    if opened.origin.server() == BROWSER { state.set_source(code::Origin::Page(Arc::clone(&hub), uri.clone())) }
     let label = if state.info.name.chars().count() > TAB_LABEL_CHARS { omgui_util::text::ellipsize(&state.info.name, TAB_LABEL_CHARS - 1) } else { state.info.name.clone() };
-    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), state });
-    task.map(move |msg| m(Msg::Tab(uri.clone(), msg)))
+    s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), path: None, stamp: None, state });
+    Task::batch([task, rescale]).map(move |msg| m(Msg::Tab(uri.clone(), msg)))
+}
+
+/// Re-renders documents for the scale factor of the window showing the Surfaces tab, after it changes.
+pub fn rescaled(app: &mut App) -> Task<Message> {
+    let factor = app.shell.windows.scale_for(TAB);
+    Task::batch(app.surfaces.tabs.iter_mut().map(|tab| {
+        let uri = tab.state.uri().clone();
+        tab.state.rescale(factor).map(move |msg| m(Msg::Tab(uri.clone(), msg)))
+    }))
+}
+
+/// Whether a layer over the tiles (the command palette, an overlay, a picker or tile menu) has the keyboard.
+pub(crate) fn overlay_open(app: &App) -> bool {
+    app.shell.palette.is_open() || app.shell.windows.overlay.is_some() || app.shell.picker.is_some() || app.shell.tiles.menu.is_some()
 }
 
 fn active_id(sessions: &sessions::State) -> Option<&str> { sessions.active.as_ref().map(|id| id.as_str()) }
+
+pub(crate) fn is_html(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ["html", "htm", "xhtml"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// Whether the Surfaces tile renders `path`: a document format, or HTML when a browser is available.
+pub fn renders(app: &App, path: &Path) -> bool {
+    omgui_surfaces::docs::Format::from_path(path).is_some() || (is_html(path) && app.surfaces.hub.as_ref().is_some_and(|hub| hub.config().browser.is_some()))
+}
+
+/// `file://` URL for an absolute path, escaping what a URL would read as syntax.
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for byte in path.to_string_lossy().replace('\\', "/").bytes() {
+        match byte {
+            b' ' | b'%' | b'#' | b'?' | b'"' | 0x80.. => url.push_str(&format!("%{byte:02X}")),
+            byte => url.push(byte as char),
+        }
+    }
+    if !url[7..].starts_with('/') { url.insert(7, '/') }
+    url
+}
+
+/// Shows the file at `path` in the Surfaces tile, a document or an HTML page
+/// in the browser: focuses the tab already showing it to the active session, or opens it.
+pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
+    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let active = active_id(&app.sessions);
+    if let Some(tab) = app.surfaces.tabs.iter().find(|tab| tab.path.as_deref() == Some(path.as_path()) && visible_to(tab.owner.as_deref(), active)) {
+        app.surfaces.active = Some(tab.state.uri().clone());
+        return crate::shell::open_tab(app, TAB);
+    }
+    let owner = app.sessions.active.as_ref().map(|id| id.to_string());
+    (app.surfaces.pending, app.surfaces.error) = (Some(format!("Opening {}", path.display())), None);
+    let reveal = crate::shell::open_tab(app, TAB);
+    let html = is_html(&path);
+    let open = Task::perform(async move {
+        let opened = if html { hub.open_browser(&file_url(&path), owner).await } else { hub.open_document(&path, owner).await };
+        (opened.map_err(|e| e.to_string()), path)
+    }, |(result, path)| m(Msg::Document(path, result)));
+    Task::batch([reveal, open])
+}
+
+fn show_file(app: &mut App, path: PathBuf) -> Task<Message> {
+    crate::editor::open_ref(app, crate::editor::FileRef { path, line: None, column: None }, false)
+}
+
+/// The profile tick: reloads a document or page opened from a file once the file changes on disk.
+pub fn check(app: &mut App) -> Task<Message> {
+    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let reloads: Vec<_> = app.surfaces.tabs.iter_mut().filter_map(|tab| {
+        let now = crate::editor::stamp(tab.path.as_deref()?);
+        if now.is_none() || now == tab.stamp { return None }
+        tab.stamp = now;
+        let (hub, uri) = (Arc::clone(&hub), tab.state.uri().clone());
+        let at = uri.clone();
+        Some(Task::perform(async move { hub.reload(&at).await }, move |reloaded| m(Msg::Tab(uri, reloaded.map_or_else(|e| tab::Message::Failed(e.msg), |()| tab::Message::Reload)))))
+    }).collect();
+    Task::batch(reloads)
+}
 
 fn detach(s: &mut State, uri: &SurfaceUri, active: Option<&str>) {
     let Some(index) = s.tabs.iter().position(|t| t.state.uri() == uri) else { return };
@@ -245,6 +328,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Tab(uri, msg) => {
             let Some(index) = s.tabs.iter().position(|t| t.state.uri() == &uri) else { return Task::none() };
+            match &msg {
+                tab::Message::Code(code::Message::OpenInEditor) => {
+                    let Some(path) = s.tabs[index].state.code().and_then(|code| code.file()).cloned() else { return Task::none() };
+                    return crate::editor::open_ref(app, crate::editor::FileRef { path, line: Some(1), column: None }, false);
+                }
+                tab::Message::Deck(deck::Message::Link(omgui_surfaces::docs::LinkTarget::Url(url))) => {
+                    app.open_link(url);
+                    return Task::none();
+                }
+                _ => {}
+            }
             let (task, unsupported) = s.tabs[index].state.update(msg);
             if let Some(encoding) = unsupported {
                 let supported: Vec<&str> = omgui_surfaces::pixels::STILL_ENCODINGS.iter().map(|e| pixel::encoding_name(*e)).collect();
@@ -267,7 +361,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let url = s.url.trim().to_owned();
             if !url.is_empty() && hub.config().browser.is_some() { return start(app, format!("Opening {url}"), async move { hub.open_browser(&url, owner).await }) }
         }
-        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return start(app, format!("Opening {}", path.display()), async move { hub.open_document(&path, owner).await }) } }
+        Msg::Picker(p) => { if let Some(path) = pick(s, p) { return open_document(app, path) } }
         Msg::Address(address) => s.address = address,
         Msg::Password(password) => s.password = password,
         Msg::Connect => {
@@ -297,6 +391,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return list(app);
         }
         Msg::Opened(Ok(opened)) => return Task::batch([show(app, &opened), list(app)]),
+        Msg::Document(path, Ok(opened)) => {
+            let shown = show(app, &opened);
+            let s = &mut app.surfaces;
+            if let Some(tab) = s.tabs.iter_mut().find(|tab| tab.state.uri() == &opened.info.uri) {
+                if tab.path.is_none() && is_html(&path) { tab.state.set_source(code::Origin::File(path.clone())) }
+                (tab.stamp, tab.path) = (crate::editor::stamp(&path), Some(path));
+            }
+            if visible_to(opened.owner.as_deref(), active_id(&app.sessions)) { app.surfaces.active = Some(opened.info.uri.clone()) }
+            return Task::batch([shown, list(app)]);
+        }
+        Msg::Document(_, Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
         Msg::Opened(Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
         Msg::Closed | Msg::Hub(HubEvent::Declared) => return list(app),
         Msg::Hub(HubEvent::Opened { info, .. }) => {
@@ -312,6 +417,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             closed(app, &uri);
             return list(app);
         }
+        Msg::Hub(HubEvent::Show { path, owner }) => match owner {
+            // The path is on this machine, so only agents of local sessions (or of none) show files.
+            Some(id) if !app.sessions.get(&id).is_some_and(sessions::Session::is_local) => {}
+            Some(id) if active_id(&app.sessions) != Some(id.as_str()) => if !s.shows.iter().any(|(o, p)| *o == id && *p == path) { s.shows.push((id, path)) },
+            _ => return show_file(app, path),
+        },
         Msg::Resync => {
             let open = hub.open_surfaces();
             let gone: Vec<SurfaceUri> = s.tabs.iter().map(|t| t.state.uri().clone()).filter(|uri| !open.iter().any(|o| &o.info.uri == uri)).collect();
@@ -348,7 +459,10 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             s.active = s.tabs.iter().find(|t| visible_to(t.owner.as_deref(), active)).map(|t| t.state.uri().clone());
         }
     }
-    Task::none()
+    let Change::Activated(Some(id)) = change else { return Task::none() };
+    let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut app.surfaces.shows).into_iter().partition(|(owner, _)| owner == id.as_str());
+    app.surfaces.shows = later;
+    Task::batch(now.into_iter().map(|(_, path)| show_file(app, path)).collect::<Vec<_>>())
 }
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
@@ -377,7 +491,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active))) {
         Some(t) => {
             let uri = t.state.uri().clone();
-            t.state.view().map(move |msg| m(Msg::Tab(uri.clone(), msg)))
+            t.state.view(overlay_open(app)).map(move |msg| m(Msg::Tab(uri.clone(), msg)))
         }
         None => launcher_view(s),
     };
@@ -524,6 +638,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn html_files_open_as_escaped_file_urls() {
+        assert_eq!(file_url(Path::new("/home/me/my page#1?.html")), "file:///home/me/my%20page%231%3F.html");
+        assert_eq!(file_url(Path::new("C:\\docs\\a.html")), "file:///C:/docs/a.html");
+    }
+
+    #[test]
     fn picker_sorts_visible_folders_and_documents() {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["reports", ".hidden"] { std::fs::create_dir(dir.path().join(folder)).unwrap(); }
@@ -590,5 +710,175 @@ mod tests {
         test.app.sessions.active = Some(s1.clone().into());
         let _ = changed(&mut test.app, &Change::Activated(Some(s1.into())));
         assert_eq!(test.app.surfaces.active, Some(owned_s1.info.uri));
+    }
+
+    fn deck() -> Vec<u8> {
+        use std::io::Write;
+        const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+        let slide = |title: &str| format!(r#"<p:sld {NS}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="1270000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#);
+        let parts = [
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#.to_owned()),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#.to_owned()),
+            ("ppt/presentation.xml", format!(r#"<p:presentation {NS}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#)),
+            ("ppt/_rels/presentation.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="{rel}" Target="slides/slide2.xml"/></Relationships>"#)),
+            ("ppt/slides/slide1.xml", slide("First")),
+            ("ppt/slides/slide2.xml", slide("Second")),
+        ];
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in parts {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn tab_state<'a>(test: &'a crate::app::tests::TestApp, uri: &SurfaceUri) -> &'a tab::State {
+        &test.app.surfaces.tabs.iter().find(|t| t.state.uri() == uri).unwrap().state
+    }
+
+    fn rendered(test: &crate::app::tests::TestApp) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), view_tab(&test.app, TAB).unwrap())
+    }
+
+    #[test]
+    fn code_toggle_maps_pages_to_parts_and_stays_read_only() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut test = App::test("fake");
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+        test.app.surfaces.hub = Some(SurfaceHub::new(config));
+        let open = |test: &mut crate::app::tests::TestApp, name: &str, bytes: Vec<u8>| -> SurfaceUri {
+            let path = test.app.services.dirs.data.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let task = { let _entered = test.runtime.enter(); open_document(&mut test.app, path) };
+            test.run(task);
+            test.app.surfaces.active.clone().expect("the document tab is active")
+        };
+
+        let png = open(&mut test, "pixel.png", omgui_surfaces::pixels::RgbaImage::filled(4, 4, [1, 2, 3, 255]).to_png().unwrap());
+        assert!(tab_state(&test, &png).code().is_none());
+        assert!(rendered(&test).find("Code").is_err(), "an image has nothing behind its pixels");
+
+        let pptx = open(&mut test, "deck.pptx", deck());
+        assert!(rendered(&test).find("Code").is_ok(), "a deck shows the Rendered / Code toggle");
+        let send = |test: &mut crate::app::tests::TestApp, msg: tab::Message| test.send(m(Msg::Tab(pptx.clone(), msg)));
+        send(&mut test, tab::Message::DocumentScrolled { top: 560.0, viewport: iced::Size::new(800.0, 100.0) });
+        assert_eq!(tab_state(&test, &pptx).page(), 1);
+
+        let clicks = {
+            let mut ui = rendered(&test);
+            ui.click("Code").unwrap();
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        clicks.into_iter().for_each(|msg| test.send(msg));
+        let state = tab_state(&test, &pptx);
+        assert!(state.showing_code());
+        assert_eq!(state.code().unwrap().part(), Some("ppt/slides/slide2.xml"));
+        let shown = state.code().unwrap().shown().unwrap();
+        assert!(shown.contains("Second"), "{shown}");
+
+        send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Insert('x')))));
+        send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Paste(Arc::new("pasted".into()))))));
+        assert_eq!(tab_state(&test, &pptx).code().unwrap().shown().unwrap(), shown, "edits are dropped");
+
+        send(&mut test, tab::Message::ToggleCode);
+        assert!(!tab_state(&test, &pptx).showing_code());
+        assert_eq!(tab_state(&test, &pptx).page(), 1, "switching back keeps the slide");
+
+        send(&mut test, tab::Message::ToggleCode);
+        send(&mut test, tab::Message::Code(code::Message::Pick("ppt/slides/slide1.xml".into())));
+        assert!(tab_state(&test, &pptx).code().unwrap().shown().unwrap().contains("First"));
+        send(&mut test, tab::Message::ToggleCode);
+        assert_eq!(tab_state(&test, &pptx).page(), 0, "switching back shows the picked part's slide");
+
+        // Back to Code on slide 2 and straight back to Rendered before its source lands: the slide stays, not the last part's.
+        send(&mut test, tab::Message::DocumentScrolled { top: 560.0, viewport: iced::Size::new(800.0, 100.0) });
+        let state = &mut test.app.surfaces.tabs.iter_mut().find(|t| t.state.uri() == &pptx).unwrap().state;
+        drop(state.update(tab::Message::ToggleCode));
+        drop(state.update(tab::Message::ToggleCode));
+        assert_eq!(tab_state(&test, &pptx).page(), 1, "a load in flight doesn't move the rendered view");
+
+        send(&mut test, tab::Message::ToggleCode);
+        test.send(m(Msg::Select(png.clone())));
+        test.send(m(Msg::Select(pptx.clone())));
+        assert!(tab_state(&test, &pptx).showing_code(), "the toggle is kept per tab across tab switches");
+    }
+
+    #[test]
+    fn decks_show_a_rail_notes_and_follow_links() {
+        use omgui_surfaces::docs::LinkTarget;
+        let mut test = App::test("fake");
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+        test.app.surfaces.hub = Some(SurfaceHub::new(config));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-surfaces/tests/fixtures/pptx/pictures-links.pptx");
+        let task = { let _entered = test.runtime.enter(); open_document(&mut test.app, fixture) };
+        test.run(task);
+        let uri = test.app.surfaces.active.clone().expect("the deck tab is active");
+        {
+            let mut ui = rendered(&test);
+            // The deck lists slide3.xml (hidden) second.
+            for shown in ["1", "2 (hidden)", "3", "Speaker notes for the first slide.\nSecond line.", "1 / 3", "Play"] {
+                assert!(ui.find(shown).is_ok(), "{shown} is shown");
+            }
+        }
+        let send = |test: &mut crate::app::tests::TestApp, msg: deck::Message| test.send(m(Msg::Tab(uri.clone(), tab::Message::Deck(msg))));
+        send(&mut test, deck::Message::Key(deck::Key::End));
+        assert_eq!(tab_state(&test, &uri).page(), 2);
+        send(&mut test, deck::Message::Key(deck::Key::Home));
+        let links = tab_state(&test, &uri).deck().expect("a deck").links(0).to_vec();
+        let jump = links.iter().find(|l| l.target == LinkTarget::Page(2)).expect("the first slide links to the third");
+        send(&mut test, deck::Message::Link(jump.target.clone()));
+        assert_eq!(tab_state(&test, &uri).page(), 2, "the link jumps to its slide");
+        assert!(rendered(&test).find("Notes on the target.").is_ok(), "the notes follow the slide");
+        let web = links.iter().find(|l| matches!(&l.target, LinkTarget::Url(url) if url.contains("example.com"))).expect("a web link");
+        send(&mut test, deck::Message::Link(web.target.clone()));
+        assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("https://example.com/omgui")), "web links go to the browser: {:?}", test.app.shell.notice);
+
+        // The deck has the keyboard, then the command palette opens over it.
+        send(&mut test, deck::Message::Go(0));
+        let keys = |test: &crate::app::tests::TestApp| {
+            let mut ui = rendered(test);
+            ui.tap_key(iced::keyboard::key::Named::PageDown);
+            ui.into_messages().filter(|msg| matches!(msg, Message::Surfaces(Msg::Tab(_, tab::Message::Deck(deck::Message::Key(_)))))).count()
+        };
+        assert_eq!(keys(&test), 1);
+        drop(test.app.shell.palette.update(crate::shell::palette::Message::Open));
+        assert!(test.app.shell.palette.is_open());
+        assert_eq!(keys(&test), 0, "deck keys don't act while the palette is open");
+    }
+
+    #[test]
+    fn agents_show_files_now_or_when_their_session_activates_and_changed_files_reload() {
+        let mut test = App::test("fake");
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+        let hub = SurfaceHub::new(config);
+        test.app.surfaces.hub = Some(Arc::clone(&hub));
+        let (s1, s2) = (test.session("one"), test.session("two"));
+        let png = |path: &Path, width| std::fs::write(path, omgui_surfaces::pixels::RgbaImage::filled(width, 4, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
+        let [now, later] = ["now.png", "later.png"].map(|name| test.dir.path().join(name));
+        png(&now, 4);
+        png(&later, 4);
+        let [now, later] = [now, later].map(|path| omgui_util::fs::canonicalize(path).unwrap());
+        let show = |path: &Path, owner: &str| Message::Surfaces(Msg::Hub(HubEvent::Show { path: path.to_owned(), owner: Some(owner.to_owned()) }));
+        let shown = |app: &App, path: &Path| app.surfaces.tabs.iter().find(|t| t.path.as_deref() == Some(path)).map(|t| t.state.uri().clone());
+
+        test.send(show(&later, &s1));
+        test.send(show(&later, &s1));
+        test.send(show(&now, &s2));
+        let uri = shown(&test.app, &now).expect("the active session's file opens right away");
+        assert!(shown(&test.app, &later).is_none(), "a background session's file waits");
+
+        png(&now, 9);
+        test.send(Message::Shell(crate::shell::Msg::CheckProfile));
+        assert_eq!(hub.opened(&uri).unwrap().surface.info().width, 9, "the tick reloads a changed file");
+
+        test.app.sessions.active = Some(s1.clone().into());
+        let task = { let _e = test.runtime.enter(); changed(&mut test.app, &Change::Activated(Some(s1.into()))) };
+        test.run(task);
+        assert!(shown(&test.app, &later).is_some(), "switching to the session shows its file");
+        assert_eq!(test.app.surfaces.tabs.len(), 2, "asked twice, shown once");
     }
 }

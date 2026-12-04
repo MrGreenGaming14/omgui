@@ -4892,6 +4892,7 @@ dependencies = [
  "unicode-segmentation",
  "windows-sys 0.61.2",
  "zeroize",
+ "zip 9.7.2",
 ]
 
 [[package]]
@@ -5176,6 +5177,7 @@ dependencies = [
  "omgui-util",
  "prost 0.14.6",
  "quick-xml 0.42.0",
+ "resvg",
  "rmcp",
  "rust_xlsxwriter",
  "rusty_h264",
@@ -5183,6 +5185,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "tracing",
  "x11rb",

@@ -16,10 +16,19 @@ pub fn has_terms(hay: &str, query: &str) -> bool { query.split_whitespace().all(
 
 pub fn format_duration(ms: i64) -> String {
     match ms {
-        ..1_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        ..1_000 => format!("{}ms", ms.max(0)),
         1_000..60_000 => format!("{}s", ms / 1000),
         60_000..3_600_000 => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
         _ => format!("{}h {}m", ms / 3_600_000, ms % 3_600_000 / 60_000),
+    }
+}
+
+/// Compact count for token totals: `950`, `12.3k`, `1.2M`.
+pub fn format_count(n: i64) -> String {
+    match n.unsigned_abs() {
+        ..1_000 => n.to_string(),
+        1_000..999_950 => format!("{:.1}k", n as f64 / 1e3).replace(".0k", "k"),
+        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
     }
 }
 
@@ -259,7 +268,7 @@ mod tests {
 
     #[test]
     fn formats_match_and_shorten() {
-        assert_eq!([400, 125_000, 3_780_000].map(format_duration), ["0.4s", "2m 5s", "1h 3m"]);
+        assert_eq!([12, 400, 1_000, 125_000, 3_780_000].map(format_duration), ["12ms", "400ms", "1s", "2m 5s", "1h 3m"]);
         assert_eq!([512, 1536, 5 << 40].map(format_bytes), ["512 B", "1.5 KB", "5120.0 GB"]);
         assert_eq!(filter("main", ["crates/model.rs", "src/main.rs"], 10), vec![1]);
         let mut m = Matcher::new();

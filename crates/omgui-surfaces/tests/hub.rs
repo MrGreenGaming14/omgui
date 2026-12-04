@@ -99,7 +99,17 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     assert_eq!(std::fs::read(path).unwrap(), png_of(&shot).unwrap());
     let info = run(&tools, "surface_document_data", json!({ "uri": uri, "query": { "kind": "info" } })).await.unwrap();
     assert!(info.joined_text().contains("\"format\": \"png\""), "{info:?}");
+    std::fs::write(&image, RgbaImage::filled(40, 10, [0, 0, 255, 255]).to_png().unwrap()).unwrap();
+    hub.reload(&opened.info.uri).await.unwrap();
+    assert_eq!((opened.surface.info().width, opened.surface.info().height), (40, 10), "a reload picks up the rewritten file");
+    std::fs::write(&image, b"not a png").unwrap();
+    assert!(hub.reload(&opened.info.uri).await.is_err());
+    assert_eq!(opened.surface.info().width, 40, "a file that no longer parses keeps the last good version");
+    run(&tools, "surface_open_file", json!({ "path": image })).await.unwrap();
+    assert!(matches!(events.recv().await.unwrap(), HubEvent::Show { path, owner: None } if path == image));
+    assert_eq!(run(&tools, "surface_open_file", json!({ "path": "dot.png" })).await.unwrap_err().code, Errc::InvalidArgument);
     assert_eq!(run(&tools, "surface_click", json!({ "uri": uri, "x": 1, "y": 1 })).await.unwrap_err().code, Errc::Unsupported);
+    assert_eq!(hub.page_source(&opened.info.uri).await.unwrap_err().code, Errc::Unsupported);
     let missing = run(&tools, "surface_screenshot", json!({ "uri": "surface://docs/99" })).await;
     assert_eq!(missing.unwrap_err().code, Errc::NotFound);
     hub.close(&opened.info.uri).await.unwrap();

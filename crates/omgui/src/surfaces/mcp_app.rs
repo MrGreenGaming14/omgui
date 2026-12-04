@@ -1,4 +1,4 @@
-use super::{Msg as SurfacesMsg, TAB, body, hint, m, tab, warning};
+use super::{Msg as SurfacesMsg, TAB, body, code, hint, m, tab, warning};
 use crate::app::{App, Message};
 use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole, sp, tokens};
@@ -28,6 +28,8 @@ struct Open {
     harness: Arc<dyn HarnessSession>,
     result: NodeId,
     server: String,
+    /// The app's HTML resource, shown by the Code view.
+    html: Arc<str>,
     browser: Option<Arc<BrowserApp>>,
     view: Option<tab::State>,
     requested: Option<ToolRequest>,
@@ -110,7 +112,7 @@ fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
     let state = &mut app.surfaces.mcp_app;
     state.close();
     let generation = state.generation;
-    state.open = Some(Open { generation, owner, harness, result, server: snapshot.server.clone(), browser: None, view: None, requested: None, running: false, call: None, error: None });
+    state.open = Some(Open { generation, owner, harness, result, server: snapshot.server.clone(), html: Arc::from(snapshot.html.as_str()), browser: None, view: None, requested: None, running: false, call: None, error: None });
     let dark = tokens().is_dark();
     let open = Task::perform(async move {
         BrowserApp::open(config, &snapshot, dark).await.map(|browser| Shared(Arc::new(browser)))
@@ -131,7 +133,8 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
     match message {
         Msg::Opened(g, Ok(Shared(browser))) if g == generation => {
             let Some(hub) = &app.surfaces.hub else { return Task::none() };
-            let (view, task) = tab::State::open(browser.surface(), &hub.config().fonts);
+            let (mut view, task) = tab::State::open(browser.surface(), &hub.config().fonts);
+            view.set_source(code::Origin::Html(Arc::clone(&open.html)));
             (open.view, open.browser) = (Some(view), Some(browser));
             return task.map(move |value| msg(Msg::Tab(g, value)));
         }
@@ -193,7 +196,7 @@ pub(super) fn view(app: &App) -> Option<Element<'_, Message>> {
     let generation = state.generation;
     let header = row![body("MCP app"), space::horizontal(), action("Close app", ButtonKind::Ghost, Some(msg(Msg::Close)))];
     let app_view = match &open.view {
-        Some(view) => view.view().map(move |value| msg(Msg::Tab(generation, value))),
+        Some(view) => view.view(super::overlay_open(app)).map(move |value| msg(Msg::Tab(generation, value))),
         None if open.error.is_none() => hint("Opening MCP app…").into(),
         None => space().into(),
     };
