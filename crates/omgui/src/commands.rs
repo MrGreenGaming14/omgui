@@ -19,7 +19,7 @@ pub const ALL: Table = &[
     omgui_ui_settings::settings::workflows::COMMANDS,
     omgui_ui_settings::settings::projects::COMMANDS,
     omgui_ui_settings::settings::peers::COMMANDS,
-    omgui_ui_settings::settings::profiles::COMMANDS,
+    omgui_ui_profiles::screens::profiles::COMMANDS,
     omgui_ui_settings::settings::updates::COMMANDS,
     omgui_ui_tools::tools::COMMANDS,
     omgui_ui_sandbox::sandbox::COMMANDS,

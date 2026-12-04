@@ -25,6 +25,7 @@ use crate::shell::{button_bars, sidebar, windows};
 use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
 use omgui_ui_sandbox::sandbox;
+use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
 use omgui_ui_surfaces::surfaces;
 use omgui_ui_terminal::terminal;
@@ -56,8 +57,8 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("surfaces", "Surfaces", Some(Icon::Globe), |app| surfaces::view_tab(app, "surfaces").unwrap()),
     ("peers", "Peers", None, |app| settings::peers::view_tab(app, "peers").unwrap()),
     ("sandbox", "Sandbox", None, |app| sandbox::view_tab(app, "sandbox").unwrap()),
-    ("profiles", "Profiles", Some(Icon::Settings), settings::profiles::view),
-    ("buttons", "Buttons", Some(Icon::Play), settings::buttons::view),
+    ("profiles", "Profiles", Some(Icon::Settings), screens::profiles::view),
+    ("buttons", "Buttons", Some(Icon::Play), screens::buttons::view),
     ("screen.sessions", "Sessions", Some(Icon::GitFork), omgui_ui_session::sessions::transfer::view_screen),
     ("screen.decisions", "Decisions", Some(Icon::Shield), omgui_ui_decisions::decisions::view_screen),
     ("screen.models", "Models", Some(Icon::Cpu), settings::models::view_screen),
@@ -67,7 +68,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("screen.peers", "Peers", Some(Icon::Globe), settings::peers::view_screen),
     ("screen.updates", "Updates", Some(Icon::Gauge), settings::updates::view_screen),
     ("usage", "Usage", Some(Icon::Gauge), usage::view),
-    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), settings::appearance::view),
+    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), screens::appearance::view),
 ];
 
 fn msg(m: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Tiles(m)) }
@@ -389,7 +390,7 @@ mod tests {
         let (files, _) = test.app.shell.tiles.find("files").unwrap();
         let (chat, _) = test.app.shell.tiles.find("chat").unwrap();
         let (_, split) = test.app.shell.tiles.grid.split(pane_grid::Axis::Vertical, chat, Stack { tabs: vec!["agents".into()], active: 0 }).expect("a split");
-        let before = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+        let before = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
         test.app.shell.layout_locked = true;
         test.send(tile_message(Msg::Close(files, 1)));
         test.send(tile_message(Msg::Menu(files, Some(pane_grid::Axis::Vertical))));
@@ -402,7 +403,7 @@ mod tests {
             pane: files,
             target: pane_grid::Target::Edge(iced::widget::pane_grid::Edge::Top),
         }))));
-        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab), before, "locked layout ignores every edit message");
+        assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), before, "locked layout ignores every edit message");
         assert!(test.app.shell.tiles.menu.is_none(), "locked layout doesn't open the edit menu");
         assert!(test.app.shell.tiles.grid.maximized().is_none(), "locked layout doesn't maximize a pane");
     }

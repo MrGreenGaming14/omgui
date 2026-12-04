@@ -1,6 +1,6 @@
 [package]
 name = "omgui-ui-sandbox"
-description = "GUI sandbox feature: sandboxed worker runs and the patch view"
+description = "GUI sandbox feature: sandboxed worker runs and their patches"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -19,7 +19,6 @@ omgui-trust = { path = "../omgui-trust" }
 omgui-sandbox = { path = "../omgui-sandbox" }
 tokio.workspace = true
 futures.workspace = true
-similar = { version = "3.2", features = ["inline"] }
 
 [features]
 sandbox-vm = ["omgui-sandbox/vm"]

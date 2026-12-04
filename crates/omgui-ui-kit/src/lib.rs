@@ -3,6 +3,7 @@
 pub mod dialogs;
 pub mod icons;
 pub mod motion;
+pub mod patch;
 pub mod style;
 pub mod text;
 pub mod theme;

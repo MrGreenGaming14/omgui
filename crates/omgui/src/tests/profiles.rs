@@ -168,7 +168,7 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     assert_ne!(recovered(&test.app).layout, Layout::default());
     dirty_edit(&mut test);
     tick(&mut test);
-    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab));
+    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab));
 
     // Recovery write failure: leave disk untouched and park the switch.
     let mut test = crate::app::tests::TestApp::test("profile-recovery-io");

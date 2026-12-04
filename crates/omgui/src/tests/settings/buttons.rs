@@ -1,10 +1,10 @@
-//! Full-app tests of `omgui_ui_settings::settings::buttons`.
+//! Full-app tests of `omgui_ui_profiles::screens::buttons`.
 
 use omgui_ui_profiles::profiles::StateAccess as _;
 use iced::widget::text_editor;
 use omgui_ui_core::app::Message;
 use omgui_ui_profiles::script;
-use omgui_ui_settings::settings::buttons::*;
+use omgui_ui_profiles::screens::buttons::*;
 use crate::app::tests::TestApp;
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_settings::app::Origin;

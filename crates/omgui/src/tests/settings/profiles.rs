@@ -1,11 +1,11 @@
-//! Full-app tests of `omgui_ui_settings::settings::profiles`.
+//! Full-app tests of `omgui_ui_profiles::screens::profiles`.
 
 use omgui_ui_profiles::profiles::StateAccess as _;
 use std::path::PathBuf;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_profiles::profiles;
 use crate::app::Lifecycle as _;
-use omgui_ui_settings::settings::profiles::*;
+use omgui_ui_profiles::screens::profiles::*;
 use crate::app::tests::TestApp;
 use iced::Size;
 use omgui_contracts::harness::UrlOpener;
@@ -132,7 +132,7 @@ fn imported_folder_theme_registers_its_font_in_fresh_data_dir() {
     assert!(!notice.contains(FAMILY), "{notice}");
     assert_eq!(notice.matches(UNKNOWN).count(), 1, "{notice}");
 
-    test.send(Message::from(omgui_ui_settings::settings::appearance::Msg::RescanFonts));
+    test.send(Message::from(omgui_ui_profiles::screens::appearance::Msg::RescanFonts));
     assert_eq!(count_faces(), before + 1, "rescan does not reload unchanged fonts");
     assert_eq!(test.app.shell.font_notice.as_deref().unwrap_or_default().matches(UNKNOWN).count(), 1);
 }

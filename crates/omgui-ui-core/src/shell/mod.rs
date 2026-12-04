@@ -194,6 +194,12 @@ pub fn tile_title<'a>(app: &'a App, id: &str) -> Option<&'a str> { (hooks(app).t
 /// Replaces the tile layout and reconciles open windows (root-implemented, see [`crate::hooks::Hooks::apply_layout`]).
 pub fn apply_layout(app: &mut App, layout: &omgui_settings::app::Layout) -> Task<Message> { let apply = hooks(app).apply_layout; apply(app, layout) }
 
+/// Opens a shell on a remote host (root-implemented, see [`crate::hooks::Hooks::open_remote`]).
+pub fn open_remote(app: &mut App, host: String) -> Task<Message> { let open = hooks(app).open_remote; open(app, host) }
+
+/// Closes the overlay (root-implemented, see [`crate::hooks::Hooks::close_overlay`]).
+pub fn close_overlay(app: &mut App) { let close = hooks(app).close_overlay; close(app) }
+
 /// Closes the command palette.
 pub fn close_palette(app: &mut App) {
     drop(app.shell.palette.update(palette::Message::Close));

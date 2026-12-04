@@ -20,6 +20,8 @@ omgui-projects = { path = "../omgui-projects" }
 omgui-trust = { path = "../omgui-trust" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-updater = { path = "../omgui-updater" }
+omgui-sandbox = { path = "../omgui-sandbox" }
+omgui-remote = { path = "../omgui-remote" }
 tokio.workspace = true
 futures.workspace = true
 semver = "1"

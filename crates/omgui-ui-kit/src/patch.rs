@@ -4,9 +4,9 @@ use std::ops::Range;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Fill, Padding, Theme};
 use similar::{Algorithm, DiffOp, TextDiff};
-use omgui_ui_kit::style::{self as kit, Tone};
-use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, LineRole, SpaceRole as Sp, TextRole as T, for_theme, line, pad_x, sp, text_size as ts};
-use omgui_ui_kit::widgets::{code, label};
+use crate::style::{self as kit, Tone};
+use crate::theme::{AlphaRole, ColorRole as C, LineRole, SpaceRole as Sp, TextRole as T, for_theme, line, pad_x, sp, text_size as ts};
+use crate::widgets::{code, label};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Tag { Equal, Delete, Insert, Hunk }

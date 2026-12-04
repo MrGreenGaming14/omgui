@@ -118,10 +118,10 @@ pub fn apply(app: &mut App, profile: Profile, structural: Vec<String>) -> Task<M
     let mut notices = structural;
     notices.extend(profile.validate_controls());
     if profile.buttons != app.profiles().profile.buttons || profile.bars != app.profiles().profile.bars {
-        crate::hooks::reset_buttons(app);
+        *crate::screens::buttons::StateAccess::buttons_mut(app) = Default::default();
     }
     app.shell.appearance.clone_from(&profile.appearance);
-    crate::hooks::reset_appearance(app);
+    *crate::screens::appearance::StateAccess::appearance_mut(app) = Default::default();
     app.shell.screen = None;
     let layout = omgui_ui_core::shell::apply_layout(app, &profile.layout);
     let duplicates = app.shell.tiles.take_duplicates();
@@ -178,7 +178,7 @@ pub fn observe_layout(app: &mut App) {
 pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     let previous = app.shell.appearance.theme.clone();
     change(&mut app.shell.appearance);
-    if app.shell.appearance.theme != previous { crate::hooks::clear_appearance_drafts(app); }
+    if app.shell.appearance.theme != previous { crate::screens::appearance::StateAccess::appearance_mut(app).clear_drafts(); }
     let errors = app.shell.refresh_theme();
     if !errors.is_empty() { app.notify(omgui_ui_core::shell::theme_notices(errors)); }
     mark_dirty(app);
@@ -275,7 +275,7 @@ pub fn snapshot(app: &App) -> Profile {
         name: profile.name.clone(),
         origin: profile.origin.clone(),
         appearance: app.shell.appearance.clone(),
-        layout: app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab),
+        layout: app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab),
         bars: profile.bars.clone(),
         buttons: profile.buttons.clone(),
     }
@@ -423,7 +423,7 @@ pub fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> {
     state.requested_slug = None;
     state.broken = false;
     state.stamp = stamp;
-    crate::hooks::reset_buttons(app);
+    *crate::screens::buttons::StateAccess::buttons_mut(app) = Default::default();
     script::context_changed(app);
     let recovered = displaced.and_then(|update| update.recovered);
     apply_recovered(app, incoming, warnings, recovered)

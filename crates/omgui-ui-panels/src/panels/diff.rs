@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_util::exec::NoWindow;
-use omgui_ui_sandbox::patch::{FileDiff, Row, Tag, parse, row_height, row_view, sized};
+use omgui_ui_kit::patch::{FileDiff, Row, Tag, parse, row_height, row_view, sized};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};

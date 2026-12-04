@@ -30,7 +30,7 @@ use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, bu
 use omgui_ui_kit::widgets::{Tab, action, badge, field, label, plain, row_button, section, tab_scroll, tab_strip};
 use omgui_ui_session::sessions::{self, Change, Target};
 use omgui_ui_core::watch::{PtrKey, watch};
-use omgui_ui_tools::tools::Shared;
+use omgui_ui_core::app::Shared;
 
 #[doc(hidden)]
 pub const TAB: &str = "surfaces";

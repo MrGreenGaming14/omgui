@@ -218,7 +218,7 @@ fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message>
     ];
     let details = expanded.then(|| {
         let details = info.details.iter().map(|d| {
-            let name = label(omgui_ui_sandbox::sandbox::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
+            let name = label(omgui_ui_session::tool_info::kind_label(d.kind), T::Caption, Tone::Normal).width(width(LayoutRole::LabelColumn) * 0.7);
             row![dot(detail_tone(d.availability)), name, label(d.detail.clone(), T::Caption, Tone::Muted)].spacing(sp(Sp::S)).align_y(Alignment::Center).into()
         });
         let content = Column::new().push(label(info.description.clone(), T::Caption, Tone::Muted)).extend(details).spacing(sp(Sp::Xs));
@@ -423,7 +423,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
 fn prompt_card(p: &PromptView) -> Element<'_, Message> {
     let answers = remote::decision_options(&p.prompt).1.iter().map(|value| {
         let danger = matches!(*value, remote::REJECT | omgui_core::answer::DENY);
-        let shown = omgui_ui_decisions::decisions::answer_label(value).unwrap_or(*value);
+        let shown = omgui_ui_session::decision::answer_label(value).unwrap_or(*value);
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });

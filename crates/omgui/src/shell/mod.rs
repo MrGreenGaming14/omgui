@@ -10,7 +10,7 @@ pub mod workspace;
 
 use omgui_ui_core::shell::*;
 use omgui_ui_session::sessions::StateAccess as _;
-use omgui_ui_settings::settings::appearance::StateAccess as _;
+use omgui_ui_profiles::screens::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
@@ -29,6 +29,7 @@ use omgui_ui_decisions::decisions;
 use omgui_ui_panels::panels;
 use omgui_ui_profiles::profiles;
 use omgui_ui_session::sessions;
+use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
 use omgui_ui_core::shell::windows::Overlay;
 
@@ -286,7 +287,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
     // Optional rows share one fixed slot so the tiles keep their tree position (and widget state) when a notice appears.
-    let frame = column![column![settings::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
+    let frame = column![column![screens::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {

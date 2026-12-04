@@ -79,7 +79,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(parent) = app.sessions().active.clone()
                 && let Some(id) = node(app, n).and_then(|job| attr_of(job, attr::SESSION)).map(str::to_owned)
             {
-                return omgui_ui_tools::tools::detach_delegation(app, parent.as_str(), &id);
+                return omgui_ui_session::hooks::detach_delegation(app, parent.as_str(), &id);
             }
         }
         Msg::Transcript(n) => {

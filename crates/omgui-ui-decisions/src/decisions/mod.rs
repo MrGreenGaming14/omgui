@@ -1,8 +1,6 @@
 mod card;
-mod form;
 
-pub use card::answer_label;
-pub use card::Decision;
+use omgui_ui_session::decision::{self, Decision};
 
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::BTreeMap;
@@ -486,7 +484,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
 fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Message> {
     let default = policy.for_kind(kind);
     let (control_w, timeout_w) = (Length::Fixed(width(LayoutRole::ListWidth)), Length::Fixed(sp(Sp::Xl) * 4.0));
-    let presets = card::presets(kind);
+    let presets = decision::presets(kind);
     let control: Element<'_, Message> = if presets.is_empty() {
         let input = text_input("Option or typed answer; empty waits", default.map_or("", |d| d.answer.as_str()));
         let input = input.on_input(move |typed| own(Msg::Default(kind, (!typed.trim().is_empty()).then_some(typed))));
@@ -513,18 +511,6 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn forms_validate_and_answer_one_object() {
-        let schema = r#"{"properties":{"n":{"type":"integer"},"ok":{"type":"boolean","default":true},"pick":{"enum":["a","b"]}},"required":["n"]}"#;
-        let cases: [(&str, Option<&str>); 3] = [("", None), ("x", None), ("4", Some(r#"{"n":4,"ok":true}"#))];
-        for (typed, want) in cases {
-            let mut form = form::Form::parse(schema).unwrap();
-            form.set(0, form::FieldValue::Text(typed.to_owned()));
-            assert_eq!(form.submit().as_deref(), want, "typed {typed:?}");
-        }
-        assert!(form::Form::parse(r#"{"properties":{"x":{"type":"object"}}}"#).unwrap_err().contains("unsupported type"));
-    }
 
     #[test]
     fn unattended_timeouts_never_grant_a_delegated_childs_approval() {

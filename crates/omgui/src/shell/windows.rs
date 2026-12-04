@@ -15,6 +15,7 @@ use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
 use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
 use omgui_ui_core::shell::tiles::Tiles;
 use omgui_ui_profiles::script;
+use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
 use omgui_ui_tools::tools;
 use omgui_ui_usage::usage;
@@ -382,7 +383,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         }
         window::Event::FileDropped(path) => {
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
-                settings::profiles::import_path(app, path)
+                screens::profiles::import_path(app, path)
             } else {
                 omgui_ui_chat::chat::file_dropped(app, path)
             }
@@ -540,7 +541,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     }
     let header = header.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
-    let content = container(column![header, rule::horizontal(1).style(style::rule), settings::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
+    let content = container(column![header, rule::horizontal(1).style(style::rule), screens::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
     crate::kit::ground::detached(app, content)
 }
 

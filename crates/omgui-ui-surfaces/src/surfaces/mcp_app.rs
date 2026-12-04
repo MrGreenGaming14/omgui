@@ -5,7 +5,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::style::{ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{action, label};
-use omgui_ui_tools::tools::Shared;
+use omgui_ui_core::app::Shared;
 use omgui_ui_core::watch::{PtrKey, watch};
 use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Fill, Subscription, Task};

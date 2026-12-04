@@ -12,6 +12,11 @@ pub const MIN_RATIO: f32 = 0.05;
 
 pub const MAX_RATIO: f32 = 0.95;
 
+/// The id prefix of per-file editor tabs, which are session-only and left out of saved layouts.
+pub const EDITOR_PREFIX: &str = "editor:";
+
+pub fn is_editor_tab(id: &str) -> bool { id.starts_with(EDITOR_PREFIX) }
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Drag(drag::Msg),

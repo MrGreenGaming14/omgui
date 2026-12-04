@@ -48,6 +48,11 @@ pub enum Message {
     Notice(String),
 }
 
+/// A value shared into a message: cloning it clones the [`Arc`](std::sync::Arc), and it debugs as its type name.
+pub struct Shared<T>(pub std::sync::Arc<T>);
+impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(std::sync::Arc::clone(&self.0)) } }
+impl<T> std::fmt::Debug for Shared<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(std::any::type_name::<T>()) } }
+
 impl<M: FeatureMsg> From<M> for Message {
     fn from(msg: M) -> Self { Self::Feature(Routed::new(msg)) }
 }

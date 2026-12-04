@@ -66,13 +66,14 @@ Rust code is.
 omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
 omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
 omgui-trust → omgui-net (daemon supervisor) → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
-omgui-ui-kit → omgui-ui-core → omgui-ui-session → (omgui-ui-decisions, omgui-ui-chat) → omgui-ui-terminal → omgui-ui-sandbox → omgui-ui-tools
-  → omgui-ui-surfaces → omgui-ui-panels → omgui-ui-profiles → omgui-ui-settings → omgui-ui-usage → omgui (root binary)
+omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-chat, omgui-ui-decisions, omgui-ui-terminal, omgui-ui-sandbox,
+  omgui-ui-tools, omgui-ui-surfaces, omgui-ui-panels, omgui-ui-profiles, omgui-ui-settings, omgui-ui-usage } → omgui (root binary)
 ```
 
 - **GUI = a thin root `omgui` over the `omgui-ui-*` crates** (issue #640), with the same end-to-end interactions
-  as commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`. A crate depends only on
-  crates to its left; an edit rebuilds that crate, the ones to its right that use it, and the root.
+  as commit `2cbc690e`; `docs/gui-parity.md` lists every interaction as a row `P<n>`. The feature crates in braces
+  form one flat layer: each depends only on kit, core and session, so an edit in a feature rebuilds that crate
+  and the root only.
 - No library crate depends on `iced`.
 
 ### 4.1 GUI design (`omgui`)
@@ -82,11 +83,13 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → (omgui-ui-decisions, omg
    feature), `Message`, `FeatureMsg`, the command machinery and the shell's state types; it never names a feature.
    Each feature crate exposes `State` (with its `StateAccess` trait: `app.chat()`, `app.chat_mut()`), `Msg` (a
    `FeatureMsg` routed to its `update(app: &mut App, msg) -> Task<Message>`), `view(app: &App)` (plus
-   `view_tab`/`view_screen`), optional `subscription(app)`, and `COMMANDS: &[Command]`. Features call features in
-   lower crates directly (`sessions::start(app, None)`); a call up the order goes through the lower crate's `Hooks`
-   row (`omgui_ui_core::hooks::Hooks` for shell operations the root implements, `omgui_ui_session::hooks::Hooks`
-   and the like for features), which the root fills in when it builds `App`. `Message` has `Shell`, `Feature`,
-   `Key`, `Window`, `Tick`, `Run(String)` and `Notice(String)`.
+   `view_tab`/`view_screen`), optional `subscription(app)`, and `COMMANDS: &[Command]`. **Flat rule:** a feature
+   crate never depends on another feature crate. Pure items two features share live in the lowest layer that fits
+   (the patch view in kit, the decision model, `ToolInfo` and the tools' value types in session or core); a call into
+   another feature goes through a hooks row: `omgui_ui_core::hooks::Hooks` for shell operations (`open_remote`,
+   `close_overlay`, tabs, screens) and `omgui_ui_session::hooks::Hooks` for feature upcalls (delegation, omp tools,
+   script runs, chat and decisions), one row per layer, each field with a same-named wrapper; the root fills both
+   when it builds `App`. `Message` has `Shell`, `Feature`, `Key`, `Window`, `Tick`, `Run(String)` and `Notice(String)`.
 2. **Sessions: one purpose, one owner, one place.** `src/sessions/` holds every session the app knows (local, on
    disk, a peer's mirror, a subagent's transcript, a read-only copy, a sandbox worker), runs its lifecycle and
    answers every question about it; `app.sessions` is the only place a `Dom`, a `SessionWriter`, a feed, a
@@ -99,7 +102,7 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → (omgui-ui-decisions, omg
    `app.sessions` and call `sessions::*` (`ops`: `start`, `open`, `send`, `interrupt`, `close`, `replace`,
    `delete`, `spawn`, restart on access change; `branch`: fork, rewind, compact; `transfer`: import, export;
    `plan`, `roles`, `hooks`, `remote`); they never copy session facts. `omgui-ui-session` holds `sessions/`,
-   `harness.rs` and its `hooks.rs`; `decisions/` (`omgui-ui-decisions`) and `chat/` (`omgui-ui-chat`) sit side by side
+   `harness.rs`, `decision/` (the decision model and form), `tool_info.rs` and its `hooks.rs`; `decisions/` (`omgui-ui-decisions`) and `chat/` (`omgui-ui-chat`) sit side by side
    above it, neither naming the other, and are reached through its `Hooks` (the `changed_chat`/`changed_decisions`
    fan-out, the chat upcalls and `card` for the transcript's decision cards); the per-session decision cards live in the session as an opaque `sessions::Cards` slot. `feed.rs` is the one feed reader for every
    session with a writer (`FRAME` 16 ms, `FEED_CAPACITY` 4096); `react` hands each `Change` (`Activated`,
@@ -118,7 +121,7 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → (omgui-ui-decisions, omg
 5. **Views pull.** Every `view(app: &App)` reads the owning data directly; no `set_*` setters, no mirror structs.
 6. **Async has one helper:** `app::task(fut, ok, err)` maps a `Result<T, E>` future to `ok(value)` or `err(error)`;
    `app::notice` is the `err` that shows a `omgui_util` error as `Message::Notice(String)`.
-7. **Kit.** `omgui-ui-kit` (`theme`, `style`, `widgets`, `text`, `icons`); `scripts/lint-ui-literals.sh` holds outside
+7. **Kit.** `omgui-ui-kit` (`theme`, `style`, `widgets`, `text`, `icons`, `patch`); `scripts/lint-ui-literals.sh` holds outside
    its `theme`. `kit::ground` (the theme background) stays in the root.
 8. **Tests.** The root's `TestApp::test()` on temp dirs with `omgui_harness::testing::ScriptedAdapter`, driving
    `app.update(msg)`; tests that need the whole app live in the root, the rest in their crate. Crates with

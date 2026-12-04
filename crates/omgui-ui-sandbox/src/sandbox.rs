@@ -24,12 +24,8 @@ use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, tokens, width};
 use omgui_ui_kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
 use omgui_ui_session::sessions::{self, Change, Target};
+use omgui_ui_session::tool_info::{PROVIDERS, ToolInfo, kind_label};
 use omgui_ui_core::watch::{PtrKey, watch};
-
-/// A tool row in the tools page; sandbox contributes its own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolInfo { pub name: String, pub description: String, pub details: Vec<ProviderStatus> }
-impl ToolInfo { pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self { Self { name: name.into(), description: description.into(), details: Vec::new() } } }
 
 const TAB: &str = "sandbox";
 const LEGACY_FILE: &str = "sandbox.json";
@@ -75,8 +71,6 @@ const SETTINGS: [Setting; 6] = [
         c.ssh_hosts = v.split([',', ' ']).filter(|host| !host.is_empty()).map(str::to_owned).collect()
     }),
 ];
-const PROVIDERS: [(SandboxKind, &str); 6] = [(SandboxKind::Local, "Local"), (SandboxKind::Docker, "Docker"), (SandboxKind::Firecracker, "Firecracker"), (SandboxKind::Vm, "VM (qemu)"), (SandboxKind::Ssh, "SSH host"), (SandboxKind::Peer, "Peer")];
-pub fn kind_label(kind: SandboxKind) -> &'static str { PROVIDERS.iter().find(|(k, _)| *k == kind).map_or("", |(_, name)| name) }
 fn shown(path: &Option<PathBuf>) -> String { path.as_ref().map(|path| path.display().to_string()).unwrap_or_default() }
 fn path(text: &str) -> Option<PathBuf> { Some(text.trim()).filter(|text| !text.is_empty()).map(PathBuf::from) }
 struct Draft { values: BTreeMap<&'static str, String>, network: bool }
@@ -306,7 +300,7 @@ fn runs_view(app: &App) -> Element<'_, Message> {
     let selected = s.selected.and_then(|run| s.runs.get(run));
     let patch = selected.and_then(|entry| match &entry.state {
         RunState::Finished { patch: Some(patch), .. } if !patch.is_empty() => {
-            let body = scrollable(container(crate::patch::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
+            let body = scrollable(container(omgui_ui_kit::patch::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
             Some(container(body).padding(pad_x(Sp::S)).height(Fill))
         }
         _ => None,

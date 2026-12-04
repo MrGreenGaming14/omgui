@@ -23,7 +23,6 @@ use omgui_ui_kit::widgets::{card, icon_button, label, text_button};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_core::shell;
 use omgui_ui_core::watch::watch;
-use omgui_ui_decisions::decisions;
 use panel::{Confirm, Edit, Panel, TailscaleForm};
 
 #[doc(hidden)]
@@ -217,7 +216,7 @@ fn resources(app: &mut App) -> Task<Message> {
     if app.services.peer.get().is_none() {
         return Task::none();
     }
-    let hosts: Vec<String> = omgui_ui_tools::tools::hosts(app).cloned().collect();
+    let hosts: Vec<String> = omgui_ui_session::hooks::hosts(app);
     let mcp = app.services.node.mcp.clone();
     Task::perform(async move {
         let labelled = |resource: Resource| { let label = omgui_p2p::resource_label(&resource); (resource, label) };
@@ -278,7 +277,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
             Task::batch([opened, sent])
         }
         NodeEvent::AnswerRequested { peer, session, decision, values, reason } => {
-            decisions::answer(app, SessionId::from(session), decision, Answer { values, reason, by: peer.to_string() })
+            omgui_ui_session::hooks::answer(app, SessionId::from(session), decision, Answer { values, reason, by: peer.to_string() })
         }
     }
 }

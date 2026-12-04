@@ -58,6 +58,10 @@ pub struct Hooks {
     pub forget_project: fn(&mut App, &str),
     /// The profile's button controls for a place: [`crate::shell::button_bars::controls`].
     pub button_controls: fn(&App, Place) -> Vec<Element<'_, Message>>,
+    /// Opens a shell on a remote host: [`crate::shell::open_remote`].
+    pub open_remote: fn(&mut App, String) -> Task<Message>,
+    /// Closes the overlay, cancelling a script waiting for confirmation: [`crate::shell::close_overlay`].
+    pub close_overlay: fn(&mut App),
 }
 
 /// The registered hooks.

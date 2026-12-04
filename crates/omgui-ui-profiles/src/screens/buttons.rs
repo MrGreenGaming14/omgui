@@ -1,4 +1,4 @@
-use omgui_ui_profiles::profiles::StateAccess as _;
+use crate::profiles::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::widget::{column, radio, row, text_editor};
@@ -11,8 +11,8 @@ use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, tokens, width};
 use omgui_ui_kit::widgets::{self as form, action, label, two_line_row};
 use omgui_ui_core::shell::keymap::parse_key;
-use omgui_ui_profiles::profiles;
-use omgui_ui_profiles::script;
+use crate::profiles;
+use crate::script;
 
 #[derive(Default)]
 pub struct State {
@@ -166,7 +166,7 @@ impl Draft {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let (profiles, state) = app.states_mut::<omgui_ui_profiles::profiles::State, State>();
+    let (profiles, state) = app.states_mut::<crate::profiles::State, State>();
     let profile = &mut profiles.profile;
     match msg {
         Msg::New => state.draft = Some(Draft::new(None, &profile.bars)),

@@ -1,5 +1,3 @@
-//! The terminal feature: local and remote shell tabs. Upcalls go through [`hooks::Hooks`].
+//! The terminal feature: local and remote shell tabs. Upcalls go through the session hooks row.
 
-
-pub mod hooks;
 pub mod terminal;

@@ -22,6 +22,7 @@ use omgui_ui_profiles::profiles;
 use omgui_ui_sandbox::sandbox;
 use omgui_ui_profiles::script;
 use omgui_ui_session::sessions;
+use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
 use omgui_ui_surfaces::surfaces;
 use omgui_ui_terminal::terminal;
@@ -78,6 +79,8 @@ fn core_hooks() -> Hooks {
         clear_project: shell::workspace::clear_project,
         forget_project: shell::workspace::forget_project,
         button_controls: |app, place| shell::button_bars::controls(app, place).collect(),
+        open_remote: terminal::open_remote,
+        close_overlay: script::close_overlay,
     }
 }
 
@@ -97,6 +100,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         release_delegation_results: tools::release_delegation_results,
         forget_session: tools::forget_session,
         cancel_delegation: tools::cancel_delegation,
+        detach_delegation: tools::detach_delegation,
         close_delegations: tools::close_delegations,
         reserve_delegated_turn: tools::reserve_delegated_turn,
         starting_delegation: tools::starting_delegation,
@@ -105,7 +109,15 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         answer_delegated_question: tools::answer_delegated_question,
         begin_delegated_send: tools::begin_delegated_send,
         opens_current_turn: tools::opens_current_turn,
+        hosts: |app| tools::hosts(app).cloned().collect(),
+        omp_tool_names: tools::omp_tool_names,
+        relist_omp_tools: tools::relist_omp_tools,
+        tool_specs: surfaces::tool_specs,
+        sandbox_tool: sandbox::tool_info,
+        delegation_models: settings::models::delegation_models,
+        remote_service: |app| tools::StateAccess::tools(app).remote_service(),
         transition_failed: script::transition_failed,
+        in_transition: script::in_transition,
         session_starting: script::session_starting,
         current_session_attempt: script::current_session_attempt,
         session_started: |app, id, commit| script::session_started(app, id, commit),
@@ -130,6 +142,9 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
         open_ref: omgui_ui_surfaces::editor::open_ref,
         follow: terminal::follow,
+        answer: decisions::answer,
+        answered: |message| match message.feature::<decisions::Msg>() { Some(decisions::Msg::Answered { result, .. }) => Some(result), _ => None },
+        decision_open: decisions::is_open,
         answer_failed: decisions::answer_failed,
         card: decisions::card,
         unsent_prompt: chat::unsent_prompt,
@@ -146,7 +161,9 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         recovered_editor: chat::recovered_editor,
         replace_recovered_draft: chat::replace_recovered_draft,
         rewind_draft: chat::rewind_draft,
+        script_prompt: chat::composer::script_prompt,
         script_insert: chat::composer::script_insert,
+        draft_text: chat::draft_text,
         dictation_closing: chat::audio::dictation_closing,
         audio_owns: chat::audio::owns,
         audio_released: chat::audio::released,
@@ -178,17 +195,10 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
     app.insert_state(session_hooks());
-    app.insert_state(omgui_ui_profiles::hooks::Hooks {
-        reset_buttons: |app| *settings::buttons::StateAccess::buttons_mut(app) = Default::default(),
-        reset_appearance: |app| *settings::appearance::StateAccess::appearance_mut(app) = Default::default(),
-        clear_appearance_drafts: |app| settings::appearance::StateAccess::appearance_mut(app).clear_drafts(),
-    });
-    app.insert_state(omgui_ui_tools::hooks::Hooks { tool_specs: surfaces::tool_specs, delegation_models: settings::models::delegation_models });
-    app.insert_state(omgui_ui_terminal::hooks::Hooks { remote_service: |app| tools::StateAccess::tools(app).remote_service() });
     app.insert_state(crate::kit::ground::State::default());
     app.insert_state(profiles);
-    app.insert_state(settings::profiles::State::default());
-    app.insert_state(settings::buttons::State::default());
+    app.insert_state(screens::profiles::State::default());
+    app.insert_state(screens::buttons::State::default());
     app.insert_state(script::State::default());
     app.insert_state(sessions::State::default());
     app.insert_state(chat::State::default());
@@ -211,7 +221,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(omgui_ui_surfaces::editor::State::default());
     app.insert_state(panels::diff::State::default());
     app.insert_state(usage::State::default());
-    app.insert_state(settings::appearance::State::default());
+    app.insert_state(screens::appearance::State::default());
     app.harness_mut().access = saved.harness.approval_modes;
     app.decisions_mut().policy = saved.unattended;
     chat::set_line_length(&mut app, saved.chat_line_length);
@@ -358,11 +368,11 @@ pub const COMMANDS: &[Command] = &[
         shell::update(app, omgui_ui_core::shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
     })
     .each(|_| omgui_ui_kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
-    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| settings::appearance::open(app)),
-    Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| settings::appearance::update(app, settings::appearance::Msg::Export)),
-    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| settings::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
-    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| settings::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
-    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| settings::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),
+    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| screens::appearance::open(app)),
+    Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| screens::appearance::update(app, screens::appearance::Msg::Export)),
+    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| screens::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
+    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| screens::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
+    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| screens::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),
     Command::new("session.next", "Next session", "Commands", |app, _| shell::sidebar::step(app, true)).keys(&[(N(Named::Tab), CTRL)]),
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),

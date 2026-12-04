@@ -1,7 +1,8 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
-use omgui_ui_decisions::decisions::{self, Decision};
+use omgui_ui_session::decision::Decision;
+use omgui_ui_session::hooks;
 use omgui_ui_session::sessions::{self, Change};
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_contracts::tools::ToolSpec;
@@ -218,7 +219,7 @@ pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
             let session = app.sessions().get(id)?;
             session.with_journal(|dom| {
                 if !parent_may_answer(child, id, dom, access) { return None; }
-                waiting(dom).filter(|node| !child.announced.contains(&node.id) && decisions::is_open(session, node.id))
+                waiting(dom).filter(|node| !child.announced.contains(&node.id) && hooks::decision_open(app, session, node.id))
                     .filter_map(|node| question(dom, node))
                     .min_by_key(|question| question.id).map(|question| (id, question))
             })
@@ -249,7 +250,7 @@ pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel
         let node = waiting(dom).find(|node| node.id == decision_id).ok_or("decision_not_waiting")?;
         question(dom, node).ok_or("decision_requires_user")
     })?;
-    if !decisions::is_open(session, decision_id) { return Err("decision_not_ready"); }
+    if !hooks::decision_open(app, session, decision_id) { return Err("decision_not_ready"); }
     let values = match &args.answer {
         Values::Text(text) => vec![text.clone()],
         Values::Choices(choices) => choices.clone(),
@@ -261,10 +262,10 @@ pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel
     };
     if !valid || values.iter().map(String::len).sum::<usize>() > 128 * 1024 { return Err("invalid_answer"); }
     let answer = Answer { values, reason: None, by: format!("delegate:{}", request.session) };
-    let task = decisions::answer(app, SessionId::from(args.id.as_str()), decision_id, answer);
-    let (request, id) = (request.clone(), args.id.clone());
+    let task = hooks::answer(app, SessionId::from(args.id.as_str()), decision_id, answer);
+    let (request, id, answered) = (request.clone(), args.id.clone(), hooks::answered(app));
     Ok(task.map(move |message| {
-        if let Some(decisions::Msg::Answered { result, .. }) = message.feature::<decisions::Msg>() {
+        if let Some(result) = answered(&message) {
             request.reply(Reply::Answer(result.as_ref()
                 .map(|_| json!({"id": id, "decision": decision_id, "status": "answered"})).map_err(|_| "answer_failed")));
         }

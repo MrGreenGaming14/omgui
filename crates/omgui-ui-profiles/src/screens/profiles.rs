@@ -1,6 +1,6 @@
 //! Manage profiles and portable profile archives.
 
-use omgui_ui_profiles::profiles::StateAccess as _;
+use crate::profiles::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::widget::{Space, column, container, row};
@@ -12,7 +12,7 @@ use omgui_ui_kit::dialogs;
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
 use omgui_ui_kit::widgets::{action, badge, confirm, field, label, plain, scroll, section, section_header};
-use omgui_ui_profiles::profiles;
+use crate::profiles;
 use omgui_ui_core::shell;
 use omgui_settings::app::valid_slug;
 
@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
             };
             (arg, format!("Profile: {name}"))
         }).collect()),
-    Command::new("button.", "", "Buttons", omgui_ui_profiles::script::run)
+    Command::new("button.", "", "Buttons", crate::script::run)
         .each(button_rows),
 ];
 

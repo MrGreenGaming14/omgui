@@ -12,21 +12,20 @@ use iced::widget::{Space, column, container, markdown, row, scrollable, svg, tex
 use iced::{Alignment, Element, Fill, Font, Task};
 
 use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::tiles::EDITOR_PREFIX;
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::text::format_bytes;
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, syntax_color, text_size as ts, tokens};
 use omgui_ui_kit::widgets::{label, plain, text_button};
 
-pub const PREFIX: &str = "editor:";
 /// Larger text files open read-only; larger still get no text view.
 #[doc(hidden)]
 pub const EDITABLE_MAX: u64 = 1 << 20;
 pub const VIEW_MAX: u64 = 8 << 20;
 
-pub fn is_tab(id: &str) -> bool { id.starts_with(PREFIX) }
 #[doc(hidden)]
-pub fn tab_id(path: &Path) -> String { format!("{PREFIX}{}", path.display()) }
+pub fn tab_id(path: &Path) -> String { format!("{EDITOR_PREFIX}{}", path.display()) }
 
 use omgui_ui_session::hooks::FileRef;
 

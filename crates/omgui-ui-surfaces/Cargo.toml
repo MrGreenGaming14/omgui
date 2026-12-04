@@ -12,7 +12,6 @@ remote-video = ["omgui-surfaces/remote-video"]
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
-omgui-ui-tools = { path = "../omgui-ui-tools" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true

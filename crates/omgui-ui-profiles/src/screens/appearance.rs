@@ -81,19 +81,19 @@ fn float_value(v: f32) -> toml::Value {
 }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::SetTheme(theme) => { omgui_ui_profiles::profiles::edit_appearance(app, |appearance| appearance.theme = theme); }
+        Msg::SetTheme(theme) => { crate::profiles::edit_appearance(app, |appearance| appearance.theme = theme); }
         Msg::Font(key, family) => {
             let family = if family == "Default" { "default".to_owned() } else { family };
-            omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(family))));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(family))));
         }
         Msg::RescanFonts => {
             fonts::rescan();
             return shell::check_profile(app, true);
         }
-        Msg::Scale(key, v) => omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
+        Msg::Scale(key, v) => crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v)))),
         Msg::Num(key, draft) => {
             if let Ok(v) = draft.trim().parse::<f32>() {
-                omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
+                crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
             }
             app.appearance_mut().advanced_drafts.insert(key, draft);
         }
@@ -101,14 +101,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let key = format!("color.{}", role.as_str());
             let hex = draft.trim().to_owned();
             if matches!(theme::TokenValue::parse(&hex), theme::TokenValue::Color(_)) {
-                omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(hex))));
+                crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(hex))));
             }
             app.appearance_mut().color_drafts.insert(role.as_str().to_owned(), draft);
         }
         Msg::Reset(key) => {
             app.appearance_mut().advanced_drafts.remove(&key);
             app.appearance_mut().color_drafts.remove(key.strip_prefix("color.").unwrap_or(&key));
-            omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
         }
         Msg::SaveName(name) => app.appearance_mut().save_name = name,
         Msg::IncludeSizing(on) => app.appearance_mut().skip_sizing = !on,
@@ -128,7 +128,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::PlainBackground(on) => {
             let themed = theme::theme_value(app.shell.appearance.theme.as_str(), "window.plain").and_then(|v| v.as_bool()) == Some(true);
             let value = if on { Some(toml::Value::Boolean(true)) } else { themed.then_some(toml::Value::Boolean(false)) };
-            omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
+            crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
         }
         Msg::CancelDelete => app.appearance_mut().confirm_delete = None,
         Msg::ToggleAdvanced => app.appearance_mut().advanced_open = !app.appearance_mut().advanced_open,
@@ -146,7 +146,7 @@ fn save(app: &mut App, name: String) -> Task<Message> {
     let extend = app.appearance().extend && extendable(app);
     match theme::save_as_theme(&dir, &name, &current, variant, include_sizing, extend) {
         Ok((_, new)) => {
-            omgui_ui_profiles::profiles::edit_appearance(app, |a| *a = new);
+            crate::profiles::edit_appearance(app, |a| *a = new);
             app.notify(format!("Theme saved as {name}"));
         }
         Err(error) => app.notify(format!("Could not save theme: {error}")),
@@ -184,7 +184,7 @@ fn export(app: &mut App) -> Task<Message> {
 
 fn delete_theme(app: &mut App, id: String) -> Task<Message> {
     if app.shell.appearance.theme.as_str() == id {
-        omgui_ui_profiles::profiles::edit_appearance(app, |a| a.theme = ThemeRef::default());
+        crate::profiles::edit_appearance(app, |a| a.theme = ThemeRef::default());
     }
     match theme::delete_theme(&shell::themes_dir(app), &id) {
         Ok(()) => {}
@@ -203,12 +203,12 @@ pub fn open(app: &mut App) -> Task<Message> {
 pub fn step_text(app: &mut App, delta: f32) -> Task<Message> {
     let current = tokens().text_scale;
     let next = ((current + delta).clamp(0.5, 3.0) * 100.0).round() / 100.0;
-    omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(next))));
+    crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", Some(float_value(next))));
     Task::none()
 }
 
 pub fn reset_text(app: &mut App) -> Task<Message> {
-    omgui_ui_profiles::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", None));
+    crate::profiles::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "scale.text", None));
     Task::none()
 }
 

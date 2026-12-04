@@ -19,7 +19,7 @@ fn dismissing_a_notice_hides_it_and_the_next_notice_still_displays() {
 
 #[test]
 fn dismissed_font_notice_stays_hidden_across_identical_refreshes_and_clears_on_change() {
-    use omgui_ui_settings::settings::appearance;
+    use omgui_ui_profiles::screens::appearance;
     let mut test = crate::app::tests::TestApp::test("font-notice");
     let set_font = |name: &str| Message::from(appearance::Msg::Font("font.ui".into(), name.into()));
     test.send(set_font("Missing Layout Font A"));

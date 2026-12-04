@@ -37,10 +37,8 @@ const TAB: &str = "tools";
 use omgui_harness::omp::HARNESS as OMP;
 const SURFACE_TOOL: &str = "surface_";
 const ROW_CHARS: usize = 160;
-pub struct Shared<T>(pub Arc<T>);
-impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(Arc::clone(&self.0)) } }
-impl<T> std::fmt::Debug for Shared<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(std::any::type_name::<T>()) } }
-use omgui_ui_sandbox::sandbox::ToolInfo;
+use omgui_ui_core::app::Shared;
+use omgui_ui_session::tool_info::ToolInfo;
 use omgui_ui_session::sessions::delegation::DelegatedSend;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,8 +180,8 @@ pub fn omp(app: &App) -> Option<PathBuf> {
 }
 
 fn app_tools(app: &App) -> Vec<ToolInfo> {
-    let surfaces = crate::hooks::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
-    surfaces.chain([omgui_ui_sandbox::sandbox::tool_info(app)]).collect()
+    let surfaces = omgui_ui_session::hooks::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
+    surfaces.chain([omgui_ui_session::hooks::sandbox_tool(app)]).collect()
 }
 
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {
@@ -385,7 +383,7 @@ pub const COMMANDS: &[Command] = &[
         import_ssh_hosts(app);
         show(app, Section::Hosts)
     }),
-    Command::new("tools.shell.", "", "Tools", |app, host| omgui_ui_terminal::terminal::open_remote(app, host.to_owned()))
+    Command::new("tools.shell.", "", "Tools", |app, host| omgui_ui_core::shell::open_remote(app, host.to_owned()))
         .each(|app| hosts(app).map(|host| (host.clone(), format!("Open a shell on {host}"))).collect()),
 ];
 
@@ -508,7 +506,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             });
         }
         Msg::CancelLimits => tools.limits = None,
-        Msg::OpenShell(host) => return omgui_ui_terminal::terminal::open_remote(app, host),
+        Msg::OpenShell(host) => return omgui_ui_core::shell::open_remote(app, host),
         Msg::ShowAudit(host) => {
             tools.audit = Some((host.clone(), Vec::new()));
             let read = tools.remote.audit(host.clone());

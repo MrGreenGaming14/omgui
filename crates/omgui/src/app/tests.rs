@@ -851,18 +851,18 @@ fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Focus(chat)));
     test.command("tab.terminal");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
 
     // panel.toggle hides the dock stack and restores it exactly.
     let before = Layout { main: split_row(0.3125, stack(&["files", "diff"]), stack(&["chat"])), ..Layout::default() };
     test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&before);
     test.command("panel.toggle");
-    let hidden = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let hidden = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert_eq!(hidden.main, stack(&["chat"]));
     assert_eq!(hidden.hidden.len(), 1, "the dock stack is recorded as hidden");
     assert_eq!(hidden.hidden[0].tabs, ["files", "diff"]);
     test.command("panel.toggle");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab), before, "the dock returns to the same side and ratio");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), before, "the dock returns to the same side and ratio");
 }
 
 #[test]
@@ -873,21 +873,21 @@ fn detaching_and_reattaching_a_tab_tracks_its_saved_window_entry() {
     test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Detach("files".into()))));
     assert!(test.app.shell.windows.is_detached("files"), "detach records the tab's window");
     assert!(test.app.shell.tiles.contains("files"), "the inline placeholder remains");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows[0].tab, "files");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows[0].tab, "files");
 
     let id = detached_window_id(&test.app, "files");
     test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
-    let layout = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
     test.flush_profile();
     let mut test = test.reopen();
     let id = detached_window_id(&test.app, "files");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows, layout.windows);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows, layout.windows);
     test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Reattach(id))));
     assert!(!test.app.shell.windows.is_detached("files"), "reattach forgets the window");
     assert!(test.app.shell.tiles.contains("files"), "the tab is visible again");
-    assert!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 }
 
 #[test]
@@ -933,7 +933,7 @@ fn screens_route_to_tiles_or_detached_windows() {
     assert!(test.app.shell.screen.is_none(), "and never sets the chat fallback");
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 
     // The last remaining tile cannot be closed; only the fallback clears.
     test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&Layout { main: stack(&["screen.projects"]), ..Layout::default() });
@@ -962,7 +962,7 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     detach(&mut test, &with_mystery);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.tiles.contains("mystery"), "the inline placeholder is removed");
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
@@ -977,7 +977,7 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     remove(&mut test);
     assert!(!test.app.shell.windows.is_detached("mystery"), "window dismissed");
     assert!(!test.app.shell.tiles.contains("mystery"), "nothing reattached");
-    assert!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 
     // Last remaining pane holding only the inline placeholder: removal is disabled.
     detach(&mut test, &Layout { main: stack(&["mystery"]), ..Layout::default() });
@@ -987,8 +987,8 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     assert!(ui.into_messages().next().is_none(), "removal is disabled for the last remaining tile");
     assert!(test.app.shell.tiles.contains("mystery"), "the grid is not emptied");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window is kept");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["mystery"]));
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["mystery"]));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1);
 
     // The unknown tab persists in a hidden dock: Remove drops it from the hidden
     // stack without touching the sibling tabs.
@@ -998,17 +998,17 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     test.send(tile_message(omgui_ui_core::shell::tiles::Msg::ToggleDock));
     assert!(!test.app.shell.tiles.contains("mystery"), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat"]), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).hidden.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).windows.len(), 1, "the detached tab has a serialized window before removal");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["chat"]), "the dock is hidden");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).hidden.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1, "the detached tab has a serialized window before removal");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
     assert_eq!(layout.hidden.len(), 1, "the sibling stack stays hidden");
     assert_eq!(layout.hidden[0].tabs, ["other"], "only the unknown tab is dropped from the hidden stack");
     test.send(tile_message(omgui_ui_core::shell::tiles::Msg::ToggleDock));
-    let restored = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let restored = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(restored.hidden.is_empty(), "the restored dock is no longer hidden");
     assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
     assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
@@ -1864,13 +1864,13 @@ fn layout_lock_title(app: &App) -> String {
 #[test]
 fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
     let mut test = TestApp::test("layout_lock");
-    let before = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let before = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.layout_locked, "layouts start unlocked");
     assert_eq!(layout_lock_title(&test.app), "Lock tile layout");
 
     toggle_layout_lock(&mut test);
     assert!(test.app.shell.layout_locked, "Ctrl/Cmd+Shift+L locks the layout");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab), before, "locking leaves the tiles alone");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), before, "locking leaves the tiles alone");
     assert_eq!(layout_lock_title(&test.app), "Unlock tile layout");
     let saved = test.app.services.config.load().expect("config loads");
     assert!(saved.layout_locked, "the lock is saved in the config");
@@ -1907,7 +1907,7 @@ fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
     test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
 
     assert_eq!(test.app.profiles().slug, "work", "the configured profile switch is applied");
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab).main, stack(&["chat", "files"]), "the work profile's own layout is restored");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["chat", "files"]), "the work profile's own layout is restored");
     assert!(test.app.shell.layout_locked, "the global lock preference survives the profile switch");
 }
 
@@ -1915,7 +1915,7 @@ fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
 fn locked_layout_keeps_navigation_but_refuses_mutations() {
     let mut test = TestApp::test("layout_lock_nav");
     toggle_layout_lock(&mut test);
-    let locked = test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab);
+    let locked = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
 
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
@@ -1925,10 +1925,10 @@ fn locked_layout_keeps_navigation_but_refuses_mutations() {
 
     let (chat, index) = test.app.shell.tiles.find("chat").expect("chat pane");
     test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Close(chat, index)));
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab), locked, "closing a tile is ignored while locked");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), locked, "closing a tile is ignored while locked");
 
     test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Reset));
-    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_surfaces::editor::is_tab), locked, "resetting is ignored while locked");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), locked, "resetting is ignored while locked");
 }
 
 #[test]
