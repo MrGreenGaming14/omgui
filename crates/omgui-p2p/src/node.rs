@@ -18,7 +18,7 @@ use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::which;
 use omgui_util::time::now_ms;
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, Weak};
@@ -141,6 +141,11 @@ struct State {
 fn timed_out(what: &str) -> Error { Error::new(Errc::Timeout, format!("{what} timed out")) }
 
 fn not_running() -> Error { Error::new(Errc::Closed, "the peer endpoint is not running") }
+
+/// Map an IPv4-mapped IPv6 address back to plain IPv4 (dual-stack listeners report these).
+fn unmapped(ip: IpAddr) -> IpAddr {
+    match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4), ip => ip }
+}
 
 fn system_tailscale(mode: TailscaleMode) -> Availability {
     match (mode, which("tailscale")) {
@@ -331,14 +336,15 @@ impl Node {
         }
         self.deliver_waiting(peer).await;
         if self.0.grants.holds_from(&peer) {
-            let _ = self.list_remote(&peer.to_string()).await;
+            if let Err(error) = self.list_remote(&peer.to_string()).await { tracing::debug!(%peer, %error, "listing shared sessions failed"); }
         } else if self.0.remote.locked().remove(&peer).is_some() {
             self.changed();
         }
     }
 
-    pub(crate) fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind) {
-        self.0.peers.observe(peer, hello, kind);
+    pub(crate) fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind, from: Option<SocketAddr>) {
+        let dial_back = from.zip(u16::try_from(hello.port).ok().filter(|port| *port != 0)).map(|(addr, port)| SocketAddr::new(unmapped(addr.ip()), port));
+        self.0.peers.observe(peer, hello, kind, dial_back);
         self.changed();
     }
 
@@ -347,7 +353,11 @@ impl Node {
             let (name, version) = label.rsplit_once('/')?;
             Some(ProtocolVersion { name: name.to_owned(), version: version.parse().ok()? })
         });
-        Hello { app_version: self.0.config.app_version.clone(), protocols: protocols.collect(), name: self.0.config.name.clone() }
+        let port = match self.status().endpoint {
+            Endpoint::Listening { tcp, .. } => u32::from(tcp.port()),
+            _ => 0,
+        };
+        Hello { app_version: self.0.config.app_version.clone(), protocols: protocols.collect(), name: self.0.config.name.clone(), port }
     }
 
     pub(crate) async fn dial(&self, peer: NodeId, label: &[u8]) -> Result<Connection> {

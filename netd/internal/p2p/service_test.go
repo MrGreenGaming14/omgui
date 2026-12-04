@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -439,6 +440,19 @@ func TestServiceStreamBridgeAndClose(t *testing.T) {
 	}
 
 	connData, connIdx := b.fb.waitEvent(t, "p2p.inbound_conn")
+	var inbound struct {
+		RemoteAddr string `json:"remote_addr"`
+	}
+	if err := json.Unmarshal(connData, &inbound); err != nil {
+		t.Fatalf("unmarshal inbound_conn: %v", err)
+	}
+	host, _, err := net.SplitHostPort(inbound.RemoteAddr)
+	if err != nil {
+		t.Fatalf("remote_addr %q: %v", inbound.RemoteAddr, err)
+	}
+	if !netip.MustParseAddr(host).IsLoopback() {
+		t.Fatalf("remote_addr host %q is not loopback", host)
+	}
 	bConnID := eventConnID(t, connData)
 	if bConnID == 0 {
 		t.Fatalf("inbound conn_id = %d, want nonzero", bConnID)

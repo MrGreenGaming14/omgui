@@ -256,7 +256,7 @@ func (t *Transport) dialQUIC(ctx context.Context, expected ed25519.PublicKey, hi
 			last = fmt.Errorf("%w: got %q", ErrNoALPN, st.NegotiatedProtocol)
 			continue
 		}
-		return &Conn{Peer: peer, ALPN: alpn, Kind: KindQUIC, impl: &quicConn{c: c}}, nil
+		return &Conn{Peer: peer, ALPN: alpn, Kind: KindQUIC, Remote: c.RemoteAddr().String(), impl: &quicConn{c: c}}, nil
 	}
 	if last == nil {
 		last = ctx.Err()
@@ -316,7 +316,7 @@ func (t *Transport) handshakeTCP(ctx context.Context, raw net.Conn, expected ed2
 		_ = raw.Close()
 		return nil, fmt.Errorf("p2p: yamux client: %w", err)
 	}
-	return &Conn{Peer: peer, ALPN: alpn, Kind: kind, impl: &tcpConn{session: sess}}, nil
+	return &Conn{Peer: peer, ALPN: alpn, Kind: kind, Remote: raw.RemoteAddr().String(), impl: &tcpConn{session: sess}}, nil
 }
 
 func (t *Transport) clientTLS(alpn, addr string) *tls.Config {
@@ -347,7 +347,7 @@ func (t *Transport) acceptQUIC() {
 			_ = c.CloseWithError(0, "no ALPN negotiated")
 			continue
 		}
-		t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: KindQUIC, impl: &quicConn{c: c}})
+		t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: KindQUIC, Remote: c.RemoteAddr().String(), impl: &quicConn{c: c}})
 	}
 }
 
@@ -399,7 +399,7 @@ func (t *Transport) acceptTCP(listener tcpListener) {
 			if listener.classify != nil {
 				kind = listener.classify(raw.RemoteAddr())
 			}
-			t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: kind, impl: &tcpConn{session: sess}})
+			t.publish(&Conn{Peer: peer, ALPN: st.NegotiatedProtocol, Kind: kind, Remote: raw.RemoteAddr().String(), impl: &tcpConn{session: sess}})
 		}()
 	}
 }

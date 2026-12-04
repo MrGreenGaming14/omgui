@@ -2,7 +2,7 @@ use futures::FutureExt;
 use omgui_bus::SessionWriter;
 use omgui_core::{Dom, Draft, ElementKind, NodeId as DomNodeId, PatchSink, Value, attr};
 use omgui_util::time::now_ms;
-use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, Stream, TransportKind};
+use omgui_p2p::{AddedProtocol, DriveOutcome, Endpoint, GrantDirection, Node, NodeConfig, NodeEvent, NearbySource, Stream, TransportKind};
 use omgui_trust::{Action, GrantId, NodeIdentity, Resource, Scope};
 use omgui_util::error::Errc;
 use std::sync::Arc;
@@ -450,4 +450,18 @@ async fn folder_grants_list_read_and_write_only_inside_the_folder() {
         owner.node.revoke_grant(&id).await.unwrap();
     }
     assert!(g.list_folder(&owner_key, &folder, "").await.is_err());
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inbound_sighting_saves_a_dial_back_address() {
+    let (a, b) = (peer("a").await, peer("b").await);
+    a.node.add_peer(&b.node.key().to_string(), Some(&addresses(&b.node).1.to_string())).await.unwrap();
+    a.node.refresh_presence().await;
+    let a_tcp = addresses(&a.node).1;
+    eventually("b saw a connect", || b.node.nearby().iter().any(|n| n.key == a.node.key())).await;
+    let seen = b.node.nearby().into_iter().find(|n| n.key == a.node.key()).expect("b saw a connect");
+    assert_eq!((seen.source, seen.addresses.clone()), (NearbySource::Incoming, vec![a_tcp]));
+    b.node.add_nearby(&a.node.key().to_string()).await.unwrap();
+    assert_eq!(b.node.peers().into_iter().find(|p| p.key == a.node.key()).unwrap().addresses, vec![a_tcp]);
+    b.node.refresh_presence().await;
+    assert!(b.node.peers().iter().any(|p| p.key == a.node.key() && p.online));
 }

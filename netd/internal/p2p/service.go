@@ -510,6 +510,7 @@ func (s *Service) addAccepted(ep *epoch, c *Conn) bool {
 		"peer_hex":       sc.peerHex,
 		"alpn":           sc.alpn,
 		"transport_kind": sc.kind,
+		"remote_addr":    c.Remote,
 	})
 	ep.wg.Add(1)
 	go s.acceptStreams(ep, sc)

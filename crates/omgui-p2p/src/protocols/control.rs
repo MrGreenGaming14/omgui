@@ -13,7 +13,7 @@ async fn hello(node: &Node, conn: &Connection, stream: &mut Stream) -> Result<()
     if hello.app_version.is_empty() || hello.protocols.iter().any(|p| p.name.is_empty() || p.version == 0) {
         return Err(protocol("invalid peer hello"));
     }
-    node.observe(conn.remote(), &hello, conn.kind());
+    node.observe(conn.remote(), &hello, conn.kind(), conn.remote_addr());
     Ok(())
 }
 

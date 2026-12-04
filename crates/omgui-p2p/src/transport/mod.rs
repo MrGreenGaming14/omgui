@@ -74,6 +74,7 @@ struct ConnectionInner {
     peer: NodeId,
     alpn: Vec<u8>,
     kind: TransportKind,
+    remote_addr: Option<SocketAddr>,
     inbound: tokio::sync::Mutex<mpsc::Receiver<Stream>>,
     done: watch::Sender<Option<String>>,
 }
@@ -91,6 +92,7 @@ impl Connection {
         peer: NodeId,
         alpn: Vec<u8>,
         kind: TransportKind,
+        remote_addr: Option<SocketAddr>,
         conns: &Arc<Mutex<BTreeMap<u64, Link>>>,
         closed_ids: &Arc<Mutex<BTreeMap<u64, String>>>,
     ) -> Self {
@@ -102,7 +104,7 @@ impl Connection {
         } else {
             conns.locked().insert(conn_id, Link { streams, done: done.clone() });
         }
-        Self { inner: Arc::new(ConnectionInner { netd, conn_id, peer, alpn, kind, inbound: tokio::sync::Mutex::new(inbound), done }) }
+        Self { inner: Arc::new(ConnectionInner { netd, conn_id, peer, alpn, kind, remote_addr, inbound: tokio::sync::Mutex::new(inbound), done }) }
     }
 
     pub fn remote(&self) -> NodeId { self.inner.peer }
@@ -110,6 +112,8 @@ impl Connection {
     pub fn alpn(&self) -> &[u8] { &self.inner.alpn }
 
     pub fn kind(&self) -> TransportKind { self.inner.kind }
+    pub fn remote_addr(&self) -> Option<SocketAddr> { self.inner.remote_addr }
+
 
     pub async fn open_stream(&self) -> Result<Stream> {
         let resp: Value = self.inner.netd.call("p2p.open_stream", &json!({ "conn_id": self.inner.conn_id }))
@@ -246,7 +250,8 @@ async fn run_events(
                 let Some(peer) = event.data.get("peer_hex").and_then(Value::as_str).and_then(|hex| NodeId::from_hex(hex).ok()) else { continue };
                 let Some(kind) = parse_kind(event.data.get("transport_kind").and_then(Value::as_str)) else { continue };
                 let alpn = event.data.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
-                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, &conns, &closed_ids);
+                let remote_addr = event.data.get("remote_addr").and_then(Value::as_str).and_then(|a| a.parse().ok());
+                let conn = Connection::open(netd.clone(), conn_id, peer, alpn, kind, remote_addr, &conns, &closed_ids);
                 let router = router.clone();
                 tokio::spawn(async move { router.dispatch(conn).await });
             }
@@ -367,7 +372,7 @@ impl Net {
         let alpn = resp.get("alpn").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
         let kind = parse_kind(resp.get("transport_kind").and_then(Value::as_str))
             .ok_or_else(|| protocol("p2p.dial returned an unknown transport kind"))?;
-        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, &self.conns, &self.closed_ids))
+        Ok(Connection::open(self.netd.clone(), conn_id, got, alpn, kind, None, &self.conns, &self.closed_ids))
     }
 
     pub async fn scan_tailscale(&self, cli: Option<&Path>, port: u16) -> Result<Vec<NearbyPeer>> {

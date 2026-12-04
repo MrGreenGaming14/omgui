@@ -503,7 +503,8 @@ impl Panel {
             let typed = field("Peer name", n, move |s| M::Edit(Edit::Rename(Some((key, s))))).on_submit(M::SaveRename);
             row![typed, action("Save", B::Ghost, Some(M::SaveRename)), action("Cancel", B::Ghost, Some(M::Edit(Edit::Ask(None))))].spacing(sp(S::Xs)).align_y(Alignment::Center)
         });
-        item(online, title, column![row![caption(details), transport_badge(transport)].spacing(sp(S::S)).align_y(Alignment::Center), caption(protocol), actions, removing, rename])
+        let no_address = matches!(peer, Contact::Saved(p) if p.addresses.is_empty()).then(|| caption(NO_ADDRESS));
+        item(online, title, column![row![caption(details), transport_badge(transport)].spacing(sp(S::S)).align_y(Alignment::Center), caption(protocol), no_address, actions, removing, rename])
     }
 
     fn sessions(&self) -> Element<'_, M> {
@@ -575,6 +576,8 @@ impl Panel {
         col.push(ttl).push(check(f.reshare, "Allow re-share", |b| M::Edit(Edit::Reshare(b)))).push(action("Create grant", B::Primary, f.ready().then_some(M::SubmitGrant))).spacing(sp(S::S))
     }
 }
+
+const NO_ADDRESS: &str = "No saved address: this node can't connect to it until it connects here";
 
 #[derive(Clone, Copy)]
 enum Contact<'a> { Saved(&'a PeerInfo), Nearby(&'a NearbyPeer) }

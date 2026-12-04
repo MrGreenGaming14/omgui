@@ -148,7 +148,7 @@ impl PeerDirectory {
         }
     }
 
-    pub fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind) {
+    pub fn observe(&self, peer: NodeId, hello: &Hello, kind: TransportKind, dial_back: Option<SocketAddr>) {
         let labels: Vec<String> = hello.protocols.iter().map(|p| format!("{}/{}", p.name, p.version)).collect();
         let known = self.update(&peer, "app_version = ?2, online = 1, last_seen_ms = ?3, name = CASE WHEN name IS NULL OR name = '' THEN NULLIF(?4, '') ELSE name END",
             &[&hello.app_version, &now_ms(), &hello.name]);
@@ -157,8 +157,9 @@ impl PeerDirectory {
             seen.transports.insert(peer, kind);
             seen.protocols.insert(peer, labels.clone());
         }
-        if !known {
-            let mut sighting = NearbyPeer::new(peer, NearbySource::Incoming, Some(hello.name.clone()).filter(|n| !n.is_empty()), Vec::new());
+        let addresses: Vec<SocketAddr> = dial_back.into_iter().collect();
+        if !known || !addresses.is_empty() {
+            let mut sighting = NearbyPeer::new(peer, NearbySource::Incoming, Some(hello.name.clone()).filter(|n| !n.is_empty()), addresses);
             sighting.app_version = Some(hello.app_version.clone());
             sighting.protocols = labels;
             self.found(sighting);

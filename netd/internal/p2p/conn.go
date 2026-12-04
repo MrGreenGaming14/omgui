@@ -20,6 +20,8 @@ type Conn struct {
 	ALPN string
 	// Kind is KindQUIC or KindTCP.
 	Kind string
+	// Remote is the peer's socket address as seen by this node ("ip:port"), or "".
+	Remote string
 
 	impl connImpl
 }
