@@ -160,7 +160,7 @@ fn goto(content: &mut Content, line: usize, column: usize) {
 /// Opens a local file in the app: with `os` through the system opener, a
 /// renderable document in the Surfaces tile, anything else in an editor tab.
 pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
-    let path = match std::fs::canonicalize(&file.path) {
+    let path = match omgui_util::fs::canonicalize(&file.path) {
         Ok(path) if path.is_file() => path,
         Ok(path) => {
             app.notify(format!("Can't open {}: not a file", path.display()));
@@ -417,7 +417,7 @@ mod tests {
     fn file(test: &TestApp, name: &str, text: &str) -> PathBuf {
         let path = test.dir.path().join(name);
         std::fs::write(&path, text).unwrap();
-        std::fs::canonicalize(path).unwrap()
+        omgui_util::fs::canonicalize(path).unwrap()
     }
 
     fn open(test: &mut TestApp, path: &Path, line: Option<usize>, column: Option<usize>, os: bool) {
@@ -425,7 +425,7 @@ mod tests {
         test.run(task);
     }
 
-    fn text(test: &TestApp, id: &str) -> String {
+    fn buffer(test: &TestApp, id: &str) -> String {
         match &test.app.editor.docs[id].body { Body::Text { content, .. } => content.text(), _ => panic!("not text") }
     }
 
@@ -510,15 +510,15 @@ mod tests {
         open(&mut test, &path, None, None, false);
         std::fs::write(&path, "two two").unwrap();
         tick(&mut test);
-        assert_eq!(text(&test, &id), "two two");
+        assert_eq!(buffer(&test, &id), "two two");
 
         type_x(&mut test, &id);
         std::fs::write(&path, "three three three").unwrap();
         tick(&mut test);
-        assert_eq!(text(&test, &id), "xtwo two");
+        assert_eq!(buffer(&test, &id), "xtwo two");
         assert_eq!(banner(&test, &id), Some(Banner::Changed));
         send(&mut test, Msg::Reload(id.clone()));
-        assert_eq!(text(&test, &id), "three three three");
+        assert_eq!(buffer(&test, &id), "three three three");
         assert!(!test.app.editor.docs[&id].dirty && banner(&test, &id).is_none());
 
         type_x(&mut test, &id);
@@ -538,7 +538,7 @@ mod tests {
         type_x(&mut test, &big_id);
         assert!(!test.app.editor.docs[&big_id].dirty);
         assert!(matches!(test.app.editor.docs[&big_id].body, Body::Text { editable: false, .. }));
-        assert_eq!(text(&test, &big_id).len(), (EDITABLE_MAX + 1) as usize);
+        assert_eq!(buffer(&test, &big_id).len(), (EDITABLE_MAX + 1) as usize);
     }
 
     #[test]
@@ -554,7 +554,7 @@ mod tests {
         assert!(!test.app.shell.tiles.holds(&dirty_id) && !test.app.shell.tiles.holds(&clean_id));
         tick(&mut test);
         assert!(test.app.shell.tiles.holds(&dirty_id));
-        assert_eq!(text(&test, &dirty_id), "xd");
+        assert_eq!(buffer(&test, &dirty_id), "xd");
         assert!(!test.app.shell.tiles.holds(&clean_id) && !test.app.editor.docs.contains_key(&clean_id));
     }
 
