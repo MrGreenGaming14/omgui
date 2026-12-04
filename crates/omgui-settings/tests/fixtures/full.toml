@@ -19,6 +19,7 @@ discovery = { mdns = false, tailscale = true }
 check_interval_secs = 3600
 pins = { omp = "19.0.0" }
 github_token = "ghp_test"
+channel = "nightly"
 trusted_keys = ["abcd"]
 
 [unattended.approval]

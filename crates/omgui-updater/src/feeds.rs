@@ -181,6 +181,7 @@ async fn gh_artifact(client: &reqwest::Client, name: &str, assets: &[GhAsset]) -
         checksum: checksum.map(Checksum::Sha256),
         format,
         signature_url: find(&format!("{name}.sig")).map(|a| a.browser_download_url.clone()),
+        attestation_url: find(&format!("{name}{}", crate::stage::ATTESTATION_SUFFIX)).map(|a| a.browser_download_url.clone()),
     }))
 }
 
@@ -228,7 +229,7 @@ async fn npm(client: &reqwest::Client, config: &UpdaterConfig, product: &Product
         let name = entry.dist.tarball.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("package.tgz").to_owned();
         let checksum = entry.dist.integrity.as_deref().and_then(sha512_hex).map(Checksum::Sha512);
         let published_at = packument.time.get(&key).and_then(|t| t.as_str()).map(str::to_owned);
-        let artifact = Artifact { name, url: entry.dist.tarball, size: None, checksum, format: ArchiveFormat::NpmTarball, signature_url: None };
+        let artifact = Artifact { name, url: entry.dist.tarball, size: None, checksum, format: ArchiveFormat::NpmTarball, signature_url: None, attestation_url: None };
         releases.push(Release { product: product.id.clone(), version, notes: String::new(), published_at, artifact: Some(artifact) });
     }
     Ok(Some((CachedFeed { etag, releases }, None)))

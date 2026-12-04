@@ -23,6 +23,9 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(code) = hand_off() {
+        return code;
+    }
     #[cfg(windows)]
     let _instance = match primary() {
         Ok(Launch::Primary(instance)) => instance,
@@ -50,6 +53,28 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Starts the newer app build the updater swapped in, passing the arguments through. Returns
+/// the exit code when this process should end; `None` keeps running this build.
+fn hand_off() -> Option<ExitCode> {
+    if std::env::var_os(omgui_updater::HANDOFF_ENV).is_some() {
+        return None;
+    }
+    let running = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    let root = omgui_util::fs::data_dir("omgui")?.join("updates");
+    let exe = omgui_updater::app_handoff(&root, &running)?;
+    let mut command = std::process::Command::new(&exe);
+    command.args(std::env::args_os().skip(1)).env(omgui_updater::HANDOFF_ENV, "1");
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(&mut command);
+    #[cfg(not(unix))]
+    let error = match command.spawn() {
+        Ok(_) => return Some(ExitCode::SUCCESS),
+        Err(error) => error,
+    };
+    eprintln!("can't start the updated build {}: {error}; running {running}", exe.display());
+    None
 }
 
 fn log_to_file() {

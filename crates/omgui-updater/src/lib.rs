@@ -1,5 +1,7 @@
+pub mod attest;
 mod feeds;
 pub mod gates;
+mod handoff;
 pub mod model;
 pub mod omp;
 pub mod peers;
@@ -7,6 +9,7 @@ mod service;
 mod stage;
 mod unpack;
 
+pub use handoff::{APP, HANDOFF_ENV, app_handoff};
 pub use service::{LaunchLease, TurnGate, Updater, UpdaterConfig, default_products};
 pub use stage::parse_public_key;
 
@@ -48,6 +51,8 @@ pub struct Product {
     pub installed: Installed,
     pub executable: Option<String>,
     pub gates: Gates,
+    /// Workflows whose build attestations vouch for this product's artifacts.
+    pub attesters: Vec<attest::Attester>,
 }
 
 impl Product {

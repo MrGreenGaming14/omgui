@@ -1,0 +1,181 @@
+name: nightly
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        name: Compute version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,""); print; exit}' Cargo.toml)"
+          if ! [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Could not parse [workspace.package] version: '$base'"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_NUMBER}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Nightly version: $version"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+          - platform: windows-x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_HTTP_CHECK_REVOKE: "false"
+      NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan1
+      - name: Configure rust-lld linker for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          if (Test-Path $lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using Windows linker: $lld"
+          } else {
+            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-${{ matrix.platform }}
+          cache-on-failure: true
+      - name: Set nightly workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v v="$NIGHTLY_VERSION" '
+            /^\[workspace\.package\]/ {s=1; print; next}
+            /^\[/ {s=0}
+            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
+            {print}
+          ' Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          grep -q "^version = \"$NIGHTLY_VERSION\"" Cargo.toml
+          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
+          cargo update --workspace
+      - name: Stage release archive (omgui, omgui-sandbox-stub, omgui-netd)
+        shell: bash
+        run: bash scripts/stage-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omgui-${{ matrix.platform }}
+          path: target/release/omgui-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, build]
+    # The app trusts only attestations from this workflow run on main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: omgui-*
+          merge-multiple: true
+      - name: Checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for asset in omgui-linux-x64.tar.gz omgui-windows-x64.tar.gz; do
+            test -f "$asset"
+            sha256sum "$asset" > "$asset.sha256"
+          done
+      - id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/omgui-*.tar.gz
+      - name: Attach and verify attestations
+        shell: bash
+        working-directory: dist
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          for asset in omgui-linux-x64.tar.gz omgui-windows-x64.tar.gz; do
+            cp "$BUNDLE" "$asset.sigstore.json"
+            gh attestation verify "$asset" --bundle "$asset.sigstore.json" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/nightly.yml" --source-ref refs/heads/main
+          done
+      - name: Release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          prev="$(git tag --list 'v*-nightly.*' --sort=-creatordate --merged "$GITHUB_SHA" | grep -vx "v$VERSION" | head -n1 || true)"
+          if [ -n "$prev" ]; then
+            range="$prev..$GITHUB_SHA"
+            header="Changes since $prev:"
+          else
+            range="-20 $GITHUB_SHA"
+            header="Last 20 commits:"
+          fi
+          {
+            echo "$header"
+            echo
+            # shellcheck disable=SC2086
+            git log --no-merges --format='- %s (%h)' $range
+          } > notes.md
+      - name: Create prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Nightly ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
+            --notes-file notes.md \
+            dist/omgui-*.tar.gz dist/omgui-*.tar.gz.sha256 dist/omgui-*.tar.gz.sigstore.json
+      - name: Prune old nightlies
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release list --limit 1000 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | test("^v.*-nightly\\."))) ] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "Deleting $tag"
+            gh release delete "$tag" --cleanup-tag -y
+          done

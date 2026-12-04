@@ -8,6 +8,7 @@ use omgui_bus::SessionId;
 use omgui_contracts::harness::Prompt;
 use omgui_updater::model::{GateReport, HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 use omgui_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_products, peers};
+use omgui_settings::app::UpdateChannel;
 use omgui_util::error::Result;
 use semver::Version;
 
@@ -34,6 +35,7 @@ pub enum Msg {
     Unpin(String),
     Done(Option<String>, Option<String>),
     Applied(Vec<String>),
+    Channel(UpdateChannel),
 }
 
 pub struct State {
@@ -44,11 +46,12 @@ pub struct State {
     peers: Vec<PeerStanding>,
     selected: Option<String>,
     busy: BTreeMap<String, Step>,
+    channel: UpdateChannel,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new() }
+        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new(), channel: UpdateChannel::Stable }
     }
 }
 
@@ -72,6 +75,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
         if let Some(path) = p.harness_id().and_then(|id| app.services.harnesses.get(id)).and_then(|h| h.configured.clone()) {
             p.installed = omgui_updater::Installed::Executable(path);
         }
+        p.prereleases = p.kind == ProductKind::App && settings.channel == UpdateChannel::Nightly;
     }
     let mut config = UpdaterConfig::new(app.services.dirs.data.join("updates"), products);
     config.github_token = settings.github_token.clone().filter(|token| !token.is_empty());
@@ -86,7 +90,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     if !problems.is_empty() {
         app.notify(problems.join("; "));
     }
-    (app.updates.updater, app.updates.interval) = (updater, settings.check_interval());
+    (app.updates.updater, app.updates.interval, app.updates.channel) = (updater, settings.check_interval(), settings.channel);
     refresh(app);
     check_all(app)
 }
@@ -201,6 +205,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             return super::harness::probe_all(app);
         }
+        Msg::Channel(channel) => {
+            if channel == app.updates.channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
+                return Task::none();
+            }
+            return boot(app);
+        }
     }
     Task::none()
 }
@@ -292,8 +302,18 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let intro = label("Updates install side by side, pass the gate checks, and swap in between sessions. The previous version stays for rollback.", TextRole::Label, Tone::Muted);
     let products = Column::with_children(s.overview.iter().flat_map(|o| &o.products).map(|p| product(s, p))).spacing(sp(SpaceRole::S));
     let limit = s.overview.as_ref().and_then(|o| o.github_rate_limit).map(|l| label(format!("GitHub API: {} requests left this hour", l.remaining), TextRole::Caption, Tone::Muted));
-    let body = scroll(column![head, intro, section(None, "Products", products), limit, section(None, "Peers", peers_view(app))].spacing(sp(SpaceRole::L)));
+    let body = scroll(column![head, intro, channel_view(s), section(None, "Products", products), limit, section(None, "Peers", peers_view(app))].spacing(sp(SpaceRole::L)));
     container(container(body).max_width(width(LayoutRole::ContentWidth))).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into()
+}
+
+fn channel_view(s: &State) -> Element<'_, Message> {
+    let choice = |name, channel| action(name, if s.channel == channel { ButtonKind::Secondary } else { ButtonKind::Ghost }, Some(own(Msg::Channel(channel))));
+    let note = match s.channel {
+        UpdateChannel::Stable => "Tagged releases only.",
+        UpdateChannel::Nightly => "The newest build of main, published on every merge. Switching back to stable keeps this build until a newer release.",
+    };
+    let picker = row![label("App channel", TextRole::Label, Tone::Normal), choice("Stable", UpdateChannel::Stable), choice("Nightly", UpdateChannel::Nightly)];
+    column![picker.spacing(sp(SpaceRole::S)).align_y(Alignment::Center), label(note, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).into()
 }
 
 fn product<'a>(s: &'a State, p: &'a ProductStatus) -> Element<'a, Message> {
@@ -354,9 +374,10 @@ fn details(p: &ProductStatus) -> Element<'_, Message> {
     };
     let signature = match &p.signature {
         None => "not checked (download the update first)".to_owned(),
-        Some(SignatureStatus::Verified) => "verified with a trusted key".to_owned(),
-        Some(SignatureStatus::Unsigned) => "unsigned: it will not be swapped in".to_owned(),
-        Some(SignatureStatus::NoTrustedKeys) => "no trusted release key configured: updates cannot be verified".to_owned(),
+        Some(SignatureStatus::Attested) => "built and attested by the project's release workflow".to_owned(),
+        Some(SignatureStatus::Signed) => "signed with a trusted key".to_owned(),
+        Some(SignatureStatus::Unsigned) => "no signature or build attestation: it will not be swapped in".to_owned(),
+        Some(SignatureStatus::NothingTrusted) => "no trusted release workflow or key: updates cannot be verified".to_owned(),
         Some(SignatureStatus::Rejected(reason)) => reason.clone(),
     };
     let staged = if p.staged.is_empty() { "none".to_owned() } else { p.staged.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ") };

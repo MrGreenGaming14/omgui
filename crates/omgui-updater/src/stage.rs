@@ -1,3 +1,4 @@
+use crate::attest::{self, Attester};
 use crate::feeds::http;
 use crate::unpack;
 use omgui_util::fs::{read_json, write_json_atomic};
@@ -14,6 +15,9 @@ use tokio::io::AsyncWriteExt;
 
 pub(crate) const MANIFEST_FILE: &str = "staged.json";
 const SIGNATURE_LIMIT: u64 = 64 * 1024;
+const ATTESTATION_LIMIT: u64 = 1024 * 1024;
+/// Release asset beside `<artifact>` holding its Sigstore build attestation bundle.
+pub(crate) const ATTESTATION_SUFFIX: &str = ".sigstore.json";
 const MAX_ARTIFACT_SIZE: u64 = 1024 * 1024 * 1024;
 
 pub(crate) fn product_dir(root: &Path, product: &str) -> PathBuf {
@@ -28,6 +32,8 @@ pub(crate) struct StagedManifest {
     pub sha256: String,
     pub size: u64,
     pub signature_name: Option<String>,
+    #[serde(default)]
+    pub attestation_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +91,14 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
         }
         None => None,
     };
+    let attestation_name = match &artifact.attestation_url {
+        Some(url) => {
+            let name = format!("{}{ATTESTATION_SUFFIX}", artifact.name);
+            download(client, url, &artifact_dir.join(&name), ATTESTATION_LIMIT, false).await?;
+            Some(name)
+        }
+        None => None,
+    };
     let (format, payload) = (artifact.format, tmp.path().join("payload"));
     tokio::task::spawn_blocking(move || unpack::unpack(format, &artifact_path, &payload)).await.context("unpacking")??;
     let manifest = StagedManifest {
@@ -94,6 +108,7 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
         sha256: got.sha256,
         size: got.size,
         signature_name,
+        attestation_name,
     };
     write_json_atomic(&tmp.path().join(MANIFEST_FILE), &manifest)?;
     if let Err(e) = fs::rename(tmp.path(), &final_dir) {
@@ -164,24 +179,49 @@ fn single_name(name: &str) -> Result<()> {
     }
 }
 
-pub(crate) fn verify_signature(staged: &Staged, trusted: &[VerifyingKey]) -> Result<()> {
+/// How a staged artifact proved where it came from.
+pub(crate) enum Proof {
+    Attested,
+    Signed,
+}
+
+/// Checks the staged artifact against its build attestation (by one of `attesters`) or its
+/// signature (by one of `trusted` keys). `NotFound` when it carries neither proof.
+pub(crate) fn verify_proof(staged: &Staged, trusted: &[VerifyingKey], attesters: &[Attester]) -> Result<Proof> {
     let artifact = staged.artifact_file(&staged.manifest.artifact_name);
-    let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature", artifact.display()));
-    let signature = staged.manifest.signature_name.as_deref().map(|name| staged.artifact_file(name)).ok_or_else(unsigned)?;
+    let unsigned = || Error::new(Errc::NotFound, format!("signature check failed: {} has no signature or build attestation", artifact.display()));
     let digest = artifact_digest(&artifact).map_err(|e| Error::new(Errc::Corrupt, format!("{}: {e}", artifact.display())))?;
     let (actual, expected) = (hex::encode(digest), staged.manifest.sha256.to_ascii_lowercase());
     if actual != expected {
         return Err(mismatch("sha256", &expected, &actual));
     }
-    let text = match fs::read_to_string(&signature) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(unsigned()),
-        other => other.context(signature.display())?,
+    let proof = |name: &Option<String>| -> Result<Option<Vec<u8>>> {
+        let Some(path) = name.as_deref().map(|name| staged.artifact_file(name)) else { return Ok(None) };
+        match fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            other => other.context(path.display()).map(Some),
+        }
     };
+    let attestation = match proof(&staged.manifest.attestation_name)? {
+        Some(bundle) => match attest::verify(&bundle, &actual, attesters) {
+            Ok(()) => return Ok(Proof::Attested),
+            Err(e) => Some(e),
+        },
+        None => None,
+    };
+    match proof(&staged.manifest.signature_name)? {
+        Some(text) => verify_signature(&text, &digest, trusted, &artifact).map(|()| Proof::Signed).map_err(|e| attestation.unwrap_or(e)),
+        None => Err(attestation.unwrap_or_else(unsigned)),
+    }
+}
+
+fn verify_signature(text: &[u8], digest: &[u8; 32], trusted: &[VerifyingKey], artifact: &Path) -> Result<()> {
     let refused = |why: String| Error::new(Errc::PermissionDenied, format!("signature check failed: {why}"));
+    let text = std::str::from_utf8(text).map_err(|e| refused(format!("malformed signature: {e}")))?;
     let bytes = hex::decode(text.trim_end_matches(['\n', '\r'])).map_err(|e| refused(format!("malformed signature: {e}")))?;
     let bytes: [u8; 64] = bytes.try_into().map_err(|b: Vec<u8>| refused(format!("signature has {} bytes, expected 64", b.len())))?;
     let signature = Signature::from_bytes(&bytes);
-    if trusted.iter().any(|key| key.verify_strict(&digest, &signature).is_ok()) {
+    if trusted.iter().any(|key| key.verify_strict(digest, &signature).is_ok()) {
         Ok(())
     } else {
         Err(refused(format!("{} is not signed by a trusted key", artifact.display())))
