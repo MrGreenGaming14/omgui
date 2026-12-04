@@ -775,12 +775,12 @@ mod tests {
         let state = tab_state(&test, &pptx);
         assert!(state.showing_code());
         assert_eq!(state.code().unwrap().part(), Some("ppt/slides/slide2.xml"));
-        let shown = state.code().unwrap().text().unwrap();
+        let shown = state.code().unwrap().shown().unwrap();
         assert!(shown.contains("Second"), "{shown}");
 
         send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Insert('x')))));
         send(&mut test, tab::Message::Code(code::Message::Action(Action::Edit(Edit::Paste(Arc::new("pasted".into()))))));
-        assert_eq!(tab_state(&test, &pptx).code().unwrap().text().unwrap(), shown, "edits are dropped");
+        assert_eq!(tab_state(&test, &pptx).code().unwrap().shown().unwrap(), shown, "edits are dropped");
 
         send(&mut test, tab::Message::ToggleCode);
         assert!(!tab_state(&test, &pptx).showing_code());
@@ -788,7 +788,7 @@ mod tests {
 
         send(&mut test, tab::Message::ToggleCode);
         send(&mut test, tab::Message::Code(code::Message::Pick("ppt/slides/slide1.xml".into())));
-        assert!(tab_state(&test, &pptx).code().unwrap().text().unwrap().contains("First"));
+        assert!(tab_state(&test, &pptx).code().unwrap().shown().unwrap().contains("First"));
         send(&mut test, tab::Message::ToggleCode);
         assert_eq!(tab_state(&test, &pptx).page(), 0, "switching back shows the picked part's slide");
 

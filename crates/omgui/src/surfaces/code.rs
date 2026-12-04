@@ -79,7 +79,7 @@ impl Code {
     pub fn part(&self) -> Option<&str> { self.part.as_deref() }
 
     #[cfg(test)]
-    pub fn text(&self) -> Option<String> { if let Body::Text(content) = &self.body { Some(content.text()) } else { None } }
+    pub fn shown(&self) -> Option<String> { if let Body::Text(content) = &self.body { Some(content.text()) } else { None } }
 
     /// Called when the Code view is shown on `page` of the rendered view: loads
     /// the part behind it, or the whole source the first time for non-documents.

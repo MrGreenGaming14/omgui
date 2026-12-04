@@ -876,7 +876,8 @@ impl canvas::Program<Message> for Slide<'_> {
     fn draw(&self, _: &(), renderer: &Renderer, theme: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let t = for_theme(theme);
-        if self.presenting { frame.fill_rectangle(Point::ORIGIN, bounds.size(), iced::Color::BLACK) }
+        // A slide show sits on black whatever the theme, like PowerPoint's presenter view.
+        if self.presenting { frame.fill_rectangle(Point::ORIGIN, bounds.size(), iced::Color::BLACK) } // lint:allow
         let (rect, scale) = self.placed(bounds.size());
         match self.picture {
             Some(picture) => frame.draw_image(rect, canvas::Image::new(picture.handle.clone())),
