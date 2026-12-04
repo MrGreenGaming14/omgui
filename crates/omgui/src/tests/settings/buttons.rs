@@ -98,6 +98,6 @@ fn imported_editor_test_and_shortcut_require_confirmation() {
     assert!(!test.app.shell.palette.is_open());
     test.send(press(Key::Named(Named::Escape), Modifiers::empty()));
     assert!(test.app.shell.windows.overlay.is_none() && script::pending(&test.app, run).is_none());
-    assert!(omgui_ui_session::chat::draft_text(&test.app, None).is_empty());
+    assert!(omgui_ui_chat::chat::draft_text(&test.app, None).is_empty());
     assert!(test.harness.seen().prompts.is_empty());
 }

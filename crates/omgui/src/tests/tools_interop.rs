@@ -355,7 +355,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             let decision = dom.iter().find(|node| node.is_waiting_decision()).unwrap();
             (decision.id, decision.parent, dom.root().unwrap().id)
         });
-        assert!(omgui_ui_session::decisions::is_open(test.app.sessions().get(&child).unwrap(), decision));
+        assert!(omgui_ui_decisions::decisions::is_open(test.app.sessions().get(&child).unwrap(), decision));
         let (message, mut reply) = request(&parent, Operation::Status(child.clone()));
         test.send(message);
         let Reply::Status(Ok(polled)) = reply.try_recv().unwrap() else { panic!("expected status") };
@@ -402,9 +402,9 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             assert_eq!(test.harness.seen().prompts, ["Parent prompt"]);
             let open = omgui_ui_panels::panels::subagents::open_child(&mut test.app, child.clone());
             test.run(open);
-            assert!(omgui_ui_session::decisions::focused(&test.app));
-            test.send(Message::from(omgui_ui_session::decisions::Msg::Key(omgui_ui_session::decisions::Shortcut::Pick(1))));
-            test.send(Message::from(omgui_ui_session::decisions::Msg::Key(omgui_ui_session::decisions::Shortcut::Confirm)));
+            assert!(omgui_ui_decisions::decisions::focused(&test.app));
+            test.send(Message::from(omgui_ui_decisions::decisions::Msg::Key(omgui_ui_decisions::decisions::Shortcut::Pick(1))));
+            test.send(Message::from(omgui_ui_decisions::decisions::Msg::Key(omgui_ui_decisions::decisions::Shortcut::Confirm)));
         }
         assert_eq!(answer_request(&mut test, &parent, decision, "Red"), Err(if parent_answers { "decision_not_waiting" } else { "parent_answer_not_enabled" }));
         child_writer.with_dom(|dom| {
@@ -444,7 +444,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let (message, mut reply) = request(&child, ask());
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
-    test.until("the tool question has a decision card", |app| omgui_ui_session::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
+    test.until("the tool question has a decision card", |app| omgui_ui_decisions::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
 
     let (message, mut reply) = request(&parent, Operation::Answer(serde_json::from_value(
         json!({"id":child,"decision":decision,"answer":"JSON"})
@@ -690,7 +690,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut question) = request(first, Operation::Question(ask));
     test.send(message);
     let decision = test.app.tools().interop.live[first].question.as_ref().unwrap().0;
-    test.until("follow-up has a question card", |app| omgui_ui_session::decisions::is_open(app.sessions().get(first).unwrap(), decision));
+    test.until("follow-up has a question card", |app| omgui_ui_decisions::decisions::is_open(app.sessions().get(first).unwrap(), decision));
     for (caller, allowed) in [(second, false), (&parent, true)] {
         let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
         let (message, mut reply) = request(caller, Operation::Answer(args));
@@ -913,6 +913,6 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
             std::fs::read_to_string(&log).unwrap().lines().any(|line| line.contains(prefix))
         }); }
         assert_eq!(std::fs::read_to_string(log).unwrap().lines().filter(|line| line.contains(prefix)).count(), usize::from(!withdraw));
-        assert!(omgui_ui_session::chat::draft_text(&test.app, Some(&parent_id)).is_empty());
+        assert!(omgui_ui_chat::chat::draft_text(&test.app, Some(&parent_id)).is_empty());
     }
 }

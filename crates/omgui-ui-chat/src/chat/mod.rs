@@ -2,7 +2,7 @@ pub mod audio;
 pub mod composer;
 pub mod transcript;
 
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,18 +19,10 @@ use omgui_ui_core::commands::Command;
 use omgui_ui_kit::style::{self, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use omgui_ui_kit::widgets::label;
-use crate::sessions::{self, Change, Source};
+use omgui_ui_session::sessions::{self, Change, Source};
 use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 
 pub type Key = Option<SessionId>;
-
-/// A file to open, with an optional 1-based line and column to put the cursor on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FileRef {
-    pub path: PathBuf,
-    pub line: Option<usize>,
-    pub column: Option<usize>,
-}
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -91,12 +83,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
-            transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| crate::hooks::open_mcp_app(app, id, node)),
+            transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| omgui_ui_session::hooks::open_mcp_app(app, id, node)),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
             transcript::Message::Link(link) => match transcript::file_link(&link) {
                 Some(Ok(file)) => {
                     let os = app.shell.modifiers.command();
-                    crate::hooks::open_ref(app, file, os)
+                    omgui_ui_session::hooks::open_ref(app, file, os)
                 }
                 Some(Err(error)) => {
                     app.notify(format!("Can't open the file: {error}"));
@@ -104,7 +96,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
                 None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(sessions::Session::is_local)) {
-                    Some(file) => crate::hooks::open_ref(app, file, false),
+                    Some(file) => omgui_ui_session::hooks::open_ref(app, file, false),
                     None => {
                         app.open_link(&link);
                         Task::none()
@@ -112,7 +104,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 },
             },
             msg => {
-                let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+                let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
                 let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
                 let task = conv.transcript.update(msg);
                 if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
@@ -173,7 +165,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     // File links resolve on this machine, so only local sessions get a root.
     let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
     let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
-        if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
+        if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);
     let recovery = sessions::rewind::view(session, id);
@@ -252,12 +244,12 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(id) => {
             let key = Some(id.clone());
             ensure(app, &key);
-            let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+            let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
             if let (Some(conv), Some(session)) = (chat.convs.get_mut(&key), sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
             if app.sessions().is_active(id.as_str()) { return shown(app, &key) }
         }
         Change::Patch(id, patch) => {
-            let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+            let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
             if let (Some(conv), Some(session)) = (chat.convs.get_mut(&Some(id.clone())), sessions.get(id.as_str())) {
                 conv.transcript.apply(patch, &session.dom);
                 if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
@@ -340,7 +332,7 @@ pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_sess
 pub fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
-    let workspace_files = crate::hooks::files_paths(app);
+    let workspace_files = omgui_ui_session::hooks::files_paths(app);
     let focus = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |conv| {
         conv.composer.restore_draft(text, files, submitted, &workspace_files)
     });
@@ -365,7 +357,7 @@ pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Messag
 
 pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> {
     let key = key.cloned().filter(|k| app.chat().convs.contains_key(&Some(k.clone())));
-    let files = crate::hooks::files_paths(app);
+    let files = omgui_ui_session::hooks::files_paths(app);
     ensure(app, &key);
     let task = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
@@ -393,7 +385,7 @@ pub fn bar_width(app: &App) -> f32 { app.chat().bar_width.get() }
 pub fn set_line_length(app: &mut App, length: Option<u16>) {
     if app.chat().line_length == length { return }
     app.chat_mut().line_length = length;
-    let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+    let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
     for (key, conv) in &mut chat.convs {
         let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
         conv.transcript.set_line_length(length, dom);

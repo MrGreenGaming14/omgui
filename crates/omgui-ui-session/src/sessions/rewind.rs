@@ -239,7 +239,7 @@ fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, dra
         Ok(files) => files,
         Err(error) => return notify(app, format!("Can't read the recovered attachments: {error}")),
     };
-    let task = crate::chat::rewind_draft(app, id, draft, files, submitted);
+    let task = crate::hooks::rewind_draft(app, id, draft, files, submitted);
     remember_draft(app, id);
     task
 }
@@ -253,8 +253,8 @@ pub fn has_draft(app: &App, id: &SessionId) -> bool {
 pub fn remember_draft(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions().get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
-    let Some((draft, files)) = crate::chat::recovered_editor(app, id) else { return };
-    let keep_empty = draft.is_empty() && crate::chat::has_editor_history(app, id);
+    let Some((draft, files)) = crate::hooks::recovered_editor(app, id) else { return };
+    let keep_empty = draft.is_empty() && crate::hooks::has_editor_history(app, id);
     match journal::save_editor(&live, operation, &draft, Some(files), keep_empty) {
         Ok(true) => {}
         Ok(false) => {
@@ -317,7 +317,7 @@ impl Delivery {
                 if rejected {
                     restore_settled_editor(app, id, &self.live, self.operation, draft.as_deref());
                 }
-                crate::chat::finish_image_delivery(app, id);
+                crate::hooks::finish_image_delivery(app, id);
                 let settle = if (rejected || shell) && self.delegated_send.as_ref().is_some_and(|send| send.opens_current_turn(app, id.as_str())) {
                     let status = if rejected { omgui_core::JobStatus::Error } else { omgui_core::JobStatus::Done };
                     crate::hooks::finish_delegation(app, id.as_str(), status, result.err().unwrap_or_default())
@@ -346,7 +346,7 @@ fn restore_settled_editor(app: &mut App, id: &SessionId, live: &Live, operation:
         Ok(files) => files.unwrap_or_default(),
         Err(error) => { app.notify(format!("Can't read the recovered attachments: {error}")); return }
     };
-    crate::chat::replace_recovered_draft(app, id, text.unwrap_or_default(), files);
+    crate::hooks::replace_recovered_draft(app, id, text.unwrap_or_default(), files);
 }
 
 pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> Task<Message> {
@@ -362,7 +362,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
                 open.rewind_draft = text.as_ref().map(|_| operation);
             }
             restore_settled_editor(app, id, &live, operation, text.as_deref());
-            crate::chat::finish_image_delivery(app, id);
+            crate::hooks::finish_image_delivery(app, id);
             crate::hooks::release_delegation_results(app, id)
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),

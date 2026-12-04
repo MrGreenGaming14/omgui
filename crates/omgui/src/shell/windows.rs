@@ -1,5 +1,5 @@
 use omgui_ui_core::shell::windows::*;
-use omgui_ui_session::chat::StateAccess as _;
+use omgui_ui_chat::chat::StateAccess as _;
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 
@@ -331,7 +331,7 @@ fn parse_chat_line_length(draft: &str) -> Option<u16> {
 fn chat_line_apply(app: &mut App) -> Task<Message> {
     let Some(length) = app.shell.windows.chat_line_draft.as_deref().and_then(parse_chat_line_length) else { return Task::none() };
     if app.edit_config("settings", |config| config.chat_line_length = Some(length)).is_none() { return Task::none() }
-    omgui_ui_session::chat::set_line_length(app, Some(length));
+    omgui_ui_chat::chat::set_line_length(app, Some(length));
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = Some(length);
     Task::none()
@@ -339,7 +339,7 @@ fn chat_line_apply(app: &mut App) -> Task<Message> {
 
 fn chat_line_reset(app: &mut App) -> Task<Message> {
     if app.edit_config("settings", |config| config.chat_line_length = None).is_none() { return Task::none() }
-    omgui_ui_session::chat::set_line_length(app, None);
+    omgui_ui_chat::chat::set_line_length(app, None);
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = None;
     Task::none()
@@ -384,7 +384,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
                 settings::profiles::import_path(app, path)
             } else {
-                omgui_ui_session::chat::file_dropped(app, path)
+                omgui_ui_chat::chat::file_dropped(app, path)
             }
         }
         window::Event::Focused => {
@@ -531,7 +531,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
             crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
-        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => omgui_ui_session::chat::view(app, Some(key)),
+        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => omgui_ui_chat::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
     let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];

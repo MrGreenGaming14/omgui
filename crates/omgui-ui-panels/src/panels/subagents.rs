@@ -207,10 +207,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tab.addressable_stale = tab.loading;
             if let Err((closed, _)) = &result { tab.addressable &= !closed }
             let after = match result {
-                Ok(()) => omgui_ui_session::chat::release(app, &key),
+                Ok(()) => omgui_ui_chat::chat::release(app, &key),
                 Err((_, error)) => {
                     app.notify(error);
-                    omgui_ui_session::chat::unsent(app, Some(&key), &text)
+                    omgui_ui_chat::chat::unsent(app, Some(&key), &text)
                 }
             };
             Task::batch([after, fetch(app, &parent, &id)])
@@ -245,7 +245,7 @@ pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
     let ready = can_send(app, key);
     let Some(harness) = capability(app, &parent, Feature::SubagentMessages).filter(|_| ready.is_ok()) else {
         if let Err(reason) = ready && !reason.is_empty() { app.notify(reason) }
-        return omgui_ui_session::chat::unsent(app, Some(key), &prompt.text);
+        return omgui_ui_chat::chat::unsent(app, Some(key), &prompt.text);
     };
     let Some(generation) = child(app, &parent, &id).map(|t| t.generation) else { return Task::none() };
     if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = true }
@@ -386,7 +386,7 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
         .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
-        Some(key) => omgui_ui_session::chat::view(app, Some(key)),
+        Some(key) => omgui_ui_chat::chat::view(app, Some(key)),
         None if readable || c.delegated => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };

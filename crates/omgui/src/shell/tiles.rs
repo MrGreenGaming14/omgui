@@ -22,7 +22,7 @@ use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
 use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, tab_strip, text_button, width_responsive};
 use crate::shell::{button_bars, sidebar, windows};
-use omgui_ui_session::chat;
+use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
 use omgui_ui_sandbox::sandbox;
 use omgui_ui_settings::settings;
@@ -59,7 +59,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("profiles", "Profiles", Some(Icon::Settings), settings::profiles::view),
     ("buttons", "Buttons", Some(Icon::Play), settings::buttons::view),
     ("screen.sessions", "Sessions", Some(Icon::GitFork), omgui_ui_session::sessions::transfer::view_screen),
-    ("screen.decisions", "Decisions", Some(Icon::Shield), omgui_ui_session::decisions::view_screen),
+    ("screen.decisions", "Decisions", Some(Icon::Shield), omgui_ui_decisions::decisions::view_screen),
     ("screen.models", "Models", Some(Icon::Cpu), settings::models::view_screen),
     ("screen.agents", "Agents", Some(Icon::Bot), settings::agents::view_screen),
     ("screen.workflows", "Workflows", Some(Icon::SlidersHorizontal), settings::workflows::view_screen),

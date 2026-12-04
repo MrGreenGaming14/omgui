@@ -24,7 +24,7 @@ use tokio::runtime::Runtime;
 
 use super::*;
 use omgui_ui_core::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
-use omgui_ui_session::chat::composer;
+use omgui_ui_chat::chat::composer;
 use omgui_ui_core::shell::keymap::Platform;
 use omgui_ui_core::shell::palette::CommandId;
 use crate::shell::windows;
@@ -331,7 +331,7 @@ fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
 
     let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
-    let complete = omgui_ui_session::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    let complete = omgui_ui_decisions::decisions::answer(&mut test.app, id.clone(), decision, answer);
     test.run(complete);
     test.until("the queued prompt ran after the pending turn finished", |app| app.sessions().get(id.as_str())
         .is_some_and(|session| sessions::turns(&session.dom).count() == 3 && !session.busy()));

@@ -4948,7 +4948,9 @@ dependencies = [
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
+ "omgui-ui-chat",
  "omgui-ui-core",
+ "omgui-ui-decisions",
  "omgui-ui-kit",
  "omgui-ui-panels",
  "omgui-ui-profiles",
@@ -5302,6 +5304,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-chat"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "image",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "pulldown-cmark",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-svg",
+ "ratex-types",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "omgui-ui-core"
 version = "0.1.0"
 dependencies = [
@@ -5320,6 +5352,25 @@ dependencies = [
  "omgui-ui-kit",
  "omgui-util",
  "tokio",
+]
+
+[[package]]
+name = "omgui-ui-decisions"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "notify-rust",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "serde_json",
 ]
 
 [[package]]
@@ -5350,6 +5401,7 @@ dependencies = [
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
+ "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-sandbox",
@@ -5372,6 +5424,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-settings",
+ "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-session",
@@ -5409,13 +5462,8 @@ dependencies = [
 name = "omgui-ui-session"
 version = "0.1.0"
 dependencies = [
- "arboard",
  "futures",
  "iced",
- "iced_runtime",
- "iced_test",
- "image",
- "notify-rust",
  "omgui-bus",
  "omgui-contracts",
  "omgui-core",
@@ -5429,16 +5477,10 @@ dependencies = [
  "omgui-ui-kit",
  "omgui-updater",
  "omgui-util",
- "pulldown-cmark",
- "ratex-layout",
- "ratex-parser",
- "ratex-svg",
- "ratex-types",
  "semver",
  "serde_json",
  "tempfile",
  "tokio",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -5460,6 +5502,7 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-ui-core",
+ "omgui-ui-decisions",
  "omgui-ui-kit",
  "omgui-ui-profiles",
  "omgui-ui-session",
@@ -5532,6 +5575,7 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-ui-core",
+ "omgui-ui-decisions",
  "omgui-ui-kit",
  "omgui-ui-sandbox",
  "omgui-ui-session",

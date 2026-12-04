@@ -1,6 +1,6 @@
 use crate::chat::StateAccess as _;
-use crate::sessions::StateAccess as _;
-use crate::harness::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_session::harness::StateAccess as _;
 use std::sync::Arc;
 
 use iced::futures::stream;
@@ -19,7 +19,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
 use omgui_ui_kit::widgets::label;
-use crate::sessions::{self, Change};
+use omgui_ui_session::sessions::{self, Change};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -102,18 +102,15 @@ fn held(app: &App) -> bool {
 fn can_start(app: &App) -> bool { !mic_busy(app) && app.sessions().starting.is_none() }
 
 pub fn dictation_closing(app: &mut App, harness: &Arc<dyn HarnessSession>) {
-    let key = instance(harness);
+    let key = sessions::harness_instance(harness);
     if !app.chat().audio.closing.iter().any(|closing| closing.key == key) {
         app.chat_mut().audio.closing.push(Closing { _harness: Arc::clone(harness), key });
     }
 }
 
-/// Identifies one harness instance: a session's guard never outlives the process it belongs to.
-pub fn instance(harness: &Arc<dyn HarnessSession>) -> usize { Arc::as_ptr(harness) as *const () as usize }
-
 /// Whether this harness instance is the one currently recording.
 pub fn owns(app: &App, harness: &Arc<dyn HarnessSession>) -> bool {
-    let key = instance(harness);
+    let key = sessions::harness_instance(harness);
     app.chat().audio.capture.as_ref().is_some_and(|capture| capture.key == key)
 }
 
@@ -148,7 +145,7 @@ fn begin(app: &mut App, id: SessionId) -> Task<Message> {
         return Task::none();
     }
     let Some(events) = harness.audio_events() else { return Task::none() };
-    let key = instance(&harness);
+    let key = sessions::harness_instance(&harness);
     let token = sessions::new_session_id();
     let stream = stream::unfold(events, |mut events| async move {
         match events.recv().await {
@@ -230,7 +227,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(_) => {}
         _ => return Task::none(),
     }
-    let (chat, sessions) = app.states_mut::<super::State, crate::sessions::State>();
+    let (chat, sessions) = app.states_mut::<super::State, omgui_ui_session::sessions::State>();
     if let Some(pending) = chat.audio.pending.take_if(|p| sessions.is_active(p.id.as_str()) && sessions.get(p.id.as_str()).is_some_and(|s| s.harness.is_some())) {
         return begin(app, pending.id);
     }

@@ -30,7 +30,7 @@ use omgui_util::error::{Errc, Error, fail};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
-use crate::{chat, decisions, harness};
+use crate::harness;
 pub use feed::Feed;
 pub use ops::{reserve_notice, resume, send_notice, send_recovered};
 pub use ops::start_from_center;
@@ -189,7 +189,7 @@ pub struct Session {
     summary: Option<SessionSummary>,
     attached_delegation: bool,
     pub scroll: Option<f32>,
-    pub cards: decisions::Cards,
+    pub cards: Cards,
     pub plan: Option<plan::Plan>,
     pub role: roles::Role,
     hooks: Option<TurnHooks>,
@@ -200,6 +200,22 @@ pub struct Session {
     pub surfaces: Vec<(omgui_contracts::surface::SurfaceUri, NodeId)>,
     pub stats: Option<omgui_contracts::harness::SessionStats>,
 }
+
+/// A session's decision cards; the decisions feature owns what is inside and creates it on first use.
+#[derive(Default)]
+pub struct Cards(Option<Box<dyn std::any::Any>>);
+
+impl Cards {
+    pub fn get<T: 'static>(&self) -> Option<&T> { self.0.as_ref()?.downcast_ref() }
+    pub fn get_mut<T: Default + 'static>(&mut self) -> &mut T {
+        let cards = self.0.get_or_insert_with(|| Box::new(T::default()));
+        if !cards.is::<T>() { *cards = Box::new(T::default()) }
+        cards.downcast_mut().expect("decision cards hold one type")
+    }
+}
+
+/// Identifies one harness instance: a session's microphone guard never outlives the process it belongs to.
+pub fn harness_instance(harness: &Arc<dyn HarnessSession>) -> usize { Arc::as_ptr(harness) as *const () as usize }
 
 /// A model, role or effort pick made before the session's harness can take it; applied once it can.
 #[derive(Clone, Debug, Default)]
@@ -213,7 +229,7 @@ impl Session {
         Self {
             attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: decisions::Cards::default(), plan: None,
+            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
@@ -421,8 +437,9 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     if let Change::Patch(_, patch) = change
         && matches!(patch.op, Op::Append { .. })
     {
-        let chat = chat::changed(app, change);
-        return Task::batch(std::iter::once(chat).chain(crate::hooks::changed_appended(app, change)));
+        let mut tasks = crate::hooks::changed_chat(app, change);
+        tasks.extend(crate::hooks::changed_appended(app, change));
+        return Task::batch(tasks);
     }
     let id = match change {
         Change::Activated(_) => None,
@@ -431,12 +448,15 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     };
     if let Change::Loaded(id) | Change::Patch(id, _) | Change::Activated(Some(id)) = change { sync_summary(app, id) }
     if id.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|s| !s.is_local()) {
-        return Task::batch([chat::changed(app, change), decisions::changed(app, change)]);
+        let mut tasks = crate::hooks::changed_chat(app, change);
+        tasks.extend(crate::hooks::changed_decisions(app, change));
+        return Task::batch(tasks);
     }
     if let Change::Activated(Some(_)) = change { app.shell.screen = None }
-    let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change), chat::changed(app, change)];
+    let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change)];
+    tasks.extend(crate::hooks::changed_chat(app, change));
     tasks.extend(crate::hooks::changed_panels(app, change));
-    tasks.push(decisions::changed(app, change));
+    tasks.extend(crate::hooks::changed_decisions(app, change));
     tasks.extend(crate::hooks::changed(app, change));
     tasks.push(harness::changed(app, change));
     Task::batch(tasks)
@@ -520,7 +540,7 @@ pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
         Some(Source::Child { .. }) => crate::hooks::subagents_send(app, &id, prompt),
         Some(Source::Copy { .. }) => {
             app.notify("This transcript is a read-only copy");
-            chat::unsent(app, Some(&id), &prompt.text)
+            crate::hooks::unsent(app, Some(&id), &prompt.text)
         }
     }
 }
@@ -691,20 +711,20 @@ fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
         return maybe_restart(app, id);
     }
     if app.sessions().is_active(id.as_str()) && roles::hold(app) { return Task::none() }
-    let queued = chat::release(app, id);
+    let queued = crate::hooks::release(app, id);
     Task::batch([queued, crate::hooks::release_delegation_results(app, id)])
 }
 
 #[doc(hidden)]
 pub fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(retire) = ops::retire_for_access(app, id) else { return Task::none() };
-    Task::batch([retire, chat::release(app, id), crate::hooks::release_delegation_results(app, id)])
+    Task::batch([retire, crate::hooks::release(app, id), crate::hooks::release_delegation_results(app, id)])
 }
 
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = false }
     app.notify(notice);
-    let restored = chat::unsent_prompt(app, Some(id), prompt);
+    let restored = crate::hooks::unsent_prompt(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
 }
 

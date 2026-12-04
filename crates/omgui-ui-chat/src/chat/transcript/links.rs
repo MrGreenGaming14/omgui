@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use iced::Color;
 use iced::widget::{markdown::Uri, text::Span};
 
-use crate::chat::FileRef;
+use omgui_ui_session::hooks::FileRef;
 
 const SCHEME: &str = "omgui-file:";
 /// Longest token worth a filesystem lookup.

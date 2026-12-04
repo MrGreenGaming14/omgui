@@ -18,7 +18,7 @@ pub fn picker<'a>(app: &'a App, id: &'static str, glyph: Icon, label: String, co
 pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: Icon, label: String, compact: bool, menu: Element<'a, Message>) -> Element<'a, Message> {
     let size = if compact { ts(T::Caption) } else { ts(T::Body) };
     let (label_size, font) = (if compact { ts(T::Caption) } else { ts(T::Label) }, tokens().font(if compact { T::Caption } else { T::Label }));
-    let label = if id == "project" { ellipsize_text(&label, omgui_ui_session::chat::bar_width(app) / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
+    let label = if id == "project" { ellipsize_text(&label, omgui_ui_chat::chat::bar_width(app) / 3.0 - 2.0 * size - 3.0 * sp(Sp::S), label_size, font, EllipsisMode::End) } else { label };
     let content = row![icon(glyph, size).style(kit::tint(Tone::Muted)), plain(label, T::Body).size(label_size).wrapping(text::Wrapping::None)].spacing(sp(Sp::S)).align_y(Center);
     toggle(app, id, content.into(), compact, menu)
 }

@@ -9,7 +9,7 @@ use omgui_settings::app::Origin;
 
 use super::{Action, Context, process};
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_session::chat::{self, composer};
+use omgui_ui_chat::chat::{self, composer};
 use omgui_ui_core::shell::{self, tiles};
 use omgui_ui_core::shell::windows::Overlay;
 use omgui_ui_core::commands;

@@ -66,7 +66,7 @@ Rust code is.
 omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
 omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
 omgui-trust → omgui-net (daemon supervisor) → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
-omgui-ui-kit → omgui-ui-core → omgui-ui-session → omgui-ui-terminal → omgui-ui-sandbox → omgui-ui-tools
+omgui-ui-kit → omgui-ui-core → omgui-ui-session → (omgui-ui-decisions, omgui-ui-chat) → omgui-ui-terminal → omgui-ui-sandbox → omgui-ui-tools
   → omgui-ui-surfaces → omgui-ui-panels → omgui-ui-profiles → omgui-ui-settings → omgui-ui-usage → omgui (root binary)
 ```
 
@@ -98,7 +98,10 @@ omgui-ui-kit → omgui-ui-core → omgui-ui-session → omgui-ui-terminal → om
    (`dom busy || sent`), status, waiting decisions, mode, cwd and harness are read from the DOM. Other modules read
    `app.sessions` and call `sessions::*` (`ops`: `start`, `open`, `send`, `interrupt`, `close`, `replace`,
    `delete`, `spawn`, restart on access change; `branch`: fork, rewind, compact; `transfer`: import, export;
-   `plan`, `roles`, `hooks`, `remote`); they never copy session facts. `feed.rs` is the one feed reader for every
+   `plan`, `roles`, `hooks`, `remote`); they never copy session facts. `omgui-ui-session` holds `sessions/`,
+   `harness.rs` and its `hooks.rs`; `decisions/` (`omgui-ui-decisions`) and `chat/` (`omgui-ui-chat`) sit side by side
+   above it, neither naming the other, and are reached through its `Hooks` (the `changed_chat`/`changed_decisions`
+   fan-out, the chat upcalls and `card` for the transcript's decision cards); the per-session decision cards live in the session as an opaque `sessions::Cards` slot. `feed.rs` is the one feed reader for every
    session with a writer (`FRAME` 16 ms, `FEED_CAPACITY` 4096); `react` hands each `Change` (`Activated`,
    `Loaded`, `Patch`, `TurnStarted`, `TurnEnded`, `DecisionWaiting`, `DecisionAnswered`, `Compaction`, `Closed`)
    to the reactors by name; appended text goes only to the transcripts and subagent tabs, a session not run here

@@ -8,8 +8,8 @@ use omgui_session::rewind::DraftAttachments;
 
 use crate::app::Lifecycle as _;
 use omgui_ui_core::app::{App, Message as AppMessage};
-use omgui_ui_session::chat::Key;
-use omgui_ui_session::chat::composer::*;
+use omgui_ui_chat::chat::Key;
+use omgui_ui_chat::chat::composer::*;
 use omgui_ui_session::sessions::{self, StateAccess as _};
 use omgui_ui_session::harness;
 
@@ -120,7 +120,7 @@ fn a_replacement_picker_accepts_only_its_own_image() {
     let state = composer(&mut test.app, &key).unwrap();
     assert_eq!(state.draft_attachments(&state.draft()).images, [(1, image)].into());
     let stale = open_upload(&mut test.app, &key);
-    let _ = omgui_ui_session::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
+    let _ = omgui_ui_chat::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
     test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.txt".into())))));
     assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "restored\n\n[Image #1] ");
 }
@@ -191,7 +191,7 @@ fn queued_followup_promotion_requires_the_current_access_binding() {
     assert_eq!(test.harness.seen().removed, [(QueueKind::FollowUp, "follow-up".into())]);
 
     let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
-    let complete = omgui_ui_session::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    let complete = omgui_ui_decisions::decisions::answer(&mut test.app, id.clone(), decision, answer);
     test.run(complete);
     test.until("the old process detaches", |app| app.sessions().active().unwrap().harness.is_none());
     test.prompt("resume");

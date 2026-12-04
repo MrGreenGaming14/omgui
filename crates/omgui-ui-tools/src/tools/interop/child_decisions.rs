@@ -1,7 +1,7 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
-use omgui_ui_session::decisions::{self, Decision};
+use omgui_ui_decisions::decisions::{self, Decision};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_contracts::tools::ToolSpec;

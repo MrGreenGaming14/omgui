@@ -3,7 +3,7 @@ mod input;
 mod working;
 
 use crate::chat::StateAccess as _;
-use crate::sessions::StateAccess as _;
+use omgui_ui_session::sessions::StateAccess as _;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,8 +26,8 @@ use omgui_ui_kit::icons::{Icon, colored, icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use omgui_ui_kit::widgets::{label, plain, popover, tip, width_responsive};
-use crate::sessions;
-use crate::harness;
+use omgui_ui_session::sessions;
+use omgui_ui_session::harness;
 use iced::widget::tooltip::Position::Top;
 use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Trigger};
 pub use working::Activity;
@@ -617,9 +617,9 @@ fn refresh_popup(app: &mut App, key: &Key) {
         }
         PopupKind::File => {
             if previous.is_none() {
-                let _ = crate::hooks::files_refresh(app);
+                let _ = omgui_ui_session::hooks::files_refresh(app);
             }
-            crate::hooks::files_paths(app).into_iter().map(|path| (path, String::new())).collect()
+            omgui_ui_session::hooks::files_paths(app).into_iter().map(|path| (path, String::new())).collect()
         }
     };
     let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
@@ -658,7 +658,7 @@ pub fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
 }
 
 fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: bool) -> Task<AppMessage> {
-    if crate::sessions::btw::blocked_start(app, key.as_ref(), text) {
+    if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) {
         if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
         return Task::none();
     }
@@ -675,7 +675,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
-    let files = crate::hooks::files_paths(app);
+    let files = omgui_ui_session::hooks::files_paths(app);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, recovered)) else { return Task::none() };
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
@@ -687,7 +687,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
-    if crate::sessions::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
+    if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
     let recovered = key.as_ref().is_some_and(|id| sessions::rewind::has_draft(app, id));
     if recovered && let Some(id) = key {
         if let Err(reason) = sessions::can_send(app, Some(id)) {
@@ -711,7 +711,7 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
 pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let text = text.trim();
     if text.is_empty() { return Task::none() }
-    if crate::sessions::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
+    if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
     let busy = sessions::busy(app, key.as_ref());
     let steer = busy && sessions::steerable(app, key.as_ref());
     let plain = !text.starts_with(['!', '/']);
@@ -1073,7 +1073,7 @@ pub fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
         let session = key.and_then(|id| app.sessions().get(id.as_str()))?;
         session.harness.as_ref()?;
         let job = sessions::running_jobs(&session.dom, JobKind::Subagent).next()?;
-        let name = crate::sessions::jobs::job_label(job);
+        let name = omgui_ui_session::sessions::jobs::job_label(job);
         Some(match job.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
             Some(tool) => format!("{name} · {tool}"),
             None => format!("{name} working…"),
@@ -1144,7 +1144,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         });
         let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(omgui_ui_core::shell::Msg::PickerClosed));
         let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
-        let chips = [harness::chip(app), crate::hooks::model_chip(app), crate::hooks::workflow_chip(app), crate::hooks::effort_chip(app), harness::access_chip(app), crate::hooks::workflow_rules(app)];
+        let chips = [harness::chip(app), omgui_ui_session::hooks::model_chip(app), omgui_ui_session::hooks::workflow_chip(app), omgui_ui_session::hooks::effort_chip(app), harness::access_chip(app), omgui_ui_session::hooks::workflow_rules(app)];
         controls.extend(chips.into_iter().flatten())
     } else {
         row![].align_y(Center)
@@ -1172,7 +1172,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(crate::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()

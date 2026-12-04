@@ -102,7 +102,7 @@ pub(super) fn send(app: &mut App, id: &SessionId, prompt: Prompt) -> Task<Messag
     let (checked, view) = (remote.can_send(), Arc::clone(&remote.view));
     if let Err(reason) = checked {
         app.notify(reason);
-        return crate::chat::unsent(app, Some(id), &prompt.text);
+        return crate::hooks::unsent(app, Some(id), &prompt.text);
     }
     let (id, text) = (id.clone(), prompt.text);
     if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = true }
@@ -141,7 +141,7 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     let fork = remote.view.can(Action::Fork).then(|| text_button("Fork to this node", ButtonKind::Secondary, Some(own(Msg::Fork))));
     let title = column![label(title, TextRole::Title, Tone::Normal), label(subtitle, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
     let header = row![title].push(fork).push(icon_button(Icon::X, "Close", Some(own(Msg::Close)))).spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
-    Some(column![container(header).padding([sp(SpaceRole::L), sp(SpaceRole::Xl)]), container(crate::chat::view(app, Some(id))).height(Fill)].into())
+    Some(column![container(header).padding([sp(SpaceRole::L), sp(SpaceRole::Xl)]), container(crate::hooks::chat_view(app, Some(id))).height(Fill)].into())
 }
 
 /// A node's display name: this machine's label, or the peer's name, or the key's short form.

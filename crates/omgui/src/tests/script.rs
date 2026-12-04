@@ -13,7 +13,7 @@ use omgui_settings::app::{Button, Origin, Profile};
 
 use omgui_ui_core::app::{App, Message};
 use crate::app::tests::TestApp;
-use omgui_ui_session::chat::{self, composer};
+use omgui_ui_chat::chat::{self, composer};
 use omgui_ui_core::shell::windows::Overlay;
 use omgui_ui_profiles::script;
 use omgui_ui_session::sessions;
@@ -117,7 +117,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
         by: "user".into(),
         ..Default::default()
     };
-    let task = omgui_ui_session::decisions::answer(&mut test.app, first.clone(), decision, answer);
+    let task = omgui_ui_decisions::decisions::answer(&mut test.app, first.clone(), decision, answer);
     test.run(task);
     test.until("the queued prompt is sent in its original session", |app| has_message(app, &first, "queued by script"));
     assert_eq!(test.harness.seen().prompts, ["first", "ask", "queued by script"]);

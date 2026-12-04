@@ -28,7 +28,7 @@ pub fn is_tab(id: &str) -> bool { id.starts_with(PREFIX) }
 #[doc(hidden)]
 pub fn tab_id(path: &Path) -> String { format!("{PREFIX}{}", path.display()) }
 
-use omgui_ui_session::chat::FileRef;
+use omgui_ui_session::hooks::FileRef;
 
 #[derive(Clone, Debug)]
 pub enum Msg {

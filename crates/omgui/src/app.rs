@@ -1,4 +1,4 @@
-use omgui_ui_session::decisions::StateAccess as _;
+use omgui_ui_decisions::decisions::StateAccess as _;
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::harness::StateAccess as _;
 use iced::keyboard::key::Named;
@@ -15,8 +15,8 @@ use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::tiles;
 use crate::shell;
 use omgui_ui_core::shell::Shell;
-use omgui_ui_session::chat;
-use omgui_ui_session::decisions;
+use omgui_ui_chat::chat;
+use omgui_ui_decisions::decisions;
 use omgui_ui_panels::panels;
 use omgui_ui_profiles::profiles;
 use omgui_ui_sandbox::sandbox;
@@ -84,6 +84,8 @@ fn core_hooks() -> Hooks {
 /// The session feature's upcalls; the fan-out slices keep the order the features ran in before the split.
 fn session_hooks() -> omgui_ui_session::hooks::Hooks {
     omgui_ui_session::hooks::Hooks {
+        changed_chat: &[chat::changed],
+        changed_decisions: &[decisions::changed],
         changed_appended: &[panels::subagents::changed],
         changed_panels: &[panels::agents::changed, panels::subagents::changed, panels::tree::changed],
         changed: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
@@ -128,6 +130,27 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
         open_ref: omgui_ui_surfaces::editor::open_ref,
         follow: terminal::follow,
+        answer_failed: decisions::answer_failed,
+        card: decisions::card,
+        unsent_prompt: chat::unsent_prompt,
+        unsent: chat::unsent,
+        release: chat::release,
+        starting: chat::starting,
+        started: chat::started,
+        succeeded: chat::succeeded,
+        start_failed: chat::start_failed,
+        audio_start_failed: chat::audio_start_failed,
+        pending_center_send: chat::pending_center_send,
+        finish_image_delivery: chat::finish_image_delivery,
+        has_editor_history: chat::has_editor_history,
+        recovered_editor: chat::recovered_editor,
+        replace_recovered_draft: chat::replace_recovered_draft,
+        rewind_draft: chat::rewind_draft,
+        script_insert: chat::composer::script_insert,
+        dictation_closing: chat::audio::dictation_closing,
+        audio_owns: chat::audio::owns,
+        audio_released: chat::audio::released,
+        chat_view: chat::view,
         #[cfg(windows)]
         open_notification: |app, session| {
             let restored = shell::tray::restore(app);

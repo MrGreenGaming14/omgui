@@ -477,7 +477,7 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
 }
 
 fn job_status(node: &Node) -> Status {
-    match crate::sessions::jobs::job_status(node) {
+    match omgui_ui_session::sessions::jobs::job_status(node) {
         JobStatus::Running => Status::Running,
         JobStatus::Done => Status::Done,
         JobStatus::Error => Status::Error,
@@ -490,7 +490,7 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool) -> Element<'a, Messa
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
     };
-    let name = crate::sessions::jobs::job_label(node);
+    let name = omgui_ui_session::sessions::jobs::job_label(node);
     let status = job_status(node);
     let failed = status == Status::Error;
     let mut parts = vec![glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()];

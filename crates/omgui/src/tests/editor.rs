@@ -12,7 +12,7 @@ use iced::widget::text_editor::{Action, Position};
 
 use omgui_ui_core::app::Message;
 use omgui_ui_surfaces::editor::*;
-use omgui_ui_session::chat::FileRef;
+use omgui_ui_session::hooks::FileRef;
 use crate::app::tests::TestApp;
 use crate::shell::tiles;
 

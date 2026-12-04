@@ -23,7 +23,7 @@ use omgui_ui_kit::widgets::{card, icon_button, label, text_button};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_core::shell;
 use omgui_ui_core::watch::watch;
-use omgui_ui_session::decisions;
+use omgui_ui_decisions::decisions;
 use panel::{Confirm, Edit, Panel, TailscaleForm};
 
 #[doc(hidden)]

@@ -1,7 +1,7 @@
 use omgui_core::{ElementKind, attr};
 
 use omgui_ui_core::app::App;
-use omgui_ui_session::decisions::*;
+use omgui_ui_decisions::decisions::*;
 use omgui_ui_session::sessions::StateAccess as _;
 
 #[test]

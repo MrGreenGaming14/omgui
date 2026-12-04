@@ -423,7 +423,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
 fn prompt_card(p: &PromptView) -> Element<'_, Message> {
     let answers = remote::decision_options(&p.prompt).1.iter().map(|value| {
         let danger = matches!(*value, remote::REJECT | omgui_core::answer::DENY);
-        let shown = omgui_ui_session::decisions::answer_label(value).unwrap_or(*value);
+        let shown = omgui_ui_decisions::decisions::answer_label(value).unwrap_or(*value);
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });

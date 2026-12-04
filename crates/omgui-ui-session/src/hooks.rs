@@ -2,18 +2,27 @@
 //! Fan-out slices run in their order; every upcall has a same-named wrapper below that callers here use.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
+use omgui_contracts::harness::{Answer, HarnessSession, Prompt, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{JobStatus, NodeId};
+use omgui_session::rewind::DraftAttachments;
 use omgui_updater::Updater;
 
 use omgui_ui_core::app::{App, Message};
-use crate::chat::FileRef;
 use crate::sessions::delegation::DelegatedSend;
 use crate::sessions::{Change, Target};
+
+/// A file to open, with an optional 1-based line and column to put the cursor on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileRef {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
 
 /// What a script run does once its session started: the commit and its result.
 pub type StartCommit = Box<dyn FnOnce(&mut App) -> (Task<Message>, Result<(), String>)>;
@@ -23,6 +32,10 @@ type HostTools = fn(&App, &SessionConfig, &Target<'_>) -> Vec<ToolSpec>;
 type AnswerCard = fn(&mut App, &SessionId, NodeId, &Answer) -> Option<Result<(), String>>;
 
 pub struct Hooks {
+    /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
+    pub changed_chat: &'static [Changed],
+    /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
+    pub changed_decisions: &'static [Changed],
     /// Session changes for append-only patches, after the chat's own.
     pub changed_appended: &'static [Changed],
     /// Session changes after the chat's and before the decisions' own.
@@ -77,6 +90,31 @@ pub struct Hooks {
     pub open_mcp_app: fn(&mut App, SessionId, NodeId) -> Task<Message>,
     pub open_ref: fn(&mut App, FileRef, bool) -> Task<Message>,
     pub follow: fn(&mut App, PathBuf) -> Task<Message>,
+
+    pub answer_failed: fn(&mut App, &str, NodeId, Option<String>),
+    /// A session's decision card shown in its transcript.
+    pub card: for<'a, 'b> fn(&'a App, &'b SessionId, NodeId) -> Element<'a, Message>,
+
+    pub unsent_prompt: fn(&mut App, Option<&SessionId>, Prompt) -> Task<Message>,
+    pub unsent: fn(&mut App, Option<&SessionId>, &str) -> Task<Message>,
+    pub release: fn(&mut App, &SessionId) -> Task<Message>,
+    pub starting: fn(&mut App, bool, bool),
+    pub started: fn(&mut App, &SessionId),
+    pub succeeded: fn(&mut App, &SessionId, Option<&SessionId>),
+    pub start_failed: fn(&mut App),
+    pub audio_start_failed: fn(&mut App, &SessionId),
+    pub pending_center_send: fn(&App) -> bool,
+    pub finish_image_delivery: fn(&mut App, &SessionId),
+    pub has_editor_history: fn(&App, &SessionId) -> bool,
+    pub recovered_editor: fn(&App, &SessionId) -> Option<(String, DraftAttachments)>,
+    pub replace_recovered_draft: fn(&mut App, &SessionId, &str, DraftAttachments),
+    pub rewind_draft: fn(&mut App, &SessionId, &str, DraftAttachments, &str) -> Task<Message>,
+    pub script_insert: fn(&mut App, &Option<SessionId>, &str) -> Task<Message>,
+    pub dictation_closing: fn(&mut App, &Arc<dyn HarnessSession>),
+    pub audio_owns: fn(&App, &Arc<dyn HarnessSession>) -> bool,
+    /// The message reporting that a dictating harness instance was shut down.
+    pub audio_released: fn(usize, Option<String>) -> Message,
+    pub chat_view: for<'a, 'b> fn(&'a App, Option<&'b SessionId>) -> Element<'a, Message>,
     /// Restores the window from the tray and opens the session whose notification was clicked.
     #[cfg(windows)]
     pub open_notification: fn(&mut App, SessionId) -> Task<Message>,
@@ -84,6 +122,8 @@ pub struct Hooks {
 
 fn hooks(app: &App) -> &Hooks { app.state::<Hooks>() }
 
+pub(crate) fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
+pub(crate) fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }
 pub(crate) fn changed_appended(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_appended; fan_out(app, change, all) }
 pub(crate) fn changed_panels(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_panels; fan_out(app, change, all) }
 pub(crate) fn changed(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed; fan_out(app, change, all) }
@@ -146,5 +186,29 @@ pub fn subagents_can_send(app: &App, key: &SessionId) -> Result<(), String> { (h
 pub fn open_mcp_app(app: &mut App, session: SessionId, node: NodeId) -> Task<Message> { let f = hooks(app).open_mcp_app; f(app, session, node) }
 pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> { let f = hooks(app).open_ref; f(app, file, os) }
 pub fn follow(app: &mut App, cwd: PathBuf) -> Task<Message> { let f = hooks(app).follow; f(app, cwd) }
+
+pub fn answer_failed(app: &mut App, session: &str, decision: NodeId, error: Option<String>) { let f = hooks(app).answer_failed; f(app, session, decision, error) }
+pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, Message> { (hooks(app).card)(app, session, node) }
+
+pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> { let f = hooks(app).unsent_prompt; f(app, key, prompt) }
+pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Message> { let f = hooks(app).unsent; f(app, key, text) }
+pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { let f = hooks(app).release; f(app, id) }
+pub fn starting(app: &mut App, from_center: bool, has_prompt: bool) { let f = hooks(app).starting; f(app, from_center, has_prompt) }
+pub fn started(app: &mut App, id: &SessionId) { let f = hooks(app).started; f(app, id) }
+pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) { let f = hooks(app).succeeded; f(app, old, new) }
+pub fn start_failed(app: &mut App) { let f = hooks(app).start_failed; f(app) }
+pub fn audio_start_failed(app: &mut App, id: &SessionId) { let f = hooks(app).audio_start_failed; f(app, id) }
+pub fn pending_center_send(app: &App) -> bool { (hooks(app).pending_center_send)(app) }
+pub fn finish_image_delivery(app: &mut App, id: &SessionId) { let f = hooks(app).finish_image_delivery; f(app, id) }
+pub fn has_editor_history(app: &App, id: &SessionId) -> bool { (hooks(app).has_editor_history)(app, id) }
+pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, DraftAttachments)> { (hooks(app).recovered_editor)(app, id) }
+pub fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: DraftAttachments) { let f = hooks(app).replace_recovered_draft; f(app, id, text, files) }
+pub fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: DraftAttachments, submitted: &str) -> Task<Message> { let f = hooks(app).rewind_draft; f(app, id, text, files, submitted) }
+pub fn script_insert(app: &mut App, key: &Option<SessionId>, text: &str) -> Task<Message> { let f = hooks(app).script_insert; f(app, key, text) }
+pub fn dictation_closing(app: &mut App, harness: &Arc<dyn HarnessSession>) { let f = hooks(app).dictation_closing; f(app, harness) }
+pub fn audio_owns(app: &App, harness: &Arc<dyn HarnessSession>) -> bool { (hooks(app).audio_owns)(app, harness) }
+/// The [`Hooks::audio_released`] message maker, for tasks that report once the app is out of reach.
+pub fn audio_released(app: &App) -> fn(usize, Option<String>) -> Message { hooks(app).audio_released }
+pub fn chat_view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> { (hooks(app).chat_view)(app, key) }
 #[cfg(windows)]
 pub fn open_notification(app: &mut App, session: SessionId) -> Task<Message> { let f = hooks(app).open_notification; f(app, session) }

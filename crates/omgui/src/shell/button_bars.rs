@@ -93,7 +93,7 @@ mod tests {
         assert!(!messages.iter().any(|message| matches!(message, Message::Run(_))), "a disabled button must not dispatch");
         for message in messages { test.send(message); }
         for message in click(&test.app, "Review draft") { test.send(message); }
-        assert_eq!(omgui_ui_session::chat::draft_text(&test.app, None), "Review notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notes");
         assert_eq!(test.app.shell.notice.as_deref(), Some("Review ready"));
     }
 
@@ -105,8 +105,8 @@ mod tests {
         assert!(rows.iter().any(|row| row.id.as_str() == "button.review"));
         test.command("tab.bar.review-tools");
         for message in click(&test.app, "Tile review") { test.send(message); }
-        assert_eq!(omgui_ui_session::chat::draft_text(&test.app, None), "Review notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notes");
         test.command("button.review");
-        assert_eq!(omgui_ui_session::chat::draft_text(&test.app, None), "Review notesReview notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notesReview notes");
     }
 }

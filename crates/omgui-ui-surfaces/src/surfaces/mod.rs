@@ -249,7 +249,7 @@ pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
 }
 
 fn show_file(app: &mut App, path: PathBuf) -> Task<Message> {
-    crate::editor::open_ref(app, omgui_ui_session::chat::FileRef { path, line: None, column: None }, false)
+    crate::editor::open_ref(app, omgui_ui_session::hooks::FileRef { path, line: None, column: None }, false)
 }
 
 /// The profile tick: reloads a document or page opened from a file once the file changes on disk.
@@ -360,7 +360,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             match &msg {
                 tab::Message::Code(code::Message::OpenInEditor) => {
                     let Some(path) = s.tabs[index].state.code().and_then(|code| code.file()).cloned() else { return Task::none() };
-                    return crate::editor::open_ref(app, omgui_ui_session::chat::FileRef { path, line: Some(1), column: None }, false);
+                    return crate::editor::open_ref(app, omgui_ui_session::hooks::FileRef { path, line: Some(1), column: None }, false);
                 }
                 tab::Message::Deck(deck::Message::Link(omgui_surfaces::docs::LinkTarget::Url(url))) => {
                     app.open_link(url);

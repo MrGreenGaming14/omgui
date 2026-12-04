@@ -13,7 +13,6 @@ use omgui_util::error::{Errc, Error};
 
 use super::{Change, Feed, How, Msg, Session, Source, Started, Stored, Target, Turns, apply, derive, hooks, react, turns};
 use omgui_ui_core::app::{App, Message, fallible};
-use crate::chat;
 use omgui_ui_core::shell;
 
 pub type SpawnStart = Arc<dyn Fn(SessionConfig) -> Pin<Box<dyn Future<Output = Result<Arc<dyn HarnessSession>, String>> + Send>> + Send + Sync>;
@@ -60,7 +59,7 @@ pub(super) async fn launch_session<T, F: Future<Output = omgui_util::error::Resu
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
     crate::hooks::transition_failed(app, &notice);
     app.notify(notice);
-    prompt.map_or_else(Task::none, |prompt| chat::unsent_prompt(app, key, prompt))
+    prompt.map_or_else(Task::none, |prompt| crate::hooks::unsent_prompt(app, key, prompt))
 }
 
 pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, false) }
@@ -78,14 +77,14 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
         Err(error) => {
-            chat::start_failed(app);
+            crate::hooks::start_failed(app);
             return refuse(app, None, format!("Can't create session {id}: {error}"), prompt);
         }
     };
     let id = SessionId::from(id);
     let mut session = Session::new(Source::Local, Some(Arc::clone(&writer)), Dom::new());
     session.sent = prompt.is_some();
-    chat::starting(app, from_center, session.sent);
+    crate::hooks::starting(app, from_center, session.sent);
     app.sessions_mut().open.insert(id.clone(), session);
     app.sessions_mut().starting = Some(id.clone());
     let attempt = crate::hooks::session_starting(app);
@@ -468,8 +467,8 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     let dictated = session.dictation.is_some();
     let retired = if session.harness.is_some() { detach_harness(session) } else { None };
     // A retired harness may still hold the microphone; release it through the guarded path.
-    if dictated && let Some(old) = &retired { chat::audio::dictation_closing(app, old) }
-    let retire = retired.map_or_else(Task::none, release_closed);
+    if dictated && let Some(old) = &retired { crate::hooks::dictation_closing(app, old) }
+    let retire = retired.map_or_else(Task::none, |harness| release_closed(crate::hooks::audio_released(app), harness));
     let dom = sink.with_dom(Dom::clone);
     app.harness_mut().default = Some(harness.clone());
     app.sessions_mut().starting = Some(id.clone());
@@ -566,20 +565,21 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
         app.sessions_mut().open.remove(child.as_str());
         tasks.push(react(app, &Change::Closed(child)));
     }
-    if let Some(successor) = successor { chat::succeeded(app, &id, successor.as_ref()) }
+    if let Some(successor) = successor { crate::hooks::succeeded(app, &id, successor.as_ref()) }
     tasks.push(react(app, &Change::Closed(id)));
     let harness = session.harness.take();
     if session.dictation.is_some() && let Some(harness) = &harness {
         // The dictation capture lives until its harness is torn down.
-        chat::audio::dictation_closing(app, harness);
+        crate::hooks::dictation_closing(app, harness);
     }
+    let released = crate::hooks::audio_released(app);
     tasks.extend(harness.map(|harness| {
-        if !interrupt { return release_closed(harness) }
-        let instance = chat::audio::instance(&harness);
+        if !interrupt { return release_closed(released, harness) }
+        let instance = super::harness_instance(&harness);
         Task::perform(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), harness.interrupt()).await;
             harness.shutdown().await
-        }, move |result| chat::audio::released(instance, result.err().map(|error| error.msg)))
+        }, move |result| released(instance, result.err().map(|error| error.msg)))
     }));
     shell::sidebar::reorder(app);
     Task::batch(tasks)
@@ -599,9 +599,9 @@ fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
 }
 
 /// Releases a harness whose session is gone and reports the teardown to the microphone guard.
-fn release_closed(harness: Arc<dyn HarnessSession>) -> Task<Message> {
-    let instance = chat::audio::instance(&harness);
-    Task::perform(async move { harness.shutdown().await }, move |result| chat::audio::released(instance, result.err().map(|error| error.msg)))
+fn release_closed(released: fn(usize, Option<String>) -> Message, harness: Arc<dyn HarnessSession>) -> Task<Message> {
+    let instance = super::harness_instance(&harness);
+    Task::perform(async move { harness.shutdown().await }, move |result| released(instance, result.err().map(|error| error.msg)))
 }
 
 pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>) {
@@ -622,8 +622,8 @@ pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Me
     }
     let dictated = session.dictation.is_some();
     let harness = detach_harness(session)?;
-    if dictated { chat::audio::dictation_closing(app, &harness) }
-    Some(release_closed(harness))
+    if dictated { crate::hooks::dictation_closing(app, &harness) }
+    Some(release_closed(crate::hooks::audio_released(app), harness))
 }
 
 pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
@@ -668,7 +668,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     let key = Some(id.clone());
                     let mut tasks = Vec::new();
                     if !text.is_empty() {
-                        tasks.push(chat::composer::script_insert(app, &key, &text));
+                        tasks.push(crate::hooks::script_insert(app, &key, &text));
                     }
                     if let Some(error) = error.filter(|_| !dictation.cancelled) {
                         app.notify(error);
@@ -713,11 +713,11 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             // The stream ending is not proof the process exited: shut down a harness that owns the microphone.
             // It stays on the session so a pending send's failure still settles against it; resume retires it.
             let Some(harness) = harness else { return Task::none() };
-            if dictated { chat::audio::dictation_closing(app, &harness); }
+            if dictated { crate::hooks::dictation_closing(app, &harness); }
             let restart = super::maybe_restart(app, &id);
             if !has_binding(app, &id, &Arc::downgrade(&harness)) { return restart }
-            if !dictated && !chat::audio::owns(app, &harness) { return restart }
-            Task::batch([restart, release_closed(harness)])
+            if !dictated && !crate::hooks::audio_owns(app, &harness) { return restart }
+            Task::batch([restart, release_closed(crate::hooks::audio_released(app), harness)])
         }
         Msg::Started { id, attempt, how, prompt, events, access, result } => {
             if !crate::hooks::current_session_attempt(app, attempt) {
@@ -747,7 +747,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::DelegatedSendFailed(id, binding, send, prompt, error) if has_binding(app, &id, &binding) => {
             if !send.opens_current_turn(app, id.as_str()) {
                 app.notify(error);
-                return chat::unsent_prompt(app, Some(&id), prompt);
+                return crate::hooks::unsent_prompt(app, Some(&id), prompt);
             }
             let delegation = crate::hooks::finish_delegation(app, id.as_str(), JobStatus::Error, error.clone());
             Task::batch([delegation, super::undelivered(app, &id, prompt, error)])
@@ -879,7 +879,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         return (Task::batch([loaded, first_prompt]), Ok(()));
     }
     let follow = match how {
-        How::New if chat::pending_center_send(app) => app.sessions().active.is_none(),
+        How::New if crate::hooks::pending_center_send(app) => app.sessions().active.is_none(),
         How::Resumed => false,
         _ => true,
     };
@@ -896,7 +896,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     {
         tasks.push(fallible(async move { match h.rename(title).await { Err(e) if e.code == Errc::Unsupported => Ok(()), other => other } }));
     } else if how != How::Resumed {
-        chat::started(app, &id);
+        crate::hooks::started(app, &id);
         tasks.extend([crate::hooks::files_refresh(app), crate::hooks::diff_refresh(app)]);
     }
     tasks.extend(prompt.map(|prompt| {
@@ -911,15 +911,15 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
 fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
     crate::hooks::forget_session(app, id.as_str());
     app.sessions_mut().branching.take_if(|(pending, _)| pending == &id);
-    chat::audio_start_failed(app, &id);
+    crate::hooks::audio_start_failed(app, &id);
     match how {
         How::New => {
             app.sessions_mut().open.remove(id.as_str());
             let closed = app.services.library.delete(id.as_str()).err().map(|closed| format!("; Can't close session {id}: {closed}"));
             app.notify(format!("{}{}", error.msg, closed.unwrap_or_default()));
             app.harness_mut().default = app.sessions().active().and_then(Session::harness_id).map(str::to_owned).or(app.harness_mut().default.take());
-            chat::start_failed(app);
-            prompt.map_or_else(Task::none, |prompt| chat::unsent_prompt(app, None, prompt))
+            crate::hooks::start_failed(app);
+            prompt.map_or_else(Task::none, |prompt| crate::hooks::unsent_prompt(app, None, prompt))
         }
         How::Delegated => {
             let _ = app.services.library.delete(id.as_str());

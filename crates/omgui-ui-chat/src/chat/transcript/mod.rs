@@ -608,12 +608,12 @@ impl State {
 
 /// The file behind a transcript file link: `None` when `uri` is not one, an
 /// error when its file is gone or now resolves outside the session folder.
-pub fn file_link(uri: &str) -> Option<Result<crate::chat::FileRef, String>> {
+pub fn file_link(uri: &str) -> Option<Result<omgui_ui_session::hooks::FileRef, String>> {
     links::file(uri)
 }
 
 /// A model-written link naming a local file explicitly (`file://` or an absolute path), wherever it is.
-pub fn explicit_file(uri: &str) -> Option<crate::chat::FileRef> {
+pub fn explicit_file(uri: &str) -> Option<omgui_ui_session::hooks::FileRef> {
     links::explicit_file(uri)
 }
 
@@ -622,7 +622,7 @@ const OMP_SHOWN_EXT: &[&str] = &["command_output", "notice", "open_url", "prompt
 
 fn is_suppressed_ext(node: &Node) -> bool {
     let kind = node.str_attr(attr::TYPE);
-    if kind == Some(crate::sessions::COMMANDS_EXT) { return true }
+    if kind == Some(omgui_ui_session::sessions::COMMANDS_EXT) { return true }
     node.str_attr(attr::HARNESS) == Some("omp") && !kind.is_some_and(|k| OMP_SHOWN_EXT.contains(&k)) && ext_summary(node).is_none()
 }
 

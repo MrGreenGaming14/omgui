@@ -7,12 +7,12 @@ use omgui_ui_core::shell::keymap::{Keymap, Platform};
 
 pub const ALL: Table = &[
     crate::app::COMMANDS,
-    omgui_ui_session::chat::COMMANDS,
+    omgui_ui_chat::chat::COMMANDS,
     omgui_ui_session::sessions::COMMANDS,
     omgui_ui_session::sessions::branch::COMMANDS,
     omgui_ui_session::sessions::plan::COMMANDS,
     omgui_ui_session::sessions::transfer::COMMANDS,
-    omgui_ui_session::decisions::COMMANDS,
+    omgui_ui_decisions::decisions::COMMANDS,
     omgui_ui_session::harness::COMMANDS,
     omgui_ui_settings::settings::models::COMMANDS,
     omgui_ui_settings::settings::agents::COMMANDS,
