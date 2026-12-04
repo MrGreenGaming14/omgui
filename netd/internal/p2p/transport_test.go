@@ -11,6 +11,9 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -98,6 +101,23 @@ func TestBindAddresses(t *testing.T) {
 	}
 	if _, _, err := net.SplitHostPort(tcp); err != nil {
 		t.Fatalf("bad TCP address %q: %v", tcp, err)
+	}
+}
+
+func TestPairedPortRetriesTakenPorts(t *testing.T) {
+	listenErr := func(errno syscall.Errno) error {
+		return &net.OpError{Op: "listen", Net: "tcp", Err: os.NewSyscallError("bind", errno)}
+	}
+	if !pairedPortTaken(listenErr(syscall.EADDRINUSE)) {
+		t.Fatal("an in-use port must be retried")
+	}
+	for _, errno := range []syscall.Errno{10013, 10048} {
+		if got, want := pairedPortTaken(listenErr(errno)), runtime.GOOS == "windows"; got != want {
+			t.Fatalf("Winsock error %d: retry = %v, want %v", errno, got, want)
+		}
+	}
+	if pairedPortTaken(errors.New("permission denied")) {
+		t.Fatal("unrelated errors must not be retried")
 	}
 }
 
