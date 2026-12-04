@@ -67,3 +67,16 @@ pub fn git_branch(dir: &Path) -> Option<String> {
         None => head.trim().get(..7).map(str::to_owned),
     }
 }
+
+pub fn add_project_tab(app: &mut crate::app::App, project: &str) {
+    let open = &mut app.shell.workspace.open_projects;
+    if !open.iter().any(|open| open == project) {
+        open.push(project.to_owned());
+    }
+}
+
+/// Moves the workspace to a folder (root-implemented, see [`crate::hooks::Hooks::set_folder`]).
+pub fn set_folder(app: &mut crate::app::App, path: PathBuf) -> iced::Task<crate::app::Message> { let set = crate::hooks::hooks(app).set_folder; set(app, path) }
+
+/// The workspace folder chip (root-implemented, see [`crate::hooks::Hooks::folder_chip`]).
+pub fn chip(app: &crate::app::App) -> iced::Element<'_, crate::app::Message> { (crate::hooks::hooks(app).folder_chip)(app) }

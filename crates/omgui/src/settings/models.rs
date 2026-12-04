@@ -91,8 +91,7 @@ enum Row { Role(usize), Model(usize) }
 
 struct Picker { catalog: Catalog, ids: HashMap<ModelRef, String>, current: Option<ModelRef>, hay: Vec<String>, rank: Vec<usize>, query: String, rows: Vec<Row>, selected: usize }
 
-#[derive(Clone, Debug, Default)]
-pub struct Pending { harness: String, model: Option<(String, Option<String>)>, effort: Option<String> }
+pub use omgui_ui_session::sessions::ModelPick as Pending;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Current { pub model: Option<String>, pub role: Option<String> }

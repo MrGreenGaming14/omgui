@@ -1,0 +1,45 @@
+[package]
+name = "omgui-ui-session"
+description = "GUI sessions, chat and decisions: the agent conversation feature on top of the GUI core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit" }
+omgui-ui-core = { path = "../omgui-ui-core" }
+omgui-util.workspace = true
+iced.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+omgui-bus = { path = "../omgui-bus" }
+omgui-settings = { path = "../omgui-settings" }
+omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
+omgui-session = { path = "../omgui-session" }
+omgui-projects = { path = "../omgui-projects" }
+omgui-trust = { path = "../omgui-trust" }
+omgui-p2p = { path = "../omgui-p2p" }
+omgui-updater = { path = "../omgui-updater" }
+tokio.workspace = true
+futures.workspace = true
+semver = "1"
+serde_json = { workspace = true, features = ["preserve_order"] }
+notify-rust = "4.19"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+unicode-segmentation = "1"
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["standalone", "embed-fonts"] }
+ratex-types = "0.1.16"
+pulldown-cmark = { version = "0.12", default-features = false }
+
+[features]
+# Test builds of dependent crates: no small-model title generation.
+testing = []
+
+[dev-dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
+tempfile.workspace = true
+iced_runtime = "0.14"
+iced_test = "0.14"

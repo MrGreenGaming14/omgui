@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
+omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true
@@ -67,6 +68,7 @@ sandbox-vm = ["omgui-sandbox/vm"]
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
+omgui-ui-session = { path = "../omgui-ui-session", features = ["testing"] }
 async-trait.workspace = true
 omgui-harness = { workspace = true, features = ["testing"] }
 iced_runtime = "0.14"

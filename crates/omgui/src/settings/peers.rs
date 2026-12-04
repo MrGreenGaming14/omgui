@@ -194,13 +194,7 @@ pub struct NodeStatus {
     pub local: bool,
 }
 
-pub fn name(app: &App, key: &str) -> String {
-    let local = &app.services.node;
-    if key == local.key && !local.label.is_empty() {
-        return local.label.clone();
-    }
-    Node::parse_key(key).map_or_else(|_| key.to_owned(), |key| app.services.peer.get().map_or_else(|| key.fmt_short(), |node| node.peer_name(&key)))
-}
+pub use omgui_ui_session::sessions::remote::peer_name as name;
 
 pub fn node(app: &App, key: &str) -> NodeStatus {
     nodes(app).into_iter().find(|n| n.key == key).unwrap_or_else(|| NodeStatus { key: key.to_owned(), name: name(app, key), online: false, local: false })

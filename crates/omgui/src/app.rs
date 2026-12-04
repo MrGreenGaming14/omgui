@@ -42,6 +42,78 @@ pub fn boot() -> (App, Task<Message>) {
     (app, open.chain(task))
 }
 
+fn core_hooks() -> Hooks {
+    Hooks {
+        sync_config,
+        commands: crate::commands::ALL,
+        reorder: shell::sidebar::reorder,
+        set_folder: shell::workspace::set_folder,
+        folder_chip: shell::workspace::chip,
+        open_tab: shell::open_tab,
+        reveal_tab: shell::reveal_tab,
+        show_screen: shell::show_screen,
+        close_screen: shell::close_screen,
+        picker: shell::picker::picker,
+        button_controls: |app, place| shell::button_bars::controls(app, place).collect(),
+    }
+}
+
+/// The session feature's upcalls; the fan-out slices keep the order the features ran in before the split.
+fn session_hooks() -> omgui_ui_session::hooks::Hooks {
+    omgui_ui_session::hooks::Hooks {
+        changed_appended: &[panels::subagents::changed],
+        changed_panels: &[panels::agents::changed, panels::subagents::changed, panels::tree::changed],
+        changed: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
+        contribute: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
+        host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
+        before_send: &[settings::updates::before_send],
+        contribute_delegated: tools::contribute_delegated,
+        finish_delegation: tools::finish_delegation,
+        release_delegation_results: tools::release_delegation_results,
+        forget_session: tools::forget_session,
+        cancel_delegation: tools::cancel_delegation,
+        close_delegations: tools::close_delegations,
+        reserve_delegated_turn: tools::reserve_delegated_turn,
+        starting_delegation: tools::starting_delegation,
+        is_active_child: tools::is_active_child,
+        answer_card: tools::answer_card,
+        answer_delegated_question: tools::answer_delegated_question,
+        begin_delegated_send: tools::begin_delegated_send,
+        opens_current_turn: tools::opens_current_turn,
+        transition_failed: script::transition_failed,
+        session_starting: script::session_starting,
+        current_session_attempt: script::current_session_attempt,
+        session_started: |app, id, commit| script::session_started(app, id, commit),
+        session_cancelled: script::session_cancelled,
+        context_changed: script::context_changed,
+        installation: settings::updates::installation,
+        set_model: settings::models::set_model,
+        model_chip: settings::models::model_chip,
+        effort_chip: settings::models::effort_chip,
+        workflow_chip: settings::workflows::chip,
+        workflow_rules: settings::workflows::rules,
+        project_chip: settings::projects::chip,
+        fork_remote: |app, peer, session| settings::peers::update(app, settings::peers::Msg::ForkRemote { peer, session }),
+        btw_ask: panels::btw::ask,
+        files_paths: panels::files::paths,
+        files_refresh: panels::files::refresh,
+        diff_refresh: panels::diff::refresh,
+        tree_refresh: panels::tree::refresh,
+        tree_turns_read: panels::tree::turns_read,
+        subagents_send: panels::subagents::send,
+        subagents_can_send: panels::subagents::can_send,
+        open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
+        open_ref: crate::editor::open_ref,
+        follow: terminal::follow,
+        #[cfg(windows)]
+        open_notification: |app, session| {
+            let restored = shell::tray::restore(app);
+            let opened = shell::sidebar::open_session(app, session.to_string());
+            Task::batch([restored, opened])
+        },
+    }
+}
+
 pub fn build(services: Services) -> (App, Task<Message>) {
     let config_stamp = services.config.stamp();
     let (saved, config_error) = match services.config.load() {
@@ -58,7 +130,8 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
     let harness = settings::harness::State::new(services.harnesses.default_id());
     let mut app = App::new(services, shell, config_stamp);
-    app.insert_state(Hooks { sync_config, commands: crate::commands::ALL });
+    app.insert_state(core_hooks());
+    app.insert_state(session_hooks());
     app.insert_state(crate::kit::ground::State::default());
     app.insert_state(profiles);
     app.insert_state(settings::profiles::State::default());

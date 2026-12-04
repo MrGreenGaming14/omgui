@@ -26,13 +26,7 @@ pub(crate) const VIEW_MAX: u64 = 8 << 20;
 pub fn is_tab(id: &str) -> bool { id.starts_with(PREFIX) }
 fn tab_id(path: &Path) -> String { format!("{PREFIX}{}", path.display()) }
 
-/// A file to open, with an optional 1-based line and column to put the cursor on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FileRef {
-    pub path: PathBuf,
-    pub line: Option<usize>,
-    pub column: Option<usize>,
-}
+pub use omgui_ui_session::chat::FileRef;
 
 #[derive(Clone, Debug)]
 pub enum Msg {

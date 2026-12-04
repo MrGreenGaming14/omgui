@@ -1,6 +1,6 @@
 pub mod agents;
 pub mod buttons;
-pub mod harness;
+pub use omgui_ui_session::harness;
 pub mod models;
 pub mod peers;
 pub mod projects;

@@ -120,19 +120,6 @@ pub fn open_main(app: &mut App) -> Task<Message> {
     open.then(move |opened| open_effects(opened, desired))
 }
 
-pub fn main_blurred(app: &App) -> bool {
-    let w = &app.shell.windows;
-    w.main.is_some_and(|main| w.focused != Some(main))
-}
-
-pub fn background(app: &App) -> bool {
-    let w = &app.shell.windows;
-    w.focused.is_none() && (cfg!(windows) || w.main.is_some())
-}
-
-/// True while the main window is hidden in the system tray.
-pub fn in_tray(app: &App) -> bool { app.shell.windows.tray }
-
 pub fn close_overlay(app: &mut App) {
     if matches!(app.shell.windows.overlay.take(), Some(Overlay::ConfirmScript { .. })) {
         script::cancel_pending(app);

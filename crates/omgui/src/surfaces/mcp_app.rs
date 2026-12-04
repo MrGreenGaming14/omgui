@@ -5,13 +5,12 @@ use crate::app::{App, Message};
 use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole, sp, tokens};
 use crate::kit::widgets::{action, label};
-use crate::sessions::Session;
 use crate::tools::Shared;
 use crate::watch::{PtrKey, watch};
 use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{HarnessSession, McpAppPermission, SessionState};
+use omgui_contracts::harness::{HarnessSession, McpAppPermission};
 use omgui_core::NodeId;
 use omgui_surfaces::browser::mcp_app::{BrowserApp, ToolRequest};
 use serde_json::Value;
@@ -60,13 +59,7 @@ impl std::fmt::Debug for Msg {
 
 fn msg(value: Msg) -> Message { m(SurfacesMsg::McpApp(value)) }
 
-fn harness(session: &Session) -> Option<&Arc<dyn HarnessSession>> {
-    session.harness.as_ref().filter(|h| session.is_local() && h.state() != SessionState::Closed)
-}
-
-pub(crate) fn results(session: &Session) -> Vec<NodeId> {
-    harness(session).and_then(|h| h.mcp_apps()).map_or_else(Vec::new, |apps| apps.borrow().iter().map(|app| app.result).collect())
-}
+use omgui_ui_session::sessions::mcp_app_harness as harness;
 
 fn current(app: &App, open: &Open) -> bool {
     app.sessions().active.as_ref() == Some(&open.owner) && app.sessions().get(open.owner.as_str()).and_then(harness)

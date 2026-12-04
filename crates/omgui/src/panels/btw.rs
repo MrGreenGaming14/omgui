@@ -5,7 +5,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{BtwRecord, BtwTurn, Feature, HarnessSession};
+use omgui_contracts::harness::{BtwRecord, BtwTurn, HarnessSession};
 
 use crate::app::{App, Message};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
@@ -30,25 +30,11 @@ impl crate::app::FeatureMsg for Msg {
 
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
-pub fn available(app: &App) -> bool {
-    app.sessions().active().is_some_and(|session| {
-        session.is_local() && session.events.is_some() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
-    })
-}
+pub use omgui_ui_session::sessions::btw::{available, blocked_start};
 
 fn active_harness(app: &App) -> Option<Arc<dyn HarnessSession>> {
     let session = app.sessions().active().filter(|_| available(app))?;
     session.harness.clone()
-}
-
-pub fn blocked_start(app: &mut App, session: Option<&SessionId>, text: &str) -> bool {
-    let Some(rest) = text.trim().strip_prefix("/btw") else { return false };
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) { return false }
-    let Some(session) = session.and_then(|id| app.sessions().get(id.as_str())) else { return false };
-    let dormant = session.harness.is_none() && session.is_local() && session.harness_id().is_some_and(|harness| app.services.harnesses.has(harness, Feature::SessionExtras));
-    if !dormant { return false }
-    app.notify("Send a message first to start this session");
-    true
 }
 
 pub fn ask(app: &mut App, question: &str) -> Task<Message> {

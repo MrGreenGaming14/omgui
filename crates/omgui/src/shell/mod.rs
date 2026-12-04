@@ -1,4 +1,4 @@
-pub(crate) mod button_bars;
+pub mod button_bars;
 pub mod picker;
 pub mod sidebar;
 pub mod tiles;
@@ -248,10 +248,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub(crate) fn close_palette(app: &mut App) {
     drop(app.shell.palette.update(palette::Message::Close));
-}
-
-pub(crate) fn confirming_script(app: &App) -> bool {
-    matches!(app.shell.windows.overlay, Some(Overlay::ConfirmScript { .. }))
 }
 
 fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {

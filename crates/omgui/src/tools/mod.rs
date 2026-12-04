@@ -690,6 +690,10 @@ pub(crate) fn is_active_child(app: &App, parent: &str, id: &str) -> bool { inter
 
 pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
 
+pub(crate) fn begin_delegated_send(app: &mut App, id: &str) -> Option<DelegatedSend> { interop::begin_send(app, id) }
+
+pub(crate) fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool { interop::opens_current_turn(send, app, id) }
+
 pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
     Subscription::batch([

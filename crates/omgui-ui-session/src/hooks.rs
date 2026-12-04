@@ -1,0 +1,150 @@
+//! What the root app plugs into the session feature: registered in the [`App`] state map by the root.
+//! Fan-out slices run in their order; every upcall has a same-named wrapper below that callers here use.
+
+use std::path::PathBuf;
+
+use iced::{Element, Task};
+use omgui_bus::SessionId;
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
+use omgui_contracts::tools::ToolSpec;
+use omgui_core::{JobStatus, NodeId};
+use omgui_updater::Updater;
+
+use crate::app::{App, Message};
+use crate::chat::FileRef;
+use crate::sessions::delegation::DelegatedSend;
+use crate::sessions::{Change, Target};
+
+/// What a script run does once its session started: the commit and its result.
+pub type StartCommit = Box<dyn FnOnce(&mut App) -> (Task<Message>, Result<(), String>)>;
+type Changed = fn(&mut App, &Change) -> Task<Message>;
+type Chip = fn(&App) -> Option<Element<'_, Message>>;
+type HostTools = fn(&App, &SessionConfig, &Target<'_>) -> Vec<ToolSpec>;
+type AnswerCard = fn(&mut App, &SessionId, NodeId, &Answer) -> Option<Result<(), String>>;
+
+pub struct Hooks {
+    /// Session changes for append-only patches, after the chat's own.
+    pub changed_appended: &'static [Changed],
+    /// Session changes after the chat's and before the decisions' own.
+    pub changed_panels: &'static [Changed],
+    /// Session changes after the decisions' and before the harness settings' own.
+    pub changed: &'static [Changed],
+    /// Adds a feature's settings to a starting session's config.
+    pub contribute: &'static [fn(&App, &mut SessionConfig, &Target<'_>)],
+    /// A feature's host tools for a starting session.
+    pub host_tools: &'static [HostTools],
+    /// Adjusts a prompt right before it is sent, after the session's own adjustments.
+    pub before_send: &'static [fn(&mut App, &SessionId, &mut Prompt)],
+
+    pub contribute_delegated: fn(&App, &mut SessionConfig, &Target<'_>, Option<String>),
+    pub finish_delegation: fn(&mut App, &str, JobStatus, String) -> Task<Message>,
+    pub release_delegation_results: fn(&mut App, &SessionId) -> Task<Message>,
+    pub forget_session: fn(&App, &str),
+    pub cancel_delegation: fn(&mut App, &str, &str) -> Task<Message>,
+    pub close_delegations: fn(&mut App, &str) -> Task<Message>,
+    pub reserve_delegated_turn: fn(&mut App, &str) -> Result<(), &'static str>,
+    pub starting_delegation: fn(&App, &str) -> bool,
+    pub is_active_child: fn(&App, &str, &str) -> bool,
+    pub answer_card: AnswerCard,
+    pub answer_delegated_question: AnswerCard,
+    pub begin_delegated_send: fn(&mut App, &str) -> Option<DelegatedSend>,
+    pub opens_current_turn: fn(&DelegatedSend, &App, &str) -> bool,
+
+    pub transition_failed: fn(&mut App, &str) -> bool,
+    pub session_starting: fn(&mut App) -> u64,
+    pub current_session_attempt: fn(&App, u64) -> bool,
+    pub session_started: fn(&mut App, &SessionId, StartCommit) -> Task<Message>,
+    pub session_cancelled: fn(&mut App),
+    pub context_changed: fn(&mut App),
+
+    pub installation: fn(&App, &str) -> Option<(Updater, String)>,
+    pub set_model: fn(&mut App, &str) -> Task<Message>,
+    pub model_chip: Chip,
+    pub effort_chip: Chip,
+    pub workflow_chip: Chip,
+    pub workflow_rules: Chip,
+    pub project_chip: Chip,
+    pub fork_remote: fn(&mut App, String, String) -> Task<Message>,
+
+    pub btw_ask: fn(&mut App, &str) -> Task<Message>,
+    pub files_paths: fn(&App) -> Vec<String>,
+    pub files_refresh: fn(&mut App) -> Task<Message>,
+    pub diff_refresh: fn(&mut App) -> Task<Message>,
+    pub tree_refresh: fn(&mut App) -> Task<Message>,
+    pub tree_turns_read: fn(&mut App) -> Task<Message>,
+    pub subagents_send: fn(&mut App, &SessionId, Prompt) -> Task<Message>,
+    pub subagents_can_send: fn(&App, &SessionId) -> Result<(), String>,
+    pub open_mcp_app: fn(&mut App, SessionId, NodeId) -> Task<Message>,
+    pub open_ref: fn(&mut App, FileRef, bool) -> Task<Message>,
+    pub follow: fn(&mut App, PathBuf) -> Task<Message>,
+    /// Restores the window from the tray and opens the session whose notification was clicked.
+    #[cfg(windows)]
+    pub open_notification: fn(&mut App, SessionId) -> Task<Message>,
+}
+
+fn hooks(app: &App) -> &Hooks { app.state::<Hooks>() }
+
+pub(crate) fn changed_appended(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_appended; fan_out(app, change, all) }
+pub(crate) fn changed_panels(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_panels; fan_out(app, change, all) }
+pub(crate) fn changed(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed; fan_out(app, change, all) }
+
+fn fan_out(app: &mut App, change: &Change, all: &[Changed]) -> Vec<Task<Message>> { all.iter().map(|changed| changed(app, change)).collect() }
+
+pub(crate) fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
+    for contribute in hooks(app).contribute { contribute(app, config, target) }
+}
+
+pub(crate) fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> impl Iterator<Item = ToolSpec> {
+    hooks(app).host_tools.iter().flat_map(move |tools| tools(app, base, target))
+}
+
+pub(crate) fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
+    for before in hooks(app).before_send { before(app, session, prompt) }
+}
+
+pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) { (hooks(app).contribute_delegated)(app, config, target, parent) }
+pub fn finish_delegation(app: &mut App, id: &str, status: JobStatus, text: String) -> Task<Message> { let f = hooks(app).finish_delegation; f(app, id, status, text) }
+pub fn release_delegation_results(app: &mut App, id: &SessionId) -> Task<Message> { let f = hooks(app).release_delegation_results; f(app, id) }
+pub fn forget_session(app: &App, id: &str) { (hooks(app).forget_session)(app, id) }
+pub fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { let f = hooks(app).cancel_delegation; f(app, parent, id) }
+pub fn close_delegations(app: &mut App, id: &str) -> Task<Message> { let f = hooks(app).close_delegations; f(app, id) }
+pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { let f = hooks(app).reserve_delegated_turn; f(app, id) }
+pub fn starting_delegation(app: &App, id: &str) -> bool { (hooks(app).starting_delegation)(app, id) }
+pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool { (hooks(app).is_active_child)(app, parent, id) }
+pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> { let f = hooks(app).answer_card; f(app, session, decision, answer) }
+pub fn answer_delegated_question(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> { let f = hooks(app).answer_delegated_question; f(app, session, decision, answer) }
+pub fn begin_delegated_send(app: &mut App, id: &str) -> Option<DelegatedSend> { let f = hooks(app).begin_delegated_send; f(app, id) }
+pub fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool { (hooks(app).opens_current_turn)(send, app, id) }
+
+pub fn transition_failed(app: &mut App, error: &str) -> bool { let f = hooks(app).transition_failed; f(app, error) }
+pub fn session_starting(app: &mut App) -> u64 { let f = hooks(app).session_starting; f(app) }
+pub fn current_session_attempt(app: &App, attempt: u64) -> bool { (hooks(app).current_session_attempt)(app, attempt) }
+pub fn session_started(app: &mut App, id: &SessionId, commit: impl FnOnce(&mut App) -> (Task<Message>, Result<(), String>) + 'static) -> Task<Message> {
+    let f = hooks(app).session_started;
+    f(app, id, Box::new(commit))
+}
+pub fn session_cancelled(app: &mut App) { let f = hooks(app).session_cancelled; f(app) }
+pub fn context_changed(app: &mut App) { let f = hooks(app).context_changed; f(app) }
+
+pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> { (hooks(app).installation)(app, harness) }
+pub fn set_model(app: &mut App, model: &str) -> Task<Message> { let f = hooks(app).set_model; f(app, model) }
+pub fn model_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).model_chip)(app) }
+pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).effort_chip)(app) }
+pub fn workflow_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).workflow_chip)(app) }
+pub fn workflow_rules(app: &App) -> Option<Element<'_, Message>> { (hooks(app).workflow_rules)(app) }
+pub fn project_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).project_chip)(app) }
+pub fn fork_remote(app: &mut App, peer: String, session: String) -> Task<Message> { let f = hooks(app).fork_remote; f(app, peer, session) }
+
+pub fn btw_ask(app: &mut App, question: &str) -> Task<Message> { let f = hooks(app).btw_ask; f(app, question) }
+pub fn files_paths(app: &App) -> Vec<String> { (hooks(app).files_paths)(app) }
+pub fn files_refresh(app: &mut App) -> Task<Message> { let f = hooks(app).files_refresh; f(app) }
+pub fn diff_refresh(app: &mut App) -> Task<Message> { let f = hooks(app).diff_refresh; f(app) }
+pub fn tree_refresh(app: &mut App) -> Task<Message> { let f = hooks(app).tree_refresh; f(app) }
+pub fn tree_turns_read(app: &mut App) -> Task<Message> { let f = hooks(app).tree_turns_read; f(app) }
+pub fn subagents_send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> { let f = hooks(app).subagents_send; f(app, key, prompt) }
+pub fn subagents_can_send(app: &App, key: &SessionId) -> Result<(), String> { (hooks(app).subagents_can_send)(app, key) }
+pub fn open_mcp_app(app: &mut App, session: SessionId, node: NodeId) -> Task<Message> { let f = hooks(app).open_mcp_app; f(app, session, node) }
+pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> { let f = hooks(app).open_ref; f(app, file, os) }
+pub fn follow(app: &mut App, cwd: PathBuf) -> Task<Message> { let f = hooks(app).follow; f(app, cwd) }
+#[cfg(windows)]
+pub fn open_notification(app: &mut App, session: SessionId) -> Task<Message> { let f = hooks(app).open_notification; f(app, session) }

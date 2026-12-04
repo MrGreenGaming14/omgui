@@ -1,3 +1,4 @@
+pub mod button_bars;
 pub mod keymap;
 pub mod palette;
 pub mod picker;
@@ -12,7 +13,8 @@ use iced::{Task, Theme, mouse};
 use omgui_settings::app::{Appearance, Config, ThemeRef};
 use omgui_util::error::Error;
 
-use crate::app::Message;
+use crate::app::{App, Message};
+use crate::hooks::hooks;
 use crate::commands::Command;
 use crate::kit::theme::{Variant, resolve, set_active};
 use keymap::{Keymap, Platform};
@@ -145,3 +147,20 @@ impl Shell {
 pub fn theme_notices(errors: Vec<Error>) -> String {
     errors.into_iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; ")
 }
+
+/// Whether the script-confirmation overlay is up: the shell and features hold back keys and edits meanwhile.
+pub fn confirming_script(app: &App) -> bool {
+    matches!(app.shell.windows.overlay, Some(windows::Overlay::ConfirmScript { .. }))
+}
+
+/// Opens a tab (root-implemented, see [`crate::hooks::Hooks::open_tab`]).
+pub fn open_tab(app: &mut App, id: &str) -> Task<Message> { let open = hooks(app).open_tab; open(app, id) }
+
+/// Shows a tab without stealing focus (root-implemented, see [`crate::hooks::Hooks::reveal_tab`]).
+pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> { let reveal = hooks(app).reveal_tab; reveal(app, id) }
+
+/// Shows a screen (root-implemented, see [`crate::hooks::Hooks::show_screen`]).
+pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> { let show = hooks(app).show_screen; show(app, screen) }
+
+/// Closes a screen (root-implemented, see [`crate::hooks::Hooks::close_screen`]).
+pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> { let close = hooks(app).close_screen; close(app, screen) }

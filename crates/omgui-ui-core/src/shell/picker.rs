@@ -43,3 +43,8 @@ pub fn option_row<'a>(title: String, detail: Option<String>, current: bool, two_
     let content = content.push(current.then(|| icon(Icon::Check, ts(T::Body)))).spacing(sp(Sp::S)).align_y(Center);
     button(content).padding(sp(Sp::S)).width(Length::Fill).style(kit::button(ButtonKind::Row { selected: false })).on_press_maybe(pick).into()
 }
+
+/// A labelled picker chip (root-implemented, see [`crate::hooks::Hooks::picker`]).
+pub fn picker<'a>(app: &'a App, id: &'static str, glyph: Icon, label: String, compact: bool, two_line: bool, choices: Vec<Choice>) -> Element<'a, Message> {
+    (crate::hooks::hooks(app).picker)(app, id, glyph, label, compact, two_line, choices)
+}

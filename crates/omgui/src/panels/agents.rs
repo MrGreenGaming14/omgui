@@ -52,13 +52,10 @@ pub fn boot(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-fn job_kind(node: &Node) -> Option<JobKind> { (node.kind == ElementKind::Job).then(|| node.str_attr(attr::KIND).and_then(JobKind::parse)).flatten() }
-pub fn job_status(node: &Node) -> JobStatus { node.str_attr(attr::STATUS).and_then(JobStatus::parse).unwrap_or(JobStatus::Running) }
+pub use omgui_ui_session::sessions::jobs::{job_label, job_status};
+use omgui_ui_session::sessions::jobs::job_kind;
 fn detached(job: &Node) -> bool { job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) }
 fn attr_of<'a>(node: &'a Node, name: &str) -> Option<&'a str> { node.str_attr(name).filter(|s| !s.is_empty()) }
-pub fn job_label(node: &Node) -> &str {
-    [attr::TITLE, attr::AGENT, attr::COMMAND].into_iter().find_map(|a| node.str_attr(a)).unwrap_or_else(|| job_kind(node).map_or("job", JobKind::as_str))
-}
 fn jobs(dom: &Dom, kind: JobKind) -> impl Iterator<Item = &Node> { dom.iter().filter(move |n| job_kind(n) == Some(kind)) }
 fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))

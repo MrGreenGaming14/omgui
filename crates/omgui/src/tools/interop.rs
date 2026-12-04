@@ -61,8 +61,7 @@ type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'s
 #[derive(Clone, Debug)]
 enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>) }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Delivery { Waiting, Wake, Acknowledged }
+pub use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -492,19 +491,16 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-pub struct DelegatedSend(Option<Arc<Mutex<Delivery>>>);
+/// The send to a live delegated child `id`, holding the delivery of the turn it opens: [`DelegatedSend::begin`].
+pub(crate) fn begin_send(app: &mut App, id: &str) -> Option<DelegatedSend> {
+    let child = app.tools_mut().interop.live.get_mut(id)?;
+    Some(DelegatedSend(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
+}
 
-impl DelegatedSend {
-    pub(crate) fn begin(app: &mut App, id: &str) -> Option<Self> {
-        let child = app.tools_mut().interop.live.get_mut(id)?;
-        Some(Self(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
-    }
-
-    pub(crate) fn opens_current_turn(&self, app: &App, id: &str) -> bool {
-        app.tools().interop.live.get(id).is_some_and(|child|
-            self.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
-    }
+/// Whether `send` opened the child's current turn: [`DelegatedSend::opens_current_turn`].
+pub(crate) fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool {
+    app.tools().interop.live.get(id).is_some_and(|child|
+        send.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
 }
 
 fn validate(args: &Delegate) -> Result<(), &'static str> {

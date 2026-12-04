@@ -303,3 +303,16 @@ pub enum Msg {
     ChatLineApply,
     ChatLineReset,
 }
+
+pub fn main_blurred(app: &crate::app::App) -> bool {
+    let w = &app.shell.windows;
+    w.main.is_some_and(|main| w.focused != Some(main))
+}
+
+pub fn background(app: &crate::app::App) -> bool {
+    let w = &app.shell.windows;
+    w.focused.is_none() && (cfg!(windows) || w.main.is_some())
+}
+
+/// True while the main window is hidden in the system tray.
+pub fn in_tray(app: &crate::app::App) -> bool { app.shell.windows.tray }

@@ -47,7 +47,7 @@ impl Command {
 pub fn all(table: Table) -> impl Iterator<Item = &'static Command> { table.iter().flat_map(|commands| commands.iter()) }
 
 /// The command table the root registered in [`Hooks`].
-fn table(app: &App) -> Table { app.state::<Hooks>().commands }
+pub fn table(app: &App) -> Table { app.state::<Hooks>().commands }
 
 pub fn find(table: Table, id: &str) -> Option<(&'static Command, &str)> {
     all(table).find(|c| c.id == id).map(|c| (c, "")).or_else(|| all(table).find_map(|c| c.matches(id).map(|arg| (c, arg))))

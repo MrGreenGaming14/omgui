@@ -69,3 +69,6 @@ pub fn order(app: &App) -> Vec<String> {
     let s = &app.shell.sidebar;
     s.pinned_order.iter().chain(&s.recent_order).cloned().collect()
 }
+
+/// Recomputes the pinned and recent session order (root-implemented, see [`crate::hooks::Hooks::reorder`]).
+pub fn reorder(app: &mut App) { let reorder = crate::hooks::hooks(app).reorder; reorder(app) }

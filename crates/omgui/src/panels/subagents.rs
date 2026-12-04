@@ -1,5 +1,4 @@
 use crate::sessions::StateAccess as _;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +6,7 @@ use iced::widget::{button, column, container, row, rule, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
-use omgui_core::{ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
+use omgui_core::{ElementKind, JobKind, JobStatus, Op, attr};
 use omgui_util::error::Errc;
 
 use super::agents::{job_label, job_status, subagent};
@@ -30,49 +29,8 @@ impl crate::app::FeatureMsg for Msg {
     fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
 }
 
-
-struct Child {
-    id: String, generation: u64, job: Option<NodeId>, title: String, tab_label: String, status: Option<JobStatus>,
-    harness: Option<String>, model: Option<String>, waiting: bool,
-    delegated: bool, addressable: bool, addressable_stale: bool, loading: bool, refetch: bool, fetch_error: Option<String>,
-}
-
-impl Child {
-    fn new(id: String, job: Option<&Node>) -> Self {
-        let mut child = Self {
-            title: String::new(), tab_label: String::new(), generation: 0,
-            job: job.map(|node| node.id), status: job.map(job_status),
-            harness: job.and_then(|job| job.str_attr(attr::HARNESS)).map(str::to_owned),
-            model: job.and_then(|job| job.str_attr(attr::MODEL)).map(str::to_owned),
-            waiting: job.and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)).unwrap_or_default(),
-            delegated: job.is_some_and(is_delegation), addressable: false, addressable_stale: false,
-            loading: false, refetch: false, fetch_error: None,
-            id,
-        };
-        child.set_title(job.map_or(child.id.as_str(), job_label).to_owned());
-        child
-    }
-
-    fn set_title(&mut self, title: String) {
-        self.tab_label = if self.delegated { omgui_util::text::ellipsize(&title, 48) } else { format!("{title} · {}", self.id) };
-        self.title = title;
-    }
-    fn live(&self) -> bool { self.addressable || self.status == Some(JobStatus::Running) }
-
-    fn status_badge(&self) -> Option<Element<'_, Message>> {
-        let status = self.status?;
-        let (caption, tone) = match status {
-            JobStatus::Running if self.waiting => ("Waiting for input", Tone::Warn),
-            JobStatus::Done => (status.as_str(), Tone::Ok),
-            JobStatus::Error => (status.as_str(), Tone::Danger),
-            _ => (status.as_str(), Tone::Muted),
-        };
-        Some(badge(caption, tone))
-    }
-}
-
-#[derive(Default)]
-pub struct Tabs { tabs: Vec<Child>, selected: Option<String>, dismissed: HashSet<String> }
+pub use omgui_ui_session::sessions::subagents::{Tabs, decision_session, showing_child};
+use omgui_ui_session::sessions::subagents::{Child, is_delegation, selected};
 
 #[derive(Default)]
 pub struct State { next_generation: u64 }
@@ -98,22 +56,6 @@ fn key(parent: &str, child: &str) -> SessionId { SessionId::from(format!("subage
 fn tabs_mut<'a>(app: &'a mut App, parent: &str) -> Option<&'a mut Tabs> { app.sessions_mut().get_mut(parent).map(|s| &mut s.subagents) }
 
 fn child<'a>(app: &'a mut App, parent: &str, child: &str) -> Option<&'a mut Child> { tabs_mut(app, parent)?.tabs.iter_mut().find(|t| t.id == child) }
-
-fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {
-    let p = &app.sessions().get(parent)?.subagents;
-    p.tabs.iter().find(|t| Some(&t.id) == p.selected.as_ref())
-}
-
-pub fn showing_child(app: &App) -> bool { active(app).is_some_and(|p| selected(app, &p).is_some()) }
-
-pub(crate) fn decision_session(app: &App) -> Option<&str> {
-    let parent = app.sessions().active.as_ref()?.as_str();
-    match selected(app, parent) {
-        Some(child) if child.delegated => Some(&child.id),
-        Some(_) => None,
-        None => Some(parent),
-    }
-}
 
 fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> {
     if app.sessions().get(parent).is_some_and(|s| s.subagents.tabs.iter().any(|tab| tab.id == child && tab.delegated))
@@ -158,10 +100,6 @@ fn refresh_selected(app: &mut App, poll: bool) -> Task<Message> {
     let Some(parent) = active(app) else { return Task::none() };
     let due = selected(app, &parent).filter(|t| t.live() || (!poll && transcript(app, &parent, &t.id).is_none())).map(|t| t.id.clone());
     due.map_or_else(Task::none, |id| fetch(app, &parent, &id))
-}
-
-fn is_delegation(job: &Node) -> bool {
-    job.kind == ElementKind::Job && job.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str()) && job.attr(attr::DELEGATED_ACCESS).is_some()
 }
 
 fn track(app: &mut App, parent: &str, mut child: Child) {

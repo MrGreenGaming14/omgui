@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use iced::Alignment::Center;
 use iced::widget::{button, container, row, text};
 use iced::{Element, Fill, Task};
-use omgui_core::attr;
 
 use super::Msg;
 use super::picker::{Choice, menu, toggle};
@@ -111,13 +110,6 @@ pub fn forget_project(app: &mut App, project: &str) {
     }
 }
 
-fn add_project_tab(app: &mut App, project: &str) {
-    let open = &mut app.shell.workspace.open_projects;
-    if !open.iter().any(|open| open == project) {
-        open.push(project.to_owned());
-    }
-}
-
 pub fn close_tab(app: &mut App, project: &str) { app.shell.workspace.open_projects.retain(|open| open != project) }
 
 pub fn toggle_tabs(app: &mut App) -> Task<Message> {
@@ -134,18 +126,6 @@ pub fn strip(app: &App) -> Element<'_, Message> {
         Tab { label: p.as_str(), icon: None, active: workspace.project.as_deref() == Some(p.as_str()), on: super::sidebar::open_project(p), id: None, trailing: Some(close.into()) }
     }));
     container(super::scrolling_strip(PROJECT_TABS_ID, tabs)).style(kit::container(Surface::Side)).padding(pad_x(Sp::S)).center_y(PROJECT_TABS_HEIGHT).width(Fill).into()
-}
-
-pub fn sync_project_tabs(app: &mut App) {
-    let mut fresh = Vec::new();
-    for session in app.sessions_mut().open.values_mut().filter(|s| !s.tabbed) {
-        let Some(root) = session.dom.root() else { continue };
-        fresh.extend(root.str_attr(attr::PROJECT).filter(|project| !project.is_empty()).map(str::to_owned));
-        session.tabbed = true;
-    }
-    for project in fresh {
-        add_project_tab(app, &project);
-    }
 }
 
 pub fn step_project_tab(app: &mut App, forward: bool) -> Task<Message> {
