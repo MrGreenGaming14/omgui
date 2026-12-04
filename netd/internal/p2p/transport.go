@@ -129,7 +129,6 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 	}
 
 	// A hint names both transports, even when the OS picks the port.
-	const wsaAddrInUse = syscall.Errno(10048)
 	ephemeral := port == "" || port == "0"
 	attempts := 1
 	if ephemeral {
@@ -151,8 +150,7 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 			break
 		}
 		_ = ql.Close()
-		inUse := errors.Is(err, syscall.EADDRINUSE) || (runtime.GOOS == "windows" && errors.Is(err, wsaAddrInUse))
-		if !ephemeral || !inUse {
+		if !ephemeral || !pairedPortTaken(err) {
 			break
 		}
 	}
@@ -174,6 +172,20 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 	go t.acceptQUIC()
 	go t.acceptTCP(tcpListener{Listener: tl})
 	return t, nil
+}
+
+// pairedPortTaken reports whether TCP can't have the port the OS gave QUIC, so
+// an ephemeral bind should try another: the port is in use, or on Windows it
+// lies in an excluded port range reserved by Hyper-V, WSL or Docker (WSAEACCES).
+func pairedPortTaken(err error) bool {
+	const (
+		wsaAccess    = syscall.Errno(10013)
+		wsaAddrInUse = syscall.Errno(10048)
+	)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	return runtime.GOOS == "windows" && (errors.Is(err, wsaAddrInUse) || errors.Is(err, wsaAccess))
 }
 
 // Addresses returns the bound listen addresses as (udp, tcp) strings.
