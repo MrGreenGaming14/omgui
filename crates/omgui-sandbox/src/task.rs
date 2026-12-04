@@ -247,13 +247,11 @@ impl Task {
         let result = async {
             let channel = channel.ok_or_else(|| Error::new(Errc::Closed, "the sandbox stub disconnected"))?;
             let client = Arc::new(StubClient::connect(channel).await?);
-            if copied {
-                sync::copy_in(&client, workspace).await?;
-            }
+            let base = if copied { Some(sync::copy_in(&client, workspace).await?) } else { None };
             let harness_dir = tempfile::tempdir()?;
             let final_message = self.run_worker(sandbox_tools(&client), &worker, harness_dir.path(), args).await?;
-            if copied {
-                sync::copy_out(&client, workspace).await?;
+            if let Some(base) = &base {
+                sync::copy_out(&client, workspace, base).await?;
             }
             client.shutdown().await?;
             let patch = checkout.as_ref().map(IsolatedCheckout::patch).transpose()?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
