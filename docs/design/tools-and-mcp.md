@@ -12,17 +12,22 @@ flowchart LR
   GR["Peer grants"] -.->|"filter tools"| MC
 ```
 
-The panel has two separate sections.
+The panel separates tools, MCP servers, and harness plugins.
 
 | Section | Holds | Comes from |
 | --- | --- | --- |
 | Built in tools | Harness tools (omp's `bash`, `read`, `edit`, `task` and the rest) and app tools (`project_search`, `project_read`, `sandbox_task`) | The harness adapter and the app |
 | MCP servers | Each server with its own tools and status (running, stopped, error), including surface servers (browser, PDF, Office, VM) | Registered servers, stdio or HTTP |
+| Plugins | Installed and available plugins, grouped by harness, catalog, and scope | Codex, Claude Code, and omp |
 
 - MCP tools are always listed under their server, never mixed into the built in list
 - Add a server by stdio command or HTTP URL, or import existing configs from `.claude`, `.cursor` and `.codex`
 - Turn single tools on or off per project
 - Shows which tools each peer is allowed to use through its grant
+
+## Plugins
+
+Open Tools → Plugins to see the current workspace's installed plugins and available catalog entries. Refresh updates the listing; it does not install or execute plugins or change their configuration. Catalog and discovery errors appear beside that harness's results.
 
 ## Remote hosts (SSH)
 

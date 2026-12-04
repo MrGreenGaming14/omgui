@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
 use omgui_contracts::harness::McpTransport;
+use omgui_harness::plugins::{Listing, Plugin};
 use omgui_mcp::import::Outcome;
 use omgui_mcp::{ServerSpec, Status};
 use omgui_remote::{AuditRecord, PromptView};
@@ -142,7 +143,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
     let hosts: Vec<_> = t.hosts.iter().filter(|(alias, h)| t.hit(alias) || t.hit(&h.host)).collect();
     let hosts_label = if t.prompts.is_empty() { "Remote hosts".to_owned() } else { format!("Remote hosts ({})", t.prompts.len()) };
     let builtin = groups.iter().map(|(_, _, tools)| tools.as_ref().map_or(0, Vec::len)).sum();
-    let sections = [(Section::Builtin, "Built in".to_owned(), builtin), (Section::Servers, "MCP servers".to_owned(), servers.len()), (Section::Hosts, hosts_label, hosts.len()), (Section::Peers, "Peers".to_owned(), t.peers.len())];
+    let sections = [(Section::Builtin, "Built in".to_owned(), builtin), (Section::Plugins, "Plugins".to_owned(), 0), (Section::Servers, "MCP servers".to_owned(), servers.len()), (Section::Hosts, hosts_label, hosts.len()), (Section::Peers, "Peers".to_owned(), t.peers.len())];
     let tabs = row(sections.into_iter().map(|(section, name, count)| {
         let active = section == t.section;
         let tone = if active { Tone::Normal } else if section == Section::Hosts && !t.prompts.is_empty() { Tone::Warn } else { Tone::Muted };
@@ -156,7 +157,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
         let pick = pick_list(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p))).placeholder("Choose a project");
         pick.text_size(ts(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
     });
-    let search = text_input("Filter tools, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
+    let search = (t.section != Section::Plugins).then(|| text_input("Filter tools, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill));
     let header = column![tabs, row![search, projects].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::S));
     let body = match t.section {
         Section::Builtin => {
@@ -164,6 +165,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
             if groups.is_empty() { label("No built in tool matches the filter", T::Label, Tone::Muted).into() } else { grid(groups, wide) }
         }
         Section::Servers => servers_view(t, servers, wide),
+        Section::Plugins => plugins_view(app, wide),
         Section::Hosts => hosts_view(t, hosts, wide),
         Section::Peers => peers_view(t, groups.into_iter().filter_map(|(_, _, tools)| tools.ok()).flatten().map(|x| x.name).collect(), servers),
     };
@@ -355,6 +357,52 @@ fn peers_view<'a>(t: &'a State, builtin: Vec<String>, servers: Vec<(&'a Server, 
     }
     if items.len() == 1 { items.push(note_row("No tools")); }
     column![header, card(items)].spacing(sp(Sp::S)).into()
+}
+
+fn plugins_view(app: &App, wide: bool) -> Element<'_, Message> {
+    let cwd = app.shell.workspace.cwd.display().to_string();
+    let refresh = ghost("Refresh", None).on_press(m(Msg::PluginsRefresh));
+    let header = row![label("Plugins", T::Caption, Tone::Muted), clipped(label(cwd, T::Caption, Tone::Faint).font(tokens().font(T::Mono)).wrapping(text::Wrapping::None)), space().width(Fill), refresh].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
+    let cards = super::plugins::HARNESSES.iter().map(|id| plugin_harness(app, id)).collect();
+    column![header, grid(cards, wide)].spacing(sp(Sp::S)).into()
+}
+
+fn plugin_harness<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
+    let slot = app.tools.plugins.slot(id);
+    let name = app.services.harnesses.label(id);
+    let status = slot.filter(|slot| slot.loading).map(|_| label("Reading…", T::Caption, Tone::Muted));
+    let head = row![label(name, T::Label, Tone::Normal).wrapping(text::Wrapping::None), space().width(Fill), status].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
+    let body = match slot {
+        Some(slot) if slot.loading => vec![note_row("Reading plugins…")],
+        Some(slot) => match &slot.inventory {
+            Some(inventory) => vec![
+                plugin_listing("Installed", &inventory.installed, "No plugins installed"),
+                plugin_listing("Available", &inventory.available, "No plugins available"),
+            ],
+            None => vec![note_row("Plugins have not been read yet")],
+        },
+        None => vec![note_row("Plugins have not been read yet")],
+    };
+    card(std::iter::once(head.into()).chain(body))
+}
+
+fn plugin_listing<'a>(title: &'static str, listing: &'a Listing, empty: &'static str) -> Element<'a, Message> {
+    let count = (!listing.rows.is_empty() || listing.notices.is_empty()).then(|| label(listing.rows.len().to_string(), T::Caption, Tone::Faint));
+    let header = container(row![label(title, T::Caption, Tone::Muted), count].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill);
+    let mut rows: Vec<Element<'a, Message>> = vec![header.into()];
+    rows.extend(listing.rows.iter().map(plugin_row));
+    rows.extend(listing.notices.iter().map(|notice| note_row(notice.clone())));
+    if listing.rows.is_empty() && listing.notices.is_empty() { rows.push(note_row(empty)); }
+    card(rows)
+}
+
+fn plugin_row(p: &Plugin) -> Element<'_, Message> {
+    let facts = [(p.catalog.as_deref(), "catalog"), (p.version.as_deref(), "version"), (p.scope.as_deref(), "scope")]
+        .into_iter().filter_map(|(value, key)| value.map(|value| format!("{key} {value}"))).collect::<Vec<_>>().join(" · ");
+    let identity = clipped(code(p.id.as_str(), T::Caption).wrapping(text::Wrapping::None));
+    let line = row![plain(p.name.as_str(), T::Label).wrapping(text::Wrapping::None), identity].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let facts = (!facts.is_empty()).then(|| label(facts, T::Caption, Tone::Faint));
+    container(column![line, facts].spacing(sp(Sp::Xs) / 2.0)).padding(row_pad()).width(Fill).into()
 }
 
 fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
