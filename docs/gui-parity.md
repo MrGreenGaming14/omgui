@@ -320,8 +320,8 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P285 | Sessions: hooks | Advisor note can't be recorded | Notice `Can't record the advisor's note: {error}` | areas/sessions/hooks.rs:61 |
 | P286 | Sessions: panels | Job inserted (shell / subagent) | Reveals Background Jobs / Agents tab | areas/sessions/mod.rs:582 |
 | P287 | Sessions: panels | Running jobs or live subagent tab | 1 s tick updates elapsed times and polls selected subagent transcript | areas/sessions/mod.rs:625 |
-| P288 | Agents tab | Panel tab "Agents" (Bot icon) | Shows subagent jobs; header `{n} running` + `wait blocked` badge; empty `No subagents` | panel/agents.rs:202 |
-| P289 | Background Jobs tab | Panel tab "Background Jobs" (Terminal icon) | Shows shell jobs; empty `No background jobs` | panel/agents.rs:207 |
+| P288 | Agents tab | Panel tab "Agents" (Bot icon) | Shows subagent jobs, newest first; header `{n} running` + `wait blocked` badge; empty `No subagents` | panel/agents.rs:202 |
+| P289 | Background Jobs tab | Panel tab "Background Jobs" (Terminal icon) | Shows shell jobs, newest first; empty `No background jobs` | panel/agents.rs:207 |
 | P290 | Agents tab | Click subagent title row / "Open" button | Opens/selects subagent tab in center and fetches its transcript | panel/agents.rs:225 |
 | P291 | Agents tab | "Transcript" button (tooltip `Read-only copy in a window`) | Detaches read-only transcript window for the subagent session | panel/agents.rs:237 |
 | P292 | Agents tab | Transcript of unknown local file | Notice `The subagent's session {reference} isn't on this machine` | areas/sessions/subagents.rs:261 |
