@@ -118,6 +118,7 @@ impl Mapper {
     pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
         for job in self.subagents.values_mut().filter(|job| job.status == JobStatus::Running) {
             w.set(job.node, attr::STATUS, JobStatus::Cancelled)?;
+            w.set(job.node, attr::ENDED, w.now())?;
             job.status = JobStatus::Cancelled;
         }
         Ok(())
@@ -322,12 +323,12 @@ impl Mapper {
 
     fn tool_start(&mut self, w: &DomWriter, id: &str, tool: &str, args: Option<&Json>, intent: Option<&str>) -> Result<()> {
         let turn = self.ensure_turn(w)?;
-        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into())];
+        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, w.now().into())];
         attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
         let call = w.insert(turn, K::Call, attrs, "")?;
         self.open.calls.insert(id.to_owned(), call);
         if matches!(tool, "bash" | "shell" | "exec" | "remote_bash") {
-            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into())];
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, w.now().into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
             self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
@@ -358,6 +359,7 @@ impl Mapper {
     }
 
     fn tool_end(&mut self, w: &DomWriter, id: &str, result: Option<&Json>, is_error: bool) -> Result<()> {
+        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten() { w.set(*node, attr::ENDED, w.now())?; }
         if let Some(call) = self.open.calls.get(id).copied() {
             w.insert(call, K::Result, [(attr::IS_ERROR, is_error)], result.map(tool_text).unwrap_or_default())?;
             self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
@@ -460,13 +462,15 @@ impl Mapper {
         if let Some(job) = self.subagents.get_mut(&l.id) {
             if job.status == JobStatus::Running && status != JobStatus::Running {
                 w.set(job.node, attr::STATUS, status)?;
+                w.set(job.node, attr::ENDED, w.now())?;
                 job.status = status;
                 return Ok(());
             }
             // Only an explicit restart of a finished agent creates another job.
             if status != JobStatus::Running || job.status == JobStatus::Running { return Ok(()) }
         }
-        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into())];
+        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into()), (attr::STARTED, w.now().into())];
+        attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
         let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;

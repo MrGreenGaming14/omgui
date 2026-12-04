@@ -160,6 +160,7 @@ pub struct Omp2Mapper {
     open: BTreeMap<NodeId, bool>,
     calls: HashMap<String, NodeId>,
     decisions: HashMap<NodeId, Pending>,
+    replaying: bool,
 }
 
 impl Omp2Mapper {
@@ -167,7 +168,7 @@ impl Omp2Mapper {
 
     fn with_ledger(ledger: TurnLedger<String>) -> Self {
         let (tree, ids, back, streams, seed, calls, decisions) = Default::default();
-        Self { ledger, high_water: 0, tree, ids, back, streams, seed, pending: None, turn: None, open: BTreeMap::new(), calls, decisions }
+        Self { ledger, high_water: 0, tree, ids, back, streams, seed, pending: None, turn: None, open: BTreeMap::new(), calls, decisions, replaying: false }
     }
 
     pub fn from_dom(dom: &Dom) -> Self {
@@ -462,7 +463,7 @@ impl Omp2Mapper {
         }
         let node = self.node(h)?;
         let mut attrs = fixed_attrs(e, &node.tag);
-        if matches!(e, E::Turn | E::Call) {
+        if matches!(e, E::Turn | E::Call | E::Job | E::Subagent) && !self.replaying {
             attrs.insert(attr::STARTED.to_owned(), Value::Int(w.now()));
         }
         if e == E::Block {
@@ -545,16 +546,18 @@ impl Omp2Mapper {
         w.commit(Draft::Set { node: id, name: name.clone(), value: value.clone() })?;
         let status = match value { Some(Value::Str(status)) if name == attr::STATUS => status, _ => return Ok(()) };
         let terminal = matches!(status.as_str(), "done" | "error" | "cancelled");
+        let replaying = self.replaying;
+        let stamp = |w: &DomWriter| if replaying { Ok(()) } else { w.set(id, attr::ENDED, w.now()) };
         match e {
             E::Call if terminal => {
                 self.open.remove(&id);
-                w.set(id, attr::ENDED, w.now())?;
+                stamp(w)?;
                 if let Some(result) = self.result_of(id).filter(|_| status == "error") {
                     w.set(result, attr::IS_ERROR, true)?;
                 }
             }
             E::Call => { self.open.insert(id, true); }
-            E::Job | E::Subagent if terminal => w.set(id, attr::ENDED, w.now())?,
+            E::Job | E::Subagent if terminal => stamp(w)?,
             _ => {}
         }
         Ok(())
@@ -645,7 +648,10 @@ impl Omp2Mapper {
             self.ids.remove(&h);
         }
         self.forget(&gone);
-        self.reconcile(w, ROOT)?;
+        self.replaying = true;
+        let reconciled = self.reconcile(w, ROOT);
+        self.replaying = false;
+        reconciled?;
         for stream in &snapshot.streams {
             let target = self.stream_target(stream.node, &stream.prop.0, Some(&stream.text))?;
             if let Stream::Text(id) = target && matches!(self.target(stream.node), Some(Target::Node(_, Some(E::Block)))) {

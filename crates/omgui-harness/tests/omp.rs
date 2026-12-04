@@ -1,5 +1,6 @@
 use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
+use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness::omp::mapper::{Input, Mapper};
@@ -129,6 +130,20 @@ fn subagent_progress_records_model_tokens_and_context_once_per_change() {
 }
 
 #[test]
+fn live_tool_calls_shell_jobs_and_subagents_record_start_and_end_times() {
+    let lines = vec![
+        json!({"$": "send", "id": "p1", "text": "go"}), json!({"type": "agent_start"}),
+        json!({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {"command": "sleep 1"}}),
+        json!({"type": "subagent_lifecycle", "payload": {"id": "sub-a", "agent": "builder", "status": "started"}}),
+        json!({"type": "tool_execution_end", "toolCallId": "t1", "result": {"content": []}, "isError": false}),
+        json!({"type": "subagent_lifecycle", "payload": {"id": "sub-a", "agent": "builder", "status": "completed"}}),
+    ];
+    let (_, dom) = feed(Mapper::new, &lines);
+    let timed: Vec<_> = dom.iter().filter(|n| matches!(n.kind, ElementKind::Call | ElementKind::Job)).map(|n| (n.kind, n.int_attr(attr::STARTED).zip(n.int_attr(attr::ENDED)).is_some_and(|(s, e)| e >= s))).collect();
+    assert_eq!(timed, [(ElementKind::Call, true), (ElementKind::Job, true), (ElementKind::Job, true)]);
+}
+
+#[test]
 fn a_steered_message_lands_in_the_running_turn() {
     let said = |id: &str, text: &str| json!({"type": "message_start", "messageId": id, "message": {"role": "user", "content": text}});
     let lines = vec![
@@ -179,6 +194,34 @@ fn native_sessions_round_trip() {
     for fixture in std::fs::read_dir(dir).unwrap() {
         round_trip::<OmpNative>(&fixture.unwrap().path());
     }
+}
+
+fn native_calls(path: &Path) -> (Vec<(Option<String>, i64)>, usize) {
+    let sink = MemorySink::new();
+    <OmpNative as NativeCodec>::import(path, &sink).unwrap();
+    let dom = sink.dom();
+    let calls = dom.iter().filter(|n| n.kind == ElementKind::Call).map(|n| (n.str_attr(attr::CALL_ID).map(Into::into), n.int_attr(attr::ENDED).unwrap() - n.int_attr(attr::STARTED).unwrap())).collect();
+    (calls, dom.iter().filter(|n| n.kind == ElementKind::Ext && n.text.contains("tool_execution_start")).count())
+}
+
+#[test]
+fn native_import_times_calls_from_omp_start_and_result_stamps() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/omp/native/call_timing.jsonl");
+    let (calls, starts) = native_calls(&fixture);
+    assert_eq!(calls, ["a", "b", "c", "d"].map(|id| (Some(id.to_owned()), 3000)));
+    assert_eq!(starts, 2);
+
+    let sink = MemorySink::new();
+    let session = sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, vec![(attr::ID, omgui_core::Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "n".into()), (attr::CREATED, 1_000_i64.into())], "")).unwrap().node;
+    let turn = sink.commit(Draft::insert(session, ElementKind::Turn, vec![(attr::STARTED, omgui_core::Value::from(1_000_i64))], "")).unwrap().node;
+    sink.commit(Draft::insert(turn, ElementKind::Message, vec![(attr::ROLE, omgui_core::Value::from("user"))], "go")).unwrap();
+    let call = sink.commit(Draft::insert(turn, ElementKind::Call, vec![(attr::CALL_ID, omgui_core::Value::from("x")), (attr::TOOL, "bash".into()), (attr::STARTED, 2_000_i64.into()), (attr::ENDED, 7_000_i64.into())], "")).unwrap().node;
+    sink.commit(Draft::insert(call, ElementKind::Result, Vec::<(&str, omgui_core::Value)>::new(), "ok")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fresh.jsonl");
+    <OmpNative as NativeCodec>::export(&sink.dom(), &out).unwrap();
+    assert_eq!(native_calls(&out), (vec![(Some("x".to_owned()), 5000)], 1));
+    round_trip::<OmpNative>(&out);
 }
 
 #[test]
