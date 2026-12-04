@@ -1,4 +1,10 @@
+use omgui_core::PatchSink;
 use omgui_ui_session::sessions::StateAccess as _;
+use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
+use omgui_ui_core::app::Message;
+use omgui_ui_settings::settings::models::{Msg, completions, refresh_models};
+use crate::app::Lifecycle as _;
+use omgui_contracts::harness::HarnessModel;
 
 #[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
@@ -98,4 +104,195 @@ fn new_access_applies_to_the_prompt_waiting_for_an_earlier_launch() {
     assert_eq!(seen.configs[0].approval_mode.as_deref(), Some("yolo"));
     assert_eq!(seen.configs[1].approval_mode.as_deref(), Some("always-ask"));
     assert_eq!(seen.prompts, ["first prompt"]);
+}
+
+#[test]
+fn bare_model_opens_the_model_picker() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let _ = test.session("start");
+    test.prompt("/model");
+    assert_eq!(test.app.shell.screen.as_deref(), Some("models"));
+}
+
+#[test]
+fn a_goal_event_is_authoritative_over_an_empty_inspection() {
+    use omgui_core::schema::native_attr;
+    use omgui_core::Draft;
+    use omgui_ui_core::app::Message;
+    use omgui_ui_session::sessions::{self, goal};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let id = test.session("start");
+    let writer = test.app.sessions().get(&id).unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    for (name, value) in [
+        (native_attr::OMP_GOAL_OBJECTIVE, "ship the release"),
+        (native_attr::OMP_GOAL_STATUS, "active"),
+        (native_attr::OMP_GOAL_TOKENS, "1200"),
+        (native_attr::OMP_GOAL_BUDGET, "5000"),
+    ] {
+        writer.commit(Draft::set(root, name, value)).unwrap();
+    }
+    test.until("the goal chip", |app| goal::chip(app).is_some());
+
+    test.app.shell.notice = None;
+    let announce = sessions::Msg::GoalLoaded { session: omgui_bus::SessionId::from(id.as_str()), announce: true, result: Ok(None) };
+    test.send(Message::from(announce));
+    assert_eq!(test.app.shell.notice, None, "a newer goal event must not be contradicted");
+    assert!(goal::chip(&test.app).is_some());
+}
+
+#[test]
+fn goal_inspection_fills_a_goal_no_event_projected() {
+    use omgui_contracts::harness::GoalInfo;
+    use omgui_ui_core::app::Message;
+    use omgui_ui_session::sessions::{self, goal};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let id = test.session("start");
+    assert!(goal::chip(&test.app).is_none());
+    test.app.shell.notice = None;
+    let goal = GoalInfo { objective: "ship the release".into(), status: "active".into(), tokens_used: 3, token_budget: Some(9) };
+    let announce = sessions::Msg::GoalLoaded { session: omgui_bus::SessionId::from(id.as_str()), announce: true, result: Ok(Some(goal)) };
+    test.send(Message::from(announce));
+    test.until("the inspected goal chip", |app| goal::chip(app).is_some());
+    assert_eq!(test.app.shell.notice, None);
+}
+
+#[test]
+fn an_empty_goal_inspection_only_speaks_for_the_live_session() {
+    use omgui_ui_core::app::Message;
+    use omgui_ui_session::sessions;
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let first = test.session("start");
+    test.send(Message::from(sessions::Msg::GoalLoaded { session: omgui_bus::SessionId::from(first.as_str()), announce: true, result: Ok(None) }));
+    assert_eq!(test.app.shell.notice.as_deref(), Some("No active goal"));
+
+    let _ = test.session("next");
+    test.app.shell.notice = None;
+    test.send(Message::from(sessions::Msg::GoalLoaded { session: omgui_bus::SessionId::from(first.as_str()), announce: true, result: Ok(None) }));
+    assert_eq!(test.app.shell.notice, None, "a background session's reply is ignored");
+}
+
+#[test]
+fn a_slash_command_is_forwarded_without_the_turn_wrappers() {
+    use omgui_core::{Draft, ElementKind, attr};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let id = test.session("start");
+    let rules = test.app.services.home.join(".omp/agent/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("tone.md"), "Answer briefly.").unwrap();
+    test.prompt("hello");
+    let prompts = test.harness.seen().prompts;
+    assert!(prompts.last().unwrap().contains("Answer briefly."), "{prompts:?}");
+
+    let session = test.app.sessions().get(&id).unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let commands = r#"{"commands":[{"name":"frobnicate","description":"Does a thing"}]}"#;
+    writer.commit(Draft::insert(root, ElementKind::Ext, [(attr::HARNESS, "omp"), (attr::TYPE, "available_commands_update")], commands)).unwrap();
+    test.until("the advertised command", |app| app.sessions().get(&id).is_some_and(|s| omgui_ui_session::sessions::native_command(&s.dom, "/frobnicate")));
+    std::fs::write(rules.join("tone.md"), "Answer briefly, please.").unwrap();
+    test.prompt("/frobnicate a b");
+    assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("/frobnicate a b"));
+
+    test.prompt("/tmp a b");
+    let prompts = test.harness.seen().prompts;
+    assert_ne!(prompts.last().map(String::as_str), Some("/tmp a b"), "an unadvertised slash token goes through the wrappers: {prompts:?}");
+}
+
+#[test]
+fn an_advertised_compact_command_is_forwarded_to_omp() {
+    use omgui_core::{Draft, ElementKind, attr};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let id = test.session("start");
+    let session = test.app.sessions().get(&id).unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let commands = r#"{"commands":[{"name":"compact","subcommands":[{"name":"handoff"}]}]}"#;
+    writer.commit(Draft::insert(root, ElementKind::Ext, [(attr::HARNESS, "omp"), (attr::TYPE, "available_commands_update")], commands)).unwrap();
+    test.until("the advertised compact command", |app| app.sessions().get(&id).is_some_and(|s| omgui_ui_session::sessions::native_command(&s.dom, "/compact")));
+    test.prompt("/compact handoff keep the API");
+    assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("/compact handoff keep the API"), "the native subcommand wins over the app's compaction");
+}
+
+#[test]
+fn slash_export_prefers_the_native_command_only_when_it_is_advertised() {
+    use omgui_core::{Draft, ElementKind, attr};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let id = test.session("start");
+    let before = test.harness.seen().prompts.len();
+    test.prompt("/export");
+    assert_eq!(test.harness.seen().prompts.len(), before, "an unadvertised /export stays on the app's export");
+
+    let session = test.app.sessions().get(&id).unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let commands = r#"{"commands":[{"name":"export","description":"Export the transcript"}]}"#;
+    writer.commit(Draft::insert(root, ElementKind::Ext, [(attr::HARNESS, "omp"), (attr::TYPE, "available_commands_update")], commands)).unwrap();
+    test.until("the advertised command", |app| app.sessions().get(&id).is_some_and(|session| omgui_ui_session::sessions::harness_commands(&session.dom).iter().any(|(name, _)| name == "export")));
+    test.prompt("/export");
+    assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("/export"));
+}
+
+#[test]
+fn slash_command_ids_are_unique() {
+    use omgui_ui_core::commands;
+    let test = crate::app::tests::TestApp::test("omp");
+    let mut seen = std::collections::HashSet::new();
+    for command in commands::all(commands::table(&test.app)) {
+        assert!(seen.insert(command.id), "duplicate command id {}", command.id);
+    }
+}
+
+#[test]
+fn goal_is_not_offered_on_a_session_without_session_extras() {
+    use omgui_ui_core::commands;
+    let mut test = crate::app::tests::TestApp::test("fake");
+    let _ = test.session("start");
+    let names: Vec<_> = commands::slash_rows(&test.app).map(|(_, name, _)| name).collect();
+    assert!(!names.contains(&"goal"), "{names:?}");
+    assert!(names.contains(&"compact"), "the slash list still serves the session: {names:?}");
+}
+
+#[test]
+fn model_completions_offer_the_known_models_and_thinking_levels() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let role = |id: &str| RoleAssignment { role: "default".into(), model: ModelRef::new("anthropic", id) };
+    let info = |id: &str| ModelInfo { model: ModelRef::new("anthropic", id), name: id.into(), provider_name: String::new() };
+    let catalog = Catalog { models: vec![info("sonnet"), info("opus")], roles: vec![role("sonnet")] };
+    drop(test.app.update(Message::from(Msg::Catalog(Ok(catalog)))));
+    let options = completions(&test.app);
+    for expected in ["anthropic/sonnet", "anthropic/sonnet:high", "anthropic/opus", "@default", "@default:off"] {
+        assert!(options.iter().any(|each| each == expected), "{expected} missing from {options:?}");
+    }
+    assert_eq!(options.iter().filter(|each| *each == "anthropic/sonnet").count(), 1);
+}
+
+#[test]
+fn the_model_slash_switches_the_model_before_applying_its_thinking_level() {
+    let mut test = crate::app::tests::TestApp::model_test();
+    let _ = test.session("start");
+    test.prompt("/model anthropic/opus:low");
+    assert_eq!(test.harness.seen().calls, ["model:anthropic/opus", "effort:low"]);
+
+    test.prompt("/model anthropic/unknown:high");
+    assert_eq!(test.harness.seen().calls, ["model:anthropic/opus", "effort:low"], "a failed switch never applies the level");
+}
+
+#[test]
+fn a_thinking_level_the_destination_model_does_not_support_is_rejected_before_switching() {
+    let mut test = crate::app::tests::TestApp::model_test();
+    let _ = test.session("start");
+    let refresh = refresh_models(&mut test.app);
+    test.run(refresh);
+    test.prompt("/model anthropic/sonnet:high");
+    assert_eq!(test.harness.seen().calls, ["model:anthropic/sonnet", "effort:high"]);
+    test.prompt("/model anthropic/opus:high");
+    assert_eq!(test.harness.seen().calls, ["model:anthropic/sonnet", "effort:high"]);
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("doesn't support the high thinking level")));
 }

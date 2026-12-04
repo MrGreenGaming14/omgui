@@ -4,7 +4,7 @@ pub mod settings;
 pub mod signin;
 
 use omgui_ui_session::sessions::StateAccess as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,10 +18,10 @@ use omgui_contracts::harness::{HarnessModel, HarnessSession, LoginUpdate, ModelS
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, attr};
 use omgui_models::service::{SettingsLoad, SettingsStamp};
 use omgui_settings::models::login::{Credential, ProviderEntry, ProviderKey};
-use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
+use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment, THINKING_LEVELS};
 use omgui_settings::models::settings::{ModelSettings, ValidationError};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Result};
+use omgui_util::error::{Errc, Error, Result};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::unknown;
@@ -54,7 +54,8 @@ pub enum Msg {
     Close,
     Listed { harness: String, request: u64, result: Result<Vec<HarnessModel>> },
     Catalog(Result<Catalog>),
-    ModelSet { session: SessionId, model: String, role: Option<String>, result: Result<()> },
+    /// `Ok(Some((level, error)))`: the model switched but the requested thinking level did not apply.
+    ModelSet { session: SessionId, model: String, role: Option<String>, result: Result<Option<(String, Error)>> },
     EffortSet { harness: String, effort: String, result: Result<()> },
     PendingRole { session: Option<String>, harness: String, role: String, model: String, effort: Option<String> },
     EffortSlid(u8),
@@ -275,6 +276,33 @@ pub fn delegation_models(app: &App, harness: &str) -> Vec<String> {
 
 pub fn models(app: &App) -> Vec<String> { composer_state(app).0.into_iter().map(|o| o.name).collect() }
 
+/// The strings the composer's `/model` argument completes from: the harness's known models and roles,
+/// each with its thinking levels.
+pub fn completions(app: &App) -> Vec<String> {
+    let harness = harness_id(app);
+    let listed = app.models().listed.get(harness).filter(|models| !models.is_empty())
+        .or_else(|| app.models().listed.get(app.services.harnesses.roles_id()).filter(|models| !models.is_empty()));
+    let levels = || THINKING_LEVELS.iter().map(|level| (*level).to_owned()).collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let mut names: Vec<(String, Vec<String>)> = Vec::new();
+    for role in app.models().roles.iter().flatten() {
+        let name = format!("@{}", role.role);
+        if seen.insert(name.clone()) { names.push((name, levels())) }
+    }
+    for model in listed.into_iter().flatten() {
+        if seen.insert(model.id.clone()) {
+            let supported = if model.efforts.is_empty() { levels() } else { model.efforts.clone() };
+            names.push((model.id.clone(), supported));
+        }
+    }
+    let mut out = Vec::with_capacity(names.iter().map(|(_, levels)| levels.len() + 1).sum());
+    for (name, supported) in names {
+        for level in supported { out.push(format!("{name}:{level}")) }
+        out.push(name);
+    }
+    out
+}
+
 pub fn efforts(app: &App) -> Vec<String> { composer_state(app).2 }
 
 pub fn model_label(app: &App) -> String {
@@ -340,27 +368,55 @@ fn defer(app: &App, session: Option<String>, harness: String, change: impl FnOnc
 
 pub fn pick_model(app: &mut App, index: usize) -> Task<Message> {
     match composer_state(app).0.into_iter().nth(index) {
-        Some(option) => choose(app, option.id, option.role),
+        Some(option) => choose(app, option.id, option.role, None),
         None => Task::none(),
     }
 }
 
-pub fn set_model(app: &mut App, model: &str) -> Task<Message> { choose(app, model.to_owned(), None) }
+/// Switches the session to `model`, then applies `thinking` to that destination model. The level is
+/// checked against the destination's known efforts and sent only after the model switch succeeds.
+pub fn set_model(app: &mut App, model: &str, thinking: Option<&str>) -> Task<Message> {
+    choose(app, model.to_owned(), None, thinking.map(str::to_owned))
+}
 
-fn choose(app: &mut App, model: String, role: Option<String>) -> Task<Message> {
+fn unsupported_level(app: &App, harness: &str, model: &str, level: &str) -> Option<String> {
+    let known = app.models().listed.get(harness)?.iter().find(|known| known.id == model || known.id.rsplit('/').next() == Some(model))?;
+    if known.efforts.is_empty() || known.efforts.iter().any(|effort| effort == level) {
+        return None;
+    }
+    Some(format!("{model} doesn't support the {level} thinking level; it supports {}", known.efforts.join(", ")))
+}
+
+fn choose(app: &mut App, model: String, role: Option<String>, thinking: Option<String>) -> Task<Message> {
     let harness = harness_id(app).to_owned();
+    if let Some(level) = thinking.as_deref()
+        && let Some(problem) = unsupported_level(app, &harness, &model, level)
+    {
+        app.notify(problem);
+        return Task::none();
+    }
     let (Some(id), Some(session)) = (app.sessions().active.clone(), app.sessions().active()) else {
         app.notify(format!("The next session starts on {model}"));
-        *app.models().next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
+        *app.models().next.locked() = Some(Pending { harness, model: Some((model, role)), effort: thinking });
         return Task::none();
     };
     let Some(running) = session.harness.clone() else {
         app.notify(format!("This session continues on {model} when it resumes"));
-        defer(app, Some(id.to_string()), harness, |p| p.model = Some((model, role)));
+        defer(app, Some(id.to_string()), harness, |p| {
+            p.model = Some((model, role));
+            p.effort = thinking;
+        });
         return Task::none();
     };
     let selection = ModelSelection { model: model.clone(), role: None };
-    Task::perform(async move { running.set_model(selection).await }, move |result| own(Msg::ModelSet { session: id.clone(), model: model.clone(), role: role.clone(), result }))
+    let level = thinking.clone();
+    Task::perform(async move {
+        running.set_model(selection).await?;
+        Ok(match level {
+            Some(level) => running.set_effort(level.clone()).await.err().map(|error| (level, error)),
+            None => None,
+        })
+    }, move |result| own(Msg::ModelSet { session: id.clone(), model: model.clone(), role: role.clone(), result }))
 }
 
 pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
@@ -651,12 +707,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::ModelSet { session, model, role, result } => {
             match result {
-                Ok(()) => {
+                Ok(effort) => {
                     if let Some(s) = app.sessions().get(session.as_str()) {
                         let draft = recorded(&s.dom).and_then(|(node, current)| (current.role != role).then(|| role.as_deref().map_or_else(|| Draft::clear(node, attr::MODEL_ROLE), |r| Draft::set(node, attr::MODEL_ROLE, r))));
                         if let Some(Err(error)) = draft.map(|draft| s.commit(draft)) {
                             app.notify(format!("Switched to {model}, but the role wasn't recorded: {error}"));
                         }
+                    }
+                    if let Some((level, error)) = effort {
+                        app.notify(format!("Switched to {model}, but {level} thinking wasn't applied: {error}"));
                     }
                 }
                 Err(error) if error.code == Errc::Unsupported => {
@@ -664,8 +723,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.notify(format!("{error}; new sessions start on {model}"));
                     *app.models().next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
                 }
-                Err(error) => app.notify(format!("Can't switch to {model}: {error}")),
-            }
+                Err(error) => {
+                    app.notify(format!("Can't switch to {model}: {error}"));
+                }
+            };
             Task::none()
         }
         Msg::EffortSet { harness, effort, result } => {
@@ -727,7 +788,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(picked) = p.pick(if let Msg::Pick(i) = msg { i } else { p.selected }) else { return Task::none() };
             Task::batch([shell::close_screen(app, "models"), match picked {
                 Err(role) => pick_role(app, role),
-                Ok(model) => choose(app, model, None),
+                Ok(model) => choose(app, model, None, None),
             }])
         }
         Msg::SettingsLoaded(request, stamp, result) => {

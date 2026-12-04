@@ -336,6 +336,10 @@ pub fn send_recovered(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Mess
     }
 }
 
+/// Whether a prompt is a slash command omp runs itself. Its RPC dispatch executes the advertised skill,
+/// builtin, extension, custom and file commands from prompt text, so those go verbatim without wrappers.
+fn is_native_command(dom: &omgui_core::Dom, text: &str) -> bool { omgui_ui_session::sessions::native_command(dom, text) }
+
 fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Option<omgui_ui_session::sessions::rewind::Delivery>) -> Task<Message> {
     let Some(session) = app.sessions().get(id.as_str()) else { return start(app, Some(prompt)) };
     if let Some(reason) = session.binding_send_block() {
@@ -363,11 +367,12 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     let binding = Arc::downgrade(&harness);
     let original = prompt.clone();
     let delegated = session.is_delegated();
+    let native = !delegated && is_native_command(&session.dom, &prompt.text);
     let shell = (!delegated && app.services.harnesses.has(harness.harness(), Feature::Shell))
         .then(|| parse_shell_command(prompt.text.trim()).map(|(command, exclude)| (command.to_owned(), exclude)))
         .flatten();
     let recovered_rename = delivery.is_some() && harness.is_recovered_rename(&prompt);
-    if !delegated && shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
+    if !delegated && !native && shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
     let shell_command = shell.is_some();
     let delegated_send = omgui_ui_session::sessions::delegation::DelegatedSend::begin(app, id.as_str());
     match delivery {

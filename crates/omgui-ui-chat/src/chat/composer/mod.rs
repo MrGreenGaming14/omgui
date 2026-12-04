@@ -483,6 +483,7 @@ impl State {
         let before = self.snapshot();
         let replacement = match trigger.kind {
             PopupKind::Command => format!("/{name} "),
+            PopupKind::Model => format!("{name} "),
             PopupKind::File => {
                 let path = name.clone();
                 let token = input::token(&path);
@@ -515,6 +516,11 @@ impl State {
 pub fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::from(super::Msg::Composer(key.clone(), msg)) }
 
 fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions().get(id.as_str()).is_none_or(sessions::Session::is_local)) }
+
+/// Whether the keyed session advertises this text as a native `/` command.
+fn native_slash(app: &App, key: &Key, text: &str) -> bool {
+    key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(|session| sessions::native_command(&session.dom, text))
+}
 
 #[doc(hidden)]
 pub fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat_mut().convs.get_mut(key).map(|c| &mut c.composer) }
@@ -608,8 +614,12 @@ fn refresh_popup(app: &mut App, key: &Key) {
     let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
     let rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
-            let mut rows: Vec<(String, String)> = omgui_ui_core::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
             let dom = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).map(|s| &s.dom);
+            let native: HashSet<String> = dom.map(sessions::native_command_names).unwrap_or_default().into_iter().collect();
+            let mut rows: Vec<(String, String)> = omgui_ui_core::commands::slash_rows(app)
+                .filter(|(command, name, _)| !(command.native && native.contains(*name)))
+                .map(|(_, name, about)| (name.to_owned(), about.to_owned()))
+                .collect();
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
                 if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
             }
@@ -621,6 +631,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
             }
             omgui_ui_session::hooks::files_paths(app).into_iter().map(|path| (path, String::new())).collect()
         }
+        PopupKind::Model => omgui_ui_session::hooks::model_completions(app).into_iter().map(|model| (model, String::new())).collect(),
     };
     let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
     let matches: Vec<(String, String)> = hits.into_iter().map(|i| rows[i].clone()).collect();
@@ -667,9 +678,18 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     }
     let native_title = recovered && key.as_ref().and_then(|id| app.sessions().get(id.as_str()))
         .and_then(|session| session.harness_id()).is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
-    if let Some((command, args)) = omgui_ui_core::commands::find_slash(app, text)
+    let slash = omgui_ui_core::commands::find_slash(app, text);
+    let native = slash.as_ref().is_some_and(|(command, _)| command.native) && native_slash(app, key, text);
+    if !native && let Some((command, args)) = slash
         && !(native_title && command.id == "sessions.rename")
     {
+        if let Some(id) = key
+            && app.sessions().active.as_ref() != Some(id)
+        {
+            let name = command.slash.map_or(command.id, |(name, _)| name);
+            app.notify(format!("Switch to this session to run /{name}"));
+            return Task::none();
+        }
         if recovered && let Some(id) = key { sessions::rewind::remember_draft(app, id); }
         let task = (command.run)(app, args);
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
@@ -715,7 +735,9 @@ pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let busy = sessions::busy(app, key.as_ref());
     let steer = busy && sessions::steerable(app, key.as_ref());
     let plain = !text.starts_with(['!', '/']);
-    let immediate = omgui_ui_core::commands::find_slash(app, text).is_some_and(|(command, _)| command.when.is_some());
+    let slash = omgui_ui_core::commands::find_slash(app, text);
+    let native = slash.as_ref().is_some_and(|(command, _)| command.native) && native_slash(app, key, text);
+    let immediate = !native && slash.is_some_and(|(command, _)| command.when.is_some());
     if busy && (!steer || !plain) && !immediate {
         if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
         return Task::none();
@@ -1172,7 +1194,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
@@ -1251,12 +1273,17 @@ fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Ele
     let rows = popup.matches.iter().enumerate().skip(first).take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
         let content = match popup.trigger.kind {
             PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
+            PopupKind::Model => row![plain(name, T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
             PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Body)].spacing(sp(Sp::S)),
         };
         let kind = ButtonKind::Row { selected: n == popup.selected };
         button(content.align_y(Center)).padding(kit::button_padding(kind, sp(Sp::S))).style(kit::button(kind)).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
     });
-    let title = if popup.trigger.kind == PopupKind::Command { "Commands" } else { "Files" };
+    let title = match popup.trigger.kind {
+        PopupKind::Command => "Commands",
+        PopupKind::Model => "Models",
+        PopupKind::File => "Files",
+    };
     let header = container(label(title, T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::S)]);
     container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(kit::surface_padding(Surface::Popup, sp(Sp::Xs))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
@@ -1279,6 +1306,26 @@ fn edit_kind(edit: &Edit) -> EditKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_argument_completes_only_its_own_token() {
+        let mut state = State::default();
+        state.set_text("/model ant");
+        let trigger = input::detect(0, "/model ant", "/model ant".len()).expect("the model argument");
+        assert_eq!((trigger.kind, trigger.start, trigger.end, trigger.query.as_str()), (PopupKind::Model, 7, 10, "ant"));
+        state.popup = Some(Popup { selected: 0, trigger, matches: vec![("anthropic/claude-opus".into(), String::new())] });
+        state.accept(None);
+        assert_eq!(state.draft(), "/model anthropic/claude-opus ");
+
+        let command = input::detect(0, "/mod", 4).expect("the command name");
+        assert_eq!((command.kind, command.start, command.query.as_str()), (PopupKind::Command, 0, "mod"));
+        assert_eq!(input::detect(0, "/model", 6).map(|trigger| trigger.kind), Some(PopupKind::Command));
+        assert_eq!(input::detect(0, "/model ", 7).map(|trigger| trigger.kind), None);
+        let trigger = input::detect(0, "/model a", 8).expect("a one-letter model argument");
+        assert_eq!((trigger.kind, trigger.query.as_str()), (PopupKind::Model, "a"));
+        assert_eq!(input::detect(1, "/model ant", 10).map(|trigger| trigger.kind), None);
+        assert_eq!(input::detect(0, "/models ant", 11).map(|trigger| trigger.kind), None);
+    }
 
     #[test]
     fn recovered_mentions_require_an_original_binding_or_an_explicit_file_selection() {

@@ -60,7 +60,11 @@ pub(super) fn rows(app: &App) -> Vec<(String, String)> {
     }).collect()
 }
 
-pub(super) fn role(app: &mut App, role: String) -> Task<Message> {
+pub(super) fn role(app: &mut App, role: String) -> Task<Message> { role_with_effort(app, role, None) }
+
+/// Switches to a role and then applies an explicit thinking level, if one was given, to the model the
+/// role selects. The level comes after a successful switch so it is validated against the destination.
+pub(super) fn role_with_effort(app: &mut App, role: String, thinking: Option<String>) -> Task<Message> {
     let Some((id, running, busy)) = app.sessions().active.clone().and_then(|id| app.sessions().get(id.as_str()).map(|s| (id.clone(), s.harness.is_some(), s.turn_busy()))) else {
         app.notify("Open a session to switch its model role");
         return Task::none();
@@ -81,13 +85,13 @@ pub(super) fn role(app: &mut App, role: String) -> Task<Message> {
     if let Some(problem) = problem { return Task::done(Message::Notice(problem)) }
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if session.role.switching || busy {
-        session.role.pending = Some(role);
+        session.role.pending = Some((role, thinking));
         return Task::none();
     }
-    switch(app, id, role)
+    switch(app, id, role, thinking)
 }
 
-fn switch(app: &mut App, id: SessionId, role: String) -> Task<Message> {
+fn switch(app: &mut App, id: SessionId, role: String, thinking: Option<String>) -> Task<Message> {
     let running = app.sessions().get(id.as_str()).and_then(|s| Some((s.harness.clone()?, s.dom.root()?.id, Arc::clone(s.writer.as_ref()?))));
     let Some((harness, root, writer)) = running else {
         app.notify(format!("Can't switch to model role {role}: the session no longer runs"));
@@ -107,7 +111,14 @@ fn switch(app: &mut App, id: SessionId, role: String) -> Task<Message> {
             let names: Vec<&str> = roles.iter().map(|r| r.role.as_str()).collect();
             return fail(Errc::NotFound, format!("omp has no model role {role}; its roles: {}", names.join(", ")));
         };
-        omgui_session::select_role(harness.as_ref(), &capabilities, writer.as_ref(), root, &role, candidates).await.map(|selected| (role, selected))
+        let mut selected = omgui_session::select_role(harness.as_ref(), &capabilities, writer.as_ref(), root, &role, candidates).await?;
+        if let Some(level) = thinking {
+            selected.effort_error = match harness.set_effort(level.clone()).await {
+                Ok(()) => None,
+                Err(error) => Some(format!("{level} thinking wasn't applied: {error}")),
+            };
+        }
+        Ok((role, selected))
     };
     Task::perform(switch, move |result| Message::from(Msg::RoleSet { session: id.clone(), result: result.map_err(|e| e.msg) }))
 }
@@ -121,14 +132,14 @@ pub(super) fn set(app: &mut App, id: SessionId, result: Result<(String, omgui_se
     session.role.switching = false;
     session.role.note = selected.map(|(role, _)| role).or(session.role.note.take());
     match session.role.pending.take() {
-        Some(role) => switch(app, id, role),
+        Some((role, thinking)) => switch(app, id, role, thinking),
         None => release_held(app, &id),
     }
 }
 
 pub(super) fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
     match app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.pending.take()) {
-        Some(role) => switch(app, id.clone(), role),
+        Some((role, thinking)) => switch(app, id.clone(), role, thinking),
         None => Task::none(),
     }
 }

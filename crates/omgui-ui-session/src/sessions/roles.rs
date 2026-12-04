@@ -8,7 +8,7 @@ pub type Roles = Vec<RoleAssignment>;
 
 /// A session's model-role switch: the role waiting for the turn to end and the note it shows.
 #[derive(Default)]
-pub struct Role { pub pending: Option<String>, pub switching: bool, pub held: bool, pub note: Option<String> }
+pub struct Role { pub pending: Option<(String, Option<String>)>, pub switching: bool, pub held: bool, pub note: Option<String> }
 
 /// Where omp's config lives and the model roles last read from it.
 #[derive(Default)]

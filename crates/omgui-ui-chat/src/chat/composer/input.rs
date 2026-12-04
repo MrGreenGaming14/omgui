@@ -103,6 +103,7 @@ impl History {
 pub enum PopupKind {
     Command,
     File,
+    Model,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,18 +119,29 @@ impl Trigger {
     pub fn same_anchor(&self, other: &Trigger) -> bool { (self.kind, self.line, self.start) == (other.kind, other.line, other.start) }
 }
 
+const MODEL_SLASH: &str = "/model";
+
 pub fn detect(index: usize, line: &str, column: usize) -> Option<Trigger> {
     let column = column.min(line.len());
     let before = line.get(..column)?;
     let start = before.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-    let kind = match line[start..].chars().next()? {
-        '/' if index == 0 && start == 0 => PopupKind::Command,
-        '@' => PopupKind::File,
-        _ => return None,
-    };
     let end = line[column..].find(char::is_whitespace).map_or(line.len(), |i| column + i);
-    let query = before.get(start + 1..)?.to_owned();
-    Some(Trigger { kind, line: index, start, end, query })
+    let word = line[start..].chars().next();
+    if index == 0 && start == 0 && word == Some('/') {
+        return Some(Trigger { kind: PopupKind::Command, line: index, start, end, query: before.get(1..)?.to_owned() });
+    }
+    if index == 0
+        && column > start
+        && let Some(rest) = line.strip_prefix(MODEL_SLASH)
+        && let Some(space) = rest.chars().next().filter(|c| c.is_whitespace())
+        && column >= MODEL_SLASH.len() + space.len_utf8()
+    {
+        return Some(Trigger { kind: PopupKind::Model, line: index, start, end, query: before.get(start..)?.to_owned() });
+    }
+    if word == Some('@') {
+        return Some(Trigger { kind: PopupKind::File, line: index, start, end, query: before.get(start + 1..)?.to_owned() });
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

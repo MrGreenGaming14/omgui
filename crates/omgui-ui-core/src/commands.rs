@@ -23,19 +23,25 @@ pub struct Command {
     /// Only offered and dispatched while this holds; it then runs mid-turn instead of queueing.
     pub when: Option<fn(&App) -> bool>,
     pub shown: fn(&App) -> bool,
+    /// A `/`-only row: never in the palette, always in the slash list.
+    pub slash_only: bool,
+    /// Prefer omp's own `/` command over this wrapper when a session advertises it.
+    pub native: bool,
     pub each: Option<fn(&App) -> Vec<(String, String)>>,
     pub run: fn(&mut App, &str) -> Task<Message>,
 }
 
 impl Command {
     pub const fn new(id: &'static str, title: &'static str, section: Section, run: fn(&mut App, &str) -> Task<Message>) -> Self {
-        Self { id, title, section, keys: &[], slash: None, when: None, shown: |_| true, each: None, run }
+        Self { id, title, section, keys: &[], slash: None, when: None, shown: |_| true, slash_only: false, native: false, each: None, run }
     }
     pub const fn keys(self, keys: &'static [Key]) -> Self { Self { keys, ..self } }
     pub const fn slash(self, name: &'static str, description: &'static str) -> Self { Self { slash: Some((name, description)), ..self } }
     pub const fn when(self, when: fn(&App) -> bool) -> Self { Self { when: Some(when), ..self } }
     pub const fn shown(self, shown: fn(&App) -> bool) -> Self { Self { shown, ..self } }
     pub const fn hidden(self) -> Self { Self { shown: |_| false, ..self } }
+    pub const fn slash_only(self) -> Self { Self { shown: |_| false, slash_only: true, ..self } }
+    pub const fn native(self) -> Self { Self { native: true, ..self } }
     pub const fn each(self, each: fn(&App) -> Vec<(String, String)>) -> Self { Self { each: Some(each), ..self } }
 
     fn matches<'a>(&self, id: &'a str) -> Option<&'a str> {
@@ -59,11 +65,14 @@ pub fn find_slash_where(table: Table, text: &str, available: impl Fn(&Command) -
     all(table).find(|c| c.slash.is_some_and(|(slash, _)| slash == name) && available(c)).map(|c| (c, args.trim()))
 }
 
+/// Whether a `/` name is offered for this app state: `/`-only rows always are, the rest follow `shown`.
+fn slash_offered(app: &App, c: &Command) -> bool { c.slash.is_some() && (c.slash_only || (c.shown)(app)) }
+
 pub fn find_slash<'a>(app: &App, text: &'a str) -> Option<(&'static Command, &'a str)> {
-    find_slash_where(table(app), text, |c| c.when.is_none_or(|when| when(app)))
+    find_slash_where(table(app), text, |c| slash_offered(app, c) && c.when.is_none_or(|when| when(app)))
 }
 
-pub fn is_slash(table: Table, text: &str) -> bool { find_slash_where(table, text, |_| true).is_some() }
+pub fn is_slash(table: Table, text: &str) -> bool { find_slash_where(table, text, |c| c.slash.is_some()).is_some() }
 
 pub fn run(app: &mut App, id: &str) -> Task<Message> {
     match find(table(app), id) {
@@ -77,9 +86,10 @@ pub fn unknown(app: &mut App, prefix: &str, arg: &str) -> Task<Message> {
     Task::none()
 }
 
-pub fn slash_rows(app: &App) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+pub fn slash_rows(app: &App) -> impl Iterator<Item = (&'static Command, &'static str, &'static str)> + '_ {
     let mut seen = BTreeSet::new();
-    all(table(app)).filter(|c| c.when.is_none_or(|when| when(app))).filter_map(move |c| c.slash.filter(|(name, _)| seen.insert(*name)))
+    all(table(app)).filter(move |c| slash_offered(app, c) && c.when.is_none_or(|when| when(app)))
+        .filter_map(move |c| c.slash.filter(|(name, _)| seen.insert(*name)).map(|(name, about)| (c, name, about)))
 }
 
 pub const KEYS_SECTION: &str = "Keyboard shortcuts";
