@@ -1,6 +1,6 @@
 use omgui_contracts::harness::McpTransport;
 use omgui_core::DecisionKind;
-use omgui_settings::app::{Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef};
+use omgui_settings::app::{Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
 use omgui_util::error::Errc;
 use std::fs;
 use std::path::Path;
@@ -29,7 +29,7 @@ fn full_config_loads_typed_and_round_trips() {
     let c = store.load().unwrap();
     assert_eq!((c.legacy_theme.as_ref().unwrap().theme.as_str(), c.project_tabs, c.harness.executable("omp")), ("dark", true, Some(Path::new("/opt/omp/bin/omp"))));
     assert_eq!((c.network.port, &c.network.relay, c.network.discovery.mdns), (4242, &Relay::Url("https://relay.example.test".into()), false));
-    assert_eq!(c.updater.check_interval(), Duration::from_secs(3600));
+    assert_eq!((c.updater.check_interval(), c.updater.channel), (Duration::from_secs(3600), UpdateChannel::Nightly));
     assert_eq!((c.unattended.for_kind(DecisionKind::Approval).unwrap().answer.as_str(), c.unattended.for_kind(DecisionKind::Question)), ("deny", None));
     assert!(matches!(&c.mcp_servers["files"].transport, McpTransport::Stdio { args, env, .. } if args.len() == 2 && env["LOG"] == "debug"));
     assert!(matches!(&c.mcp_servers["search"].transport, McpTransport::Http { url, .. } if url.ends_with("/sse")) && !c.mcp_servers["old"].enabled);

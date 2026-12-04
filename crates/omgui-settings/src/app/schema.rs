@@ -320,10 +320,26 @@ pub struct UpdaterSettings {
     #[serde(default = "six_hours")] pub check_interval_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub github_token: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub trusted_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "UpdateChannel::is_stable")] pub channel: UpdateChannel,
 }
 
 impl UpdaterSettings {
     pub fn check_interval(&self) -> Duration { Duration::from_secs(self.check_interval_secs) }
+}
+
+/// Which app builds the updater offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// Tagged releases.
+    #[default]
+    Stable,
+    /// The newest build of the main branch, published by CI on every merge.
+    Nightly,
+}
+
+impl UpdateChannel {
+    pub fn is_stable(&self) -> bool { *self == Self::Stable }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

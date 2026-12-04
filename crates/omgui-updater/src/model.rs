@@ -35,6 +35,8 @@ pub struct Artifact {
     pub checksum: Option<Checksum>,
     pub format: ArchiveFormat,
     pub signature_url: Option<String>,
+    #[serde(default)]
+    pub attestation_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,9 +80,13 @@ pub enum InstalledStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureStatus {
-    Verified,
+    /// A build attestation from a trusted workflow covers it.
+    Attested,
+    /// A trusted release key signed it.
+    Signed,
     Unsigned,
-    NoTrustedKeys,
+    /// Neither an attester nor a release key is trusted, so nothing can verify it.
+    NothingTrusted,
     Rejected(String),
 }
 

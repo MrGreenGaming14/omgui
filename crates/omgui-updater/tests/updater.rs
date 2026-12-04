@@ -6,6 +6,7 @@ use futures::FutureExt;
 use omgui_contracts::Summarize;
 use omgui_updater::model::{GateCheck, HoldChoice, InstalledStatus, ProductKind, SignatureStatus, Verdict};
 use omgui_updater::gates::{Adapters, Ask};
+use omgui_updater::attest::Attester;
 use omgui_updater::{Feed, Gates, Installed, Product, SwapOutcome, TurnGate, Updater, UpdaterConfig};
 use omgui_util::error::{Errc, Error};
 use semver::Version;
@@ -65,11 +66,23 @@ impl Site {
         releases.push(json!({"tag_name": format!("v{version}"), "body": notes, "assets": [asset, sig]}));
         *list = serde_json::to_vec(&releases).unwrap();
     }
+
+    /// Attaches a Sigstore bundle to the latest `repo` release, as `<asset>.sigstore.json`.
+    fn attest(&self, repo: &str, version: &str, bundle: &[u8]) {
+        let name = format!("{repo}-{version}{EXT}.sigstore.json");
+        let mut files = self.files.lock().unwrap();
+        files.insert(format!("/files/{name}"), bundle.to_vec());
+        let list = files.get_mut(&format!("/repos/acme/{repo}/releases")).unwrap();
+        let mut releases: Vec<Value> = serde_json::from_slice(list).unwrap();
+        let assets = releases.last_mut().unwrap()["assets"].as_array_mut().unwrap();
+        assets.push(json!({"name": name, "browser_download_url": format!("{}/files/{name}", self.base)}));
+        *list = serde_json::to_vec(&releases).unwrap();
+    }
 }
 
 fn product(id: &str, kind: ProductKind, installed: Installed, gates: Gates) -> Product {
     let feed = Feed::GitHub { owner: "acme".into(), repo: id.into() };
-    Product { id: id.into(), label: id.into(), kind, feed, prereleases: false, asset: Some(format!("{id}-{{version}}{EXT}")), installed, executable: None, gates }
+    Product { id: id.into(), label: id.into(), kind, feed, prereleases: false, asset: Some(format!("{id}-{{version}}{EXT}")), installed, executable: None, gates, attesters: Vec::new() }
 }
 
 fn no_probe<T: Send + 'static>() -> Ask<T> {
@@ -138,6 +151,24 @@ async fn check_stage_gate_swap_rollback() {
     assert!(matches!(status(1).signature, Some(SignatureStatus::Rejected(_))));
     assert!(updater.gate("app").await.unwrap().checks.is_empty(), "app updates rely on signatures");
     assert_eq!(updater.swap("app", &turns).await.unwrap_err().code, Errc::PermissionDenied);
+
+    site.release("app", "0.3.0", "- attested elsewhere", tool("0.3.0"), &stranger);
+    site.attest("app", "0.3.0", include_bytes!("fixtures/uv-provenance.sigstore.json"));
+    let mut attested = config.clone();
+    attested.products[1].attesters = vec![Attester::github_workflow("astral-sh/uv", "release.yml", "refs/heads/main")];
+    let updater = Updater::open(attested).unwrap();
+    updater.check("app").await.unwrap();
+    updater.stage("app").await.unwrap();
+    let rejected = updater.overview().products.swap_remove(1).signature;
+    assert!(matches!(&rejected, Some(SignatureStatus::Rejected(why)) if why.contains("build attestation rejected")), "{rejected:?}");
+    updater.gate("app").await.unwrap();
+    assert_eq!(updater.swap("app", &turns).await.unwrap_err().code, Errc::PermissionDenied, "an attestation for another artifact");
+
+    site.release("app", "0.4.0", "- signed too", tool("0.4.0"), &key);
+    site.attest("app", "0.4.0", include_bytes!("fixtures/uv-provenance.sigstore.json"));
+    updater.check("app").await.unwrap();
+    updater.stage("app").await.unwrap();
+    assert_eq!(updater.overview().products.swap_remove(1).signature, Some(SignatureStatus::Signed), "a trusted key still vouches");
 
     let status = Updater::open(config).unwrap().overview().products.swap_remove(0);
     assert_eq!((status.current, status.offer.map(|r| r.version)), (Some(v("1.1.0")), Some(v("1.2.0"))));

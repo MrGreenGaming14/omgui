@@ -1,6 +1,7 @@
 use crate::feeds::{self, CachedFeed};
 use crate::gates::{self, Adapters};
-use crate::stage::{self, MANIFEST_FILE, Staged};
+use crate::attest::Attester;
+use crate::stage::{self, MANIFEST_FILE, Proof, Staged};
 use crate::{Feed, Gates, Installed, Product, SwapOutcome, UpdaterState};
 use omgui_util::fs::{read_json, write_json_atomic};
 use ed25519_dalek::VerifyingKey;
@@ -51,7 +52,7 @@ impl UpdaterConfig {
 pub fn default_products(app_version: Version) -> Vec<Product> {
     use ProductKind::{App, Harness, Omp};
     let catalog = [
-        ("app", "Oh My GUI", App, "gh:MrGreenGaming14/omp-gui", Some("omgui-{platform}.tar.gz"), Some("omgui")),
+        (crate::APP, "Oh My GUI", App, "gh:MrGreenGaming14/omp-gui", Some("omgui-{platform}.tar.gz"), Some("omgui{exe}")),
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
@@ -77,8 +78,13 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
             Omp => (Installed::Executable(id.into()), Gates::Omp),
             Harness(_) => (Installed::Executable(id.into()), Gates::Changelog),
         };
-        let asset = asset.map(|a| a.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX));
-        Product { id: id.into(), label: label.into(), kind, feed, prereleases: false, asset, installed, executable: executable.map(Into::into), gates }
+        let platformed = |s: &str| s.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX);
+        let attesters = match kind {
+            App => vec![Attester::github_workflow("MrGreenGaming14/omp-gui", "nightly.yml", "refs/heads/main")],
+            _ => Vec::new(),
+        };
+        let (asset, executable) = (asset.map(platformed), executable.map(platformed));
+        Product { id: id.into(), label: label.into(), kind, feed, prereleases: false, asset, installed, executable, gates, attesters }
     }).collect()
 }
 
@@ -319,11 +325,13 @@ impl Updater {
     async fn verify_staged(&self, id: &str, staged: Staged) -> SignatureStatus {
         let version = staged.manifest.version.clone();
         let keys = self.0.config.trusted_keys.clone();
-        let status = if keys.is_empty() {
-            SignatureStatus::NoTrustedKeys
+        let attesters = self.product(id).map(|p| p.attesters.clone()).unwrap_or_default();
+        let status = if keys.is_empty() && attesters.is_empty() {
+            SignatureStatus::NothingTrusted
         } else {
-            match tokio::task::spawn_blocking(move || stage::verify_signature(&staged, &keys)).await.unwrap_or_else(|e| Err(e.into())) {
-                Ok(()) => SignatureStatus::Verified,
+            match tokio::task::spawn_blocking(move || stage::verify_proof(&staged, &keys, &attesters)).await.unwrap_or_else(|e| Err(e.into())) {
+                Ok(Proof::Attested) => SignatureStatus::Attested,
+                Ok(Proof::Signed) => SignatureStatus::Signed,
                 Err(e) if e.code == Errc::NotFound => SignatureStatus::Unsigned,
                 Err(e) => SignatureStatus::Rejected(e.to_string()),
             }
@@ -478,8 +486,8 @@ impl Updater {
     fn verified(&self, p: &Product, version: &Version) -> Result<()> {
         let staged = self.staged(&p.id, version)?;
         let keys = &self.0.config.trusted_keys;
-        if !keys.is_empty() || p.kind == ProductKind::App {
-            stage::verify_signature(&staged, keys)?;
+        if !keys.is_empty() || !p.attesters.is_empty() || p.kind == ProductKind::App {
+            stage::verify_proof(&staged, keys, &p.attesters)?;
         }
         Ok(())
     }
