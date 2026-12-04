@@ -1160,7 +1160,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P1110 | Contributor updater | prepare session | `executable` = updater-managed install path (`claude` for Claude Code) | areas/updater/mod.rs:225 |
 | P1111 | Contributor workflows | prepare session (omp) | `instructions` = `The active model role is `{role}`. Follow the RULES.md section for that role.` | areas/workflows/mod.rs:351 |
 | P1112 | Host tools projects | harness supports host tools | `project_search`, `project_read` | areas/projects/mod.rs:520 |
-| P1113 | Host tools surfaces | harness supports host tools | `surface_list`, `surface_screenshot`, `surface_click`, `surface_type`, `surface_scroll`, `surface_open_browser`, `surface_navigate`, `surface_page_text`, `surface_elements`, `surface_document_data` | areas/surfaces/mod.rs:366 |
+| P1113 | Host tools surfaces | harness supports host tools | `surface_list`, `surface_screenshot`, `surface_click`, `surface_type`, `surface_scroll`, `surface_open_browser`, `surface_navigate`, `surface_page_text`, `surface_elements`, `surface_document_data`, `surface_open_file` | areas/surfaces/mod.rs:366 |
 | P1114 | Host tools sandbox | harness supports host tools | `sandbox_task` | areas/sandbox/mod.rs:487 |
 | P1115 | Host tools tools | host tools but no MCP | app MCP servers' tools (filtered) + `remote_bash`, `remote_file` | areas/tools/mod.rs:756 |
 | P1116 | before_send sessions | send | role note prepended; rules/advisor note (no AdvisorRules); plan wrap | areas/sessions/mod.rs:543 |

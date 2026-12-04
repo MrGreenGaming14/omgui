@@ -31,6 +31,8 @@ pub enum Message {
     Key(KeyInput),
     Blur,
     Document(Result<Arc<Document>, String>),
+    /// The file behind a document changed: fetch it again, keeping the old pages up until it arrives.
+    Reload,
     DocumentScrolled { top: f32, viewport: Size },
     Zoom(Option<bool>),
     Failed(String),
@@ -100,10 +102,8 @@ impl State {
                 (Mode::Pixel(mode), Task::batch(work))
             }
             SurfaceMode::Document => {
-                let source = surface.clone();
-                let fetch = Task::future(async move { Message::Document(source.document().await.map(Arc::new).map_err(|e| e.msg)) });
                 let viewport = Size::new(info.width as f32, info.height as f32);
-                (Mode::Document(DocumentMode { doc: Doc::Loading, fonts: fonts.clone(), zoom: 1.0, top: 0.0, viewport }), fetch)
+                (Mode::Document(DocumentMode { doc: Doc::Loading, fonts: fonts.clone(), zoom: 1.0, top: 0.0, viewport }), fetch(&surface))
             }
         };
         let (task, handle) = work.abortable();
@@ -142,10 +142,11 @@ impl State {
                 }
             }
             (Message::Blur, Mode::Pixel(pixel)) => pixel.focused = false,
+            (Message::Reload, Mode::Document(_)) => return (fetch(&self.surface), None),
             (message, Mode::Document(doc)) => {
                 match message {
                     Message::Document(document) => match document.and_then(|document| Doc::open(&document)) {
-                        Ok(opened) => doc.doc = opened,
+                        Ok(opened) => (self.notice, doc.doc) = (None, opened),
                         Err(e) => (self.notice, doc.doc) = (Some(e.clone()), Doc::Failed(e)),
                     },
                     Message::DocumentScrolled { top, viewport } => (doc.top, doc.viewport) = (top, viewport),
@@ -360,6 +361,11 @@ fn visible_pages(heights: impl IntoIterator<Item = f32>, gap: f32, top: f32, bot
 
 fn call<T>(f: impl Future<Output = omgui_util::error::Result<T>> + Send + 'static) -> Task<Message> {
     Task::future(async move { f.await.map_or_else(|e| Message::Failed(e.msg), |_| Message::Done) })
+}
+
+fn fetch(surface: &Arc<dyn Surface>) -> Task<Message> {
+    let source = surface.clone();
+    Task::future(async move { Message::Document(source.document().await.map(Arc::new).map_err(|e| e.msg)) })
 }
 
 fn negotiate(surface: &Arc<dyn Surface>, accepted: &'static [Encoding]) -> Task<Message> {

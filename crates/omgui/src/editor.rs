@@ -57,7 +57,7 @@ pub struct State {
     docs: HashMap<String, Doc>,
 }
 
-type Stamp = (SystemTime, u64);
+pub(crate) type Stamp = (SystemTime, u64);
 
 struct Doc {
     path: PathBuf,
@@ -127,7 +127,7 @@ fn rendered(path: &Path, body: &Body) -> Option<Preview> {
     }
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
