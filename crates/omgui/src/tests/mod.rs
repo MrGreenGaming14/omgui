@@ -3,8 +3,11 @@
 mod chat;
 mod composer;
 mod decisions;
+mod editor;
 mod harness;
 mod sessions;
+mod subagents;
+mod surfaces;
 mod tools;
 mod tools_interop;
 mod transcript;

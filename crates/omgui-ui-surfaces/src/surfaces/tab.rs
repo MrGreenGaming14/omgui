@@ -162,14 +162,14 @@ impl State {
 
     pub fn code(&self) -> Option<&Code> { self.code.as_ref() }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn showing_code(&self) -> bool { self.showing_code }
 
-    #[cfg(test)]
     /// The page in view, for documents.
+    #[doc(hidden)]
     pub fn page(&self) -> usize { if let Mode::Document(doc) = &self.mode { doc.page() } else { 0 } }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn deck(&self) -> Option<&Deck> { if let Mode::Document(DocumentMode { doc: Doc::Pages(deck), .. }) = &self.mode { Some(deck) } else { None } }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Encoding>) {

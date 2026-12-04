@@ -75,10 +75,10 @@ impl Code {
     /// The page of the part last shown, to scroll to when switching back.
     pub fn page(&self) -> Option<usize> { self.page }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn part(&self) -> Option<&str> { self.part.as_deref() }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn shown(&self) -> Option<String> { if let Body::Text(content) = &self.body { Some(content.text()) } else { None } }
 
     /// Called when the Code view is shown on `page` of the rendered view: loads

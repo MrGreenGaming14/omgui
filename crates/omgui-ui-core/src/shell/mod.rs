@@ -159,6 +159,12 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> { let open = hooks(app
 /// Shows a tab without stealing focus (root-implemented, see [`crate::hooks::Hooks::reveal_tab`]).
 pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> { let reveal = hooks(app).reveal_tab; reveal(app, id) }
 
+/// Closes a tab like its Remove action (root-implemented, see [`crate::hooks::Hooks::close_tab`]).
+pub fn close_tab(app: &mut App, id: &str) -> Task<Message> { let close = hooks(app).close_tab; close(app, id) }
+
+/// Opens a session transcript in its own window (root-implemented, see [`crate::hooks::Hooks::detach_transcript`]).
+pub fn detach_transcript(app: &mut App, id: omgui_bus::SessionId) -> Task<Message> { let detach = hooks(app).detach_transcript; detach(app, id) }
+
 /// Shows a screen (root-implemented, see [`crate::hooks::Hooks::show_screen`]).
 pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> { let show = hooks(app).show_screen; show(app, screen) }
 

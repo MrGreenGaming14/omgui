@@ -4950,8 +4950,10 @@ dependencies = [
  "omgui-trust",
  "omgui-ui-core",
  "omgui-ui-kit",
+ "omgui-ui-panels",
  "omgui-ui-sandbox",
  "omgui-ui-session",
+ "omgui-ui-surfaces",
  "omgui-ui-terminal",
  "omgui-ui-tools",
  "omgui-updater",
@@ -5336,6 +5338,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-panels"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "ignore",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-sandbox",
+ "omgui-ui-session",
+ "omgui-ui-surfaces",
+ "omgui-ui-tools",
+ "omgui-util",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "omgui-ui-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -5389,6 +5412,31 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-surfaces"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-mcp",
+ "omgui-settings",
+ "omgui-surfaces",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-ui-tools",
+ "omgui-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

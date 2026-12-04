@@ -26,6 +26,10 @@ pub struct Hooks {
     pub open_tab: fn(&mut App, &str) -> Task<Message>,
     /// Shows a tab without stealing focus: [`crate::shell::reveal_tab`].
     pub reveal_tab: fn(&mut App, &str) -> Task<Message>,
+    /// Closes a tab like its Remove action: [`crate::shell::close_tab`].
+    pub close_tab: fn(&mut App, &str) -> Task<Message>,
+    /// Opens a session transcript in its own window: [`crate::shell::detach_transcript`].
+    pub detach_transcript: fn(&mut App, omgui_bus::SessionId) -> Task<Message>,
     /// Shows a screen: [`crate::shell::show_screen`].
     pub show_screen: fn(&mut App, &'static str) -> Task<Message>,
     /// Closes a screen: [`crate::shell::close_screen`].

@@ -51,6 +51,8 @@ fn core_hooks() -> Hooks {
         folder_chip: shell::workspace::chip,
         open_tab: shell::open_tab,
         reveal_tab: shell::reveal_tab,
+        close_tab: tiles::close_tab,
+        detach_transcript: shell::windows::detach_transcript,
         show_screen: shell::show_screen,
         close_screen: shell::close_screen,
         picker: shell::picker::picker,

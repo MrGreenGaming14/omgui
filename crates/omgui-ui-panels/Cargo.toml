@@ -1,0 +1,26 @@
+[package]
+name = "omgui-ui-panels"
+description = "GUI panels feature: agents, subagents, BTW, diff, files and turn tree dock panels"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit" }
+omgui-ui-core = { path = "../omgui-ui-core" }
+omgui-ui-session = { path = "../omgui-ui-session" }
+omgui-ui-sandbox = { path = "../omgui-ui-sandbox" }
+omgui-ui-tools = { path = "../omgui-ui-tools" }
+omgui-ui-surfaces = { path = "../omgui-ui-surfaces" }
+omgui-util.workspace = true
+iced.workspace = true
+omgui-core.workspace = true
+omgui-contracts.workspace = true
+omgui-bus = { path = "../omgui-bus" }
+tokio.workspace = true
+ignore = "0.4.34"
+
+[dev-dependencies]
+omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
+tempfile.workspace = true
+iced_test = "0.14"

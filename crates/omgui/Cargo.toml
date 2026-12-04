@@ -11,6 +11,8 @@ omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-ui-terminal = { path = "../omgui-ui-terminal" }
 omgui-ui-sandbox = { path = "../omgui-ui-sandbox" }
 omgui-ui-tools = { path = "../omgui-ui-tools" }
+omgui-ui-surfaces = { path = "../omgui-ui-surfaces" }
+omgui-ui-panels = { path = "../omgui-ui-panels" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true
@@ -59,7 +61,7 @@ image = { version = "0.25", default-features = false, features = ["ico"] }
 embed-resource = "3"
 
 [features]
-remote-video = ["omgui-surfaces/remote-video"]
+remote-video = ["omgui-surfaces/remote-video", "omgui-ui-surfaces/remote-video"]
 sandbox-vm = ["omgui-ui-sandbox/sandbox-vm"]
 
 [dev-dependencies]

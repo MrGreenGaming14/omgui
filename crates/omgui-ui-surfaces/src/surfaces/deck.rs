@@ -709,7 +709,7 @@ impl Deck {
     #[cfg(test)]
     fn rail_entries(&self) -> Vec<(usize, bool)> { self.pages.iter().enumerate().map(|(i, p)| (i, p.hidden)).collect() }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn links(&self, page: usize) -> &[PageLink] { &self.pages[page].links }
 }
 

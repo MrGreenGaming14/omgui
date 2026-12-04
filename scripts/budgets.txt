@@ -28,3 +28,5 @@ map    omgui-ui-session  omgui
 map    omgui-ui-terminal omgui
 map    omgui-ui-sandbox  omgui
 map    omgui-ui-tools    omgui
+map    omgui-ui-surfaces omgui
+map    omgui-ui-panels   omgui
