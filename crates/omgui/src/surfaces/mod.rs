@@ -157,8 +157,30 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
 
 fn active_id(sessions: &sessions::State) -> Option<&str> { sessions.active.as_ref().map(|id| id.as_str()) }
 
-/// Shows the document at `path` in the Surfaces tile: focuses the tab already
-/// showing it to the active session, or opens it.
+fn is_html(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ["html", "htm", "xhtml"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// Whether the Surfaces tile renders `path`: a document format, or HTML when a browser is available.
+pub fn renders(app: &App, path: &Path) -> bool {
+    omgui_surfaces::docs::Format::from_path(path).is_some() || (is_html(path) && app.surfaces.hub.as_ref().is_some_and(|hub| hub.config().browser.is_some()))
+}
+
+/// `file://` URL for an absolute path, escaping what a URL would read as syntax.
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for byte in path.to_string_lossy().replace('\\', "/").bytes() {
+        match byte {
+            b' ' | b'%' | b'#' | b'?' | b'"' | 0x80.. => url.push_str(&format!("%{byte:02X}")),
+            byte => url.push(byte as char),
+        }
+    }
+    if !url[7..].starts_with('/') { url.insert(7, '/') }
+    url
+}
+
+/// Shows the file at `path` in the Surfaces tile, a document or an HTML page
+/// in the browser: focuses the tab already showing it to the active session, or opens it.
 pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
     let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
     let active = active_id(&app.sessions);
@@ -169,7 +191,11 @@ pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
     let owner = app.sessions.active.as_ref().map(|id| id.to_string());
     (app.surfaces.pending, app.surfaces.error) = (Some(format!("Opening {}", path.display())), None);
     let reveal = crate::shell::open_tab(app, TAB);
-    let open = Task::perform(async move { (hub.open_document(&path, owner).await.map_err(|e| e.to_string()), path) }, |(result, path)| m(Msg::Document(path, result)));
+    let html = is_html(&path);
+    let open = Task::perform(async move {
+        let opened = if html { hub.open_browser(&file_url(&path), owner).await } else { hub.open_document(&path, owner).await };
+        (opened.map_err(|e| e.to_string()), path)
+    }, |(result, path)| m(Msg::Document(path, result)));
     Task::batch([reveal, open])
 }
 
@@ -548,6 +574,12 @@ fn document_palette() -> DocPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_files_open_as_escaped_file_urls() {
+        assert_eq!(file_url(Path::new("/home/me/my page#1?.html")), "file:///home/me/my%20page%231%3F.html");
+        assert_eq!(file_url(Path::new("C:\\docs\\a.html")), "file:///C:/docs/a.html");
+    }
 
     #[test]
     fn picker_sorts_visible_folders_and_documents() {

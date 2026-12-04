@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use iced::advanced::text::highlighter::Format;
 use iced::widget::text_editor::{Action, Binding, Content, Cursor, KeyPress, Position, Status};
-use iced::widget::{Space, column, container, row, text_editor};
+use iced::widget::{Space, column, container, markdown, row, scrollable, svg, text_editor};
 use iced::{Alignment, Element, Fill, Font, Task};
 
 use crate::app::{App, Message};
@@ -44,6 +44,10 @@ pub enum Msg {
     SaveAndClose(String),
     DiscardAndClose(String),
     KeepEditing(String),
+    /// Switches a Markdown or SVG file between its rendered preview and the editor.
+    TogglePreview(String),
+    /// A link clicked in a Markdown preview.
+    Link(String, markdown::Uri),
 }
 
 fn own(msg: Msg) -> Message { Message::Editor(msg) }
@@ -64,6 +68,13 @@ struct Doc {
     stamp: Option<Stamp>,
     dirty: bool,
     banner: Option<Banner>,
+    /// The rendering shown instead of the editor while a Markdown or SVG file is in preview.
+    preview: Option<Preview>,
+}
+
+enum Preview {
+    Markdown(Vec<markdown::Item>),
+    Svg(svg::Handle),
 }
 
 enum Body {
@@ -96,8 +107,23 @@ impl Doc {
             let line = cursor.position.line.min(content.line_count().saturating_sub(1));
             content.move_to(Cursor { position: Position { line, column: 0 }, selection: None });
         }
+        if self.preview.is_some() { self.preview = rendered(&self.path, &self.body) }
         self.banner = None;
         self.set_dirty(false);
+    }
+}
+
+/// Whether the editor tile can show `path` rendered: Markdown and SVG are text that renders.
+fn previewable(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ["md", "markdown", "svg"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// The buffer rendered, unsaved edits included.
+fn rendered(path: &Path, body: &Body) -> Option<Preview> {
+    let Body::Text { content, .. } = body else { return None };
+    match path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
+        true => Some(Preview::Svg(svg::Handle::from_memory(content.text().into_bytes()))),
+        false => previewable(path).then(|| Preview::Markdown(markdown::parse(&content.text()).collect())),
     }
 }
 
@@ -150,16 +176,19 @@ pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
         app.report(&format!("Can't open {}", path.display()), opened);
         return Task::none();
     }
-    if omgui_surfaces::docs::Format::from_path(&path).is_some() {
+    if crate::surfaces::renders(app, &path) {
         return crate::surfaces::open_document(app, path);
     }
     let id = tab_id(&path);
     let doc = app.editor.docs.entry(id.clone()).or_insert_with(|| {
         let (body, stamp) = load(&path);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-        Doc { title: name.clone(), name, path, body, stamp, dirty: false, banner: None }
+        // Markdown and SVG open rendered, unless the reference points at a line to edit.
+        let preview = file.line.is_none().then(|| rendered(&path, &body)).flatten();
+        Doc { title: name.clone(), name, path, body, stamp, dirty: false, banner: None, preview }
     });
     if let (Some(line), Body::Text { content, .. }) = (file.line, &mut doc.body) {
+        doc.preview = None;
         goto(content, line, file.column.unwrap_or(1));
     }
     let focus = text_editor_id(&id);
@@ -229,10 +258,29 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Save(id) => { save(app, &id); }
         Msg::Reload(id) => if let Some(doc) = app.editor.docs.get_mut(&id) { doc.reload() },
         Msg::KeepMine(id) | Msg::KeepEditing(id) => if let Some(doc) = app.editor.docs.get_mut(&id) { doc.banner = None },
+        Msg::TogglePreview(id) => if let Some(doc) = app.editor.docs.get_mut(&id) {
+            doc.preview = if doc.preview.is_some() { None } else { rendered(&doc.path, &doc.body) };
+            if doc.preview.is_none() { return iced::widget::operation::focus(text_editor_id(&id)) }
+        },
+        Msg::Link(id, uri) => return preview_link(app, &id, &uri),
         Msg::SaveAndClose(id) => if save(app, &id) { return close(app, &id) },
         Msg::DiscardAndClose(id) => return close(app, &id),
     }
     Task::none()
+}
+
+/// Follows a link clicked in a Markdown preview: web links go to the browser,
+/// local ones open relative to the Markdown file.
+fn preview_link(app: &mut App, id: &str, uri: &str) -> Task<Message> {
+    if omgui_util::text::is_http_url(uri) {
+        app.open_link(uri);
+        return Task::none();
+    }
+    let Some(base) = app.editor.docs.get(id).and_then(|doc| doc.path.parent().map(Path::to_path_buf)) else { return Task::none() };
+    let target = uri.split('#').next().unwrap_or_default();
+    if target.is_empty() { return Task::none() }
+    let target = target.strip_prefix("file://").unwrap_or(target);
+    open_ref(app, FileRef { path: base.join(target), line: None, column: None }, false)
 }
 
 fn close(app: &mut App, id: &str) -> Task<Message> {
@@ -289,11 +337,12 @@ pub(crate) fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         (Body::Text { .. }, _) => label(format!("Read only, over {}", format_bytes(EDITABLE_MAX)), T::Caption, Tone::Muted).into(),
         _ => Space::new().into(),
     };
+    let toggle = previewable(&doc.path).then(|| matches!(doc.body, Body::Text { .. })).filter(|text| *text)
+        .map(|_| text_button(if doc.preview.is_some() { "Edit" } else { "Preview" }, ButtonKind::Secondary, Some(own(Msg::TogglePreview(id.to_owned())))));
     let header = row![
         tinted(Icon::FileText, T::Body, Tone::Muted),
         label(doc.path.display().to_string(), T::Caption, Tone::Muted).width(Fill),
-        status,
-    ].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    ].push(toggle).push(status).spacing(sp(Sp::S)).align_y(Alignment::Center);
     let tab = id.to_owned();
     let msg = move |make: fn(String) -> Msg| Some(own(make(tab.clone())));
     let banner: Option<Element<'a, Message>> = doc.banner.map(|banner| {
@@ -313,6 +362,14 @@ pub(crate) fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     });
     let placeholder = |text: String| -> Element<'a, Message> { container(label(text, T::Body, Tone::Muted)).center(Fill).into() };
     let body = match &doc.body {
+        Body::Text { .. } if let Some(Preview::Markdown(items)) = &doc.preview => {
+            let link = id.to_owned();
+            let rendered = markdown::view(items, style::markdown(&tokens())).map(move |uri| own(Msg::Link(link.clone(), uri)));
+            scrollable(container(rendered).padding(sp(Sp::M)).width(Fill)).height(Fill).style(style::scrollbar_iced).into()
+        }
+        Body::Text { .. } if let Some(Preview::Svg(handle)) = &doc.preview => {
+            container(svg(handle.clone()).width(Fill).height(Fill)).padding(sp(Sp::M)).center(Fill).into()
+        }
         Body::Text { content, .. } => {
             let (edit, keys) = (id.to_owned(), id.to_owned());
             let token = doc.path.extension().map_or_else(String::new, |ext| ext.to_string_lossy().into_owned());
@@ -499,5 +556,28 @@ mod tests {
         assert!(test.app.shell.tiles.holds(&dirty_id));
         assert_eq!(text(&test, &dirty_id), "xd");
         assert!(!test.app.shell.tiles.holds(&clean_id) && !test.app.editor.docs.contains_key(&clean_id));
+    }
+
+    #[test]
+    fn markdown_opens_rendered_toggles_and_follows_relative_links() {
+        let mut test = crate::app::App::test("fake");
+        let notes = file(&test, "notes.md", "# Notes\n\nSee [main](main.rs).\n");
+        let main = file(&test, "main.rs", "fn main() {}\n");
+        let id = tab_id(&notes);
+        open(&mut test, &notes, None, None, false);
+        assert!(test.app.editor.docs[&id].preview.is_some(), "Markdown opens rendered");
+        send(&mut test, Msg::Link(id.clone(), "main.rs".into()));
+        assert!(test.app.shell.tiles.holds(&tab_id(&main)), "a relative link opens beside the Markdown file");
+        send(&mut test, Msg::TogglePreview(id.clone()));
+        assert!(test.app.editor.docs[&id].preview.is_none());
+        type_x(&mut test, &id);
+        send(&mut test, Msg::TogglePreview(id.clone()));
+        assert!(test.app.editor.docs[&id].preview.is_some(), "the preview renders the unsaved buffer");
+        let other = file(&test, "other.md", "a\nb\n");
+        open(&mut test, &other, Some(2), None, false);
+        assert!(test.app.editor.docs[&tab_id(&other)].preview.is_none(), "a line reference opens the editor");
+        let logo = file(&test, "logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>\n");
+        open(&mut test, &logo, None, None, false);
+        assert!(matches!(test.app.editor.docs[&tab_id(&logo)].preview, Some(Preview::Svg(_))), "SVG opens rendered");
     }
 }
