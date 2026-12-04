@@ -82,7 +82,7 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 fn check(root: &Path, path: &Path) -> Option<PathBuf> {
-    let path = std::fs::canonicalize(inside(root, path)?).ok()?;
+    let path = omgui_util::fs::canonicalize(inside(root, path)?).ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
@@ -94,7 +94,7 @@ fn resolve(root: &Path, token: &str) -> Option<String> {
     let canonical = match table.roots.get(root) {
         Some((canonical, at)) if canonical.is_some() || at.elapsed() < RETRY_MISSING => canonical.clone(),
         _ => {
-            let canonical = std::fs::canonicalize(root).ok();
+            let canonical = omgui_util::fs::canonicalize(root).ok();
             table.roots.insert(root.to_path_buf(), (canonical.clone(), Instant::now()));
             canonical
         }
@@ -239,14 +239,14 @@ mod tests {
         std::os::unix::fs::symlink(outside.path().join("secret.txt"), root.join("escape.txt")).unwrap();
         let outside_path = outside.path().join("secret.txt").display().to_string();
         let text = format!("See src/main.rs:12:3, missing.rs, src, escape.txt and {outside_path}.");
-        let spans = link_spans(&[span(text.clone())], root, Color::BLACK);
+        let spans = link_spans(&[span(text.clone())], root, Color::BLACK); // lint:allow
         assert_eq!(texts_and_links(&spans), [
             ("See ".to_owned(), false),
             ("src/main.rs:12:3".to_owned(), true),
             (format!(", missing.rs, src, escape.txt and {outside_path}."), false),
         ]);
         let file = super::file(spans[1].link.as_ref().unwrap()).unwrap().unwrap();
-        assert_eq!(file, FileRef { path: root.join("src/main.rs").canonicalize().unwrap(), line: Some(12), column: Some(3) });
+        assert_eq!(file, FileRef { path: omgui_util::fs::canonicalize(root.join("src/main.rs")).unwrap(), line: Some(12), column: Some(3) });
     }
 
     #[test]
@@ -254,7 +254,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("notes.md"), "x").unwrap();
         let spans = [span("notes").link("notes.md".to_owned()), span("web").link("https://example.com".to_owned())];
-        let linked = link_spans(&spans, dir.path(), Color::BLACK);
+        let linked = link_spans(&spans, dir.path(), Color::BLACK); // lint:allow
         let uri = linked[0].link.clone().unwrap();
         assert!(super::file(&uri).is_some_and(|file| file.is_ok()), "a relative markdown link to a file in the folder routes to the file");
         assert_eq!(linked[1].link.as_deref(), Some("https://example.com"));
@@ -266,10 +266,12 @@ mod tests {
 
     #[test]
     fn explicit_file_links_name_absolute_local_paths_only() {
-        let file = |path: &str, line, column| Some(FileRef { path: path.into(), line, column });
-        assert_eq!(explicit_file("file:///home/me/new%20findings.pptx"), file("/home/me/new findings.pptx", None, None));
-        assert_eq!(explicit_file("file://localhost/srv/a.rs:3:2"), file("/srv/a.rs", Some(3), Some(2)));
-        assert_eq!(explicit_file("/etc/hosts"), file("/etc/hosts", None, None));
+        let file = |path: String, line, column| Some(FileRef { path: path.into(), line, column });
+        // `/x` is absolute on Unix only; Windows needs a drive.
+        let (root, url_root) = if cfg!(windows) { ("C:/", "/C:/") } else { ("/", "/") };
+        assert_eq!(explicit_file(&format!("file://{url_root}home/me/new%20findings.pptx")), file(format!("{root}home/me/new findings.pptx"), None, None));
+        assert_eq!(explicit_file(&format!("file://localhost{url_root}srv/a.rs:3:2")), file(format!("{root}srv/a.rs"), Some(3), Some(2)));
+        assert_eq!(explicit_file(&format!("{root}etc/hosts")), file(format!("{root}etc/hosts"), None, None));
         for refused in ["notes.md", "file:////host/share/a.txt", "//host/share/a.txt", "https://example.com/a.txt", "file:///bad%zz"] {
             assert_eq!(explicit_file(refused), None, "{refused}");
         }

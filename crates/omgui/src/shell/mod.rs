@@ -282,7 +282,7 @@ pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app)])
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app), crate::surfaces::check(app)])
 }
 
 pub fn themes_dir(app: &App) -> std::path::PathBuf {
