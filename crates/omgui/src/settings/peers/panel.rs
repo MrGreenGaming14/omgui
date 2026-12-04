@@ -235,6 +235,19 @@ fn scopes(mut resource: Resource, permission: Permission, future: bool, now: i64
     Ok(scopes)
 }
 
+const INVALID_KEY: &str = "Invalid public key";
+const OWN_KEY: &str = "This is this node's own key";
+
+fn key_problem(input: &str, own: NodeId) -> Option<&'static str> {
+    let input = input.trim();
+    if input.is_empty() { return None; }
+    match Node::parse_key(input) {
+        Ok(key) if key == own => Some(OWN_KEY),
+        Ok(_) => None,
+        Err(_) => Some(INVALID_KEY),
+    }
+}
+
 impl Panel {
     pub(crate) fn refresh(&mut self, node: &Node, now: i64) {
         let status = node.status();
@@ -247,7 +260,7 @@ impl Panel {
     fn is_peer(&self, key: NodeId) -> bool { self.data.peers.iter().any(|p| p.key == key) }
 
     pub(crate) fn valid_key(&self) -> bool {
-        self.data.status.as_ref().is_some_and(|s| Node::parse_key(self.add_key.trim()).is_ok_and(|key| key != s.key))
+        self.data.status.as_ref().is_some_and(|s| !self.add_key.trim().is_empty() && key_problem(&self.add_key, s.key).is_none())
     }
 
     fn can_confirm(&self, confirm: &Confirm) -> bool {
@@ -339,7 +352,9 @@ impl Panel {
         let near = Column::with_children(near.into_iter().map(|p| self.contact(p))).push(empty);
         let valid = self.valid_key();
         let near_add = column![field("Public key", &self.add_key, |s| M::Edit(Edit::Key(s))), field("Address (optional)", &self.add_address, |s| M::Edit(Edit::Address(s)))];
-        let near_add = near_add.push((!valid && !self.add_key.trim().is_empty()).then(|| label("Invalid public key", T::Caption, Tone::Danger))).push(action("Add peer", B::Primary, valid.then_some(M::AddPeer)));
+        let near_add = near_add
+            .push(self.data.status.as_ref().and_then(|s| key_problem(&self.add_key, s.key)).map(|problem| label(problem, T::Caption, Tone::Danger)))
+            .push(action("Add peer", B::Primary, valid.then_some(M::AddPeer)));
         let divider = || rule::horizontal(1).style(style::rule);
         scroll(column![self.node(), divider(), section(None, "Peers", peers.spacing(sp(S::S))), section(None, "Discovered nearby", near.spacing(sp(S::S))), section(None, "Add by public key", near_add.spacing(sp(S::S))), divider(), self.sessions(), self.folders(), divider(), self.grants(), divider(), self.received()].spacing(sp(S::M)))
     }
@@ -633,4 +648,16 @@ fn grant_scopes_use_issue_time_and_resolve_folders() {
     let s = scopes(folder, Permission::Drive, false, now).unwrap();
     assert_eq!(s[0].resource, Resource::Folder { path: omgui_util::fs::canonicalize(path).unwrap().to_str().unwrap().into() });
     assert_eq!(s[0].actions, [Action::Read, Action::Write].into());
+}
+
+#[cfg(test)]
+#[test]
+fn add_key_problems_name_the_own_key() {
+    let key = || Node::parse_key(&omgui_trust::NodeIdentity::generate().unwrap().public_key().to_string()).unwrap();
+    let (own, other) = (key(), key());
+    assert_eq!(key_problem(&own.to_string(), own), Some(OWN_KEY));
+    assert_eq!(key_problem(&format!("  {own} "), own), Some(OWN_KEY));
+    assert_eq!(key_problem("not-a-key", own), Some(INVALID_KEY));
+    assert_eq!(key_problem("", own), None);
+    assert_eq!(key_problem(&other.to_string(), own), None);
 }
