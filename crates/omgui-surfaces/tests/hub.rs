@@ -109,6 +109,7 @@ async fn documents_and_vms_open_list_answer_tools_and_close() {
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Show { path, owner: None } if path == image));
     assert_eq!(run(&tools, "surface_open_file", json!({ "path": "dot.png" })).await.unwrap_err().code, Errc::InvalidArgument);
     assert_eq!(run(&tools, "surface_click", json!({ "uri": uri, "x": 1, "y": 1 })).await.unwrap_err().code, Errc::Unsupported);
+    assert_eq!(hub.page_source(&opened.info.uri).await.unwrap_err().code, Errc::Unsupported);
     let missing = run(&tools, "surface_screenshot", json!({ "uri": "surface://docs/99" })).await;
     assert_eq!(missing.unwrap_err().code, Errc::NotFound);
     hub.close(&opened.info.uri).await.unwrap();

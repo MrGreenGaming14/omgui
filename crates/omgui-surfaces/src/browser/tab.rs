@@ -116,6 +116,11 @@ impl Tab {
         structured::page_text(&self.page).await
     }
 
+    /// The HTML of the current page as the browser holds it now.
+    pub async fn page_source(&self) -> Result<String> {
+        structured::page_source(&self.page).await
+    }
+
     pub async fn outline(&self) -> Result<Vec<OutlineNode>> {
         structured::outline(&self.page, self.size()).await
     }

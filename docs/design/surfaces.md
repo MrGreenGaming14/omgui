@@ -53,11 +53,21 @@ The hard limit is 50 ms from a click or key press to the updated pixels on scree
 | PDF | `hayro` (pure Rust) | Document | Page text |
 | XLSX | `calamine` to read, `rust_xlsxwriter` to write | Document | Cells |
 | DOCX | `docx-rs` | Document | Text and structure |
-| PPTX | `zip` + `quick-xml`, our own parser | Document | Slide text |
+| PPTX | `zip` + `quick-xml`, our own parser; `tiny-skia` renderer | Document | Slide text, notes, links, build steps, source XML |
 | Images | `image` | Document | The image |
 | VM or desktop | RFB adapter | Pixel | None |
 
 The built ins are ordinary MCP servers, so third-party MCP servers that implement surfaces render the same way.
+
+### Source view
+
+Every Surfaces tab whose content comes from text gets a **Rendered** / **Code** toggle: HTML files and web pages (page source), MCP apps (their HTML), PDF (decoded page content streams and object dictionaries) and DOCX/XLSX/PPTX (the package's XML parts, pretty-printed). The code view is read-only and highlighted, opens on the part behind the page in view, and switching back returns to that part's page. Raster images, VNC and captures have no toggle. `surface_document_data` answers the same with a `source` query. Part text over 8 MiB is refused.
+
+### Decks
+
+PPTX renders with the full master → layout → slide inheritance, theme colours and fonts, preset and custom geometry, gradients and picture fills, tables, charts from their cached data, SmartArt from its cached drawing and media posters. Content it can't draw is listed per slide as a notice; a slide that fails to parse shows an error while the rest of the deck renders. The viewer has a thumbnail rail (hidden slides dimmed), scroll and single-slide views with zoom, a notes pane, search that highlights matching lines, clickable links and keyboard navigation. **Play** presents slide by slide: click steps wait for a click, With/After Previous steps run on their own, transitions blend the previous and next slide, and effects that can't be animated show their end state with a marker. Rendering runs off the UI thread with a bounded cache.
+
+A generated corpus (`scripts/pptx-corpus.py`, fixtures in `crates/omgui-surfaces/tests/fixtures/pptx/`) is compared against LibreOffice renders within per-deck tolerances when `soffice` is on `PATH`.
 
 ## Claude MCP Apps
 

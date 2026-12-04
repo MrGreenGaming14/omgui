@@ -302,6 +302,15 @@ impl SurfaceHub {
         server.tab(uri)
     }
 
+    /// The HTML of a browser surface's current page; other surfaces have no page source.
+    pub async fn page_source(&self, uri: &SurfaceUri) -> Result<String> {
+        let opened = self.opened(uri).ok_or_else(|| not_found(uri))?;
+        if opened.origin != Origin::Browser {
+            return Err(Error::new(Errc::Unsupported, format!("{uri} is not a browser surface, it has no page source")));
+        }
+        self.tab(uri).await?.page_source().await
+    }
+
     pub fn document(&self, uri: &SurfaceUri) -> Result<DocSurface> {
         self.docs.surface(uri)
     }

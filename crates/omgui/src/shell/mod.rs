@@ -459,7 +459,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, _, window| match event {
-            iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_))) => Some(Message::Window(window, event)),
+            iced::Event::Window(event @ (iced::window::Event::FileDropped(_) | iced::window::Event::Focused | iced::window::Event::Unfocused | iced::window::Event::Resized(_) | iced::window::Event::Opened { .. } | iced::window::Event::Rescaled(_))) => Some(Message::Window(window, event)),
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => Some(Message::Shell(Msg::Modifiers(modifiers))),
             _ => None,
         }),
